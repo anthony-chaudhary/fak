@@ -291,8 +291,12 @@ func TestPropsRouteReachability(t *testing.T) {
 	// The read-scoped auth floor must cover the pair, exactly as it covers
 	// /metrics: a consumer allowed to read the metrics that explain the engine
 	// must be allowed to read the introspection that describes it.
-	if !strings.Contains(text, `"/props", "/slots":`) {
-		t.Error("http.go must admit /props and /slots in readScopedPath alongside /metrics")
+	authSrc, err := os.ReadFile("http_auth.go")
+	if err != nil {
+		t.Fatalf("read http_auth.go: %v", err)
+	}
+	if !strings.Contains(string(authSrc), `"/props", "/slots"`) {
+		t.Error("http_auth.go must admit /props and /slots in readScopedPath alongside /metrics")
 	}
 
 	// Registration present AND dispatching: drive the real mux.
