@@ -309,3 +309,25 @@ func TestChatHeadlessMemoryIntegration(t *testing.T) {
 		t.Fatalf("expected 2 messages without memory, got %d", len(plannerNoMem.messages))
 	}
 }
+
+func TestAgentMemoryDigestMaxBytes(t *testing.T) {
+	t.Setenv("FAK_AGENT_MEMORY_MAX_BYTES", "")
+	if got := agentMemoryDigestMaxBytes(); got != DefaultAgentMemoryDigestMaxBytes {
+		t.Fatalf("agentMemoryDigestMaxBytes default = %d, want %d", got, DefaultAgentMemoryDigestMaxBytes)
+	}
+
+	t.Setenv("FAK_AGENT_MEMORY_MAX_BYTES", "4096")
+	if got := agentMemoryDigestMaxBytes(); got != 4096 {
+		t.Fatalf("agentMemoryDigestMaxBytes with 4096 = %d, want 4096", got)
+	}
+
+	t.Setenv("FAK_AGENT_MEMORY_MAX_BYTES", "invalid")
+	if got := agentMemoryDigestMaxBytes(); got != DefaultAgentMemoryDigestMaxBytes {
+		t.Fatalf("agentMemoryDigestMaxBytes with invalid = %d, want %d", got, DefaultAgentMemoryDigestMaxBytes)
+	}
+
+	t.Setenv("FAK_AGENT_MEMORY_MAX_BYTES", "-10")
+	if got := agentMemoryDigestMaxBytes(); got != DefaultAgentMemoryDigestMaxBytes {
+		t.Fatalf("agentMemoryDigestMaxBytes with -10 = %d, want %d", got, DefaultAgentMemoryDigestMaxBytes)
+	}
+}

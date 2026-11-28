@@ -93,13 +93,13 @@ func (s *Server) prepareServedAnthropicRequest(ctx context.Context, r *http.Requ
 	// survives. Runs before the shrinkers so it operates on the original conversation body
 	// (its content match keys off the decoded req.Messages); the siblings below then see the
 	// already-bounded body and bail (under-budget) in the common case. OFF (identity) by
-	// default; fail-safe.
+	// default in fak serve, defaulted ON in fak guard; fail-safe.
 	viewPlanned, _ := s.maybePlanAnthropicRaw(ctx, reqTrace, req)
 	// Cache-prefix-preserving history compaction (#555): on the Anthropic passthrough,
 	// shrink the OUTBOUND body's OLD turns to the configured resident-token budget while
 	// keeping the cached-prefix bytes verbatim, so a long conversation forwards far fewer
-	// uncached tokens upstream with the cache hit intact. OFF (identity) by default and on
-	// every non-passthrough wire. Applied to req.Raw ONLY — the decoded req.Messages the
+	// uncached tokens upstream with the cache hit intact. OFF (identity) by default in fak serve
+	// (ON in fak guard) and on every non-passthrough wire. Applied to req.Raw ONLY — the decoded req.Messages the
 	// kernel adjudicates below are untouched, so the trust boundary is unchanged. Placed
 	// after the pace cap (which only ever rewrites the top-level max_tokens, never the
 	// cached message prefix) and before either passthrough consumer of req.Raw.
@@ -128,14 +128,14 @@ func (s *Server) prepareServedAnthropicRequest(ctx context.Context, r *http.Requ
 	// Oversized tool_result elision (the bounded-loss sibling of compaction): after compaction
 	// has dropped whole OLD turns, shrink any remaining oversized tool_result bodies in the
 	// un-cached, non-recent middle to a bounded head+tail form, keeping the cached-prefix bytes
-	// verbatim and never touching a cache_control-bearing message. OFF (identity) by default and
-	// on every non-passthrough wire; fail-safe. Runs on the already-compacted body.
+	// verbatim and never touching a cache_control-bearing message. OFF (identity) by default in
+	// fak serve (ON in fak guard) and on every non-passthrough wire; fail-safe. Runs on the already-compacted body.
 	//
 	// Read-lifecycle STALE elision runs FIRST (before the generic size shrinker): it replaces a Read
 	// tool_result whose file was Edited/Written in a later turn with a restorable marker, stashing the
 	// pre-edit snapshot behind a fak_context_restore handle under reqTrace. Ordering matters — running
 	// before the size shrinker means the stashed original is the FULL body, not an already head+tail-
-	// shrunk one, so a restore returns full fidelity. Same cache-prefix proof; OFF by default.
+	// shrunk one, so a restore returns full fidelity. Same cache-prefix proof; OFF by default in fak serve (ON in fak guard).
 	s.maybeElideStaleReads(req, reqTrace)
 	if s.maybeElideAnthropicRaw(req, reqTrace) {
 		FeatureActivationTrackerFromContext(ctx).RecordActivation(FeatureElideResults, FeatureOutcomeUsed)
