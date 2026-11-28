@@ -109,6 +109,31 @@ if [ -n "$staged_files" ]; then
     fi
 fi
 
+# 2c. Shift-left structural architest & claims gates (path-scoped; docs-only commits skip Go checks)
+if [ -n "$staged_files" ]; then
+    staged_go_core=$(echo "$staged_files" | grep -E '^(cmd|internal|pkg)/.*\.go$' || true)
+    if [ -n "$staged_go_core" ] && [ -d "internal/architest" ]; then
+        echo "Running shift-left architest structural gate..."
+        if ! go test ./internal/architest/ -run '^(TestEveryPackageDeclaresTier|TestNoUpwardImports|TestRootImportsNothingInternal|TestSingleOpenAIChatClient)$'; then
+            echo "" >&2
+            echo "❌ COMMIT BLOCKED: architest structural gate failed!" >&2
+            echo "   Fix tier/import/chat-client violation and re-run: go test ./internal/architest/ -run '^(TestEveryPackageDeclaresTier|TestNoUpwardImports|TestRootImportsNothingInternal|TestSingleOpenAIChatClient)$'" >&2
+            exit 1
+        fi
+    fi
+
+    staged_claims=$(echo "$staged_files" | grep -E '^(CLAIMS\.md|docs/claims/)' || true)
+    if [ -n "$staged_claims" ] && [ -d "internal/claimcheck" ]; then
+        echo "Running shift-left claimcheck gate..."
+        if ! go test ./internal/claimcheck/...; then
+            echo "" >&2
+            echo "❌ COMMIT BLOCKED: claimcheck gate failed!" >&2
+            echo "   Fix CLAIMS.md / docs/claims/ violation and re-run: go test ./internal/claimcheck/..." >&2
+            exit 1
+        fi
+    fi
+fi
+
 # 3. Companion Discovery: check $FAK_PRIVATE_ROOT or sibling ../fak-private
 # A linked worktree (.worktrees/<ticket>) has no sibling of its own; the main
 # checkout's parent holds the companion.
