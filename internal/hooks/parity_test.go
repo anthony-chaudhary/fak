@@ -220,7 +220,7 @@ func TestParity_DocPlacement(t *testing.T) {
 		{"bad-third-party-near-name", map[string]string{"THIRD_PARTY_NOTICES-extra.md": "# stray\n"}, true},
 		{"bad-third-party-lowercase", map[string]string{"third_party_notices.md": "# stray\n"}, true},
 		{"clean-subdir", map[string]string{"docs/note.md": "# note\n"}, false},
-		{"clean-goal", map[string]string{"GOAL-my-feature.md": "# goal\n"}, false},
+		{"bad-goal", map[string]string{"GOAL-my-feature.md": "# goal\n"}, true},
 		{"bad-root", map[string]string{"MY-RANDOM-DOC.md": "# stray\n"}, true},
 	})
 }

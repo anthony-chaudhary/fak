@@ -12,7 +12,7 @@ import (
 // Python fallback.
 var allowedRootMD = map[string]bool{
 	"README.md": true, "START-HERE.md": true, "INSTALL.md": true, "INDEX.md": true, "LEARNING-PATH.md": true,
-	"CONTRIBUTING.md": true, "CLA.md": true, "AGENTS.md": true, "AGENT.md": true, "CLAUDE.md": true, "GEMINI.md": true, "GOAL.md": true,
+	"CONTRIBUTING.md": true, "CLA.md": true, "AGENTS.md": true, "AGENT.md": true, "CLAUDE.md": true, "GEMINI.md": true,
 	"SECURITY.md": true, "PUBLIC-SCRUB-POLICY.md": true,
 	"ARCHITECTURE.md": true, "EXTENDING.md": true, "GETTING-STARTED.md": true, "GPU.md": true,
 	"POLICY.md": true, "PARTITION.md": true, "STATUS.md": true, "CLAIMS.md": true,
@@ -25,9 +25,9 @@ var allowedRootMD = map[string]bool{
 	"TRADEMARK.md": true, "LICENSING.md": true, "THIRD_PARTY_NOTICES.md": true,
 }
 
-// isAllowedRootMD returns true if the root markdown file is allowlisted or is a unique goal file (GOAL-*.md).
+// isAllowedRootMD returns true if the root markdown file is allowlisted.
 func isAllowedRootMD(name string) bool {
-	return allowedRootMD[name] || (strings.HasPrefix(name, "GOAL-") && strings.HasSuffix(name, ".md"))
+	return allowedRootMD[name]
 }
 
 // datedRE matches a YYYY-MM-DD date anywhere in a note basename (check_doc_placement.py L106).
