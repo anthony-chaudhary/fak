@@ -205,6 +205,9 @@ func parWorkerLoop(g *parPoolGeneration, w int) {
 			continue
 		}
 		if spun < parSpinBudget {
+			if g.width > runtime.GOMAXPROCS(0) && spun&63 == 63 {
+				runtime.Gosched()
+			}
 			spun++
 			continue
 		}
@@ -367,7 +370,11 @@ func parFor(n, workers int, body func(lo, hi int)) {
 	}
 	// The caller is the numWorkers'th worker: join the steal loop, then wait for the rest to drain.
 	parGrab()
-	for parActive.Load() != 0 {
+	for spins := 0; parActive.Load() != 0; spins++ {
+		if spins >= 64 {
+			runtime.Gosched()
+			spins = 0
+		}
 	}
 	parBody = nil
 	parDispatchMu.Unlock()
