@@ -6,7 +6,6 @@ package compute
 
 /*
 #include <stdint.h>
-#include <cuda_runtime.h>
 #include "cuda_backend.h"
 
 int fak_dfly2_lightning_indexer_logits_f32(
@@ -58,7 +57,7 @@ func CUDADFly2LightningIndexerLogits(
 		if ptr == nil {
 			return nil, fmt.Errorf("dfly2 dsa cuda: device malloc %d bytes failed", bytes)
 		}
-		if st := C.cudaMemcpy(ptr, src, C.size_t(bytes), C.cudaMemcpyHostToDevice); st != C.cudaSuccess {
+		if st := C.fcuda_h2d_checked(ptr, src, C.size_t(bytes)); st != 0 {
 			C.fcuda_free(ptr)
 			return nil, fmt.Errorf("dfly2 dsa cuda: H2D memcpy failed (%d)", int(st))
 		}
@@ -110,7 +109,7 @@ func CUDADFly2LightningIndexerLogits(
 	}
 
 	out := make([]float32, total)
-	if st := C.cudaMemcpy(unsafe.Pointer(&out[0]), dlog, C.size_t(total*4), C.cudaMemcpyDeviceToHost); st != C.cudaSuccess {
+	if st := C.fcuda_d2h_checked(unsafe.Pointer(&out[0]), dlog, C.size_t(total*4)); st != 0 {
 		return nil, fmt.Errorf("dfly2 dsa cuda: D2H memcpy failed (%d)", int(st))
 	}
 	return out, nil
@@ -156,7 +155,7 @@ func CUDADFly2SparseMLAFwd(
 		if ptr == nil {
 			return nil, fmt.Errorf("dfly2 dsa cuda: device malloc %d bytes failed", bytes)
 		}
-		if st := C.cudaMemcpy(ptr, src, C.size_t(bytes), C.cudaMemcpyHostToDevice); st != C.cudaSuccess {
+		if st := C.fcuda_h2d_checked(ptr, src, C.size_t(bytes)); st != 0 {
 			C.fcuda_free(ptr)
 			return nil, fmt.Errorf("dfly2 dsa cuda: H2D memcpy failed (%d)", int(st))
 		}
@@ -216,10 +215,10 @@ func CUDADFly2SparseMLAFwd(
 
 	out = make([]float32, outLen)
 	lse = make([]float32, lseLen)
-	if st := C.cudaMemcpy(unsafe.Pointer(&out[0]), dout, C.size_t(outLen*4), C.cudaMemcpyDeviceToHost); st != C.cudaSuccess {
+	if st := C.fcuda_d2h_checked(unsafe.Pointer(&out[0]), dout, C.size_t(outLen*4)); st != 0 {
 		return nil, nil, fmt.Errorf("dfly2 dsa cuda: out D2H memcpy failed (%d)", int(st))
 	}
-	if st := C.cudaMemcpy(unsafe.Pointer(&lse[0]), dlse, C.size_t(lseLen*4), C.cudaMemcpyDeviceToHost); st != C.cudaSuccess {
+	if st := C.fcuda_d2h_checked(unsafe.Pointer(&lse[0]), dlse, C.size_t(lseLen*4)); st != 0 {
 		return nil, nil, fmt.Errorf("dfly2 dsa cuda: lse D2H memcpy failed (%d)", int(st))
 	}
 	return out, lse, nil
