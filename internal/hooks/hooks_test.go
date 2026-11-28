@@ -437,15 +437,15 @@ func TestDocPlacement_rootMD(t *testing.T) {
 	if !hasFindingFor(f, "DOC_PLACEMENT", "RANDOM-NOTE-2026-06-25.md") {
 		t.Errorf("a non-allowlisted root .md must be flagged; got %+v", f)
 	}
+	if !hasFindingFor(f, "DOC_PLACEMENT", "GOAL-my-feature.md") {
+		t.Errorf("root GOAL-*.md is not allowlisted and must be flagged; got %+v", f)
+	}
 	for _, bad := range f {
 		if strings.Contains(bad.Detail, "README.md") {
 			t.Errorf("README.md is allowlisted")
 		}
 		if strings.Contains(bad.Detail, "AGENT.md") || strings.Contains(bad.Detail, "GEMINI.md") {
 			t.Errorf("agent harness root docs are allowlisted")
-		}
-		if strings.Contains(bad.Detail, "GOAL-my-feature.md") {
-			t.Errorf("GOAL-my-feature.md is allowlisted")
 		}
 		if strings.Contains(bad.Detail, "docs/x.md") {
 			t.Errorf("a non-root .md is fine")
