@@ -412,7 +412,7 @@ func (p DeepSeekAnthropicProfile) PostMessages(ctx context.Context, client *http
 		return nil, fmt.Errorf("deepseek-anthropic: post: %w", err)
 	}
 	defer resp.Body.Close()
-	payload, err := io.ReadAll(resp.Body)
+	payload, err := io.ReadAll(io.LimitReader(resp.Body, maxTranscriptBody))
 	if err != nil {
 		return nil, fmt.Errorf("deepseek-anthropic: read response: %w", err)
 	}

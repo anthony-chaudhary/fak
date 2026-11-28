@@ -1,13 +1,14 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/agent"
@@ -665,12 +666,27 @@ func streamToolCalls(calls []agent.ToolCall) []ChatDeltaToolCall {
 	return out
 }
 
+var sseDataBufPool = sync.Pool{
+	New: func() any {
+		return new(bytes.Buffer)
+	},
+}
+
 func writeSSEData(w http.ResponseWriter, v any) error {
-	raw, err := json.Marshal(v)
-	if err != nil {
+	buf := sseDataBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	defer func() {
+		if buf.Cap() <= 64*1024 {
+			sseDataBufPool.Put(buf)
+		}
+	}()
+	buf.WriteString("data: ")
+	if err := json.NewEncoder(buf).Encode(v); err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(w, "data: %s\n\n", raw); err != nil {
+	// json.NewEncoder.Encode appends a single '\n'; SSE frames end with "\n\n".
+	buf.WriteByte('\n')
+	if _, err := w.Write(buf.Bytes()); err != nil {
 		return err
 	}
 	if f, ok := w.(http.Flusher); ok {

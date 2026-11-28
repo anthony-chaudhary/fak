@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+
+	"github.com/anthony-chaudhary/fak/internal/leakcheck"
 )
 
 // TestTableTrimEvictsSecondaryMaps verifies that when traces are evicted from the Table LRU,
@@ -164,4 +166,27 @@ func TestTableTrimEvictsSecondaryMapsConcurrent(t *testing.T) {
 			t.Fatalf("terminateSignals contains dangling trace %q not in tbl.state", k)
 		}
 	}
+}
+
+func TestTable_RelayArmedBoundedSize(t *testing.T) {
+	const limit = 32
+	tbl := NewTableWithLimit(limit)
+
+	leakcheck.BoundedSize(t, 512, limit,
+		func(i int) {
+			trace := fmt.Sprintf("trace-bounded-%d", i)
+			tbl.mu.Lock()
+			if tbl.relayArmed == nil {
+				tbl.relayArmed = map[string]bool{}
+			}
+			tbl.relayArmed[trace] = true
+			tbl.mu.Unlock()
+			tbl.SetPriority(trace, 1)
+		},
+		func() int {
+			tbl.mu.RLock()
+			defer tbl.mu.RUnlock()
+			return len(tbl.relayArmed)
+		},
+	)
 }

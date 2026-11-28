@@ -448,6 +448,18 @@ func (a *Adjudicator) evaluateCircuitBreaker(ctx context.Context, c *abi.ToolCal
 	argHash := callArgFingerprint(c.Tool, c)
 	entry, exists := cb.sessions[sessionID]
 	if !exists || entry.tool != c.Tool || entry.reason != v.Reason || entry.argHash != argHash {
+		if !exists {
+			maxSessions := cb.maxSessions
+			if maxSessions <= 0 {
+				maxSessions = DefaultCircuitBreakerMaxSessions
+			}
+			for len(cb.sessions) >= maxSessions {
+				for k := range cb.sessions {
+					delete(cb.sessions, k)
+					break
+				}
+			}
+		}
 		// Non-repeating tool call (different tool, reason, or adapted arguments): reset counter to 1
 		cb.sessions[sessionID] = &sessionRefusalState{
 			tool:    c.Tool,

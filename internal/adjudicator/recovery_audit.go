@@ -17,6 +17,10 @@ const (
 	OutcomeRecovered = "recovered"
 	OutcomeRetried   = "retried"
 	OutcomeAbandoned = "abandoned"
+
+	// DefaultRecoveryAuditMaxEntries caps retained entries in RecoveryAuditLedger,
+	// dropping the oldest entries on overflow to prevent unbounded memory growth.
+	DefaultRecoveryAuditMaxEntries = 4096
 )
 
 // RecoveryAuditEntry records a single refusal event and its subsequent recovery outcome.
@@ -33,14 +37,29 @@ type RecoveryAuditEntry struct {
 
 // RecoveryAuditLedger records refusal events and evaluates whether agents successfully recovered.
 type RecoveryAuditLedger struct {
-	mu      sync.RWMutex
-	entries []RecoveryAuditEntry
+	mu         sync.RWMutex
+	entries    []RecoveryAuditEntry
+	maxEntries int
 }
 
 // NewRecoveryAuditLedger allocates an initialized, empty RecoveryAuditLedger.
 func NewRecoveryAuditLedger() *RecoveryAuditLedger {
 	return &RecoveryAuditLedger{
-		entries: make([]RecoveryAuditEntry, 0),
+		entries:    make([]RecoveryAuditEntry, 0),
+		maxEntries: DefaultRecoveryAuditMaxEntries,
+	}
+}
+
+func (l *RecoveryAuditLedger) trimLocked() {
+	maxEntries := l.maxEntries
+	if maxEntries <= 0 {
+		maxEntries = DefaultRecoveryAuditMaxEntries
+	}
+	if len(l.entries) > maxEntries {
+		excess := len(l.entries) - maxEntries
+		copy(l.entries, l.entries[excess:])
+		clear(l.entries[maxEntries:])
+		l.entries = l.entries[:maxEntries]
 	}
 }
 
@@ -58,6 +77,7 @@ func (l *RecoveryAuditLedger) RecordRefusal(sessionID string, turn int, reason s
 		Timestamp:           time.Now().UTC(),
 	}
 	l.entries = append(l.entries, entry)
+	l.trimLocked()
 }
 
 // RecordOutcome updates the outcome of a prior refusal for a session at a turn.
@@ -96,6 +116,7 @@ func (l *RecoveryAuditLedger) RecordOutcome(sessionID string, turn int, subseque
 		Recovered:        isRecovered,
 		Timestamp:        time.Now().UTC(),
 	})
+	l.trimLocked()
 }
 
 func (l *RecoveryAuditLedger) countsLocked() (recovered, unrecovered, totalResolved int) {
@@ -213,5 +234,6 @@ func (l *RecoveryAuditLedger) ReadJSONL(r io.Reader) error {
 		}
 	}
 	l.entries = append(l.entries, loaded...)
+	l.trimLocked()
 	return nil
 }

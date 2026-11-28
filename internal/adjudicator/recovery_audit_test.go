@@ -2,11 +2,14 @@ package adjudicator
 
 import (
 	"bytes"
+	"fmt"
 	"math"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/anthony-chaudhary/fak/internal/leakcheck"
 )
 
 func TestRecoveryAudit_BasicLifecycle(t *testing.T) {
@@ -255,4 +258,17 @@ func TestRecoveryAudit_ConcurrentAccess(t *testing.T) {
 	if ledger.RecoveryRate() != 0.5 || ledger.AttritionRate() != 0.5 {
 		t.Fatalf("expected 0.5 rates, got recovery=%f, attrition=%f", ledger.RecoveryRate(), ledger.AttritionRate())
 	}
+}
+
+func TestRecoveryAudit_BoundedSize(t *testing.T) {
+	ledger := NewRecoveryAuditLedger()
+
+	leakcheck.BoundedSize(t, DefaultRecoveryAuditMaxEntries+512, DefaultRecoveryAuditMaxEntries,
+		func(i int) {
+			ledger.RecordRefusal(fmt.Sprintf("sess-%d", i), i, "POLICY_BLOCK", "retry")
+		},
+		func() int {
+			return ledger.Len()
+		},
+	)
 }

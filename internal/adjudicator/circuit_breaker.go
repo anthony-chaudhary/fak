@@ -15,6 +15,10 @@ import (
 // before the in-kernel circuit breaker trips (#12523).
 const DefaultCircuitBreakerThreshold = 3
 
+// DefaultCircuitBreakerMaxSessions caps the number of per-session refusal entries retained
+// by the circuit breaker tracker so long-running processes cannot grow unboundedly.
+const DefaultCircuitBreakerMaxSessions = 4096
+
 type sessionRefusalState struct {
 	tool    string
 	reason  abi.ReasonCode
@@ -35,9 +39,10 @@ func callArgFingerprint(tool string, c *abi.ToolCall) string {
 }
 
 type circuitBreakerTracker struct {
-	mu        sync.Mutex
-	sessions  map[string]*sessionRefusalState
-	threshold int
+	mu          sync.Mutex
+	sessions    map[string]*sessionRefusalState
+	threshold   int
+	maxSessions int
 }
 
 func newCircuitBreakerTracker(threshold int) *circuitBreakerTracker {
@@ -45,8 +50,9 @@ func newCircuitBreakerTracker(threshold int) *circuitBreakerTracker {
 		threshold = DefaultCircuitBreakerThreshold
 	}
 	return &circuitBreakerTracker{
-		sessions:  make(map[string]*sessionRefusalState),
-		threshold: threshold,
+		sessions:    make(map[string]*sessionRefusalState),
+		threshold:   threshold,
+		maxSessions: DefaultCircuitBreakerMaxSessions,
 	}
 }
 

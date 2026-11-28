@@ -535,7 +535,7 @@ func (e *ServingScrapeEmitter) ScrapeWithClient(ctx context.Context, client *htt
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("gateway: serving metrics scrape %s returned HTTP %d", endpoint, resp.StatusCode)
 	}
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxTranscriptBody))
 	if err != nil {
 		return err
 	}

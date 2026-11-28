@@ -2,10 +2,12 @@ package adjudicator
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
+	"github.com/anthony-chaudhary/fak/internal/leakcheck"
 )
 
 func TestAdjudicate_CircuitBreakerDoomLoop(t *testing.T) {
@@ -427,4 +429,30 @@ func TestAdjudicate_CircuitBreakerDoomLoop(t *testing.T) {
 			t.Fatalf("v3 with apologetic description variation: got %v (%s), want DOOM_LOOP", v3.Reason, abi.ReasonName(v3.Reason))
 		}
 	})
+}
+
+func TestCircuitBreaker_BoundedSize(t *testing.T) {
+	p := Policy{
+		Deny: map[string]abi.ReasonCode{
+			"Bash": abi.ReasonPolicyBlock,
+		},
+	}
+	a := New(p)
+	ctx := context.Background()
+
+	leakcheck.BoundedSize(t, DefaultCircuitBreakerMaxSessions+512, DefaultCircuitBreakerMaxSessions,
+		func(i int) {
+			a.Adjudicate(ctx, &abi.ToolCall{
+				Tool:    "Bash",
+				Args:    abi.Ref{Kind: abi.RefInline, Inline: []byte(`{"command":"rm -rf /"}`)},
+				TraceID: fmt.Sprintf("sess-cb-%d", i),
+			})
+		},
+		func() int {
+			cb := a.getCircuitBreaker()
+			cb.mu.Lock()
+			defer cb.mu.Unlock()
+			return len(cb.sessions)
+		},
+	)
 }
