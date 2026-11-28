@@ -51,6 +51,67 @@ func TestInKernelSharedPrefixTextEndsAtSystemBlock(t *testing.T) {
 	if got := inKernelSharedPrefixText(renderChatMLTools([]Message{{Role: RoleUser, Content: "hi"}}, nil)); got != "" {
 		t.Errorf("no system block: shared=%q, want empty", got)
 	}
+
+	for _, tc := range []struct {
+		name     string
+		rendered string
+		want     string
+	}{
+		{
+			name:     "chatml without trailing newline",
+			rendered: "<|im_start|>system\nbe terse<|im_end|><|im_start|>user\nhi<|im_end|>\n",
+			want:     "<|im_start|>system\nbe terse<|im_end|>",
+		},
+		{
+			name:     "llama3",
+			rendered: "<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\nbe terse<|eot_id|><|start_header_id|>user<|end_header_id|>\n\nhi<|eot_id|>",
+			want:     "<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\nbe terse<|eot_id|>",
+		},
+		{
+			name:     "llama3 without bos",
+			rendered: "<|start_header_id|>system<|end_header_id|>\n\nbe terse<|eot_id|><|start_header_id|>user<|end_header_id|>\n\nhi<|eot_id|>",
+			want:     "<|start_header_id|>system<|end_header_id|>\n\nbe terse<|eot_id|>",
+		},
+		{
+			name:     "gemma",
+			rendered: "<bos><start_of_turn>system\nbe terse<end_of_turn>\n<start_of_turn>user\nhi<end_of_turn>\n",
+			want:     "<bos><start_of_turn>system\nbe terse<end_of_turn>\n",
+		},
+		{
+			name:     "mistral system block",
+			rendered: "<s>[SYSTEM_PROMPT]be terse[/SYSTEM_PROMPT][INST]hi[/INST]",
+			want:     "<s>[SYSTEM_PROMPT]be terse[/SYSTEM_PROMPT]",
+		},
+		{
+			name:     "deepseek v41 with system",
+			rendered: "<｜begin▁of▁sentence｜>be terse<｜User｜>hi<｜Assistant｜>",
+			want:     "<｜begin▁of▁sentence｜>be terse",
+		},
+		{
+			name:     "deepseek v41 without system",
+			rendered: "<｜begin▁of▁sentence｜><｜User｜>hi<｜Assistant｜>",
+			want:     "",
+		},
+		{
+			name:     "unrecognized template",
+			rendered: "System: be terse\nUser: hi\nAssistant:",
+			want:     "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := inKernelSharedPrefixText(tc.rendered); got != tc.want {
+				t.Errorf("inKernelSharedPrefixText(%q)=%q, want %q", tc.rendered, got, tc.want)
+			}
+			if tc.want == "" {
+				if boundary := inKernelSharedPrefixBoundaryTokens(func(string) ([]int, error) {
+					t.Fatal("encode must not run for unrecognized template")
+					return nil, nil
+				}, tc.rendered, []int{1, 2, 3}); boundary != 0 {
+					t.Errorf("boundary=%d, want 0", boundary)
+				}
+			}
+		})
+	}
 }
 
 // Subagent fan-out witness: a parent (system S + user A) and its FIRST child
@@ -187,5 +248,71 @@ func TestInKernelSpeculativeFirstFanOutChildRestoresSharedBoundary(t *testing.T)
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("warm child output=%v, want cold output=%v", got, want)
+	}
+}
+
+// Cross-session single-turn prefix reuse witness for Jinja-templated models
+// (nativeChatTemplate != nil, e.g. Qwen/Inkling2 ChatML): Session 1 admits a
+// sharedBoundary snapshot and Session 2 (different user prompt, same system+tools
+// head) achieves CachedTokens == sharedBoundary on its very first turn.
+// fak-test:runtime fast est=3s lane=default
+func TestNativeChatTemplateCrossSessionSharedPrefixReuse(t *testing.T) {
+	t.Setenv("FAK_INKERNEL_RADIX", "on")
+	const chatMLSource = "{% if tools %}<|im_start|>system\n{% for m in messages %}{% if m.role == 'system' %}{{ m.content }}\n{% endif %}{% endfor %}# Tools\n{% for t in tools %}{{ t.function.name }}: {{ t.function.description }}\n{% endfor %}<|im_end|>\n{% endif %}{% for m in messages %}{% if m.role != 'system' or not tools %}<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n{% endif %}{% endfor %}{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}"
+	system := "You are a subagent of a coding harness. Follow the plan, cite files, and keep answers short."
+	tools := []ToolDef{
+		{Type: "function", Function: ToolDefFunction{Name: "Read", Description: "read a file from the workspace"}},
+		{Type: "function", Function: ToolDefFunction{Name: "Grep", Description: "search file contents"}},
+	}
+	session1 := []Message{{Role: RoleSystem, Content: system}, {Role: RoleUser, Content: "Session 1: inspect the repo root."}}
+	session2 := []Message{{Role: RoleSystem, Content: system}, {Role: RoleUser, Content: "Session 2: list the package files."}}
+	opts := []SampleOpt{WithMaxTokens(3)}
+
+	cfg := tinyHybridCfg()
+	cfg.VocabSize = 320
+	selected := nativeJinjaBound(t, chatMLSource, "shared-boundary-jinja")
+	newPlanner := func(reuse bool) *InKernelPlanner {
+		backend := &countingBackend{Backend: compute.Default(), deviceMemory: true}
+		p := NewInKernelPlannerWithConfig(model.NewSynthetic(cfg), loadProbeTok(t), "shared-boundary-jinja", false, backend, false, InKernelPlannerConfig{ChatTemplate: selected})
+		p.quant = false
+		if !reuse {
+			p.tree, p.scopedTree = nil, nil
+		}
+		return p
+	}
+	p := newPlanner(true)
+	if p.tree == nil {
+		t.Fatal("precondition: prefix reuse tree disabled")
+	}
+	prepared, err := p.preparePrompt(context.Background(), session2, tools, applySampleOpts(opts...), opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	boundary := prepared.sharedBoundary
+	if boundary <= 0 || boundary >= len(prepared.ids) {
+		t.Fatalf("shared boundary=%d of %d prompt tokens, want inside the prompt", boundary, len(prepared.ids))
+	}
+
+	s1Comp, err := p.Complete(context.Background(), session1, tools, opts...)
+	if err != nil {
+		t.Fatalf("session 1: %v", err)
+	}
+	if got := s1Comp.Usage.PromptTokensDetails.CachedTokens; got != 0 {
+		t.Fatalf("cold session 1 restored %d tokens, want 0", got)
+	}
+	s2Comp, err := p.Complete(context.Background(), session2, tools, opts...)
+	if err != nil {
+		t.Fatalf("session 2: %v", err)
+	}
+	restored := s2Comp.Usage.PromptTokensDetails.CachedTokens
+	if restored != boundary {
+		t.Fatalf("session 2 first turn restored %d tokens, want exact sharedBoundary %d", restored, boundary)
+	}
+	coldComp, err := newPlanner(false).Complete(context.Background(), session2, tools, opts...)
+	if err != nil {
+		t.Fatalf("cold session 2 reference: %v", err)
+	}
+	if s2Comp.Message.Content != coldComp.Message.Content {
+		t.Fatalf("warm session 2 content %q != cold reference %q", s2Comp.Message.Content, coldComp.Message.Content)
 	}
 }

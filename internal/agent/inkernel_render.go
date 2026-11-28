@@ -105,21 +105,81 @@ const (
 	inKernelSharedBlockEnd  = "<|im_end|>\n"
 )
 
+type inKernelSharedBlockPattern struct {
+	opens      []string
+	ends       []string
+	includeEnd bool
+}
+
+var inKernelSharedBlockPatterns = []inKernelSharedBlockPattern{
+	{
+		// ChatML (Qwen, Inkling2, SmolLM2, etc.)
+		opens:      []string{inKernelSharedBlockOpen, "<|im_start|>system"},
+		ends:       []string{inKernelSharedBlockEnd, "<|im_end|>"},
+		includeEnd: true,
+	},
+	{
+		// Llama-3
+		opens:      []string{"<|begin_of_text|><|start_header_id|>system<|end_header_id|>", "<|start_header_id|>system<|end_header_id|>"},
+		ends:       []string{"<|eot_id|>"},
+		includeEnd: true,
+	},
+	{
+		// Gemma
+		opens:      []string{"<bos><start_of_turn>system", "<start_of_turn>system"},
+		ends:       []string{"<end_of_turn>\n", "<end_of_turn>"},
+		includeEnd: true,
+	},
+	{
+		// Mistral explicit system block
+		opens:      []string{"<s>[SYSTEM_PROMPT]", "[SYSTEM_PROMPT]"},
+		ends:       []string{"[/SYSTEM_PROMPT]"},
+		includeEnd: true,
+	},
+	{
+		// DeepSeek V3/V4.1: leading BOS + system text terminated by the first user turn marker.
+		opens:      []string{"<｜begin▁of▁sentence｜>"},
+		ends:       []string{"<｜User｜>"},
+		includeEnd: false,
+	},
+}
+
 // inKernelSharedPrefixText returns the rendered leading system block — system text
-// plus the folded tool schema — which is the longest prefix every sibling request
-// with the same system prompt and tool list renders byte-identically. Both the
-// Ornith Qwen3.5 template (renderOrnithQwen35Transcript) and the generic ChatML
-// renderer (renderTranscriptTools) emit exactly one such block first, closed by
-// "<|im_end|>\n". It returns "" when the prompt has no leading system block.
+// plus any folded tool schema — which is the longest prefix every sibling request
+// with the same system prompt and tool list renders byte-identically. It recognizes
+// standard leading system-block delimiters across ChatML, Llama-3, Gemma, Mistral,
+// and DeepSeek templates, and returns "" when no clear system-turn boundary is present.
 func inKernelSharedPrefixText(rendered string) string {
-	if !strings.HasPrefix(rendered, inKernelSharedBlockOpen) {
-		return ""
+	for _, pat := range inKernelSharedBlockPatterns {
+		for _, open := range pat.opens {
+			if !strings.HasPrefix(rendered, open) {
+				continue
+			}
+			rest := rendered[len(open):]
+			bestIdx, bestLen := -1, 0
+			for _, end := range pat.ends {
+				idx := strings.Index(rest, end)
+				if idx < 0 {
+					continue
+				}
+				if bestIdx < 0 || idx < bestIdx || (idx == bestIdx && len(end) > bestLen) {
+					bestIdx = idx
+					bestLen = len(end)
+				}
+			}
+			if bestIdx < 0 {
+				return ""
+			}
+			if !pat.includeEnd {
+				if bestIdx == 0 || strings.Contains(rest[:bestIdx], "<｜Assistant｜>") {
+					return ""
+				}
+				return rendered[:len(open)+bestIdx]
+			}
+			return rendered[:len(open)+bestIdx+bestLen]
+		}
 	}
-	end := strings.Index(rendered[len(inKernelSharedBlockOpen):], inKernelSharedBlockEnd)
-	if end < 0 {
-		return ""
-	}
-	return rendered[:len(inKernelSharedBlockOpen)+end+len(inKernelSharedBlockEnd)]
+	return ""
 }
 
 // inKernelUsesOrnithQwen35Template selects the published Qwen3.5-family template

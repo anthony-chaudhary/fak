@@ -188,17 +188,14 @@ func (p *InKernelPlanner) preparePrompt(ctx context.Context, messages []Message,
 	if sp.MaxTokens != nil && *sp.MaxTokens > 0 {
 		maxNew = *sp.MaxTokens
 	}
-	sharedBoundary := 0
-	if p.nativeChatTemplate == nil {
-		sharedBoundary = p.sharedPrefixBoundaryTokens(rendered, ids)
-	} else {
-		// The legacy system-prefix renderer is not this exact template.
+	if p.nativeChatTemplate != nil {
 		if observer, ok := ctx.Value(nativeChatTemplatePreparedKey{}).(func(string) error); ok {
 			if err := observer(rendered); err != nil {
 				return preparedPrompt{}, err
 			}
 		}
 	}
+	sharedBoundary := p.sharedPrefixBoundaryTokens(rendered, ids)
 	return preparedPrompt{
 		messages: messages, tools: tools, rendered: rendered, ids: ids, maxNew: maxNew,
 		nativeCompaction: shrink.nativeCompaction,
