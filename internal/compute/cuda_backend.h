@@ -1018,6 +1018,14 @@ int fcuda_ink2_softcap_argmax(float *logits, int n, float cap, int *outIdx);
 int fcuda_ink2_expert_gemv(int fmt, const uint8_t *W, const uint8_t *scales, const int *ids,
     const float *X, int xStride, float *Y, int k, int rows, int in, const float *escale, int situW,
     double beta, double lb);
+int fcuda_ink2_expert_gemv_ptrs(int fmt, const uint8_t *W, const uint8_t *const *Wptrs,
+    const uint8_t *scales, const int *ids, const float *X, int xStride, float *Y, int k,
+    int rows, int in, const float *escale, int situW, double beta, double lb);
+int fcuda_ink2_ptr_table_alloc(int nExperts, void **outDevPtrs);
+void fcuda_ink2_ptr_table_free(void *devPtrs);
+int fcuda_ink2_ptr_table_write(void *devPtrs, const void *const *hostPtrs, int nExperts);
+int fcuda_ink2_copy_expert_async(void *dstSlotDevPtr, const void *srcHostPtr, size_t nbytes);
+int fcuda_ink2_stream_sync(void);
 int fcuda_ink2_nvfp4_gemv_select(int mode);
 int fcuda_ink2_iq_gemv_select(int mode);
 int fcuda_ink2_attend_split_select(int mode);

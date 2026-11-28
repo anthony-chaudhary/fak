@@ -1,5 +1,7 @@
 package compute
 
+import "unsafe"
+
 // Ink2Ref addresses a float32 element offset inside a device tensor. A zero Ref (no
 // tensor) passes a null pointer, for the optional operands of an op.
 type Ink2Ref struct {
@@ -92,6 +94,19 @@ type Inkling2Device interface {
 	Ink2GraphEnd() error
 	Ink2GraphLaunch() error
 	Ink2GraphReset()
+}
+
+// Inkling2ExpertPtrDevice is an optional extension for indirect per-expert
+// pointer tables, enabling a VRAM LRU expert slot pool with mapped-host
+// fallback while keeping CUDA graph replay intact.
+type Inkling2ExpertPtrDevice interface {
+	Ink2PtrTableAlloc(nExperts int) (unsafe.Pointer, error)
+	Ink2PtrTableFree(devPtrs unsafe.Pointer)
+	Ink2PtrTableWrite(devPtrs unsafe.Pointer, hostPtrs []unsafe.Pointer) error
+	Ink2CopyExpertAsync(dstSlotDevPtr, srcHostPtr unsafe.Pointer, nbytes int) error
+	Ink2StreamSync() error
+	Ink2TensorBasePtr(t Tensor) unsafe.Pointer
+	Ink2ExpertMatVecPtrs(stack Tensor, devPtrs unsafe.Pointer, expertRows int, ids, x Ink2Ref, xStride int, y Ink2Ref, k int, scale Ink2Ref, situ *Ink2Situ) (bool, error)
 }
 
 // Inkling2HalfKVDevice is the decode QKV post and attend over f16 global-slot caches;

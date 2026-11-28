@@ -131,8 +131,8 @@ func (c *cudaBackend) Ink2MatVecQ8(w Tensor, x, gate, q Ink2Ref, quantize bool, 
 		c.ink2Ptr(q), ink2Bool(quantize), c.ink2F(y), C.int(w.Shape[0]), C.int(w.Shape[1]), C.int(w.Quant.Block)))
 }
 
-//enumlint:exempt the expert kernel only has format ids for these seven dtypes; every other dtype is absent from the table and takes the dense path, so the map is partial by design
-var ink2ExpertFormat = map[Dtype]C.int{NVFP4: 0, IQ2_XS: 1, IQ2_S: 2, IQ3_XXS: 3, IQ3_S: 4, IQ4_NL: 5, Q3_K: 6}
+//enumlint:exempt the expert kernel only has format ids for these eight dtypes; every other dtype is absent from the table and takes the dense path, so the map is partial by design
+var ink2ExpertFormat = map[Dtype]C.int{NVFP4: 0, IQ2_XS: 1, IQ2_S: 2, IQ3_XXS: 3, IQ3_S: 4, IQ4_NL: 5, Q3_K: 6, IQ4_XS: 7}
 
 func (c *cudaBackend) Ink2ExpertMatVec(stack Tensor, expertRows int, ids, x Ink2Ref, xStride int, y Ink2Ref, k int, scale Ink2Ref, situ *Ink2Situ) (bool, error) {
 	f, ok := ink2ExpertFormat[stack.Dtype]
@@ -155,6 +155,80 @@ func (c *cudaBackend) Ink2ExpertMatVec(stack Tensor, expertRows int, ids, x Ink2
 		sw, beta, lb = situ.Width, situ.Beta, situ.LinearBeta
 	}
 	return true, ink2Status("expert gemv", C.fcuda_ink2_expert_gemv(f, (*C.uint8_t)(b.ptr), (*C.uint8_t)(scales), c.ink2I(ids),
+		c.ink2F(x), C.int(xStride), c.ink2F(y), C.int(k), C.int(expertRows), C.int(in),
+		c.ink2F(scale), C.int(sw), C.double(beta), C.double(lb)))
+}
+
+func (c *cudaBackend) Ink2PtrTableAlloc(nExperts int) (unsafe.Pointer, error) {
+	cudaMu.Lock()
+	defer cudaMu.Unlock()
+	var devPtrs unsafe.Pointer
+	if err := ink2Status("ptr table alloc", C.fcuda_ink2_ptr_table_alloc(C.int(nExperts), &devPtrs)); err != nil {
+		return nil, err
+	}
+	return devPtrs, nil
+}
+
+func (c *cudaBackend) Ink2PtrTableFree(devPtrs unsafe.Pointer) {
+	if devPtrs == nil {
+		return
+	}
+	cudaMu.Lock()
+	defer cudaMu.Unlock()
+	C.fcuda_ink2_ptr_table_free(devPtrs)
+}
+
+func (c *cudaBackend) Ink2PtrTableWrite(devPtrs unsafe.Pointer, hostPtrs []unsafe.Pointer) error {
+	if devPtrs == nil || len(hostPtrs) == 0 {
+		return nil
+	}
+	cudaMu.Lock()
+	defer cudaMu.Unlock()
+	return ink2Status("ptr table write", C.fcuda_ink2_ptr_table_write(devPtrs, &hostPtrs[0], C.int(len(hostPtrs))))
+}
+
+func (c *cudaBackend) Ink2CopyExpertAsync(dstSlotDevPtr, srcHostPtr unsafe.Pointer, nbytes int) error {
+	if dstSlotDevPtr == nil || srcHostPtr == nil || nbytes <= 0 {
+		return nil
+	}
+	cudaMu.Lock()
+	defer cudaMu.Unlock()
+	return ink2Status("copy expert async", C.fcuda_ink2_copy_expert_async(dstSlotDevPtr, srcHostPtr, C.size_t(nbytes)))
+}
+
+func (c *cudaBackend) Ink2StreamSync() error {
+	cudaMu.Lock()
+	defer cudaMu.Unlock()
+	return ink2Status("stream sync", C.fcuda_ink2_stream_sync())
+}
+
+func (c *cudaBackend) Ink2TensorBasePtr(t Tensor) unsafe.Pointer {
+	cudaMu.Lock()
+	defer cudaMu.Unlock()
+	return c.cudaBufForSubmit(t).ptr
+}
+
+func (c *cudaBackend) Ink2ExpertMatVecPtrs(stack Tensor, devPtrs unsafe.Pointer, expertRows int, ids, x Ink2Ref, xStride int, y Ink2Ref, k int, scale Ink2Ref, situ *Ink2Situ) (bool, error) {
+	f, ok := ink2ExpertFormat[stack.Dtype]
+	if !ok || len(stack.Shape) != 2 {
+		return false, nil
+	}
+	cudaMu.Lock()
+	defer cudaMu.Unlock()
+	out, in := stack.Shape[0], stack.Shape[1]
+	b := c.cudaBufForSubmit(stack)
+	var scales unsafe.Pointer
+	if stack.Dtype == NVFP4 {
+		scales = b.scales
+		if scales == nil {
+			scales = unsafe.Add(b.ptr, out*in/2)
+		}
+	}
+	sw, beta, lb := 0, 0.0, 0.0
+	if situ != nil {
+		sw, beta, lb = situ.Width, situ.Beta, situ.LinearBeta
+	}
+	return true, ink2Status("expert gemv ptrs", C.fcuda_ink2_expert_gemv_ptrs(f, (*C.uint8_t)(b.ptr), (**C.uint8_t)(devPtrs), (*C.uint8_t)(scales), c.ink2I(ids),
 		c.ink2F(x), C.int(xStride), c.ink2F(y), C.int(k), C.int(expertRows), C.int(in),
 		c.ink2F(scale), C.int(sw), C.double(beta), C.double(lb)))
 }

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unsafe"
 
 	"github.com/anthony-chaudhary/fak/internal/compute"
 	"github.com/anthony-chaudhary/fak/internal/model"
@@ -41,6 +42,8 @@ type inkling2DeviceExperts struct {
 	stack            compute.Tensor
 	w                []compute.Tensor
 	rows, cols, padK int
+	devPtrs          unsafe.Pointer
+	pool             *ink2LayerLRUPool
 }
 
 func (e *inkling2DeviceExperts) Experts() int { return len(e.w) }
@@ -297,10 +300,12 @@ func inkling2PadIQ4NL(raw []byte, rows, cols int) ([]byte, int) {
 
 // inkling2DeviceSet owns every tensor uploaded for one model.
 type inkling2DeviceSet struct {
-	be      compute.Backend
-	mu      sync.Mutex
-	tensors []compute.Tensor
-	next    io.Closer
+	be       compute.Backend
+	mu       sync.Mutex
+	tensors  []compute.Tensor
+	cleanup  []func()
+	lruPools []*ink2LayerLRUPool
+	next     io.Closer
 	// placement is the budget plan the bind applied.
 	placement Inkling2DevicePlacement
 }
@@ -313,6 +318,25 @@ func (s *inkling2DeviceSet) keep(t compute.Tensor) {
 
 func (s *inkling2DeviceSet) Close() error {
 	s.mu.Lock()
+	var totalHits, totalMisses, totalRefills int64
+	for _, p := range s.lruPools {
+		if p != nil && p.lru != nil {
+			h, m, rf := p.lru.stats()
+			totalHits += h
+			totalMisses += m
+			totalRefills += rf
+		}
+	}
+	if totalHits+totalMisses > 0 {
+		rate := 100.0 * float64(totalHits) / float64(totalHits+totalMisses)
+		fmt.Fprintf(os.Stderr, "inkling2 expert-lru stats: hits=%d misses=%d hit_rate=%.2f%% refills=%d\n",
+			totalHits, totalMisses, rate, totalRefills)
+	}
+	s.lruPools = nil
+	for _, fn := range s.cleanup {
+		fn()
+	}
+	s.cleanup = nil
 	for _, t := range s.tensors {
 		s.be.Free(t)
 	}
@@ -456,6 +480,18 @@ func bindInkling2Device(m *Inkling2LoopModel, be compute.Backend) (err error) {
 			s.Close()
 		}
 	}()
+	if usedLRU, lerr := s.bindExpertLRUPool(m, budget); lerr != nil {
+		return lerr
+	} else if usedLRU {
+		if m.readahead != nil {
+			m.readahead.close()
+			m.readahead = nil
+		}
+		s.next = m.closer
+		m.closer = s
+		m.Weights.Batcher = &inkling2DeviceBatcher{be: be}
+		return nil
+	}
 	ra := m.readahead
 	m.readahead = nil
 	lead := int64(0)

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"github.com/anthony-chaudhary/fak/internal/compute"
 	"github.com/anthony-chaudhary/fak/internal/metalgemm"
@@ -86,9 +87,12 @@ type ink2Experts struct {
 	views      []compute.Tensor
 	rows, padK int
 	scale      ink2Ref
+	devPtrs    unsafe.Pointer
+	pool       *ink2LayerLRUPool
 }
 
 type ink2Layer struct {
+	layerIdx                                              int
 	wq, wk, wv, wo, gate, rel, sink, kconv, vconv, router ink2Mat
 	attnNorm, qNorm, kNorm, vNorm                         ink2Ref
 	qclip, relBias, relClip                               ink2Ref
@@ -167,6 +171,10 @@ type inkling2Resident struct {
 	kvOverflow   ink2Ref
 
 	q8 map[int]ink2Ref // arena offset of an activation -> its Q8_0 codes this token
+
+	ptrDev     compute.Inkling2ExpertPtrDevice
+	routedIDs  ink2Ref
+	layerPools []*ink2LayerLRUPool
 
 	graph       bool
 	graphReady  bool
@@ -327,7 +335,7 @@ func (s *inkling2Resident) experts(e model.Inkling2LoopExperts, scale []float32)
 		s.fail(fmt.Errorf("inkling2 resident: experts %T are not device-resident", e))
 		return ink2Experts{}
 	}
-	return ink2Experts{stack: d.stack, views: d.w, rows: d.rows, padK: d.padK, scale: s.upload(scale)}
+	return ink2Experts{stack: d.stack, views: d.w, rows: d.rows, padK: d.padK, scale: s.upload(scale), devPtrs: d.devPtrs, pool: d.pool}
 }
 
 func concatRows(rows [][]float32) []float32 {
@@ -375,6 +383,7 @@ func prepareInk2Layer(lw *model.Inkling2LoopLayerWeights) ink2PreparedLayer {
 
 func (s *inkling2Resident) bindPreparedLayer(i int, lw *model.Inkling2LoopLayerWeights, p *ink2PreparedLayer) {
 	l := &s.layers[i]
+	l.layerIdx = i
 	l.wq, l.wk, l.wv, l.wo = s.bindPreparedMat(p.wq), s.bindPreparedMat(p.wk), s.bindPreparedMat(p.wv), s.bindPreparedMat(p.wo)
 	l.gate, l.rel, l.sink = s.bindPreparedMat(p.gate), s.bindPreparedMat(p.rel), s.bindPreparedMat(p.sink)
 	l.kconv, l.vconv, l.router = s.bindPreparedMat(p.kconv), s.bindPreparedMat(p.vconv), s.bindPreparedMat(p.router)
@@ -387,6 +396,19 @@ func (s *inkling2Resident) bindPreparedLayer(i int, lw *model.Inkling2LoopLayerW
 	l.ffnResQ, l.ffnNorm, l.probsBias = s.upload(lw.FFNResQuery), s.upload(lw.FFNNorm), s.upload(lw.ExpProbsBias)
 	l.gateUp = s.experts(lw.GateUp, lw.GateUpScale)
 	l.down = s.experts(lw.Down, lw.DownScale)
+	if l.gateUp.pool != nil {
+		if s.layerPools == nil {
+			s.layerPools = make([]*ink2LayerLRUPool, len(s.layers))
+		}
+		s.layerPools[i] = l.gateUp.pool
+		if s.ptrDev == nil {
+			s.ptrDev, _ = s.dev.(compute.Inkling2ExpertPtrDevice)
+		}
+		if s.routedIDs.T.Buf() == nil {
+			s.routedIDs = s.alloc(len(s.layers) * s.hp.ExpertsUsed)
+		}
+		s.graph = false
+	}
 }
 
 type ink2PreparedCtrl struct {
@@ -1176,6 +1198,9 @@ func newInkling2ResidentRingForLookup(m *Inkling2LoopModel, be compute.Backend, 
 			}
 		}
 	}
+	if s.hostRouting {
+		s.batched = false
+	}
 	if ctx != 0 {
 		dtype, autoKV, err := inkling2ResidentKVDTypeForMode(m, be, lookup, forSpec)
 		if err != nil {
@@ -1303,6 +1328,9 @@ func newInkling2ResidentRingForLookup(m *Inkling2LoopModel, be compute.Backend, 
 	s.argIdx = s.alloc(4)
 	// Metal has no graph capture, so its session never warms widths for one
 	s.graph = inkling2GraphEligible(be, s.hostRouting, s.kvDType(), lookup)
+	if len(s.layerPools) > 0 {
+		s.graph = false
+	}
 	s.batched = s.batched && !s.hostRouting
 	s.enablePipe(ctx)
 	s.makeResident(0, nil)
@@ -1356,10 +1384,17 @@ func (s *inkling2Resident) packCtrl(c *ink2Ctrl, n int) {
 
 func inkling2IndexedExpert(dt compute.Dtype) bool {
 	switch dt {
-	case compute.NVFP4, compute.IQ2_XS, compute.IQ2_S, compute.IQ3_XXS, compute.IQ3_S, compute.IQ4_NL, compute.Q3_K:
+	case compute.NVFP4, compute.IQ2_XS, compute.IQ2_S, compute.IQ3_XXS, compute.IQ3_S, compute.IQ4_NL, compute.IQ4_XS, compute.Q3_K:
 		return true
 	}
 	return false
+}
+
+func inkling2ResidentAutoCtxMode(batched, hostRouting bool, chunk int) (bool, int) {
+	if hostRouting || !batched {
+		return false, 0
+	}
+	return true, chunk
 }
 
 // inkling2ResidentCaps is the cache capacity of every slot of a session: ctx for a
@@ -1686,7 +1721,13 @@ func (s *inkling2Resident) expertMatVec(e *ink2Experts, ids, x ink2Ref, xStride 
 	if s.err != nil {
 		return
 	}
-	ok, err := s.dev.Ink2ExpertMatVec(e.stack, rows, ids, x, xStride, y, hp.ExpertsUsed, e.scale, situ)
+	var ok bool
+	var err error
+	if e.devPtrs != nil && s.ptrDev != nil {
+		ok, err = s.ptrDev.Ink2ExpertMatVecPtrs(e.stack, e.devPtrs, rows, ids, x, xStride, y, hp.ExpertsUsed, e.scale, situ)
+	} else {
+		ok, err = s.dev.Ink2ExpertMatVec(e.stack, rows, ids, x, xStride, y, hp.ExpertsUsed, e.scale, situ)
+	}
 	if err != nil || ok {
 		s.fail(err)
 		return
@@ -1715,9 +1756,20 @@ func (s *inkling2Resident) moe(l *ink2Layer, x ink2Ref) ink2MoE {
 	hp := s.hp
 	k, width := hp.ExpertsUsed, hp.ExpertWidth
 	logits := s.mv(l.router, x)
-	ids, wts := s.tmp(k), s.tmp(k)
+	ids := s.tmp(k)
+	if s.routedIDs.T.Buf() != nil {
+		ids = at(s.routedIDs, l.layerIdx*k)
+	}
+	wts := s.tmp(k)
 	if s.err == nil {
 		s.fail(s.dev.Ink2Route(logits, l.probsBias, ids, wts, l.router.rows, k, hp.ExpertWeightsScale))
+	}
+	if s.err == nil && l.gateUp.pool != nil {
+		if got, rerr := s.dev.Ink2ReadInts(ids, k); rerr != nil {
+			s.fail(rerr)
+		} else {
+			s.fail(l.gateUp.pool.apply(got))
+		}
 	}
 	gu := s.tmp(k * 2 * width)
 	s.expertMatVec(&l.gateUp, ids, x, 0, gu, 2*width, nil)
