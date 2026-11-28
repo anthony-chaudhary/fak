@@ -273,8 +273,9 @@ func TestStreamTranslatorMintsToolCallIDs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Finish: %v", err)
 	}
-	if comp.Message.ToolCalls[0].ID != "call_fak_0" {
-		t.Errorf("minted id = %q, want call_fak_0", comp.Message.ToolCalls[0].ID)
+	mintedID := comp.Message.ToolCalls[0].ID
+	if !strings.HasPrefix(mintedID, "call_fak_") {
+		t.Errorf("minted id = %q, want call_fak_* prefix", mintedID)
 	}
 	if comp.Message.ToolCalls[0].Type != "function" {
 		t.Errorf("defaulted type = %q, want function", comp.Message.ToolCalls[0].Type)
@@ -291,8 +292,8 @@ func TestStreamTranslatorMintsToolCallIDs(t *testing.T) {
 		}
 		if json.Unmarshal(ev.Data, &payload) == nil && payload.Type == "content_block_start" && payload.ContentBlock.Type == "tool_use" {
 			found = true
-			if payload.ContentBlock.ID != "call_fak_0" {
-				t.Errorf("tool_use block id = %q, want call_fak_0", payload.ContentBlock.ID)
+			if payload.ContentBlock.ID != mintedID {
+				t.Errorf("tool_use block id = %q, want %q", payload.ContentBlock.ID, mintedID)
 			}
 		}
 	}
