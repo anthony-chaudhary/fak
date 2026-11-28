@@ -304,7 +304,6 @@ start_native_stack() {
       --config.file="$NATIVE_DIR/prometheus.yml" \
       --storage.tsdb.path="$NATIVE_DIR/prometheus-data" \
       --storage.tsdb.retention.time=30d \
-      --web.enable-lifecycle \
       --web.listen-address=127.0.0.1:9091
 
   # GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH is NOT the routing mechanism (see
