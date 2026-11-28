@@ -54,7 +54,7 @@ var (
 // {"LANE_LEASE_HELD": "lane_lease", "SAME_ISSUE_WIP": "worktree_cotenancy", ...}.
 func readPythonRefusalClasses(t *testing.T) map[string]string {
 	t.Helper()
-	path := filepath.Join("..", "..", "tools", "issue_resolve_dispatch.py")
+	path := filepath.Join("..", "..", "tools", "issue_resolve_dispatch_core.py")
 	src, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)
@@ -128,7 +128,7 @@ func TestRefusalClassVocabularyDoesNotDriftFromTheProducer(t *testing.T) {
 
 func mustReadLauncher(t *testing.T) []byte {
 	t.Helper()
-	path := filepath.Join("..", "..", "tools", "issue_resolve_dispatch.py")
+	path := filepath.Join("..", "..", "tools", "issue_resolve_dispatch_core.py")
 	src, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)

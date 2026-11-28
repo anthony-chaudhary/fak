@@ -35,7 +35,7 @@ var pythonProducerReasonConsts = []string{
 // that the writer's vocabulary moved.
 func pythonConst(t *testing.T, name string) string {
 	t.Helper()
-	src := filepath.Join("..", "..", "tools", "issue_resolve_dispatch.py")
+	src := filepath.Join("..", "..", "tools", "issue_resolve_dispatch_core.py")
 	raw, err := os.ReadFile(src)
 	if err != nil {
 		t.Fatalf("read %s: %v", src, err)
