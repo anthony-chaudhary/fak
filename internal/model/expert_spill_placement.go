@@ -130,9 +130,48 @@ func (m *Model) ExpertSpillBudgetFor(deviceBudgetBytes int64) (ExpertSpillBudget
 		return ExpertSpillBudget{}, false
 	}
 	n := int64(len(layers))
+
+	layerCosts := make([]int64, len(layers))
+	layerIdx := make(map[int]int, len(layers))
+	for idx, l := range layers {
+		layerIdx[l] = idx
+	}
+	addLayer := func(name string, b int64) {
+		if b <= 0 || !isRoutedExpertTensor(name) {
+			return
+		}
+		if l, ok := expertLayerIndex(name); ok {
+			if idx, found := layerIdx[l]; found {
+				layerCosts[idx] += b
+			}
+		}
+	}
+	for name, qt := range m.q4kw {
+		addLayer(name, int64(len(qt.raw)))
+	}
+	for name, qt := range m.q2w {
+		addLayer(name, int64(len(qt.raw))+int64(len(qt.q))+int64(len(qt.d))*4)
+	}
+	q8Mu.RLock()
+	for name, qt := range m.q8w {
+		addLayer(name, int64(len(qt.q))+int64(len(qt.d))*4)
+	}
+	q8Mu.RUnlock()
+	tiedQ6K := m.tiedQ6KHead()
+	for name, qt := range m.kqw {
+		if qt == tiedQ6K {
+			continue
+		}
+		addLayer(name, int64(len(qt.residentRawSnapshot())))
+	}
+	for name, meta := range m.manifest {
+		addLayer(name, int64(meta.Nbytes))
+	}
+
 	return ExpertSpillBudget{
 		MoELayers:           len(layers),
 		ExpertBytesPerLayer: (expert + n - 1) / n,
+		ExpertBytesByLayer:  layerCosts,
 		DeviceBaseBytes:     replicated,
 		BudgetBytes:         deviceBudgetBytes,
 	}, true
@@ -158,7 +197,14 @@ func (b ExpertSpillBudget) RingBytesAt(n int) int64 {
 	if avail <= 0 {
 		return 0
 	}
-	want := int64(b.MoELayers-n) * b.ExpertBytesPerLayer
+	var want int64
+	if b.ExpertBytesByLayer != nil {
+		for i := n; i < b.MoELayers; i++ {
+			want += b.ExpertBytesByLayer[i]
+		}
+	} else {
+		want = int64(b.MoELayers-n) * b.ExpertBytesPerLayer
+	}
 	if want < avail {
 		return want
 	}
