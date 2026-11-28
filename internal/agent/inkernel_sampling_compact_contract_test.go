@@ -27,7 +27,7 @@ func TestSamplingCompactTopKSourceContract(t *testing.T) {
 		"type.samplingTruncationEnvelope", "func.selectSamplingTruncationPath",
 		"type.samplerWorkspace", "type.probSorter", "probSorter.Len", "probSorter.Less", "probSorter.Swap",
 		"samplerWorkspace.resize", "samplerWorkspace.orderBuf", "samplerWorkspace.heapBuf", "samplerWorkspace.valBuf",
-		"samplerWorkspace.applyCPUSamplingTruncation", "func.sampleLogitsMinPCoreWS",
+		"samplerWorkspace.applyCPUSamplingTruncation", "var.samplerArgmaxPredicateEnabled", "func.sampleLogitsMinPCoreWS",
 		"samplerWorkspace.smallTopKSoftmax", "func.minPTruncate", "func.sampleProbabilityRow",
 		"samplerWorkspace.nucleusTruncate", "samplerWorkspace.nucleusTruncatePrefix", "samplerWorkspace.nucleusTruncateFull",
 		"const.topKSmallKThreshold", "func.topKRankWorse", "func.topKHeapLess", "func.topKSiftDown",
