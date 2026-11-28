@@ -2,6 +2,7 @@ package model
 
 import (
 	"errors"
+	"math"
 	"testing"
 )
 
@@ -173,5 +174,57 @@ func TestExpertSpillEdgeCases(t *testing.T) {
 		if _, err := ResolveExpertSpill(bad, 0); err == nil {
 			t.Fatalf("expected resolve error for %+v", bad)
 		}
+	}
+}
+
+// TestExpertSpillOverflow pins the overflow protections required by #14252:
+// - Product overflow (layers * per-layer) is refused by validate.
+// - Full residency sum overflow (base + total expert) is refused by validate.
+// - Ceiling division numerator overflow in AutoFitExpertSpill is avoided for representable totals.
+func TestExpertSpillOverflow(t *testing.T) {
+	// Product overflow: 2 layers * MaxInt64.
+	bProd := ExpertSpillBudget{
+		MoELayers:           2,
+		ExpertBytesPerLayer: math.MaxInt64,
+		DeviceBaseBytes:     0,
+		BudgetBytes:         100,
+	}
+	if _, err := AutoFitExpertSpill(bProd); err == nil {
+		t.Fatalf("AutoFitExpertSpill accepted product overflow: %+v", bProd)
+	}
+	if _, err := ResolveExpertSpill(bProd, 1); err == nil {
+		t.Fatalf("ResolveExpertSpill accepted product overflow: %+v", bProd)
+	}
+
+	// Full residency sum overflow: 1 layer * (MaxInt64 - 10) with base 20.
+	bSum := ExpertSpillBudget{
+		MoELayers:           1,
+		ExpertBytesPerLayer: math.MaxInt64 - 10,
+		DeviceBaseBytes:     20,
+		BudgetBytes:         100,
+	}
+	if _, err := AutoFitExpertSpill(bSum); err == nil {
+		t.Fatalf("AutoFitExpertSpill accepted sum overflow: %+v", bSum)
+	}
+	if _, err := ResolveExpertSpill(bSum, 0); err == nil {
+		t.Fatalf("ResolveExpertSpill accepted sum overflow: %+v", bSum)
+	}
+
+	// Ceiling numerator overflow safe: 1 layer of MaxInt64 bytes, base 0, budget 0.
+	// need = MaxInt64 - 0 = MaxInt64.
+	// Old code did (need + perLayer - 1) which overflowed MaxInt64 + MaxInt64 - 1.
+	// Correct behavior: N = 1, spilling 1 layer fits budget 0 (resident 0 <= 0).
+	bCeil := ExpertSpillBudget{
+		MoELayers:           1,
+		ExpertBytesPerLayer: math.MaxInt64,
+		DeviceBaseBytes:     0,
+		BudgetBytes:         0,
+	}
+	got, err := AutoFitExpertSpill(bCeil)
+	if err != nil {
+		t.Fatalf("AutoFitExpertSpill failed representable ceiling test: %v", err)
+	}
+	if got.SpillLayers != 1 || !got.Fits || got.DeviceResidentBytes != 0 {
+		t.Fatalf("bCeil got %+v, want SpillLayers=1 Fits=true resident=0", got)
 	}
 }

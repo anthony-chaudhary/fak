@@ -1,6 +1,9 @@
 package model
 
-import "fmt"
+import (
+	"fmt"
+	"math"
+)
 
 // expert_spill_fit.go — graded expert-spill sizing (the llama.cpp `--n-cpu-moe N` +
 // auto-fit equivalent), #5281.
@@ -67,8 +70,9 @@ func (e *ExpertSpillRangeError) Error() string {
 	return fmt.Sprintf("model: expert spill N = %d out of range [0, %d]", e.N, e.Layers)
 }
 
-// validate refuses a budget with any negative field: bytes and layer counts are counts, so a
-// negative is a miscomputed input, not a config to size against.
+// validate refuses a budget with any negative field, or totals that overflow int64:
+// bytes and layer counts are counts, so a negative or overflow is a miscomputed input,
+// not a config to size against.
 func (b ExpertSpillBudget) validate() error {
 	if b.MoELayers < 0 {
 		return fmt.Errorf("model: ExpertSpillBudget MoELayers = %d, want >= 0", b.MoELayers)
@@ -81,6 +85,15 @@ func (b ExpertSpillBudget) validate() error {
 	}
 	if b.BudgetBytes < 0 {
 		return fmt.Errorf("model: ExpertSpillBudget BudgetBytes = %d, want >= 0", b.BudgetBytes)
+	}
+	if b.MoELayers > 0 && b.ExpertBytesPerLayer > 0 {
+		if b.ExpertBytesPerLayer > math.MaxInt64/int64(b.MoELayers) {
+			return fmt.Errorf("model: ExpertSpillBudget total expert bytes overflow int64 (%d * %d)", b.MoELayers, b.ExpertBytesPerLayer)
+		}
+		totalExpert := int64(b.MoELayers) * b.ExpertBytesPerLayer
+		if b.DeviceBaseBytes > math.MaxInt64-totalExpert {
+			return fmt.Errorf("model: ExpertSpillBudget full residency overflows int64 (%d + %d)", b.DeviceBaseBytes, totalExpert)
+		}
 	}
 	return nil
 }
@@ -132,10 +145,16 @@ func AutoFitExpertSpill(b ExpertSpillBudget) (ExpertSpillFit, error) {
 	// N >= (resident(0) - budget) / perLayer, rounded up. Clamped to MoELayers when even the full
 	// spill cannot fit the dense base.
 	need := full.DeviceResidentBytes - b.BudgetBytes
-	n := int((need + b.ExpertBytesPerLayer - 1) / b.ExpertBytesPerLayer)
-	if n > b.MoELayers {
-		n = b.MoELayers
+	quot := need / b.ExpertBytesPerLayer
+	rem := need % b.ExpertBytesPerLayer
+	n64 := quot
+	if rem > 0 {
+		n64++
 	}
+	if n64 > int64(b.MoELayers) {
+		n64 = int64(b.MoELayers)
+	}
+	n := int(n64)
 	return b.fitAt(n), nil
 }
 
