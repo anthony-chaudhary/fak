@@ -95,8 +95,11 @@ fork (3,718.34 ms / 122.47 tok/s) and stock `llama.cpp` (4,683.83 ms / 115.69 to
 Single-stream served decode still trails `realugbun` (102.45 vs 118.63 tok/s
 at `C1_p512_d128`). Prefill uses 4-bit expert weights and activations (NVFP4 W4A4,
 default on an `sm_120f` build from `main`) and reads a 512-token prompt at 5,861 tok/s
-against 3,012 for the fork. The [benchmark index](docs/benchmarks/README.md) links the
-[RTX 5080 results](docs/benchmarks/published/rtx5080-inkling2-v060/RESULTS.md)
+against 3,012 for the fork. At 512K context on an RTX PRO 6000 (`sm_120`), `fak`
+decodes FP8 KV at 59.28 tok/s (`1.23×` vs `realugbun` 48.26, `1.72×` vs stock 34.39).
+The [benchmark index](docs/benchmarks/README.md) links the
+[512K Blackwell results](docs/benchmarks/published/rtx6000-inkling2-512k-20261128/RESULTS.md),
+[RTX 5080 results](docs/benchmarks/published/rtx5080-inkling2-v060/RESULTS.md),
 and the other comparisons.
 
 A matched HTTP test on one RTX 5080 measured aggregate prefill for uncached

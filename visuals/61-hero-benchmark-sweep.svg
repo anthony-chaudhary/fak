@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1320" height="860" viewBox="0 0 1320 860" role="img" aria-labelledby="sw-title sw-desc">
   <title id="sw-title">fak benchmark sweep</title>
-  <desc id="sw-desc">An eight-panel benchmark sweep sorted from strongest leads to where fak trails. Inkling-2-Mini on an RTX 5080 16 GB: opt-in 128k all-resident prefill 1,190 vs 283 tok/s FP16 KV (4.21x); NVFP4 W4A4 pp512 prefill 5,861 vs 3,012 fork and 2,145 stock llama.cpp; served C4 2k TTFT 2.02 s vs 3.72 s fork and 4.68 s stock (1.84x faster); concurrent HTTP prefill 6,038 vs 3,337 tok/s fork; guard decision 2.4 us vs 6.9 ms spawned hook (2,849x); bit-exact external-write invalidation (max|delta|=0); served C4 2k E2E 130.4 vs 122.5 fork and 115.7 stock; trailing case: served C1 2k decode 93.2 vs 116.0 tok/s for the fork.</desc>
+  <desc id="sw-desc">An eight-panel benchmark sweep sorted from largest leads to where fak trails. Inkling-2-Mini on NVIDIA Blackwell: opt-in 128k all-resident prefill 1,190 vs 283 tok/s FP16 KV (4.21x); NVFP4 W4A4 pp512 prefill 5,861 vs 3,012 fork and 2,145 stock llama.cpp; served C4 2k TTFT 2.02 s vs 3.72 s fork and 4.68 s stock (1.84x faster); concurrent HTTP prefill 6,038 vs 3,337 tok/s fork; guard decision 2.4 us vs 6.9 ms spawned hook (2,849x); bit-exact external-write invalidation (max|delta|=0); 512k deep-KV FP8 decode 59.3 vs 48.3 fork and 34.4 stock (1.23x vs fork); trailing case: served C1 2k decode 93.2 vs 116.0 tok/s for the fork.</desc>
   <defs>
     <linearGradient id="sw-bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#fbfcfd"/>
@@ -24,10 +24,10 @@
     </style>
   </defs>
   <rect width="1320" height="860" fill="url(#sw-bg)"/>
-  <text x="56" y="58" class="k">BENCHMARK SWEEP · INKLING-2-MINI ON RTX 5080 &amp; KERNEL · 2026-11-26</text>
+  <text x="56" y="58" class="k">BENCHMARK SWEEP · INKLING-2-MINI ON BLACKWELL &amp; KERNEL · 2026-11-28</text>
   <text x="56" y="96" class="ti">fak benchmarks: largest leads to where fak trails</text>
-  <text x="56" y="124" class="sub">Inkling-2-Mini UD-Q3_K_XL on one RTX 5080 16 GB (sm_120) plus model-independent kernel checks, sorted from largest leads to single-stream</text>
-  <text x="56" y="146" class="sub">decode where fak trails.</text>
+  <text x="56" y="124" class="sub">Inkling-2-Mini UD-Q3_K_XL on NVIDIA Blackwell (RTX 5080 sm_120f &amp; RTX PRO 6000 sm_120) plus kernel checks, sorted from largest leads to</text>
+  <text x="56" y="146" class="sub">single-stream decode where fak trails.</text>
   <line x1="68" y1="356" x2="328" y2="356" stroke="#dfe5ea" stroke-width="1.5"/>
   <rect x="125" y="224.8" width="58" height="131.2" rx="5" fill="#2e8b57" stroke="#1f6b46" stroke-width="1"/>
   <text x="154" y="214.8" class="val" text-anchor="middle">1,190 tok/s</text>
@@ -132,25 +132,26 @@
   <text x="506" y="724" class="foot" text-anchor="middle">bit-exact vs a clean run</text>
   <text x="506" y="740" class="cm" text-anchor="middle">0fc39aa</text>
   <line x1="684" y1="650" x2="944" y2="650" stroke="#dfe5ea" stroke-width="1.5"/>
-  <rect x="721" y="519.6" width="50" height="130.4" rx="5" fill="#2e8b57" stroke="#1f6b46" stroke-width="1"/>
-  <text x="746" y="509.6" class="val" text-anchor="middle">130.4 tok/s</text>
-  <rect x="737" y="523.6" width="18" height="18" rx="5" fill="#2e8b57" stroke="#1f6b46" stroke-width="1.1"/>
-  <text x="746" y="536.6" class="bdg" text-anchor="middle" style="fill:#ffffff;">f</text>
+  <rect x="721" y="519.2" width="50" height="130.8" rx="5" fill="#2e8b57" stroke="#1f6b46" stroke-width="1"/>
+  <text x="746" y="509.2" class="val" text-anchor="middle">59.3 tok/s</text>
+  <rect x="737" y="523.2" width="18" height="18" rx="5" fill="#2e8b57" stroke="#1f6b46" stroke-width="1.1"/>
+  <text x="746" y="536.2" class="bdg" text-anchor="middle" style="fill:#ffffff;">f</text>
   <text x="746" y="665" class="who" text-anchor="middle">fak</text>
-  <rect x="789" y="527.5" width="50" height="122.5" rx="5" fill="#cdd5dd" stroke="#aeb9c4" stroke-width="1"/>
-  <text x="814" y="517.5" class="valm" text-anchor="middle">122.5</text>
-  <rect x="805" y="531.5" width="18" height="18" rx="5" fill="#ffffff" stroke="#c2ccd6" stroke-width="1.1"/>
-  <text x="814" y="544.5" class="bdg" text-anchor="middle" style="fill:#5b6a7a;">F</text>
+  <rect x="789" y="543.5" width="50" height="106.5" rx="5" fill="#cdd5dd" stroke="#aeb9c4" stroke-width="1"/>
+  <text x="814" y="533.5" class="valm" text-anchor="middle">48.3</text>
+  <rect x="805" y="547.5" width="18" height="18" rx="5" fill="#ffffff" stroke="#c2ccd6" stroke-width="1.1"/>
+  <text x="814" y="560.5" class="bdg" text-anchor="middle" style="fill:#5b6a7a;">F</text>
   <text x="814" y="665" class="who" text-anchor="middle">fork</text>
-  <rect x="857" y="534.3" width="50" height="115.7" rx="5" fill="#cdd5dd" stroke="#aeb9c4" stroke-width="1"/>
-  <text x="882" y="524.3" class="valm" text-anchor="middle">115.7</text>
-  <rect x="873" y="538.3" width="18" height="18" rx="5" fill="#ffffff" stroke="#c2ccd6" stroke-width="1.1"/>
-  <text x="882" y="551.3" class="bdg" text-anchor="middle" style="fill:#5b6a7a;">L</text>
+  <rect x="857" y="574.1" width="50" height="75.9" rx="5" fill="#cdd5dd" stroke="#aeb9c4" stroke-width="1"/>
+  <text x="882" y="564.1" class="valm" text-anchor="middle">34.4</text>
+  <rect x="873" y="578.1" width="18" height="18" rx="5" fill="#ffffff" stroke="#c2ccd6" stroke-width="1.1"/>
+  <text x="882" y="591.1" class="bdg" text-anchor="middle" style="fill:#5b6a7a;">L</text>
   <text x="882" y="665" class="who" text-anchor="middle">llama.cpp</text>
-  <rect x="736" y="680" width="157" height="26" rx="13" fill="#ffffff" stroke="#3a7d9c" stroke-width="1.5"/>
-  <text x="814" y="698" class="pill" text-anchor="middle">Served C4 E2E (2k)</text>
-  <text x="814" y="724" class="foot" text-anchor="middle">RTX 5080 · 1.07× fork · 1.13× stock · plain 122.3</text>
-  <text x="814" y="740" class="cm" text-anchor="middle">7ba76a1caf</text>
+  <text x="940" y="520" class="lmul" text-anchor="end">1.23× vs fork</text>
+  <rect x="732" y="680" width="165" height="26" rx="13" fill="#ffffff" stroke="#2e6fb0" stroke-width="1.5"/>
+  <text x="814" y="698" class="pill" text-anchor="middle">512k deep-KV decode</text>
+  <text x="814" y="724" class="foot" text-anchor="middle">RTX PRO 6000 · FP8 KV · 1.23× fork · 1.72× stock</text>
+  <text x="814" y="740" class="cm" text-anchor="middle">e9389a4684</text>
   <line x1="992" y1="650" x2="1252" y2="650" stroke="#dfe5ea" stroke-width="1.5"/>
   <rect x="1049" y="545.7" width="58" height="104.3" rx="5" fill="#cdd5dd" stroke="#aeb9c4" stroke-width="1"/>
   <text x="1078" y="535.7" class="valm" text-anchor="middle">93.2 tok/s</text>
@@ -170,6 +171,6 @@
   <text x="206" y="798" class="leg">fak</text>
   <rect x="396" y="785" width="22" height="14" rx="3" fill="#9aa6b2"/>
   <text x="426" y="798" class="leg">baseline: comparison engine on the same GPU and GGUF, or tuned reference</text>
-  <text x="56" y="828" class="ftr">Same GGUF per comparison (RTX 5080 sm_120f runs; plain in-process decode 122.34 tok/s). 128k NVFP4 KV is opt-in (FAK_INKLING2_KV=nvfp4). M3 Pro Metal results pending.</text>
-  <text x="56" y="843" class="ftr">Kernel: BENCHMARK-AUTHORITY.md.</text>
+  <text x="56" y="828" class="ftr">Same GGUF per comparison (Blackwell RTX 5080 sm_120f &amp; RTX PRO 6000 sm_120; plain in-process decode 122.34 tok/s). 128k NVFP4 KV is opt-in (FAK_INKLING2_KV=nvfp4). M3</text>
+  <text x="56" y="843" class="ftr">Pro Metal results pending. Kernel: BENCHMARK-AUTHORITY.md.</text>
 </svg>

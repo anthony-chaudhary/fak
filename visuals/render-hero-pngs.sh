@@ -38,6 +38,10 @@ CHROME_BIN="$(find_chrome)"
 echo "using browser: $CHROME_BIN"
 
 for h in "${HEROES[@]}"; do
+  if [ "$h" = "61-hero-benchmark-sweep" ]; then
+    python ../tools/hero_sweep_gen.py
+    continue
+  fi
   svg="$h.svg"
   png="$h.png"
   [ -f "$svg" ] || { echo "skip (no svg): $svg"; continue; }

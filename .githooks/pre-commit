@@ -86,12 +86,12 @@ if [ -n "$staged_files" ]; then
                 exit 1
             fi
         fi
-        if echo "$staged_readme" | grep -qE '^(tools/hero_sweep\.data\.json|visuals/61-hero-benchmark-sweep\.svg)$'; then
+        if echo "$staged_readme" | grep -qE '^(tools/hero_sweep\.data\.json|visuals/61-hero-benchmark-sweep\.(svg|png))$'; then
             if [ -f "tools/hero_sweep_gen.py" ]; then
-                echo "Checking hero sweep SVG sync..."
+                echo "Checking hero sweep SVG/PNG sync..."
                 if ! "$PYTHON_BIN" tools/hero_sweep_gen.py --check; then
                     echo "" >&2
-                    echo "❌ COMMIT BLOCKED: visuals/61-hero-benchmark-sweep.svg drifted from tools/hero_sweep.data.json!" >&2
+                    echo "❌ COMMIT BLOCKED: visuals/61-hero-benchmark-sweep.{svg,png} drifted from tools/hero_sweep.data.json!" >&2
                     echo "   Regenerate with: python tools/hero_sweep_gen.py" >&2
                     exit 1
                 fi

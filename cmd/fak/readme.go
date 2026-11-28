@@ -587,6 +587,7 @@ func runReadmeRecord(stdout, stderr io.Writer, args []string) int {
 	var platform string
 	var hardwareRow string
 	var renderSVG bool
+	var renderPNG bool
 	var allowNonMaterial bool
 	var dryRun bool
 	var jsonOut bool
@@ -607,6 +608,7 @@ func runReadmeRecord(stdout, stderr io.Writer, args []string) int {
 	fs.StringVar(&platform, "platform", "", "Optional hardware-latest platform (Mac, AMD, NVIDIA)")
 	fs.StringVar(&hardwareRow, "hardware-row", "", "Optional markdown row for docs/benchmarks/README.md and hardware-latest.json")
 	fs.BoolVar(&renderSVG, "render-svg", true, "Regenerate visuals/61-hero-benchmark-sweep.svg via tools/hero_sweep_gen.py")
+	fs.BoolVar(&renderPNG, "render-png", true, "Also rasterize visuals/61-hero-benchmark-sweep.png via tools/hero_sweep_gen.py")
 	fs.BoolVar(&allowNonMaterial, "allow-non-material", false, "Apply update even if improvement is below --min-delta-pct")
 	fs.BoolVar(&dryRun, "dry-run", false, "Evaluate and preview without writing files")
 	fs.BoolVar(&jsonOut, "json", false, "Output JSON result")
@@ -656,7 +658,11 @@ func runReadmeRecord(stdout, stderr io.Writer, args []string) int {
 			if _, lookErr := exec.LookPath(pyBin); lookErr != nil {
 				pyBin = "python3"
 			}
-			cmd := exec.Command(pyBin, genScript)
+			genArgs := []string{genScript}
+			if !renderPNG {
+				genArgs = append(genArgs, "--svg-only")
+			}
+			cmd := exec.Command(pyBin, genArgs...)
 			cmd.Dir = repoRoot
 			if outBytes, runErr := cmd.CombinedOutput(); runErr != nil {
 				if jsonOut {
@@ -671,6 +677,9 @@ func runReadmeRecord(stdout, stderr io.Writer, args []string) int {
 				return 1
 			}
 			outcome.UpdatedFiles = append(outcome.UpdatedFiles, readmenext.DefaultHeroSweepSVGPath)
+			if renderPNG {
+				outcome.UpdatedFiles = append(outcome.UpdatedFiles, readmenext.DefaultHeroSweepPNGPath)
+			}
 		}
 	}
 

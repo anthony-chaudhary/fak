@@ -1,6 +1,6 @@
 {
   "schema": "fak-hardware-latest/1",
-  "as_of": "2026-11-26",
+  "as_of": "2026-11-28",
   "platforms": {
     "Mac": {
       "observed": "2026-11-24",
@@ -13,9 +13,9 @@
       "row": "| AMD | Historical (2026-10-22): DeepSeek-V4.1-Flash-Q2_K on 128 GB Strix Halo (Radeon 8060S, Vulkan) hit 4.61 tok/s warm decode (+29% vs 3.57 base), 32/32 greedy parity. | Hardware-only prior record (30 tok/s target unmet); stands until a newer AMD run exists. [Strix Halo results](STRIX-HALO-DEEPSEEK-V41-FLASH.md) |"
     },
     "NVIDIA": {
-      "observed": "2026-11-26",
-      "detail": "docs/benchmarks/published/rtx5080-inkling2-v060/RESULTS.md",
-      "row": "| NVIDIA | Active (2026-11-26): Inkling-2-Mini UD-Q3_K_XL on RTX 5080 16 GB (sm_120) hit 122.34 tok/s native CUDA decode (kv=f16), 2,017.61 ms TTFT and 130.44 agg tok/s at HTTP C4_p2048_d256 vs realugbun (3,718.34 ms / 122.47) and stock llama.cpp (4,683.83 ms / 115.69), and 0.002912 mean KL at 16K (32/32 oracle). | HW-witnessed (C1–C4 <=16K). Leads TTFT and C4 agg e2e; trails single-stream HTTP decode; >16K needs fp8/nvfp4 KV. [RTX 5080 v0.60 receipt](published/rtx5080-inkling2-v060/RESULTS.md) |"
+      "observed": "2026-11-28",
+      "detail": "docs/benchmarks/published/rtx6000-inkling2-512k-20261128/RESULTS.md",
+      "row": "| NVIDIA | Active (2026-11-28): Inkling-2-Mini UD-Q3_K_XL hits 59.28 tok/s 512K FP8 decode (1.23× vs realugbun 48.26, 1.72× vs stock 34.39) and 944.53 tok/s C=16 on RTX PRO 6000 (sm_120); 122.34 tok/s plain decode and 1.84× faster C4 TTFT on RTX 5080 (sm_120f). | HW-witnessed (C1–C64, 512K FP8/F16, 4/4 greedy oracle). Trails single-stream HTTP decode at short context. [512K Blackwell receipt](published/rtx6000-inkling2-512k-20261128/RESULTS.md) |"
     }
   }
 }

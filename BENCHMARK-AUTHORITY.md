@@ -14,7 +14,7 @@ publication cannot leave the front page silently stale.
 `tools/hero_sweep.data.json`, `visuals/61-hero-benchmark-sweep.{svg,png}`, and `README.md` are
 likewise bound to `hardware-latest.json` by `hero_sweep_sync` in `tools/readme_freshness_audit.py`:
 when a new material record (`>= 5%` or fence flip) beats a hero panel, run `fak readme record`
-(followed by `python tools/hero_sweep_gen.py` and `bash visuals/render-hero-pngs.sh`).
+(which invokes `python tools/hero_sweep_gen.py` to regenerate both the `.svg` and 2× `.png` stamped with `fak-svg-sha256`).
 
 ## Current Qwen performance
 

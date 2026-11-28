@@ -93,8 +93,10 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import hashlib
 import json
 import re
+import struct
 import sys
 from pathlib import Path
 from typing import Any
@@ -624,6 +626,29 @@ def check_hardware_front_page(readme: str, hardware_latest: str, root: Path, *,
             "items": []}
 
 
+def _read_png_text_chunk(png_bytes: bytes, key: bytes) -> str | None:
+    sig = b"\x89PNG\r\n\x1a\n"
+    if not png_bytes.startswith(sig):
+        return None
+    pos = len(sig)
+    while pos + 12 <= len(png_bytes):
+        length = struct.unpack(">I", png_bytes[pos:pos + 4])[0]
+        ctype = png_bytes[pos + 4:pos + 8]
+        data_start = pos + 8
+        data_end = data_start + length
+        crc_end = data_end + 4
+        if crc_end > len(png_bytes):
+            return None
+        if ctype == b"tEXt" and b"\x00" in png_bytes[data_start:data_end]:
+            k, v = png_bytes[data_start:data_end].split(b"\x00", 1)
+            if k == key:
+                return v.decode("latin-1")
+        pos = crc_end
+        if ctype == b"IEND":
+            break
+    return None
+
+
 def check_hero_sweep_sync(readme: str, hardware_latest: str,
                           hero_sweep_data: str | None,
                           root: Path) -> dict[str, Any]:
@@ -661,6 +686,17 @@ def check_hero_sweep_sync(readme: str, hardware_latest: str,
     for asset_rel in (HERO_SWEEP_SVG_REL, HERO_SWEEP_PNG_REL):
         if not (root / asset_rel).is_file():
             failures.append(f"missing hero asset on disk: {asset_rel}")
+
+    svg_path = root / HERO_SWEEP_SVG_REL
+    png_path = root / HERO_SWEEP_PNG_REL
+    if svg_path.is_file() and png_path.is_file():
+        svg_hash = hashlib.sha256(svg_path.read_bytes()).hexdigest()
+        png_hash = _read_png_text_chunk(png_path.read_bytes(), b"fak-svg-sha256")
+        if png_hash != svg_hash:
+            failures.append(
+                f"{HERO_SWEEP_PNG_REL} is stale relative to {HERO_SWEEP_SVG_REL} "
+                "(run: python tools/hero_sweep_gen.py)"
+            )
 
     if hardware_latest:
         try:

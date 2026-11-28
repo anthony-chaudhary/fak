@@ -18,7 +18,7 @@ Run Inkling-2-Mini locally on CUDA (`sm_120`):
 fak serve --engine inkernel --backend cuda --gguf /path/to/Inkling-2-Mini-UD-Q3_K_XL.gguf
 ```
 
-## Latest hardware results — 2026-11-26
+## Latest hardware results — 2026-11-28
 
 One row per hardware family: the newest committed performance receipt and its claim boundary. Each row stays historical until a newer quality-complete run replaces it.
 
@@ -26,12 +26,13 @@ One row per hardware family: the newest committed performance receipt and its cl
 | --- | --- | --- |
 | Mac | Historical (2026-11-24): Inkling-2-Mini UD-Q3_K_XL on 36 GB M3 Pro hit 40.3 vs 37.5 tok/s (97.5–107.4% of Splash 1.7.2; llama.cpp 18.9 tok/s) on the retired vendored Splash Metal port. | Retracted as a fak-native Metal claim; pure internal/metalgemm resident receipts are pending. [M3 Pro historical record](published/m3pro-inkling2-mini-metal/RESULTS.md) |
 | AMD | Historical (2026-10-22): DeepSeek-V4.1-Flash-Q2_K on 128 GB Strix Halo (Radeon 8060S, Vulkan) hit 4.61 tok/s warm decode (+29% vs 3.57 base), 32/32 greedy parity. | Hardware-only prior record (30 tok/s target unmet); stands until a newer AMD run exists. [Strix Halo results](STRIX-HALO-DEEPSEEK-V41-FLASH.md) |
-| NVIDIA | Active (2026-11-26): Inkling-2-Mini UD-Q3_K_XL on RTX 5080 16 GB (sm_120) hit 122.34 tok/s native CUDA decode (kv=f16), 2,017.61 ms TTFT and 130.44 agg tok/s at HTTP C4_p2048_d256 vs realugbun (3,718.34 ms / 122.47) and stock llama.cpp (4,683.83 ms / 115.69), and 0.002912 mean KL at 16K (32/32 oracle). | HW-witnessed (C1–C4 <=16K). Leads TTFT and C4 agg e2e; trails single-stream HTTP decode; >16K needs fp8/nvfp4 KV. [RTX 5080 v0.60 receipt](published/rtx5080-inkling2-v060/RESULTS.md) |
+| NVIDIA | Active (2026-11-28): Inkling-2-Mini UD-Q3_K_XL hits 59.28 tok/s 512K FP8 decode (1.23× vs realugbun 48.26, 1.72× vs stock 34.39) and 944.53 tok/s C=16 on RTX PRO 6000 (sm_120); 122.34 tok/s plain decode and 1.84× faster C4 TTFT on RTX 5080 (sm_120f). | HW-witnessed (C1–C64, 512K FP8/F16, 4/4 greedy oracle). Trails single-stream HTTP decode at short context. [512K Blackwell receipt](published/rtx6000-inkling2-512k-20261128/RESULTS.md) |
 
-## Recent published runs (Nov 24–27, 2026)
+## Recent published runs (Nov 24–28, 2026)
 
 | Date | Hardware & Run | Key Result | Receipt |
 | --- | --- | --- | --- |
+| 2026-11-28 | RTX PRO 6000 & RTX 5080 — Inkling-2-Mini 512K & Batch (`OPT3D`, `C1–C64`) | 59.28 tok/s 512K FP8 decode (1.23× vs realugbun); 944.53 tok/s C=16; 4/4 greedy oracle | [Receipt](published/rtx6000-inkling2-512k-20261128/RESULTS.md) |
 | 2026-11-26 | RTX 5080 16 GB — Inkling-2-Mini v0.60.0 (`C1–C4 <= 16K`, `32K fp8`) | 122.34 tok/s decode; C4 TTFT 2,017.61 ms (1.84× vs realugbun); 32K `fp8` KL 0.004225 | [Receipt](published/rtx5080-inkling2-v060/RESULTS.md) |
 | 2026-11-25 | RTX 5080 16 GB — NVFP4 W4A4 CUDA prefill | 5,861.0 tok/s pp512 HTTP vs 3,012.4 realugbun (1.95×); default on `sm_120f`; KL 0.003728 | [Receipt](published/aegis-inkling2-prefill-nvfp4-w4a4/RESULTS.md) |
 | 2026-11-24 | M3 Pro 36 GB — Inkling-2-Mini (historical) | Retired vendored Splash port (40.3 tok/s); pure `internal/metalgemm` receipts pending | [Record](published/m3pro-inkling2-mini-metal/RESULTS.md) |

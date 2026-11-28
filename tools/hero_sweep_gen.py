@@ -18,22 +18,33 @@ Honesty is structural:
 
   Source of truth : tools/hero_sweep.data.json
   Emits           : visuals/61-hero-benchmark-sweep.svg   (meta.out_svg)
+                    visuals/61-hero-benchmark-sweep.png   (2x raster, stamped with fak-svg-sha256)
 
 Usage:
-  python tools/hero_sweep_gen.py            # (re)write the SVG
-  python tools/hero_sweep_gen.py --check     # don't write; exit 1 if it drifted
+  python tools/hero_sweep_gen.py            # (re)write the SVG and 2x PNG
+  python tools/hero_sweep_gen.py --svg-only # (re)write only the SVG (skip Chrome PNG render)
+  python tools/hero_sweep_gen.py --check    # don't write; exit 1 if SVG or PNG drifted
 
-Pure stdlib — runs in the `python -m pytest tools` gate and the CI drift step.
+Pure stdlib — `--check` runs in the `python -m pytest tools` gate and the CI drift step without a browser.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import re
+import shutil
+import struct
+import subprocess
+import zlib
+from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_DATA = os.path.join(ROOT, "tools", "hero_sweep.data.json")
 DEFAULT_OUT = os.path.join("visuals", "61-hero-benchmark-sweep.svg")
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+PNG_SVG_HASH_KEY = b"fak-svg-sha256"
 
 # House palette
 GREEN, GREEN_DK = "#2e8b57", "#1f6b46"
@@ -226,26 +237,161 @@ def out_path(d: dict) -> str:
     return os.path.join(ROOT, d.get("meta", {}).get("out_svg", DEFAULT_OUT))
 
 
+def png_path_for(svg_path: str) -> str:
+    if svg_path.lower().endswith(".svg"):
+        return svg_path[:-4] + ".png"
+    return svg_path + ".png"
+
+
+def svg_sha256(svg_text: str) -> str:
+    return hashlib.sha256(svg_text.encode("utf-8")).hexdigest()
+
+
+def _iter_png_chunks(png_bytes: bytes):
+    if not png_bytes.startswith(PNG_SIGNATURE):
+        raise ValueError("not a valid PNG file (missing signature)")
+    pos = len(PNG_SIGNATURE)
+    while pos + 12 <= len(png_bytes):
+        length = struct.unpack(">I", png_bytes[pos:pos + 4])[0]
+        ctype = png_bytes[pos + 4:pos + 8]
+        data_start = pos + 8
+        data_end = data_start + length
+        crc_end = data_end + 4
+        if crc_end > len(png_bytes):
+            raise ValueError(f"truncated PNG chunk {ctype!r}")
+        yield ctype, png_bytes[data_start:data_end], png_bytes[pos:crc_end]
+        pos = crc_end
+        if ctype == b"IEND":
+            break
+
+
+def read_png_text_chunk(png_bytes: bytes, key: bytes = PNG_SVG_HASH_KEY) -> str | None:
+    try:
+        for ctype, data, _ in _iter_png_chunks(png_bytes):
+            if ctype == b"tEXt" and b"\x00" in data:
+                k, v = data.split(b"\x00", 1)
+                if k == key:
+                    return v.decode("latin-1")
+    except ValueError:
+        return None
+    return None
+
+
+def inject_png_text_chunk(png_bytes: bytes, key: bytes, value: str) -> bytes:
+    chunks_out = [PNG_SIGNATURE]
+    payload = key + b"\x00" + value.encode("ascii")
+    crc = zlib.crc32(b"tEXt" + payload) & 0xFFFFFFFF
+    new_chunk = struct.pack(">I", len(payload)) + b"tEXt" + payload + struct.pack(">I", crc)
+    inserted = False
+    for ctype, data, raw in _iter_png_chunks(png_bytes):
+        if ctype == b"tEXt" and data.startswith(key + b"\x00"):
+            continue
+        if ctype == b"IEND" and not inserted:
+            chunks_out.append(new_chunk)
+            inserted = True
+        chunks_out.append(raw)
+    if not inserted:
+        raise ValueError("PNG missing IEND chunk")
+    return b"".join(chunks_out)
+
+
+def find_chrome() -> str | None:
+    candidates = [
+        os.environ.get("CHROME", ""),
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    ]
+    for c in candidates:
+        if c and os.path.isfile(c):
+            return c
+    for name in ("google-chrome", "chromium", "chromium-browser", "msedge", "chrome"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
+
+
+def _parse_svg_dims(svg_text: str) -> tuple[int, int]:
+    mw = re.search(r'<svg\b[^>]*\bwidth="(\d+)"', svg_text)
+    mh = re.search(r'<svg\b[^>]*\bheight="(\d+)"', svg_text)
+    return (int(mw.group(1)) if mw else W, int(mh.group(1)) if mh else H)
+
+
+def render_png(svg_path: str, png_path: str, svg_text: str, chrome_bin: str | None = None) -> None:
+    browser = chrome_bin or find_chrome()
+    if not browser:
+        raise RuntimeError("no Chrome/Edge binary found; set CHROME=/path/to/chrome or pass --svg-only")
+    wid, hgt = _parse_svg_dims(svg_text)
+    abs_svg = os.path.abspath(svg_path)
+    abs_png = os.path.abspath(png_path)
+    tmp_png = os.path.join(os.path.dirname(abs_png), ".tmp-" + os.path.basename(abs_png))
+    if os.path.exists(tmp_png):
+        os.remove(tmp_png)
+    cmd = [
+        browser,
+        "--headless",
+        "--disable-gpu",
+        "--hide-scrollbars",
+        "--force-device-scale-factor=2",
+        "--default-background-color=00000000",
+        f"--window-size={wid},{hgt}",
+        f"--screenshot={tmp_png}",
+        Path(abs_svg).as_uri(),
+    ]
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
+    if not os.path.isfile(tmp_png):
+        raise RuntimeError(f"headless browser failed to produce PNG ({proc.returncode}): {proc.stderr.strip()}")
+    with open(tmp_png, "rb") as fh:
+        png_bytes = fh.read()
+    os.remove(tmp_png)
+    stamped = inject_png_text_chunk(png_bytes, PNG_SVG_HASH_KEY, svg_sha256(svg_text))
+    with open(abs_png, "wb") as fh:
+        fh.write(stamped)
+
+
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="Generate the fak benchmark sweep grid SVG.")
+    ap = argparse.ArgumentParser(description="Generate the fak benchmark sweep grid SVG and 2x PNG.")
     ap.add_argument("--data", default=DEFAULT_DATA)
-    ap.add_argument("--check", action="store_true", help="don't write; exit 1 if the on-disk SVG drifted from the data")
+    ap.add_argument("--check", action="store_true", help="don't write; exit 1 if the on-disk SVG or PNG drifted")
+    ap.add_argument("--svg-only", action="store_true", help="only write/check the SVG and skip PNG rasterization")
     args = ap.parse_args(argv)
 
     d = load_data(args.data)
     svg = svg_sweep(d)
     path = out_path(d)
+    png_path = png_path_for(path)
+    want_hash = svg_sha256(svg)
 
     if args.check:
         if read_text(path) != svg:
             print(f"DRIFT — {os.path.relpath(path, ROOT)} is stale (run: python tools/hero_sweep_gen.py)")
             return 1
-        print(f"check: {os.path.relpath(path, ROOT)} is up to date with {os.path.relpath(args.data, ROOT)}.")
+        if not args.svg_only:
+            if not os.path.isfile(png_path):
+                print(f"DRIFT — {os.path.relpath(png_path, ROOT)} is missing (run: python tools/hero_sweep_gen.py)")
+                return 1
+            with open(png_path, "rb") as fh:
+                got_hash = read_png_text_chunk(fh.read(), PNG_SVG_HASH_KEY)
+            if got_hash != want_hash:
+                print(
+                    f"DRIFT — {os.path.relpath(png_path, ROOT)} is stale relative to "
+                    f"{os.path.relpath(path, ROOT)} (run: python tools/hero_sweep_gen.py)"
+                )
+                return 1
+        print(f"check: {os.path.relpath(path, ROOT)} (and PNG) is up to date with {os.path.relpath(args.data, ROOT)}.")
         return 0
 
     with open(path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(svg)
     print(f"wrote {os.path.relpath(path, ROOT)}")
+    if not args.svg_only:
+        try:
+            render_png(path, png_path, svg)
+        except Exception as exc:
+            print(f"ERROR — failed to render {os.path.relpath(png_path, ROOT)}: {exc}")
+            return 1
+        print(f"wrote {os.path.relpath(png_path, ROOT)} (fak-svg-sha256={want_hash[:12]})")
     return 0
 
 

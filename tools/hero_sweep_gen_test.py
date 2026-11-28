@@ -50,7 +50,7 @@ def test_every_panel_and_headline_figure_renders():
     for fig in ["1,190 tok/s", "283", "4.21× faster", "5,861 tok/s", "3,012", "2,145",
                 "2.02 s", "3.72 s", "4.68 s", "1.84× faster",
                 "6,038 tok/s", "3,337", "2.4 µs", "6.9 ms", "2,849×",
-                "max|Δ|=0", "130.4 tok/s", "122.5", "115.7",
+                "max|Δ|=0", "59.3 tok/s", "48.3", "34.4", "1.23× vs fork",
                 "93.2 tok/s", "116.0 tok/s"]:
         assert fig in svg, f"missing headline figure {fig!r}"
 
@@ -58,7 +58,7 @@ def test_every_panel_and_headline_figure_renders():
 def test_desc_names_the_figures_shown():
     svg = _svg()
     assert DATA["desc"].split(".")[0] in svg
-    for fig in ["1,190", "283", "5,861", "3,012", "2.02 s", "3.72 s", "6,038", "3,337", "2,849x", "130.4", "93.2", "116.0"]:
+    for fig in ["1,190", "283", "5,861", "3,012", "2.02 s", "3.72 s", "6,038", "3,337", "2,849x", "59.3", "48.3", "93.2", "116.0"]:
         assert fig in DATA["desc"]
 
 
@@ -99,3 +99,49 @@ def test_log_multiplier_decode_panel_present():
 
 def test_check_is_idempotent():
     assert gen.main(["--check"]) == 0
+
+
+def test_png_text_chunk_roundtrip():
+    import struct
+    import zlib
+
+    def chunk(ctype: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(ctype + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
+    idat = zlib.compress(b"\x00\x00\x00\x00")
+    minimal_png = gen.PNG_SIGNATURE + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
+    stamped = gen.inject_png_text_chunk(minimal_png, gen.PNG_SVG_HASH_KEY, "deadbeef")
+    assert gen.read_png_text_chunk(stamped, gen.PNG_SVG_HASH_KEY) == "deadbeef"
+    restamped = gen.inject_png_text_chunk(stamped, gen.PNG_SVG_HASH_KEY, "cafebabe")
+    assert gen.read_png_text_chunk(restamped, gen.PNG_SVG_HASH_KEY) == "cafebabe"
+
+
+def test_check_fails_when_png_is_stale_or_unstamped(tmp_path, monkeypatch):
+    import struct
+    import zlib
+
+    def chunk(ctype: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(ctype + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", crc)
+
+    data_copy = dict(DATA)
+    data_copy["meta"] = dict(DATA["meta"], out_svg=str(tmp_path / "out.svg"))
+    data_file = tmp_path / "data.json"
+    data_file.write_text(json.dumps(data_copy), encoding="utf-8")
+
+    svg_text = gen.svg_sweep(data_copy)
+    (tmp_path / "out.svg").write_text(svg_text, encoding="utf-8", newline="\n")
+
+    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
+    idat = zlib.compress(b"\x00\x00\x00\x00")
+    unstamped_png = gen.PNG_SIGNATURE + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
+    (tmp_path / "out.png").write_bytes(unstamped_png)
+
+    monkeypatch.setattr(gen, "ROOT", str(tmp_path))
+    assert gen.main(["--data", str(data_file), "--check"]) == 1
+
+    stamped_png = gen.inject_png_text_chunk(unstamped_png, gen.PNG_SVG_HASH_KEY, gen.svg_sha256(svg_text))
+    (tmp_path / "out.png").write_bytes(stamped_png)
+    assert gen.main(["--data", str(data_file), "--check"]) == 0

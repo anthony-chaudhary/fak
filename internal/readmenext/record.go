@@ -540,7 +540,6 @@ func ApplyRecordUpdate(repoRoot string, cand HeroRecordInput, dryRun bool) (*Rec
 	}
 	outcome.NextActions = []string{
 		"python tools/hero_sweep_gen.py",
-		"bash visuals/render-hero-pngs.sh",
 		"python tools/readme_freshness_audit.py",
 	}
 

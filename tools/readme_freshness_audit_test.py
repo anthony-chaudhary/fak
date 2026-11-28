@@ -959,12 +959,35 @@ def test_live_showcase_sync_reads_the_real_homepage() -> None:
     assert c["status"] == "OK", c
 
 
-def _write_hero_assets(root: Path, *, svg: bool = True, png: bool = True) -> None:
+def _make_stamped_png(svg_bytes: bytes, override_hash: str | None = None) -> bytes:
+    import hashlib
+    import struct
+    import zlib
+
+    def chunk(ctype: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(ctype + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", crc)
+
+    digest = override_hash or hashlib.sha256(svg_bytes).hexdigest()
+    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
+    idat = zlib.compress(b"\x00\x00\x00\x00")
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", ihdr)
+        + chunk(b"IDAT", idat)
+        + chunk(b"tEXt", b"fak-svg-sha256\x00" + digest.encode("ascii"))
+        + chunk(b"IEND", b"")
+    )
+
+
+def _write_hero_assets(root: Path, *, svg: bool = True, png: bool = True, png_stale: bool = False) -> None:
     (root / "visuals").mkdir(parents=True, exist_ok=True)
+    svg_bytes = b"<svg/>"
     if svg:
-        (root / rfa.HERO_SWEEP_SVG_REL).write_text("<svg/>", encoding="utf-8")
+        (root / rfa.HERO_SWEEP_SVG_REL).write_bytes(svg_bytes)
     if png:
-        (root / rfa.HERO_SWEEP_PNG_REL).write_bytes(b"png")
+        override = ("0" * 64) if png_stale else None
+        (root / rfa.HERO_SWEEP_PNG_REL).write_bytes(_make_stamped_png(svg_bytes, override_hash=override))
 
 
 def test_hero_sweep_sync_ok_when_synced(tmp_path: Path) -> None:
@@ -1016,6 +1039,19 @@ def test_hero_sweep_sync_fails_when_embed_or_asset_missing(tmp_path: Path) -> No
     assert c["status"] == "FAIL"
     assert any("must embed" in item for item in c["items"]), c
     assert any("missing hero asset" in item for item in c["items"]), c
+
+
+def test_hero_sweep_sync_fails_when_png_stale_relative_to_svg(tmp_path: Path) -> None:
+    _write_hero_assets(tmp_path, png_stale=True)
+    readme = (
+        f"[![sweep]({rfa.HERO_SWEEP_PNG_REL})](docs/benchmarks/README.md)\n"
+        "<!-- readme-verified: 2026-11-27 vs VERSION 0.60.0 -->\n"
+    )
+    hw = json.dumps({"schema": rfa.HARDWARE_LATEST_SCHEMA, "as_of": "2026-11-26"})
+    hero = json.dumps({"meta": {"as_of": "2026-11-26"}})
+    c = rfa.check_hero_sweep_sync(readme, hw, hero, tmp_path)
+    assert c["status"] == "FAIL"
+    assert any("stale relative to" in item for item in c["items"]), c
 
 
 # --- self-contained runner (mirrors memory_recall_audit_test.py) -----------

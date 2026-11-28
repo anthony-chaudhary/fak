@@ -65,7 +65,6 @@ When a committed result materially beats a tracked hero record (`>= 5%` improvem
 ```bash
 fak readme record --panel "<panel>" --value <num> --commit <sha> --receipt <path>
 python tools/hero_sweep_gen.py
-bash visuals/render-hero-pngs.sh
 python tools/readme_freshness_audit.py
 ```
 
@@ -100,7 +99,7 @@ Before a benchmark claim is "shipped," verify:
 - [ ] **Measurement Status block** is present in the benchmark doc
 - [ ] **Reproduction command** documented
 - [ ] **Tombstoned outdated claims** if replacing old numbers
-- [ ] **README Hero Update Gate** (`hero_sweep_sync`): if a material record (`>= 5%` or fence flip) was beaten, `fak readme record`, `python tools/hero_sweep_gen.py`, `bash visuals/render-hero-pngs.sh`, and `python tools/readme_freshness_audit.py` ran green
+- [ ] **README Hero Update Gate** (`hero_sweep_sync`): if a material record (`>= 5%` or fence flip) was beaten, `fak readme record`, `python tools/hero_sweep_gen.py` (generating both SVG and stamped PNG), and `python tools/readme_freshness_audit.py` ran green
 
 **No benchmark is shipped until all boxes are checked.**
 

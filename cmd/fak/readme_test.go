@@ -744,7 +744,7 @@ func TestRunReadmeRecord(t *testing.T) {
 		t.Fatalf("expected skipped=true, material=false: %+v", skipOut)
 	}
 
-	// 3. Apply with --render-svg=false
+	// 3. Apply with --render-svg=false --render-png=false
 	stdout.Reset()
 	stderr.Reset()
 	code = runReadmeRecord(&stdout, &stderr, []string{
@@ -755,6 +755,7 @@ func TestRunReadmeRecord(t *testing.T) {
 		"--receipt", receiptRel,
 		"--date", "2026-11-28",
 		"--render-svg=false",
+		"--render-png=false",
 		"--json",
 	})
 	if code != 0 {
