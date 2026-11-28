@@ -387,6 +387,7 @@ func New(cfg Config) (*Server, error) {
 		table:                        cfg.Table,
 		scheduler:                    cfg.Scheduler,
 		pool:                         cfg.Pool,
+		sessionViews:                 newSessionViewRegistry(cfg.SessionViewCapacity),
 		resetOnBudget:                cfg.ResetOnBudget,
 		budgetDrained:                cfg.OnBudgetExhausted,
 		defaultTraceID:               strings.TrimSpace(cfg.DefaultTraceID),

@@ -228,6 +228,9 @@ func (s *Server) handleFakSession(w http.ResponseWriter, r *http.Request) {
 			s.handleFakSessionSubscribe(w, r, traceID)
 			return
 		}
+		if s.handleSessionViewVerb(w, r, traceID, verb) {
+			return
+		}
 		if s.handleSessionTokensVerb(w, r, traceID, verb) {
 			return
 		}
@@ -295,6 +298,9 @@ func (s *Server) handleFakSession(w http.ResponseWriter, r *http.Request) {
 		// git tree witness in one record, so it carries its own body and answers its own
 		// document (session_checkpoint.go) rather than the drive-state control shape.
 		if s.handleSessionCheckpointVerb(w, r, traceID, verb) {
+			return
+		}
+		if s.handleSessionViewVerb(w, r, traceID, verb) {
 			return
 		}
 		if s.handleSessionTokensVerb(w, r, traceID, verb) {

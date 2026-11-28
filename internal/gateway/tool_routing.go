@@ -209,6 +209,7 @@ func (s *Server) syscall(ctx context.Context, tool, rawArgs string, readOnly boo
 		s.metrics.observeOperation("syscall", wv, err, dur)
 		s.logGatewayOperation("syscall", opTrace, opTool, wv, err, dur)
 		s.activity.observeSyscallResult(opTrace, wv.Kind, env, time.Now())
+		s.observeSessionViewToolCall(opTrace, opTool, dur, wv, env, err)
 	}()
 	if nativeToolName(tool) == remoteMaintenanceTool {
 		readOnly = false

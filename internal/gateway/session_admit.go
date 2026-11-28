@@ -483,6 +483,7 @@ func (s *Server) debitServedSessionTurn(ctx context.Context, turn servedSessionT
 			CreatedTokens: su.CacheCreationInputTokens,
 		})
 	}
+	s.observeSessionViewTokenUsage(turn.traceID, turn.callID, usage, turnDur)
 	if armLease := armLeaseFromContext(ctx); armLease != nil {
 		armLease.Done(su.CompletionTokens+su.ContextTokens, nil)
 	}

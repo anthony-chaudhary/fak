@@ -742,6 +742,10 @@ type Config struct {
 	// and canary traffic distribution. When nil, New initializes a default router with v1 active.
 	HarnessRouter *harnessversion.StickySessionRouter
 
+	// SessionViewCapacity configures the in-memory bounded detail row retention
+	// capacity for each session's MaterializedView. <= 0 defaults to 50.
+	SessionViewCapacity int
+
 	// StopGate checks declared completion evidence at a model-final boundary. Nil disables it.
 	StopGate StopGateFunc
 	// DebitSession reports the just-served turn's token usage after the planner

@@ -513,6 +513,7 @@ type Server struct {
 	table                   *session.Table
 	scheduler               *session.Scheduler
 	pool                    *session.Pool
+	sessionViews            *sessionViewRegistry
 	kvEvictorMu             sync.RWMutex
 	kvEvictor               *IdleGatedEvictor
 	resetOnBudget           ResetOnBudgetFunc
