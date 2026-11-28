@@ -1014,7 +1014,9 @@ static bool ink2_attend_split(const float *q, const float *r, const float *sinks
   }
   if (!staged) osmem = 0;
   if (!AsymK8V4 && ink2_ats_flash() && headDim == 128 && maxKeys > 8192 && heads == kvHeads * 3) {
-    int splits = maxKeys >= 131072 ? 117 : (maxKeys >= 32768 ? 64 : 32);
+    // NVFP4 uses 128 regs/thread (max 4 blocks/SM on 188-SM sm_120 -> 752 blocks = 94 splits);
+    // FP8/FP16 use 95-96 regs/thread (5 blocks/SM -> 940 blocks -> 117 splits).
+    int splits = maxKeys >= 131072 ? (NVFP4 ? 94 : 117) : (maxKeys >= 32768 ? 64 : 32);
     if (const char *spEnv = getenv("FAK_INK2_FLASH_SPLITS")) {
       const int sv = atoi(spEnv);
       if (sv >= 16) splits = sv;
