@@ -151,6 +151,10 @@ var (
 var (
 	// ReasonName resolves a ReasonCode to its stable name (core + registered).
 	ReasonName = internalabi.ReasonName
+	// ReasonByName resolves a stable refusal name (e.g. "POLICY_BLOCK") to its code.
+	ReasonByName = internalabi.ReasonByName
+	// ReasonNames returns the closed core refusal vocabulary as a sorted slice of names.
+	ReasonNames = internalabi.ReasonNames
 	// FoldRank returns a VerdictKind's restrictiveness-lattice position.
 	FoldRank = internalabi.FoldRank
 )
@@ -179,24 +183,88 @@ const (
 
 // ReasonCode closed core vocabulary (+ the core-max boundary).
 const (
-	ReasonNone             = internalabi.ReasonNone
-	ReasonDefaultDeny      = internalabi.ReasonDefaultDeny
-	ReasonPolicyBlock      = internalabi.ReasonPolicyBlock
-	ReasonSelfModify       = internalabi.ReasonSelfModify
-	ReasonLeaseHeld        = internalabi.ReasonLeaseHeld
-	ReasonTrustViolation   = internalabi.ReasonTrustViolation
-	ReasonMalformed        = internalabi.ReasonMalformed
-	ReasonMisroute         = internalabi.ReasonMisroute
-	ReasonRateLimited      = internalabi.ReasonRateLimited
-	ReasonSecretExfil      = internalabi.ReasonSecretExfil
-	ReasonUnwitnessed      = internalabi.ReasonUnwitnessed
-	ReasonOversize         = internalabi.ReasonOversize
-	ReasonUnknownTool      = internalabi.ReasonUnknownTool
-	ReasonTaintEgress      = internalabi.ReasonTaintEgress
-	ReasonScopeCrossing    = internalabi.ReasonScopeCrossing
-	ReasonPromptInjection  = internalabi.ReasonPromptInjection
-	ReasonIntegrityRefuted = internalabi.ReasonIntegrityRefuted
-	ReasonCoreMax          = internalabi.ReasonCoreMax
+	ReasonNone                  = internalabi.ReasonNone
+	ReasonDefaultDeny           = internalabi.ReasonDefaultDeny
+	ReasonPolicyBlock           = internalabi.ReasonPolicyBlock
+	ReasonSelfModify            = internalabi.ReasonSelfModify
+	ReasonLeaseHeld             = internalabi.ReasonLeaseHeld
+	ReasonTrustViolation        = internalabi.ReasonTrustViolation
+	ReasonMalformed             = internalabi.ReasonMalformed
+	ReasonMisroute              = internalabi.ReasonMisroute
+	ReasonRateLimited           = internalabi.ReasonRateLimited
+	ReasonSecretExfil           = internalabi.ReasonSecretExfil
+	ReasonUnwitnessed           = internalabi.ReasonUnwitnessed
+	ReasonOversize              = internalabi.ReasonOversize
+	ReasonUnknownTool           = internalabi.ReasonUnknownTool
+	ReasonSecretDiscovered      = internalabi.ReasonSecretDiscovered
+	ReasonSecretRedacted        = internalabi.ReasonSecretRedacted
+	ReasonShellDialect          = internalabi.ReasonShellDialect
+	ReasonPIIRedacted           = internalabi.ReasonPIIRedacted
+	ReasonPIIExfil              = internalabi.ReasonPIIExfil
+	ReasonTaintEgress           = internalabi.ReasonTaintEgress
+	ReasonScopeCrossing         = internalabi.ReasonScopeCrossing
+	ReasonPromptInjection       = internalabi.ReasonPromptInjection
+	ReasonIntegrityRefuted      = internalabi.ReasonIntegrityRefuted
+	ReasonSpeculationMispredict = internalabi.ReasonSpeculationMispredict
+	ReasonSpeculativeEffectLeak = internalabi.ReasonSpeculativeEffectLeak
+	ReasonCoreMax               = internalabi.ReasonCoreMax
+	CoreReasonCount             = internalabi.CoreReasonCount
+)
+
+// MetaDenyRule is the Verdict.Meta key a refusing rung stamps with its DenyRuleID.
+const MetaDenyRule = internalabi.MetaDenyRule
+
+// DenyRule constants — the closed policy-rung vocabulary.
+const (
+	DenyRuleAllowGlob        = internalabi.DenyRuleAllowGlob
+	DenyRuleDenyRegex        = internalabi.DenyRuleDenyRegex
+	DenyRuleMaxBytes         = internalabi.DenyRuleMaxBytes
+	DenyRuleCLIReadOnly      = internalabi.DenyRuleCLIReadOnly
+	DenyRuleArgMalformed     = internalabi.DenyRuleArgMalformed
+	DenyRuleRCEPipe          = internalabi.DenyRuleRCEPipe
+	DenyRuleRmRf             = internalabi.DenyRuleRmRf
+	DenyRuleOutOfTreeWrite   = internalabi.DenyRuleOutOfTreeWrite
+	DenyRuleShellDialect     = internalabi.DenyRuleShellDialect
+	DenyRuleSudoLocal        = internalabi.DenyRuleSudoLocal
+	DenyRuleRunAsElevation   = internalabi.DenyRuleRunAsElevation
+	DenyRuleTerraformDestroy = internalabi.DenyRuleTerraformDestroy
+	DenyRuleDeviceOp         = internalabi.DenyRuleDeviceOp
+
+	DenyRuleSelfModifyPath      = internalabi.DenyRuleSelfModifyPath
+	DenyRuleSelfModifyCommand   = internalabi.DenyRuleSelfModifyCommand
+	DenyRuleSelfModifySynthTool = internalabi.DenyRuleSelfModifySynthTool
+	DenyRuleCredentialPathBlock = internalabi.DenyRuleCredentialPathBlock
+
+	DenyRuleSkipHooks            = internalabi.DenyRuleSkipHooks
+	DenyRuleSkipSigning          = internalabi.DenyRuleSkipSigning
+	DenyRuleCommitByPath         = internalabi.DenyRuleCommitByPath
+	DenyRuleRemoteRef            = internalabi.DenyRuleRemoteRef
+	DenyRuleTagForce             = internalabi.DenyRuleTagForce
+	DenyRuleTagDelete            = internalabi.DenyRuleTagDelete
+	DenyRuleAutostash            = internalabi.DenyRuleAutostash
+	DenyRuleResetHard            = internalabi.DenyRuleResetHard
+	DenyRuleCleanForce           = internalabi.DenyRuleCleanForce
+	DenyRuleOffTrunk             = internalabi.DenyRuleOffTrunk
+	DenyRuleHistoryRewrite       = internalabi.DenyRuleHistoryRewrite
+	DenyRulePushMirror           = internalabi.DenyRulePushMirror
+	DenyRulePushPrune            = internalabi.DenyRulePushPrune
+	DenyRuleNeverAmendShared     = internalabi.DenyRuleNeverAmendShared
+	DenyRuleUnattributablePush   = internalabi.DenyRuleUnattributablePush
+	DenyRuleUnscopedStash        = internalabi.DenyRuleUnscopedStash
+	DenyRuleWholeTreeDiscard     = internalabi.DenyRuleWholeTreeDiscard
+	DenyRuleSweepGuard           = internalabi.DenyRuleSweepGuard
+	DenyRulePullRebase           = internalabi.DenyRulePullRebase
+	DenyRuleForcePush            = internalabi.DenyRuleForcePush
+	DenyRuleAmend                = internalabi.DenyRuleAmend
+	DenyRuleCollectiveCommit     = internalabi.DenyRuleCollectiveCommit
+	DenyRuleSpuriousStagedDelete = internalabi.DenyRuleSpuriousStagedDelete
+)
+
+var (
+	// DenyRuleID canonicalizes a rung's authored rule label.
+	DenyRuleID = internalabi.DenyRuleID
+	// DenyRuleIDs returns the closed vocabulary as a sorted slice.
+	DenyRuleIDs = internalabi.DenyRuleIDs
 )
 
 // RefKind discriminator.
