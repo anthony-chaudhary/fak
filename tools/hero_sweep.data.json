@@ -1,22 +1,22 @@
 {
-  "_about": "SOURCE OF TRUTH for the fak BENCHMARK SWEEP grid (visuals/61-hero-benchmark-sweep.svg), rendered by tools/hero_sweep_gen.py. Sorted most important / best to worst, ending with the honest single-stream fence. Edit this file, then run `python tools/hero_sweep_gen.py`.",
+  "_about": "SOURCE OF TRUTH for the fak BENCHMARK SWEEP grid (visuals/61-hero-benchmark-sweep.svg), rendered by tools/hero_sweep_gen.py. Sorted most important / best to worst, ending with single-stream decode where fak trails. Edit this file, then run `python tools/hero_sweep_gen.py`.",
   "meta": {
-    "title": "fak — the agent kernel, the benchmark sweep",
+    "title": "fak benchmark sweep",
     "as_of": "2026-11-26",
     "out_svg": "visuals/61-hero-benchmark-sweep.svg",
     "authority": "fak/BENCHMARK-AUTHORITY.md",
     "receipts": "docs/benchmarks/published/rtx5080-inkling2-v060; docs/benchmarks/published/aegis-inkling2-prefill-nvfp4-w4a4; docs/benchmarks/README.md; BENCHMARK-AUTHORITY.md"
   },
   "kicker": "BENCHMARK SWEEP · INKLING-2-MINI ON RTX 5080 & KERNEL · 2026-11-26",
-  "title": "fak by the benchmarks — strongest wins to honest fence",
-  "subtitle": "Inkling-2-Mini UD-Q3_K_XL on one RTX 5080 16 GB (sm_120) plus model-independent kernel checks, sorted from largest verified leads to the single-stream fence where fak still trails.",
+  "title": "fak benchmarks: largest leads to where fak trails",
+  "subtitle": "Inkling-2-Mini UD-Q3_K_XL on one RTX 5080 16 GB (sm_120) plus model-independent kernel checks, sorted from largest leads to single-stream decode where fak trails.",
   "legend": [
     {
-      "label": "fak (the subject)",
+      "label": "fak",
       "color": "#2e8b57"
     },
     {
-      "label": "honest reference — the engine to beat on the same card and file, or a tuned baseline",
+      "label": "baseline: comparison engine on the same GPU and GGUF, or tuned reference",
       "color": "#9aa6b2"
     }
   ],
@@ -201,7 +201,7 @@
     {
       "name": "Served C1 decode (2k)",
       "pillar": "FENCE",
-      "foot": "fak trails here — the fork leads",
+      "foot": "fak trails here; fork leads",
       "commit": "7ba76a1caf",
       "y_max": 134,
       "fence": true,
@@ -222,6 +222,6 @@
       ]
     }
   ],
-  "footer": "Same GGUF per comparison (Wave-2 RTX 5080 sm_120f receipts; plain in-process decode 122.34 tok/s). 128k NVFP4 KV is opt-in (FAK_INKLING2_KV=nvfp4). M3 Pro native Metal receipts pending publication. Kernel: BENCHMARK-AUTHORITY.md.",
-  "desc": "An eight-panel benchmark sweep sorted from strongest leads to the honest fence. Inkling-2-Mini on an RTX 5080 16 GB: opt-in 128k all-resident prefill 1,190 vs 283 tok/s FP16 KV (4.21x); NVFP4 W4A4 pp512 prefill 5,861 vs 3,012 fork and 2,145 stock llama.cpp; served C4 2k TTFT 2.02 s vs 3.72 s fork and 4.68 s stock (1.84x faster); concurrent HTTP prefill 6,038 vs 3,337 tok/s fork; guard decision 2.4 us vs 6.9 ms spawned hook (2,849x); bit-exact external-write invalidation (max|delta|=0); served C4 2k E2E 130.4 vs 122.5 fork and 115.7 stock; fence: served C1 2k decode 93.2 vs 116.0 tok/s for the fork."
+  "footer": "Same GGUF per comparison (RTX 5080 sm_120f runs; plain in-process decode 122.34 tok/s). 128k NVFP4 KV is opt-in (FAK_INKLING2_KV=nvfp4). M3 Pro Metal results pending. Kernel: BENCHMARK-AUTHORITY.md.",
+  "desc": "An eight-panel benchmark sweep sorted from strongest leads to where fak trails. Inkling-2-Mini on an RTX 5080 16 GB: opt-in 128k all-resident prefill 1,190 vs 283 tok/s FP16 KV (4.21x); NVFP4 W4A4 pp512 prefill 5,861 vs 3,012 fork and 2,145 stock llama.cpp; served C4 2k TTFT 2.02 s vs 3.72 s fork and 4.68 s stock (1.84x faster); concurrent HTTP prefill 6,038 vs 3,337 tok/s fork; guard decision 2.4 us vs 6.9 ms spawned hook (2,849x); bit-exact external-write invalidation (max|delta|=0); served C4 2k E2E 130.4 vs 122.5 fork and 115.7 stock; trailing case: served C1 2k decode 93.2 vs 116.0 tok/s for the fork."
 }

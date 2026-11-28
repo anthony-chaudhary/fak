@@ -14,6 +14,7 @@ or `python -m pytest tools/doc_appeal_scorecard_test.py -q`.
 from __future__ import annotations
 
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -233,6 +234,50 @@ def test_voice_modest_bold_under_budget_ok() -> None:
              + " ".join(f"**k{i}**" for i in range(5)) + " close the paragraph cleanly.\n")
     v = das.axis_voice(das.parse(prose))
     assert not any("bold-emphasis past budget" in d for d in v["defects"]), v["defects"]
+
+
+def test_voice_flags_internal_jargon_in_prose() -> None:
+    v = _voice("Hardware-witnessed results stop at the honest fence.")
+    d = _defects(v).lower()
+    assert "hardware-witnessed" in d, v["defects"]
+    assert "honest fence" in d, v["defects"]
+
+
+def test_voice_flags_image_alt_jargon_and_cliche() -> None:
+    md = "# T\n\n![Sweep ending at the single-stream fence with seamless speed](visuals/x.png)\n"
+    v = das.axis_voice(das.parse(md))
+    d = _defects(v).lower()
+    assert "image alt:" in d and "single-stream fence" in d, v["defects"]
+    assert "seamless" in d, v["defects"]
+
+
+def test_voice_scans_linked_svg_and_png_sibling_svg() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "visuals").mkdir()
+        svg_bad = (
+            '<svg xmlns="http://www.w3.org/2000/svg">'
+            '<title>Benchmarks — honest fence</title>'
+            '<desc>Compared against an honest reference.</desc>'
+            '<text>ok</text></svg>'
+        )
+        (root / "visuals" / "chart.svg").write_text(svg_bad, encoding="utf-8")
+        (root / "visuals" / "chart.png").write_bytes(b"PNG")
+        md_png = "# T\n\n![Clean alt text](visuals/chart.png)\n"
+        sc = das.score_doc(md_png, "README.md", workspace=root)
+        d = " || ".join(sc["defects"]).lower()
+        assert "graphic (visuals/chart.svg):" in d, sc["defects"]
+        assert "honest fence" in d and "honest reference" in d, sc["defects"]
+
+        svg_clean = (
+            '<svg xmlns="http://www.w3.org/2000/svg">'
+            '<title>Benchmarks</title>'
+            '<desc>Compared against a baseline.</desc>'
+            '<text>100 tok/s</text></svg>'
+        )
+        (root / "visuals" / "chart.svg").write_text(svg_clean, encoding="utf-8")
+        sc_clean = das.score_doc(md_png, "README.md", workspace=root)
+        assert not any("graphic" in x for x in sc_clean["defects"]), sc_clean["defects"]
 
 
 # --- priority / scannability / organization --------------------------------

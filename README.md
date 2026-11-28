@@ -84,7 +84,7 @@ Set `FAK_INKLING2_SERVE_BATCH=0` to disable batching. To reproduce the fixed
 
 ## Benchmarks
 
-![fak benchmark sweep: Inkling-2-Mini on RTX 5080 and kernel checks, sorted from strongest wins to the single-stream fence](visuals/61-hero-benchmark-sweep.png)
+![fak benchmark sweep: Inkling-2-Mini on RTX 5080 and kernel checks, sorted from largest leads to where fak trails](visuals/61-hero-benchmark-sweep.png)
 
 On one RTX 5080 16 GB, `fak`’s own CUDA engine decodes Inkling-2-Mini at
 122.34 tok/s in-process (`kv=f16`, auto context 29,184). Over HTTP at 16K context
@@ -96,7 +96,7 @@ Single-stream served decode still trails `realugbun` (102.45 vs 118.63 tok/s
 at `C1_p512_d128`). Prefill uses 4-bit expert weights and activations (NVFP4 W4A4,
 default on an `sm_120f` build from `main`) and reads a 512-token prompt at 5,861 tok/s
 against 3,012 for the fork. The [benchmark index](docs/benchmarks/README.md) links the
-[Wave-2 RTX 5080 receipt](docs/benchmarks/published/rtx5080-inkling2-v060/RESULTS.md)
+[RTX 5080 results](docs/benchmarks/published/rtx5080-inkling2-v060/RESULTS.md)
 and the other comparisons.
 
 A matched HTTP test on one RTX 5080 measured aggregate prefill for uncached
@@ -121,13 +121,13 @@ zero-Python Go+CUDA binary. Datacenter Python stacks such as SGLang/FlashInfer
 and vLLM already ship FP4 KV. Local consumer runtimes like `llama.cpp` (#26989)
 and Ollama still use integer `q4_0`/`iq4_nl` KV.
 
-Hardware-witnessed on one 16 GB RTX 5080 (Inkling-2-Mini 26B hybrid MoE ·
+Measured on one 16 GB RTX 5080 (Inkling-2-Mini 26B hybrid MoE ·
 `UD-Q3_K_XL` · `ctx=131,072` · 121k uncached tokens · opt-in
 `FAK_INKLING2_KV=nvfp4`):
 
 - All 24/24 expert layers stay resident in 16 GB VRAM (0 GiB CPU/PCIe spill vs 12/24 layers spilled on FP16).
 - 128k prefill rises 4.21× (283 to 1,190 tok/s) and end-to-end wall time drops 4.10× (451s to 110s).
-- Decode rises +21.7% (13.9 to 16.9 tok/s) with exact 128k needle retrieval and 4/4 `llama.cpp` greedy oracle pass.
+- Decode rises +21.7% (13.9 to 16.9 tok/s) with exact 128k needle retrieval and 4/4 `llama.cpp` greedy match.
 - Both `nvfp4` and `fp8` KV stay opt-in while stricter needle-retrieval KL gating is in progress.
 
 ## Reference and guides
@@ -143,4 +143,4 @@ For the version history, see [CHANGELOG.md](CHANGELOG.md).
 
 [Apache-2.0 license](LICENSE)
 
-<!-- readme-verified: 2026-11-27 vs VERSION 0.60.0 + BENCHMARK-AUTHORITY · appeal-verified: 2026-11-25 · process: tools/readme_freshness_audit.py + tools/doc_appeal_scorecard.py + /refresh-readme -->
+<!-- readme-verified: 2026-11-28 vs VERSION 0.60.0 + BENCHMARK-AUTHORITY · appeal-verified: 2026-11-28 · process: tools/readme_freshness_audit.py + tools/doc_appeal_scorecard.py + /refresh-readme -->

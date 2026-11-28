@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1320" height="860" viewBox="0 0 1320 860" role="img" aria-labelledby="sw-title sw-desc">
-  <title id="sw-title">fak — the agent kernel, the benchmark sweep</title>
-  <desc id="sw-desc">An eight-panel benchmark sweep sorted from strongest leads to the honest fence. Inkling-2-Mini on an RTX 5080 16 GB: opt-in 128k all-resident prefill 1,190 vs 283 tok/s FP16 KV (4.21x); NVFP4 W4A4 pp512 prefill 5,861 vs 3,012 fork and 2,145 stock llama.cpp; served C4 2k TTFT 2.02 s vs 3.72 s fork and 4.68 s stock (1.84x faster); concurrent HTTP prefill 6,038 vs 3,337 tok/s fork; guard decision 2.4 us vs 6.9 ms spawned hook (2,849x); bit-exact external-write invalidation (max|delta|=0); served C4 2k E2E 130.4 vs 122.5 fork and 115.7 stock; fence: served C1 2k decode 93.2 vs 116.0 tok/s for the fork.</desc>
+  <title id="sw-title">fak benchmark sweep</title>
+  <desc id="sw-desc">An eight-panel benchmark sweep sorted from strongest leads to where fak trails. Inkling-2-Mini on an RTX 5080 16 GB: opt-in 128k all-resident prefill 1,190 vs 283 tok/s FP16 KV (4.21x); NVFP4 W4A4 pp512 prefill 5,861 vs 3,012 fork and 2,145 stock llama.cpp; served C4 2k TTFT 2.02 s vs 3.72 s fork and 4.68 s stock (1.84x faster); concurrent HTTP prefill 6,038 vs 3,337 tok/s fork; guard decision 2.4 us vs 6.9 ms spawned hook (2,849x); bit-exact external-write invalidation (max|delta|=0); served C4 2k E2E 130.4 vs 122.5 fork and 115.7 stock; trailing case: served C1 2k decode 93.2 vs 116.0 tok/s for the fork.</desc>
   <defs>
     <linearGradient id="sw-bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#fbfcfd"/>
@@ -25,9 +25,9 @@
   </defs>
   <rect width="1320" height="860" fill="url(#sw-bg)"/>
   <text x="56" y="58" class="k">BENCHMARK SWEEP · INKLING-2-MINI ON RTX 5080 &amp; KERNEL · 2026-11-26</text>
-  <text x="56" y="96" class="ti">fak by the benchmarks — strongest wins to honest fence</text>
-  <text x="56" y="124" class="sub">Inkling-2-Mini UD-Q3_K_XL on one RTX 5080 16 GB (sm_120) plus model-independent kernel checks, sorted from largest verified leads to the</text>
-  <text x="56" y="146" class="sub">single-stream fence where fak still trails.</text>
+  <text x="56" y="96" class="ti">fak benchmarks: largest leads to where fak trails</text>
+  <text x="56" y="124" class="sub">Inkling-2-Mini UD-Q3_K_XL on one RTX 5080 16 GB (sm_120) plus model-independent kernel checks, sorted from largest leads to single-stream</text>
+  <text x="56" y="146" class="sub">decode where fak trails.</text>
   <line x1="68" y1="356" x2="328" y2="356" stroke="#dfe5ea" stroke-width="1.5"/>
   <rect x="125" y="224.8" width="58" height="131.2" rx="5" fill="#2e8b57" stroke="#1f6b46" stroke-width="1"/>
   <text x="154" y="214.8" class="val" text-anchor="middle">1,190 tok/s</text>
@@ -164,12 +164,12 @@
   <text x="1166" y="665" class="who" text-anchor="middle">llama.cpp fork</text>
   <rect x="1032" y="680" width="181" height="26" rx="13" fill="#ffffff" stroke="#6a7685" stroke-width="1.5"/>
   <text x="1122" y="698" class="pill" text-anchor="middle">Served C1 decode (2k)</text>
-  <text x="1122" y="724" class="foot" text-anchor="middle">fak trails here — the fork leads</text>
+  <text x="1122" y="724" class="foot" text-anchor="middle">fak trails here; fork leads</text>
   <text x="1122" y="740" class="cm" text-anchor="middle">7ba76a1caf</text>
   <rect x="176" y="785" width="22" height="14" rx="3" fill="#2e8b57"/>
-  <text x="206" y="798" class="leg">fak (the subject)</text>
+  <text x="206" y="798" class="leg">fak</text>
   <rect x="396" y="785" width="22" height="14" rx="3" fill="#9aa6b2"/>
-  <text x="426" y="798" class="leg">honest reference — the engine to beat on the same card and file, or a tuned baseline</text>
-  <text x="56" y="828" class="ftr">Same GGUF per comparison (Wave-2 RTX 5080 sm_120f receipts; plain in-process decode 122.34 tok/s). 128k NVFP4 KV is opt-in (FAK_INKLING2_KV=nvfp4). M3 Pro native Metal</text>
-  <text x="56" y="843" class="ftr">receipts pending publication. Kernel: BENCHMARK-AUTHORITY.md.</text>
+  <text x="426" y="798" class="leg">baseline: comparison engine on the same GPU and GGUF, or tuned reference</text>
+  <text x="56" y="828" class="ftr">Same GGUF per comparison (RTX 5080 sm_120f runs; plain in-process decode 122.34 tok/s). 128k NVFP4 KV is opt-in (FAK_INKLING2_KV=nvfp4). M3 Pro Metal results pending.</text>
+  <text x="56" y="843" class="ftr">Kernel: BENCHMARK-AUTHORITY.md.</text>
 </svg>

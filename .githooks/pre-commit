@@ -69,6 +69,46 @@ if [ -n "$staged_files" ]; then
     fi
 fi
 
+# 2b. Shift-left README & hero graphic gate (path-scoped)
+if [ -n "$staged_files" ]; then
+    staged_readme=$(echo "$staged_files" | grep -E '^(README\.md|tools/hero_sweep\.data\.json|visuals/61-hero-benchmark-sweep\.(svg|png))$' || true)
+    if [ -n "$staged_readme" ]; then
+        PYTHON_BIN="python"
+        if ! command -v python >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+            PYTHON_BIN="python3"
+        fi
+        if [ -f "tools/doc_appeal_scorecard.py" ] && [ -f "README.md" ]; then
+            echo "Running doc-appeal scorecard on README.md..."
+            if ! "$PYTHON_BIN" tools/doc_appeal_scorecard.py --target README.md; then
+                echo "" >&2
+                echo "❌ COMMIT BLOCKED: README.md or linked graphics failed doc-appeal scorecard!" >&2
+                echo "   Remove AI slop / internal jargon and re-run: python tools/doc_appeal_scorecard.py" >&2
+                exit 1
+            fi
+        fi
+        if echo "$staged_readme" | grep -qE '^(tools/hero_sweep\.data\.json|visuals/61-hero-benchmark-sweep\.svg)$'; then
+            if [ -f "tools/hero_sweep_gen.py" ]; then
+                echo "Checking hero sweep SVG sync..."
+                if ! "$PYTHON_BIN" tools/hero_sweep_gen.py --check; then
+                    echo "" >&2
+                    echo "❌ COMMIT BLOCKED: visuals/61-hero-benchmark-sweep.svg drifted from tools/hero_sweep.data.json!" >&2
+                    echo "   Regenerate with: python tools/hero_sweep_gen.py" >&2
+                    exit 1
+                fi
+            fi
+        fi
+        if [ -f "tools/readme_freshness_audit.py" ] && [ -f "README.md" ]; then
+            echo "Running README freshness audit..."
+            if ! "$PYTHON_BIN" tools/readme_freshness_audit.py --json >/dev/null; then
+                echo "" >&2
+                echo "❌ COMMIT BLOCKED: README freshness audit failed!" >&2
+                echo "   Inspect with: python tools/readme_freshness_audit.py" >&2
+                exit 1
+            fi
+        fi
+    fi
+fi
+
 # 3. Companion Discovery: check $FAK_PRIVATE_ROOT or sibling ../fak-private
 # A linked worktree (.worktrees/<ticket>) has no sibling of its own; the main
 # checkout's parent holds the companion.

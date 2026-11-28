@@ -68,6 +68,7 @@ import argparse
 import json
 import re
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from statistics import pstdev
 from typing import Any
@@ -185,6 +186,15 @@ LLM_SCAFFOLD_PHRASES: list[str] = [
     "the truth is", "it's important to note", "it is important to note",
 ]
 
+# Internal harness jargon and AI-slop phrasing that must not leak into public
+# reader-facing prose, image alt-text, or linked SVG graphics.
+INTERNAL_JARGON_PHRASES: list[str] = [
+    "honest fence", "honest fences", "honest reference", "honest answer",
+    "honest test", "shown honestly", "single-stream fence", "evidence fence",
+    "sota-relative fence", "hardware-witnessed", "witness-gated",
+    "witnessed receipt", "witnessed claim",
+]
+
 # Hedging / filler words. SOFT only (density nudge) — one "essentially" is fine,
 # a cluster reads unsure. Never appeal-debt.
 HEDGE_WORDS: list[str] = [
@@ -198,6 +208,7 @@ HEDGE_WORDS: list[str] = [
 # ---------------------------------------------------------------------------
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*\S)\s*$")
 _LINK_RE = re.compile(r"\[(?P<text>[^\]]+)\]\((?P<target>[^)]+)\)")
+_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\(([^)]+)\)")
 # A passive-voice approximation: a be/get auxiliary followed by a past participle.
 # Crude (over-fires a little), so it is SOFT only — it nudges the score, never debt.
 _PASSIVE_RE = re.compile(
@@ -257,11 +268,17 @@ class Doc:
         # the scannability axis exempts these from the wall-of-text check. A lone
         # giant bullet is NOT exempt (it's a paragraph wearing a dash).
         self.list_blocks: set[int] = set()
+        # Markdown image references: (alt_text, src_path) on non-code/non-comment lines.
+        self.images: list[tuple[str, str]] = []
 
         block_start = 0
         block_buf: list[str] = []
         block_list_items = 0
         for lineno, raw, kind in self.lines:
+            if kind not in ("code", "comment", "frontmatter", "script"):
+                for m in _IMAGE_RE.finditer(raw):
+                    src = m.group(2).strip().split()[0].strip("<>")
+                    self.images.append((m.group(1), src))
             if kind == "heading":
                 m = _HEADING_RE.match(raw.strip())
                 if m:
@@ -559,7 +576,64 @@ def axis_priority(doc: Doc) -> dict[str, Any]:
             "defects": defects, "soft": soft}
 
 
-def axis_voice(doc: Doc) -> dict[str, Any]:
+def _extract_svg_text(svg_path: Path) -> str:
+    """Extract visible text from SVG <title>, <desc>, and <text> elements."""
+    try:
+        raw = svg_path.read_text(encoding="utf-8", errors="ignore")
+        root = ET.fromstring(raw)
+    except (OSError, ET.ParseError):
+        return ""
+    parts: list[str] = []
+    for elem in root.iter():
+        tag = elem.tag.rsplit("}", 1)[-1].lower()
+        if tag in ("title", "desc", "text"):
+            txt = " ".join("".join(elem.itertext()).split())
+            if txt:
+                parts.append(txt)
+    return " ".join(parts)
+
+
+def _resolve_svg_for_image(src_path: str, workspace: Path, target_rel: str) -> Path | None:
+    """Resolve a local markdown image path to an SVG file (direct or PNG sibling)."""
+    low = src_path.lower()
+    if low.startswith(("http://", "https://", "data:")):
+        return None
+    clean = src_path.split("#", 1)[0].split("?", 1)[0].strip()
+    if not clean:
+        return None
+    doc_dir = (workspace / target_rel).parent if target_rel else workspace
+    cand = (doc_dir / clean).resolve()
+    if not cand.exists():
+        cand = (workspace / clean).resolve()
+    if cand.suffix.lower() == ".svg" and cand.is_file():
+        return cand
+    if cand.suffix.lower() == ".png":
+        sib = cand.with_suffix(".svg")
+        if sib.is_file():
+            return sib
+    return None
+
+
+def _scan_phrase_groups(text: str) -> list[tuple[str, str]]:
+    """Return (kind, phrase) hits across cliché, scaffolding, and internal jargon."""
+    low = text.lower()
+    hits: list[tuple[str, str]] = []
+    for phrase in CLICHE_PHRASES:
+        pat = re.compile(r"\b" + re.escape(phrase) + r"\b", re.IGNORECASE)
+        for _ in pat.finditer(low):
+            hits.append(("cliché", phrase))
+    for phrase in LLM_SCAFFOLD_PHRASES:
+        pat = re.compile(re.escape(phrase).replace("'", "['’]"), re.IGNORECASE)
+        for _ in pat.finditer(low):
+            hits.append(("scaffolding", phrase))
+    for phrase in INTERNAL_JARGON_PHRASES:
+        pat = re.compile(r"\b" + re.escape(phrase) + r"\b", re.IGNORECASE)
+        for _ in pat.finditer(low):
+            hits.append(("internal/AI-slop", phrase))
+    return hits
+
+
+def axis_voice(doc: Doc, *, workspace: Path | None = None, target_rel: str = "") -> dict[str, Any]:
     """Human, not machine: few clichés, no em-dash flood, no over-leaned tic."""
     defects: list[str] = []
     soft: list[str] = []
@@ -582,6 +656,37 @@ def axis_voice(doc: Doc) -> dict[str, Any]:
             scaffold_hits.append(phrase)
     for ph in scaffold_hits:
         defects.append(f"LLM scaffolding phrase: “{ph}” (empty framing — cut or say it plainly)")
+
+    # Internal harness jargon / AI-slop phrasing in prose. HARD.
+    jargon_hits: list[str] = []
+    for phrase in INTERNAL_JARGON_PHRASES:
+        pat = re.compile(r"\b" + re.escape(phrase) + r"\b", re.IGNORECASE)
+        for _ in pat.finditer(low):
+            jargon_hits.append(phrase)
+    for ph in jargon_hits:
+        defects.append(f"internal/AI-slop phrase: “{ph}”")
+
+    # Image alt-text and linked SVG graphics. HARD.
+    alt_hits = 0
+    graphic_hits = 0
+    seen_svgs: set[Path] = set()
+    for alt_text, src_path in doc.images:
+        for kind, ph in _scan_phrase_groups(alt_text):
+            alt_hits += 1
+            defects.append(f"image alt: {kind} “{ph}”")
+        if workspace is not None:
+            svg_path = _resolve_svg_for_image(src_path, workspace, target_rel)
+            if svg_path is not None and svg_path not in seen_svgs:
+                seen_svgs.add(svg_path)
+                svg_text = _extract_svg_text(svg_path)
+                if svg_text:
+                    try:
+                        rel_svg = svg_path.relative_to(workspace.resolve()).as_posix()
+                    except ValueError:
+                        rel_svg = str(svg_path)
+                    for kind, ph in _scan_phrase_groups(svg_text):
+                        graphic_hits += 1
+                        defects.append(f"graphic ({rel_svg}): {kind} “{ph}”")
 
     # Em-dash flood. A generous budget scaled to length; each dash past it is one
     # debt unit, capped so this single device can't dominate the whole score.
@@ -632,6 +737,9 @@ def axis_voice(doc: Doc) -> dict[str, Any]:
     score = 100.0
     score -= 2 * len(cliche_hits)
     score -= 2 * len(scaffold_hits)
+    score -= 2 * len(jargon_hits)
+    score -= 2 * alt_hits
+    score -= 2 * graphic_hits
     score -= 1.5 * capped
     score -= 4 * max(0, notxy - NOT_X_BUT_Y_BUDGET)
     score -= 1.7 * bold_debt
@@ -639,6 +747,8 @@ def axis_voice(doc: Doc) -> dict[str, Any]:
     detail = (f"{len(cliche_hits)} cliché · {len(scaffold_hits)} scaffold · "
               f"{n_dash} em-dashes (budget {budget}) · {notxy} contrast-frame · "
               f"{bold_spans} bold (budget {bold_budget}) · {hedges} hedges")
+    if jargon_hits or alt_hits or graphic_hits:
+        detail += f" · {len(jargon_hits)} jargon · {alt_hits} alt · {graphic_hits} graphic"
     return {"axis": "voice", "score": _clamp(score), "detail": detail,
             "defects": defects, "soft": soft}
 
@@ -822,12 +932,12 @@ def grade_letter(score: float) -> str:
     return "F"
 
 
-def score_doc(text: str, target_rel: str) -> dict[str, Any]:
+def score_doc(text: str, target_rel: str, *, workspace: Path | None = None) -> dict[str, Any]:
     doc = parse(text)
     axes = [
         axis_clarity(doc),
         axis_priority(doc),
-        axis_voice(doc),
+        axis_voice(doc, workspace=workspace, target_rel=target_rel),
         axis_scannability(doc),
         axis_organization(doc),
     ]
@@ -903,7 +1013,7 @@ def collect(workspace: Path, target_rel: str = DEFAULT_TARGET_REL) -> dict[str, 
         return build_payload(workspace=str(root), target_rel=target_rel, doc=None,
                              error=f"cannot read {target_rel}: {exc}")
     return build_payload(workspace=str(root), target_rel=target_rel,
-                         doc=score_doc(text, target_rel))
+                         doc=score_doc(text, target_rel, workspace=root))
 
 
 def render(payload: dict[str, Any]) -> str:
