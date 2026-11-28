@@ -45,16 +45,13 @@ func TestFootprintWorkspaceJSON(t *testing.T) {
 	if report.Schema != "fak-workspace-footprint/1" {
 		t.Fatalf("report.Schema = %q, want fak-workspace-footprint/1", report.Schema)
 	}
-	// The repo now deliberately pins max reasoning effort on every OpenCode agent
-	// (operator directive), so the live report legitimately FAILs the 2.0x
-	// conservation target on the Subagent Thinking component. Assert the axes that
-	// must still hold, and that the bloat signal fires only when a routine agent
-	// carries a NON-default variant (max is not silently stale-passed).
-	if report.Verdict != "FAIL" {
-		t.Fatalf("report.Verdict = %q, want FAIL (operator-pinned max effort on routine agents)", report.Verdict)
+	// Sanitized opencode.json no longer pins elevated reasoning effort on
+	// routine agents, so the live report PASSes the 2.0x conservation target.
+	if report.Verdict != "PASS" {
+		t.Fatalf("report.Verdict = %q, want PASS (sanitized opencode.json without max effort)", report.Verdict)
 	}
-	if report.ConservationRatio >= 2.0 {
-		t.Fatalf("report.ConservationRatio = %.2f, want < 2.0 while max effort is pinned (the guard must not silently stale-pass)", report.ConservationRatio)
+	if report.ConservationRatio < 2.0 {
+		t.Fatalf("report.ConservationRatio = %.2f, want >= 2.0", report.ConservationRatio)
 	}
 	if len(report.Components) < 4 {
 		t.Fatalf("len(report.Components) = %d, want at least 4", len(report.Components))
