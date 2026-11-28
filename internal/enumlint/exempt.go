@@ -124,7 +124,6 @@ var exemptions = map[string]string{
 	"switch|internal/model|TestQwen38MTPMixedQ4KMForwardMatchesDequantizedReference":            "Unit test asserts mixed Q4_K format forward pass.",
 	"switch|internal/cachelayout|TestHybridCacheTypeRegistrySpine":                              "Test helper enumerates the subset of layer kinds it exercises; partial by design.",
 	"switch|internal/deepseekv4moe|cachePolicyReplayArm":                                        "Bench replay arm exercises the cache policies under test; remaining policies are handled by the default arm.",
-	"literal|internal/agent|ContextLayerMemo.PlanContextLayers.Stats.Reused":                    "Reused and Rendered partition the layer kinds; the registry layer is reported in Rendered on this path.",
 	"literal|internal/compute|vulkanMMCM1Formats":                                               "Format table lists only the dtypes with an mm_cm1 kernel; a missing key is the unsupported-format verdict.",
 	"literal|internal/model|unsanctionedHostStages":                                             "Complement of deviceOnlyAllowedHostStages: the two lists partition HostStage by design.",
 	"literal|internal/model|deviceOnlyAllowedHostStages":                                        "Measured sanctioned host stages under device-only; every other HostStage refuses by design.",
