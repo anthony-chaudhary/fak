@@ -1,6 +1,6 @@
 ---
 name: trajectory-control
-description: "The operator on-ramp to trajectory control (`trajctl`) — fak's live, forward-progress control plane over a DECLARED objective. Teaches the one primitive that carries the family (anything you want to progress gets a named, witnessed score, and every move is either improve-the-score or improve-the-scorer), then the four operator loops: declare an objective + plan + budget, read the CURVE (never a point) for the closed signal vocabulary (HEALTHY / STALL / DRIFT / DETOUR_OVERRUN), apply the when-to-nudge doctrine (the REGIME GATE. Use when this named workflow matches the task."
+description: "Operator on-ramp to `fak trajctl` — declare an objective + plan + budget, read the progress curve (`HEALTHY | STALL | DRIFT | DETOUR_OVERRUN`), and nudge only by regime. Use when steering a live objective."
 metadata:
   generated-by: fak project-assets sync
   canonical: ../../../.claude/skills/trajectory-control/SKILL.md
@@ -46,37 +46,38 @@ Three skills share the word "trajectory"; they do not overlap.
 Rule of thumb: **audit** asks "where did the tokens go?", **garden** asks "which
 past turns are cruft?", **control** asks "is this run still going where I asked?"
 
-`trajctl` is also **not** the scorecard family (those fold a repo surface into a
-`*_debt` integer), **not** `score-signal` (the CI-regression issue feeder), and
-**not** `loopdrive`'s binary GOAL.md witness — it adds the continuous curve
-*between* 0 and done, importing GOAL.md's Objective/Plan/Budget as its objective.
+`trajctl` is also **not** the scorecard family ([`scorecard`](../scorecard/SKILL.md) and
+[`score-2x`](../score-2x/SKILL.md) fold a repo surface into a `*_debt` integer), **not**
+`score-signal` (the CI-regression issue feeder), and **not** `loopdrive`'s binary
+GOAL.md witness — it adds the continuous curve *between* 0 and done, importing
+GOAL.md's Objective/Plan/Budget as its objective.
 
 ---
 
 ## Shipped surface vs. not-yet-shipped (be honest about the rung)
 
-`trajctl` is an epic mid-build. **What ships today is the data-plane leaf**
-`internal/trajctl`: the Objective + ScoreRow model, the four witness rungs, the
-closed status/witness vocabularies, and the append-only JSONL ledger
-(`Append` / `ReadLedgerFile` / `Fold`, schema `fak-trajctl/1`). It is a pure
-data-plane leaf by design — it does not score, steer, spawn, or shell out.
+What ships today across `internal/trajctl` and `cmd/fak/trajctl.go`:
 
-**Not yet shipped** (later children of #2533): the `fak trajctl declare` /
-`curve` verbs, the scorer registry + built-in scorers, the stop-hook that writes
-a curve point per turn, and the regime-gated re-anchor nudge. Where a step below
-would use one of those verbs, it is marked **[NOT YET SHIPPED]** and described
-conceptually. **Do not invent output for those steps** — run only the witnessed
-command.
+- **Data-plane leaf (`internal/trajctl`)**: Objective + ScoreRow model, four witness rungs (`W3`/`W2`/`W1`/`W0`), closed status/signal vocabularies, and the append-only JSONL ledger (`fak-trajctl/1`).
+- **Shipped `fak trajctl` CLI verbs** (`cmd/fak/trajctl.go`, `cmd/fak/trajctl_score.go`, `cmd/fak/trajctl_backtest.go`, `cmd/fak/trajctl_quote.go`):
+  - `declare` (`--id`, `--statement`, `--parent`, `--plan`, `--budget-turns`, `--budget-tokens`, `--from-goal`, optional `--rubric-base-url`)
+  - `close` (`--id`, `--status met|abandoned`, `--force`; depth-gated by `internal/depthadmit`)
+  - `depth` (`--id`; carried/declared phase count and frontier)
+  - `list` (`--status active|paused|met|abandoned|open|all`)
+  - `curve` (`--objective`; folds score rows into `HEALTHY | STALL | DRIFT | DETOUR_OVERRUN`)
+  - `fleet` (worst-first fleet objectives view)
+  - `score` (`--objective`, `--method judge`, `--base-url`, `--max-call-tokens`; appends a W1 row, never runs on the stop-hook path)
+  - `scorers` (calibration leaderboard vs W3 ground truth)
+  - `backtest` (`--scorer`, `--corpus`, `--incumbent`; offline qualification gate)
+  - `quote`, `quote-revise`, `quote-complete`, `quote-backtest` (cost-quote lifecycle)
 
-The deterministic, runnable witness of the shipped spine today:
+**Not yet shipped** as standalone CLI verbs: `fak trajctl nudge` / `steer` (the regime-gated nudge helper `trajctlNudgeBus` / `DecideNudge` exists in `cmd/fak/trajctl_nudge.go` and `internal/trajctl`, wired to the internal control bus rather than a top-level `fak trajctl` subcommand), and automatic per-turn stop-hook judge scoring. **Do not invent output for unshipped verbs** — run only the witnessed commands above.
+
+The deterministic, runnable witness of the shipped data plane:
 
 ```bash
-go test ./internal/trajctl/     # model + witness rungs + JSONL ledger round-trip, all green
+go test ./internal/trajctl/...     # model + witness rungs + JSONL ledger round-trip, all green
 ```
-
-That test appends an objective and one score row per witness rung (W3/W2/W1/W0),
-folds the ledger, and proves the fold keeps the latest objective plus the full
-score history — the ground the operator loops below stand on.
 
 ---
 
@@ -90,11 +91,9 @@ status}`; the status vocabulary is closed: `active | paused | met | abandoned`.
 Parent/child ids give you the hierarchy — epic > session goal > sub-agent
 assignment > detour — so a side-quest is a *child* objective, not lost context.
 
-- **[NOT YET SHIPPED]** `fak trajctl declare` will take a GOAL.md spec (or a
-  `/goal` condition / dispatch issue) and append the objective row. Today you can
-  construct the same record through the `internal/trajctl` API
-  (`trajctl.ObjectiveRecord` → `trajctl.Append`), which is what the green test
-  above exercises.
+- Run `fak trajctl declare --id <id> --statement "<text>" --budget-turns <N>` (or
+  `--from-goal GOAL.md`) to append the objective row. Add `--plan` phases so
+  `fak trajctl close --status met` can verify carried depth.
 - Declare the **budget** up front (turns / tokens before escalation). An
   objective with no budget cannot detect a `DETOUR_OVERRUN`.
 
@@ -117,10 +116,10 @@ Every score row carries a **witness rung**, same doctrine as `dos verify`:
 self-report (recorded, never gates alone). Trust the curve to the height of its
 rung — a W0 self-report is not a reason to act.
 
-- **[NOT YET SHIPPED]** `fak trajctl curve <objective-id>` will render the fold +
-  the signal. Today the fold primitive (`trajctl.Fold` → `State.ScoresFor`) is
-  shipped and tested; the CLI rendering and the STALL/DRIFT classifier are later
-  leaves.
+- Run `fak trajctl curve --objective <id>` (or `fak trajctl curve` for all open
+  objectives worst-first, or `--json` for the pinned schema). Use
+  `fak trajctl depth --id <id>` for carried phase progress and
+  `fak trajctl scorers` for scorer calibration.
 
 ### 3. When to nudge — the regime gate
 
@@ -148,10 +147,11 @@ Re-anchor content follows **checkpoint-and-re-read**: serialize objective + curv
 ledgered and scored (did the curve recover after the nudge?), so the intervention
 policy is calibrated from evidence, not vibes.
 
-- **[NOT YET SHIPPED]** the regime-gated re-anchor nudge over the `fak signal
-  steer` channel is the first steering leaf of the epic. Until it lands, apply
-  the gate **manually**: read the curve, and if it is `HEALTHY`, keep your hands
-  off the running session.
+- **[NOT YET SHIPPED as a standalone CLI verb]** `fak trajctl nudge` is not a
+  top-level subcommand yet; `trajctlNudgeBus` (`cmd/fak/trajctl_nudge.go`) and
+  `DecideNudge` (`internal/trajctl`) route degrading curves onto the internal
+  control bus. When driving manually, read `fak trajctl curve`, and if it is
+  `HEALTHY`, keep your hands off the running session.
 
 ### 4. Budget the detour — a side-quest is a child objective
 
@@ -179,20 +179,17 @@ never a model reward loop.
 
 ## The runnable demo (honest scope)
 
-The one deterministic, model-free, network-free witness that runs end-to-end
-today is the data-plane test — it proves the objective/score/witness-rung model
-and the JSONL ledger that every loop above stands on:
+Run the data-plane witness and the shipped `fak trajctl` CLI lifecycle:
 
 ```bash
-go test ./internal/trajctl/     # → ok  github.com/anthony-chaudhary/fak/internal/trajctl
+go test ./internal/trajctl/...  # → ok  github.com/anthony-chaudhary/fak/internal/trajctl
+fak trajctl list                # list open objectives in the ledger
+fak trajctl curve               # fold open objectives worst-first
+fak trajctl depth               # inspect carried phases and frontier
+fak trajctl scorers             # scorer calibration leaderboard vs W3
 ```
 
-The full **declare → curve → nudge** walkthrough against a live demo session
-depends on the `fak trajctl declare` / `curve` verbs and the stop-hook scorer,
-which are later children of epic #2533 and **not yet shipped**. When they land,
-this section becomes a `go run ./cmd/fak trajctl …` walkthrough with a real curve;
-until then, do not present those verbs as runnable. See
-`docs/run-the-demos.md` for the demo entry.
+See `docs/run-the-demos.md` for the demo entry.
 
 ---
 
@@ -200,12 +197,12 @@ until then, do not present those verbs as runnable. See
 
 A short operator note, not a wall:
 
-- the objective (statement + budget) and whether it is `active | paused | met`,
+- the objective (statement + budget) and whether it is `active | paused | met | abandoned`,
 - the **curve signal** (`HEALTHY / STALL / DRIFT / DETOUR_OVERRUN`) and the
   **witness rung** of the scores behind it — never quote a bare W0 as a reason,
 - the regime-gate verdict: if `HEALTHY`, the recommendation is **do nothing**,
 - for any detour, its budget, whether it overran, and whether it returned,
-- honestly, which step ran (the `go test` witness) vs. which is **not yet
-  shipped** and was described conceptually.
+- honestly, which `fak trajctl` / `go test` commands ran vs. which step (e.g.
+  automatic stop-hook judging or standalone `nudge` CLI) is **not yet shipped**.
 
 Stop there. A healthy curve is a reason to keep your hands off, not to steer.

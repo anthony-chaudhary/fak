@@ -1,7 +1,7 @@
 ---
 name: score-2x
 intent: Drive one scorecard surface's raw debt down 2×, rescore to prove the drop, then extend discovery without bounding or erasing the ledger.
-description: The generic 2×-then-discover loop the scorecard family runs — enumerate exhaustive raw debt, drive it down 2× with genuine fixes, rescore to PROVE the drop, and continuously harden discovery under a new metric version without capping debt or rewriting history. The conductor over the per-surface instruments (quality-score, industry-score, persona-score). Use when this named workflow matches the task.
+description: Drive one scorecard surface's raw debt down 2× with `fak score <name> --json`, rescore to prove the drop, and extend discovery under a new metric version without capping debt. Use when this workflow matches the task.
 disable-model-invocation: false
 user-invocable: true
 allowed-tools: Read, Bash, Write, Edit, Grep, Glob
@@ -44,19 +44,23 @@ hardens a metric in a way that can't be defended as a genuinely higher standard.
 
 ## Step 0 — Pick the surface (and read its instrument)
 
-The scorecard family lives in `tools/*_scorecard.py`; the shared doctrine is
-[`scorecard`](../scorecard/SKILL.md) and the unified ratchet is
-`tools/scorecard_control_pane.py`. Each has a paired RSI skill (`quality-score`,
-`industry-score`, `persona-score`, `steerability-score`, `appeal-score`,
-`conflation-score`, `agent-readiness`, `stability-score`, …).
+The primary front door is the native Go dispatcher `fak score <name> --json`
+(`fak score list` prints all 40 grouped scorecards, including `code-quality`,
+`conflation`, `agent-readiness`, `milestone`, `negframe`, `token-defaults`,
+`issue-hygiene`, `repo-hygiene`, `sota-coverage`, `lightgap`, `product`, …).
+The shared doctrine is [`scorecard`](../scorecard/SKILL.md) and the unified
+ratchet is `fak scorecard control-pane`. Python scripts in `tools/*_scorecard.py`
+remain only as fallback for surfaces not yet routed through `fak score` (such as
+`tools/industry_scorecard.py`, `tools/persona_readiness_scorecard.py`,
+`tools/steerability_scorecard.py`, and `tools/doc_appeal_scorecard.py`).
 
-- **A surface named?** Use it. (`code-quality` → `tools/code_quality_scorecard.py`.)
-- **No surface?** Run the control pane to see the portfolio, then pick the surface
-  with the **most room** — the worst grade / heaviest `*-debt`, *unless* a surface is
-  already at grade A (then it's a harden candidate, Step 4):
+- **A surface named?** Use `fak score <name> --json` (or its Python fallback if not in `fak score list`).
+- **No surface?** Run the native control pane to see the portfolio, then pick
+  the surface with the **most room** — the worst grade / heaviest `*-debt`,
+  *unless* a surface is already at grade A (then it's a harden candidate, Step 4):
 
   ```bash
-  python tools/scorecard_control_pane.py            # portfolio: every metric's debt + grade + trend
+  fak scorecard control-pane            # portfolio: every metric's debt + grade + trend
   ```
 
 Open that surface's `*-score` SKILL.md and obey **its** anti-gaming rules — they are
@@ -67,11 +71,22 @@ the instrument's own honesty rules; it sequences them.
 ## Step 1 — Fresh score: record the baseline
 
 Capture the machine payload BEFORE touching anything. The whole point is to prove a
-delta, so you need the before-number on disk, not in your head:
+delta, so you need the before-number on disk, not in your head. Use UTF-8-safe
+capture (PowerShell `>` writes UTF-16LE and mangles glyphs; use `Out-File -Encoding utf8`
+in PowerShell or `>` in Bash):
+
+```powershell
+# PowerShell (UTF-8 safe)
+fak score <name> --json | Out-File -Encoding utf8 _scratch/<name>-before.json
+```
 
 ```bash
-python tools/<x>_scorecard.py --json > /tmp/<x>-base.json    # Bash > preserves UTF-8; PowerShell > mangles glyphs
+# Bash
+fak score <name> --json > /tmp/<name>-base.json
 ```
+
+*(For surfaces not yet under `fak score`, run `python tools/<x>_scorecard.py --json`
+with the same UTF-8-safe capture.)*
 
 Read `corpus.score`, `corpus.grade`, `corpus.<x>_debt`, and `corpus.breakdown` (per-KPI
 debt, worst first). The per-KPI `defects` arrays ARE the work-list. **Write down
@@ -81,10 +96,18 @@ and extend discovery. Grade A does not close the ledger.
 
 ## Step 2 — Retire debt worst-first to HALVE it (genuine fixes only)
 
-Target the heaviest KPI (`breakdown[0]`) and work down. The bar for a 2× pass is
-**halving the actionable HARD debt** (N → ≤N/2) — doubling a 70-ish score is
-impossible since it caps at 100, so the honest "2×" always lives on the *debt* axis.
-3× is N → ≤⌈(N+2)/3⌉ (the `--compare` ladder computes both targets for you).
+Rank candidate KPIs/defects by **`expected_debt_drop / time_cost`** (highest debt
+retired per unit of edit/verify time first, breaking ties toward the heaviest KPI
+`breakdown[0]`). The bar for a 2× pass is **halving the actionable HARD debt**
+(N → ≤N/2) — doubling a 70-ish score is impossible since it caps at 100, so the
+honest "2×" always lives on the *debt* axis. 3× is N → ≤⌈(N+2)/3⌉ (the `--compare`
+ladder computes both targets for you).
+
+### Trajectory-grounded anti-churn rules
+
+- **Prefer native `fak` verbs** (`fak score`, `fak scorecard control-pane`, `fak scoreboard`) over raw shell/Python pipelines when a native verb exists.
+- **Bound every output**: capture full JSON to a file and inspect bounded slices; never dump unbounded JSON into model context.
+- **No polling loops**: run one-shot commands with synchronous waits; never poll in a loop for status or background tasks.
 
 Fix only via the surface skill's **safe, genuine classes** — add the real affordance,
 write the real test, correct the real overclaim, split the real monolith. Per the
@@ -103,8 +126,14 @@ the halving and never convert an honest partial into a claimed 2×.
 
 Re-run the **full** scorecard (not a `--no-toolchain` fast path) against the baseline:
 
+```powershell
+# PowerShell
+fak score <name> --compare _scratch/<name>-before.json
+```
+
 ```bash
-python tools/<x>_scorecard.py --compare /tmp/<x>-base.json
+# Bash
+fak score <name> --compare /tmp/<name>-base.json
 ```
 
 The `--compare` renderer prints the per-group debt deltas and a VERDICT ladder:
@@ -118,10 +147,10 @@ the committed snapshot so the doc matches the tree (each scorecard documents its
 `--markdown` / `--markdown-dir` form):
 
 ```bash
-python tools/<x>_scorecard.py --markdown --stamp YYYY-MM-DD > docs/<X>-SCORECARD.md
+fak score <name> --markdown --stamp YYYY-MM-DD > docs/<X>-SCORECARD.md
 ```
 
-> Scorecards without `--compare` (e.g. `code_quality_scorecard.py`) state the program
+> Scorecards without `--compare` (e.g. `fak score code-quality`) state the program
 > target in prose — compute the delta by hand from the two `--json` reads: `debt N→M`.
 
 If you hit the 2× (or 3×) target: this is a normal ship — **go to Step 5**. If the
@@ -176,8 +205,8 @@ re-floor it. After the harden edit lands and you've retired the first round of n
 surfaced debt, re-pin:
 
 ```bash
-python tools/scorecard_control_pane.py --check      # see the per-metric trend (now RED on this metric — expected)
-python tools/scorecard_control_pane.py --pin        # re-floor the portfolio at the new, harder baseline
+fak scorecard control-pane --check      # see the per-metric trend (now RED on this metric — expected)
+fak scorecard control-pane --pin        # re-floor the portfolio at the new, harder baseline
 ```
 
 Commit `tools/scorecard_baseline.json` in the **same lane** as the threshold/KPI edit
