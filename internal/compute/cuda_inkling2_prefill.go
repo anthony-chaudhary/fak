@@ -12,6 +12,7 @@ import "C"
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"unsafe"
 )
@@ -444,6 +445,50 @@ func (c *cudaBackend) Ink2GraphEndSlot(slot int) error {
 	cudaMu.Lock()
 	defer cudaMu.Unlock()
 	return ink2Status("graph end slot", C.fcuda_ink2_graph_end_slot(C.int(slot)))
+}
+
+// Ink2VQ8MMQ runs Q8_0 dense projection on SM120 int8 Tensor Cores (k_ink2d_mmq<Q8_0>)
+// with caller-owned cached quantized activation scratch q (Tpad*(in/4 + in/16) float32 words).
+func (c *cudaBackend) Ink2VQ8MMQ(w Tensor, x, q, y Ink2Ref, rows int, quantize bool) (bool, error) {
+	if w.Dtype != Q8_0 || w.Quant == nil || w.Quant.Block != 32 || w.Buf() == nil || len(w.Shape) != 2 || rows < 1 {
+		return false, nil
+	}
+	out, in := w.Shape[0], w.Shape[1]
+	if out < 1 || out > math.MaxInt32/rows || in < 128 || in%128 != 0 {
+		return false, nil
+	}
+	tpad := ((rows + 63) / 64) * 64
+	if tpad > math.MaxInt32/(in/4+in/16) || in > math.MaxInt32/tpad {
+		return false, nil
+	}
+	qWords := tpad * (in/4 + in/16)
+	valid := func(ref Ink2Ref, count int) bool {
+		return ref.T.Buf() != nil && ref.T.Dtype == F32 && ref.Off >= 0 && ref.Off <= ref.T.Numel()-count
+	}
+	if (quantize && !valid(x, rows*in)) || !valid(q, qWords) || !valid(y, rows*out) {
+		return false, nil
+	}
+	cudaMu.Lock()
+	defer cudaMu.Unlock()
+	wb := c.cudaBufForSubmit(w)
+	if wb == nil || wb.ptr == nil || wb.scales == nil {
+		return false, nil
+	}
+	qBase := unsafe.Pointer(c.ink2F(q))
+	qx := (*C.int8_t)(qBase)
+	xs := unsafe.Add(qBase, tpad*in)
+	var xp *C.float
+	qFlag := C.int(0)
+	if quantize {
+		xp = c.ink2F(x)
+		qFlag = 1
+	}
+	rc := C.fcuda_ink2p_dense_mmq_q8_cached(wb.ptr, (*C.float)(wb.scales), xp, qx, xs, c.ink2F(y),
+		C.int(out), C.int(in), C.int(rows), qFlag)
+	if rc == 1 {
+		return false, nil
+	}
+	return true, ink2Status("verify q8 mmq", rc)
 }
 
 func (c *cudaBackend) Ink2GraphLaunchSlot(slot int) error {

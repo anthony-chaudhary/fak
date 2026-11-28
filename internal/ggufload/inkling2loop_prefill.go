@@ -63,7 +63,8 @@ type ink2Prefill struct {
 	// verify chunk does, without the verify chunk's conv log, device positions or head.
 	fewRows bool
 	// q8 maps a scratch activation offset to its Q8_0 codes for this visit
-	q8 map[int]ink2Ref
+	q8    map[int]ink2Ref
+	q8MMQ map[ink2PackedQ8Key]ink2Ref
 	// in holds the chunk's embedding rows; unset reads the session's prefillIn
 	in ink2Ref
 	// cohort, when set, splits the chunk into the prompt segments of cohort sequences
@@ -278,6 +279,7 @@ func (s *inkling2Resident) prefill(ctx context.Context, prompt []int) (int, erro
 		p.keepOff, p.scrOff = 0, 0
 		clear(p.keepScales)
 		clear(p.keepCols)
+		clear(p.q8MMQ)
 		if s.draft != nil {
 			s.fail(s.dev.Ink2Write(s.verifyPos, []float32{intBits(s.pos)}))
 		}
@@ -321,9 +323,59 @@ func (s *inkling2Resident) prefill(ctx context.Context, prompt []int) (int, erro
 	return int(got[0]), nil
 }
 
+type ink2Q8MMQVerifier interface {
+	Ink2VQ8MMQ(w compute.Tensor, x, q, y ink2Ref, rows int, quantize bool) (bool, error)
+}
+
+type ink2PackedQ8Key struct {
+	offset, cols, rows int
+}
+
+func (p *ink2Prefill) mmQ8MMQ(m ink2Mat, x, y ink2Ref, rows int) bool {
+	if m.t.Dtype != compute.Q8_0 || m.t.Quant == nil || m.t.Quant.Block != 32 ||
+		m.cols < 128 || m.cols%128 != 0 || rows < 8 {
+		return false
+	}
+	dev, ok := p.vd.(ink2Q8MMQVerifier)
+	if !ok && p.s != nil {
+		dev, ok = p.s.be.(ink2Q8MMQVerifier)
+	}
+	if !ok {
+		return false
+	}
+	key := ink2PackedQ8Key{x.Off, m.cols, rows}
+	cache := x.T.Buf() == p.scr.T.Buf()
+	q, cached := p.q8MMQ[key]
+	fresh := !cache || !cached
+	if fresh {
+		tpad := ((rows + 63) / 64) * 64
+		q = p.tmp(tpad * (m.cols/4 + m.cols/16))
+		if p.s != nil && p.s.err != nil {
+			return true
+		}
+	}
+	ran, err := dev.Ink2VQ8MMQ(m.t, x, q, y, rows, fresh)
+	if ran || err != nil {
+		if ran && err == nil && fresh && cache {
+			if p.q8MMQ == nil {
+				p.q8MMQ = make(map[ink2PackedQ8Key]ink2Ref)
+			}
+			p.q8MMQ[key] = q
+		}
+		p.fail(err)
+		return true
+	}
+	return false
+}
+
 func (p *ink2Prefill) mm(m ink2Mat, x ink2Ref) ink2Ref {
 	y := p.tmp(p.T * m.rows)
 	if p.s.err != nil {
+		return y
+	}
+	if ((p.verify && p.T >= 8 && p.T <= 56 && os.Getenv("FAK_MATCHED_VERIFY_Q8_MMQ") == "1") ||
+		(!p.verify && p.cohort == nil && p.T == 8 && os.Getenv("FAK_MATCHED_ORDINARY_Q8_MMQ") == "1")) &&
+		p.mmQ8MMQ(m, x, y, p.T) {
 		return y
 	}
 	// a verify chunk reads each weight once for all its rows, each row equal to the
@@ -976,6 +1028,7 @@ func (p *ink2Prefill) forward(last bool) {
 	visit := func() {
 		p.scrOff = 0
 		clear(p.q8)
+		clear(p.q8MMQ)
 		if s.draft != nil {
 			for _, v := range s.draft.tapVisits() {
 				if v == nv {

@@ -521,6 +521,45 @@ static int matmul(const uint8_t *W, const float *S, const float *X, float *Y, in
 
 }  // namespace ink2d
 
+extern "C" int fcuda_ink2p_dense_mmq_q8_cached(const void *W, const float *S, const float *X,
+                                               int8_t *qx, void *xs_raw, float *Y, int out, int in, int T,
+                                               int quantize) {
+  float2 *xs = (float2 *)xs_raw;
+  if (!W || !S || !qx || !xs || !Y || out <= 0 || T <= 0 || in <= 0 || (in % ink2d::kBK) != 0 ||
+      (quantize && (!X || ((uintptr_t)X & 15) != 0)) || ((uintptr_t)W & 15) != 0 ||
+      ((uintptr_t)qx & 15) != 0 || ((uintptr_t)xs & 15) != 0)
+    return (int)cudaErrorInvalidValue;
+  const int Tpad = (T + ink2d::kBN - 1) / ink2d::kBN * ink2d::kBN;
+  if (Tpad / ink2d::kBN > 65535) return (int)cudaErrorInvalidValue;
+  if (quantize) {
+    const dim3 qg((in / 4 + 255) / 256, Tpad);
+    FCUDA_TS("k_ink2p_dense_quant", qg, ink2d::k_ink2p_dense_quant<<<qg, 256, 0, g_stream>>>(X, qx, xs, in, T));
+    cudaError_t qe = cudaGetLastError();
+    if (qe != cudaSuccess) return (int)qe;
+  }
+  static int cached_nsm = 0;
+  if (cached_nsm == 0) {
+    int dev = 0, nsm = 84;
+    if (cudaGetDevice(&dev) == cudaSuccess)
+      cudaDeviceGetAttribute(&nsm, cudaDevAttrMultiProcessorCount, dev);
+    cached_nsm = nsm > 0 ? nsm : 84;
+  }
+  const long tiles128 = (long)((out + 127) / 128) * (Tpad / ink2d::kBN);
+  const int bm = tiles128 >= cached_nsm / 2 ? 128 : 64;
+  if (bm == 128) {
+    const dim3 grid((out + 127) / 128, Tpad / ink2d::kBN);
+    FCUDA_TS("k_ink2d_mmq_q8", grid,
+             (ink2d::k_ink2d_mmq<ink2d::Q8_0, 128><<<grid, ink2d::kThreads, 0, g_stream>>>(
+                 (const uint8_t *)W, S, qx, xs, Y, out, in, T)));
+  } else {
+    const dim3 grid((out + 63) / 64, Tpad / ink2d::kBN);
+    FCUDA_TS("k_ink2d_mmq_q8", grid,
+             (ink2d::k_ink2d_mmq<ink2d::Q8_0, 64><<<grid, ink2d::kThreads, 0, g_stream>>>(
+                 (const uint8_t *)W, S, qx, xs, Y, out, in, T)));
+  }
+  return (int)cudaGetLastError();
+}
+
 // fcuda_ink2p_dense_mmq: Y[T][out] = X[T][in] * W^T on the int8 tensor cores. kind is the GGUF dtype
 // family: 8 = Q8_0 (W = int8 codes [out][in], S = f32 per-32 scales [out][in/32], block 32 only),
 // 4 = Q4_K, 5 = Q5_K, 6 = Q6_K (W = raw GGUF super-blocks, S unused). Returns a CUDA status;

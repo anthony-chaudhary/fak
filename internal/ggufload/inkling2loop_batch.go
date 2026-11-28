@@ -400,6 +400,10 @@ func (s *inkling2Resident) batchShapeChunkLimit(C, ctx, chunk, limit int) (inkli
 	if few := min(C, inkling2BatchFewRowsMost(os.LookupEnv)); few > 0 && inkling2BatchFewRows(be, few, os.LookupEnv) != nil {
 		sh.scr += inkling2BatchFewRowsScratch(hp, few)
 	}
+	if os.Getenv("FAK_MATCHED_VERIFY_Q8_MMQ") == "1" || os.Getenv("FAK_MATCHED_ORDINARY_Q8_MMQ") == "1" {
+		q8Cols := max(hp.Hidden, hp.Heads*hp.HeadDim)
+		sh.scr += 6*64*(q8Cols/4+q8Cols/16) + 6*64
+	}
 	sh.caps = inkling2BatchCaps(hp, s.baseCaps, ctx, sh.prefillT)
 	sh.decodeNeed = inkling2BatchBytes(hp, sh.caps, C, sh.keep, sh.scr, kvHalf)
 	sh.need = sh.decodeNeed
@@ -443,6 +447,7 @@ func (b *inkling2Batch) begin(C, ctx int) error {
 	b.p.T = C
 	b.p.keepOff, b.p.scrOff = 0, 0
 	clear(b.p.q8)
+	clear(b.p.q8MMQ)
 	b.p.grouped = inkling2BatchGrouped(C, os.LookupEnv)
 	b.p.vd, b.p.fewRows = nil, false
 	if vd := inkling2BatchFewRows(s.be, C, os.LookupEnv); vd != nil {
@@ -934,6 +939,7 @@ func (b *inkling2Batch) forward() {
 	h := hp.Hidden
 	p.keepOff, p.scrOff = 0, 0
 	clear(p.q8)
+	clear(p.q8MMQ)
 	cur := p.hold(b.C * h)
 	if s.err == nil {
 		s.fail(s.dev.Ink2RMS(b.in, s.tokNorm, cur, b.C, h, hp.NormEps))
@@ -942,6 +948,7 @@ func (b *inkling2Batch) forward() {
 	visit := func() {
 		p.scrOff = 0
 		clear(p.q8)
+		clear(p.q8MMQ)
 	}
 	var blocks []ink2Ref
 	for il := 0; il < hp.CoreStart; il++ {
