@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"sort"
 	"testing"
 	"time"
@@ -96,6 +97,17 @@ func monotonicGranularity() time.Duration {
 func TestSyscallServeLatencyDistribution(t *testing.T) {
 	if raceDetectorEnabled {
 		t.Skip("latency distribution gate is not meaningful under go test -race instrumentation")
+	}
+
+	if os.Getenv("FAK_TEST_SYSCALL_SERVE_ISOLATED") != "1" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestSyscallServeLatencyDistribution$", "-test.v")
+		cmd.Env = append(os.Environ(), "FAK_TEST_SYSCALL_SERVE_ISOLATED=1")
+		out, err := cmd.CombinedOutput()
+		t.Logf("%s", string(out))
+		if err != nil {
+			t.Fatalf("isolated latency distribution child failed: %v", err)
+		}
+		return
 	}
 
 	const (
