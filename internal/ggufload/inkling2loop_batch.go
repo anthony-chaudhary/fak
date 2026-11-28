@@ -987,6 +987,9 @@ func (b *inkling2Batch) mvC1(m ink2Mat, x ink2Ref) ink2Ref {
 		return y
 	}
 	if m.t.Dtype == compute.Q8_0 && x.T.Buf() == p.scr.T.Buf() {
+		if p.q8 == nil {
+			p.q8 = make(map[int]ink2Ref)
+		}
 		q, seen := p.q8[x.Off]
 		if !seen {
 			q = p.tmp(m.cols/4 + m.cols/32)
