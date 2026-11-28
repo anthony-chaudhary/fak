@@ -6,18 +6,12 @@ import (
 	"go/token"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"testing"
 
 	internalabi "github.com/anthony-chaudhary/fak/internal/abi"
+	"github.com/anthony-chaudhary/fak/internal/testenv/repotest"
 	pkgabi "github.com/anthony-chaudhary/fak/pkg/abi"
 )
-
-func findRepoRoot() string {
-	_, file, _, _ := runtime.Caller(0)
-	// file is .../pkg/abi/parity_test.go -> repo root is two levels up
-	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
-}
 
 func extractExportedIdents(t *testing.T, path string) map[string]string {
 	fset := token.NewFileSet()
@@ -58,7 +52,7 @@ func extractExportedIdents(t *testing.T, path string) map[string]string {
 }
 
 func TestABIParityWithInternalABI(t *testing.T) {
-	root := findRepoRoot()
+	root := repotest.Root(t)
 	reasonsPath := filepath.Join(root, "internal", "abi", "reasons.go")
 	denyrulesPath := filepath.Join(root, "internal", "abi", "denyrules.go")
 	pkgAbiPath := filepath.Join(root, "pkg", "abi", "abi.go")
