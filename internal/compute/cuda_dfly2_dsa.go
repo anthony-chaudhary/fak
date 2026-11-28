@@ -24,6 +24,8 @@ import "C"
 import (
 	"fmt"
 	"math"
+	"sort"
+	"time"
 	"unsafe"
 )
 
@@ -222,4 +224,118 @@ func CUDADFly2SparseMLAFwd(
 		return nil, nil, fmt.Errorf("dfly2 dsa cuda: lse D2H memcpy failed (%d)", int(st))
 	}
 	return out, lse, nil
+}
+
+// BenchmarkCUDADFly2SparseMLAStep allocates device-resident buffers, runs
+// warmup + timed launches of fak_dfly2_sparse_mla_fwd_f32 without H2D/D2H in
+// the timed loop, and returns P50 and P90 kernel latency in microseconds.
+func BenchmarkCUDADFly2SparseMLAStep(
+	be *cudaBackend,
+	q, kv []float32,
+	indices []int32,
+	sink []float32,
+	cfg DFly2SparseMLAConfig,
+	launches, warmup, iters int,
+) (p50US, p90US float64, err error) {
+	if be == nil {
+		return 0, 0, fmt.Errorf("dfly2 dsa cuda: nil cudaBackend")
+	}
+	if launches <= 0 || iters <= 0 {
+		return 0, 0, fmt.Errorf("dfly2 dsa cuda: launches=%d iters=%d must be > 0", launches, iters)
+	}
+	dim := cfg.Dim
+	if dim == 0 {
+		dim = DFly2DSALatentDim
+	}
+	totalDim := dim + cfg.TailDim
+	outLen := cfg.Batch * cfg.SeqLen * cfg.Heads * dim
+	lseLen := cfg.Batch * cfg.SeqLen * cfg.Heads
+	smScale := float64(cfg.SMScale)
+	if smScale == 0 {
+		smScale = 1.0 / math.Sqrt(float64(totalDim))
+	}
+	smScaleLog2 := smScale * math.Log2E
+
+	cudaMu.Lock()
+	defer cudaMu.Unlock()
+
+	allocCopy := func(src unsafe.Pointer, bytes int) (unsafe.Pointer, error) {
+		ptr := C.fcuda_malloc(C.size_t(bytes))
+		if ptr == nil {
+			return nil, fmt.Errorf("dfly2 dsa cuda: device malloc %d bytes failed", bytes)
+		}
+		if st := C.fcuda_h2d_checked(ptr, src, C.size_t(bytes)); st != 0 {
+			C.fcuda_free(ptr)
+			return nil, fmt.Errorf("dfly2 dsa cuda: H2D memcpy failed (%d)", int(st))
+		}
+		return ptr, nil
+	}
+
+	dq, err := allocCopy(unsafe.Pointer(&q[0]), len(q)*4)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer C.fcuda_free(dq)
+
+	dkv, err := allocCopy(unsafe.Pointer(&kv[0]), len(kv)*4)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer C.fcuda_free(dkv)
+
+	didx, err := allocCopy(unsafe.Pointer(&indices[0]), len(indices)*4)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer C.fcuda_free(didx)
+
+	dsink, err := allocCopy(unsafe.Pointer(&sink[0]), len(sink)*4)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer C.fcuda_free(dsink)
+
+	dout := C.fcuda_malloc(C.size_t(outLen * 4))
+	if dout == nil {
+		return 0, 0, fmt.Errorf("dfly2 dsa cuda: device malloc out failed")
+	}
+	defer C.fcuda_free(dout)
+
+	dlse := C.fcuda_malloc(C.size_t(lseLen * 4))
+	if dlse == nil {
+		return 0, 0, fmt.Errorf("dfly2 dsa cuda: device malloc lse failed")
+	}
+	defer C.fcuda_free(dlse)
+
+	runOnce := func() error {
+		for l := 0; l < launches; l++ {
+			st := C.fak_dfly2_sparse_mla_fwd_f32(
+				(*C.float)(dq), (*C.float)(dkv), (*C.int32_t)(didx), (*C.float)(dsink),
+				(*C.float)(dout), (*C.float)(dlse),
+				C.int(cfg.Batch), C.int(cfg.SeqLen), C.int(cfg.SeqLenKV), C.int(cfg.Heads),
+				C.int(dim), C.int(cfg.TailDim), C.int(cfg.TopK), C.double(smScaleLog2),
+			)
+			if st != 0 {
+				return fmt.Errorf("kernel error %d", int(st))
+			}
+		}
+		return nil
+	}
+
+	for w := 0; w < warmup; w++ {
+		if err := runOnce(); err != nil {
+			return 0, 0, err
+		}
+	}
+
+	samplesUS := make([]float64, iters)
+	for it := 0; it < iters; it++ {
+		t0 := time.Now()
+		if err := runOnce(); err != nil {
+			return 0, 0, err
+		}
+		samplesUS[it] = float64(time.Since(t0).Nanoseconds()) / 1000.0
+	}
+	sort.Float64s(samplesUS)
+	return samplesUS[len(samplesUS)/2], samplesUS[(len(samplesUS)*9)/10], nil
 }
