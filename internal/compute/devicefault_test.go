@@ -335,6 +335,7 @@ func TestDeviceFaultObserveErrorClassifiesPackageErrors(t *testing.T) {
 		{"kernel", &Qwen35GDNKernelError{Stage: "conv", Code: 7}, DeviceFaultExecution, 7},
 		{"invalid-state", &Qwen35GDNInvalidStateError{Operand: "recurrent_state"}, DeviceFaultExecution, 0},
 		{"allocation", &DeviceAllocError{Bytes: 4096, Site: "dalloc", Class: MemoryWeights}, DeviceFaultAllocation, 0},
+		{"gdn-allocation", &Qwen35GDNAllocationError{Operand: "output", Bytes: 4096}, DeviceFaultAllocation, 0},
 	}
 	for _, tc := range poisoning {
 		t.Run(tc.name, func(t *testing.T) {

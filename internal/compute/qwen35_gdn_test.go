@@ -31,6 +31,10 @@ func TestQwen35GDNTypedRefusalsCarryStableIdentity(t *testing.T) {
 	if !errors.As(err, &allocation) || !strings.Contains(err.Error(), "managed-memory fallback refused") {
 		t.Fatalf("allocation refusal lost its device-only detail: %T %v", err, err)
 	}
+	var devAlloc *DeviceAllocError
+	if !errors.As(err, &devAlloc) || devAlloc.Bytes != 4096 || devAlloc.Site != "output" {
+		t.Fatalf("allocation refusal does not satisfy DeviceAllocError: %v", devAlloc)
+	}
 	err = &Qwen35GDNInvalidStateError{Operand: "conv_state"}
 	var invalid *Qwen35GDNInvalidStateError
 	if !errors.As(err, &invalid) || !strings.Contains(err.Error(), "free it and reinitialize state") {

@@ -82,6 +82,7 @@ func (e *Qwen35GDNResidencyError) Unwrap() error {
 type Qwen35GDNAllocationError struct {
 	Operand string
 	Bytes   int
+	Class   MemoryClass
 }
 
 func (e *Qwen35GDNAllocationError) Error() string {
@@ -89,6 +90,31 @@ func (e *Qwen35GDNAllocationError) Error() string {
 		return "compute: nil Qwen3.5 GDN allocation error"
 	}
 	return fmt.Sprintf("compute: cuda Qwen3.5 GDN device-only allocation failed for %s (%d bytes); managed-memory fallback refused", e.Operand, e.Bytes)
+}
+
+// DemandClass reports the memory demand class for strict GDN allocation failures.
+func (e *Qwen35GDNAllocationError) DemandClass() MemoryClass {
+	if e == nil || e.Class == "" {
+		return MemoryUnknown
+	}
+	return e.Class
+}
+
+// As satisfies errors.As targeting *DeviceAllocError so callers observing the
+// allocation fault boundary receive the existing contract.
+func (e *Qwen35GDNAllocationError) As(target any) bool {
+	if e == nil || target == nil {
+		return false
+	}
+	if dae, ok := target.(**DeviceAllocError); ok {
+		*dae = &DeviceAllocError{
+			Bytes: e.Bytes,
+			Site:  e.Operand,
+			Class: e.DemandClass(),
+		}
+		return true
+	}
+	return false
 }
 
 // Qwen35GDNInvalidStateError marks an in-place state buffer whose contents can

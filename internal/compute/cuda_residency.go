@@ -78,7 +78,7 @@ func (c *cudaBackend) dallocDeviceOnlyClass(nbytes int, class MemoryClass, site 
 	}
 	buf, err := c.dallocDeviceClass(nbytes, class, site)
 	if err != nil {
-		return nil, &Qwen35GDNAllocationError{Operand: site, Bytes: nbytes}
+		return nil, &Qwen35GDNAllocationError{Operand: site, Bytes: nbytes, Class: class}
 	}
 	return buf, nil
 }
