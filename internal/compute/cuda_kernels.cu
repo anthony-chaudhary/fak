@@ -323,3 +323,4 @@ static int g_qwen35_gdn_test_fault_stage = 0;
 #ifdef FAK_CUDA_MEGAKERNEL_TASKGRAPH
 #include "cuda/megakernel_taskgraph.cuh"
 #endif
+#include "cuda/dfly2_dsa.cuh"
