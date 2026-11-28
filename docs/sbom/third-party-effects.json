@@ -29,6 +29,19 @@
     },
     {
       "class": "ci_action",
+      "reference": "actions/cache@v4",
+      "consumer_domains": [
+        ".github/workflows"
+      ],
+      "status": "used",
+      "pin": "unresolved",
+      "digest": "",
+      "license_record": "none",
+      "enforcement": "internal/architest/effects_register_test.go (inventory only: a new effect must be registered; no version or digest drift check)",
+      "note": "GitHub Actions cache action used by ci-fast, release-artifacts, release-cadence, and release-macos workflows; moving major tag."
+    },
+    {
+      "class": "ci_action",
       "reference": "actions/cache/restore@v4",
       "consumer_domains": [
         ".github/workflows"
