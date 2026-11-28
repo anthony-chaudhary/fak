@@ -357,3 +357,52 @@ func TestInkling2CUDAWideCohortPrefillMatchesScalar(t *testing.T) {
 		}
 	}
 }
+
+// TestInkling2CUDABatchDecodeIdenticalPromptsConverge guards against mixed-chunk
+// precision cliffs (small-T GEMM/controller kernel cutoffs) where identical prompts
+// split across unequal prefill chunk sizes diverge and cause greedy batch rows to
+// break lockstep identity.
+func TestInkling2CUDABatchDecodeIdenticalPromptsConverge(t *testing.T) {
+	m, be := openInkling2CUDAForTest(t, "")
+	defer m.Close()
+	prompt := inkling2OracleCases[0].prompt
+	const n = 64
+	const ctx = 512
+
+	checkCohort := func(t *testing.T, c int) {
+		t.Helper()
+		prompts := make([][]int, c)
+		for i := range prompts {
+			prompts[i] = prompt
+		}
+		got, st, err := inkling2BatchGreedy(m, be, prompts, n, ctx)
+		var refused *Inkling2BatchMemoryError
+		if errors.As(err, &refused) {
+			t.Skipf("C=%d refused for memory: %v", c, err)
+		}
+		if err != nil {
+			t.Fatalf("C=%d: %v", c, err)
+		}
+		for i := 1; i < len(got); i++ {
+			for j := range got[i] {
+				if got[i][j] != got[0][j] {
+					t.Fatalf("C=%d: row %d diverged from row 0 at step %d (%d vs %d; prefill=%s)",
+						c, i, j, got[i][j], got[0][j], st.Prompt)
+				}
+			}
+		}
+		t.Logf("C=%d converged across %d steps (prefill=%s, agg=%.2f tok/s)",
+			c, st.DecodeSteps, st.Prompt, st.AggregateTokensPerSecond())
+	}
+
+	t.Run("default_chunk_C27_30_32", func(t *testing.T) {
+		for _, c := range []int{27, 30, 32} {
+			checkCohort(t, c)
+		}
+	})
+
+	t.Run("chunk96_C32", func(t *testing.T) {
+		t.Setenv(inkling2PrefillChunkEnv, "96")
+		checkCohort(t, 32)
+	})
+}

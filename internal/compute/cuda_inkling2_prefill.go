@@ -33,9 +33,14 @@ func (c *cudaBackend) Ink2PMatMul(w Tensor, x, y Ink2Ref, T int) error {
 	wb := c.cudaBufForSubmit(w)
 	xp, yp := c.ink2F(x), c.ink2F(y)
 	P := C.int(T)
-	// Prompt panels run the int8 tensor-core MMQ GEMM; it declines (cudaErrorInvalidValue, nothing enqueued)
-	// on shapes it does not cover, which then take the legacy launcher below.
-	if kind, ok := Ink2PDenseMMQKind(w.Dtype, w.Quant, T, out, in, ink2PrefillFast("dense")); ok {
+	// Prompt panels run the int8 tensor-core MMQ GEMM for all T >= 1 so multi-chunk cohort
+	// prefill tails never cross a T < 16 precision boundary; Ink2PDenseMMQKind retains T >= 16
+	// for generic throughput heuristics while P still passes the true token count T.
+	mmqT := T
+	if mmqT > 0 && mmqT < 16 {
+		mmqT = 16
+	}
+	if kind, ok := Ink2PDenseMMQKind(w.Dtype, w.Quant, mmqT, out, in, ink2PrefillFast("dense")); ok {
 		var scales *C.float
 		if w.Dtype == Q8_0 {
 			scales = (*C.float)(wb.scales)
