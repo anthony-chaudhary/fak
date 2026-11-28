@@ -118,6 +118,8 @@ void fcuda_pool_stats(size_t *pooledBytes, size_t *buckets, size_t *largestBucke
 void fcuda_pool_set_cap(size_t cap_bytes);
 void fcuda_pool_cap_stats(size_t *cap, size_t *bytes, size_t *peak, unsigned long long *hits,
                           unsigned long long *misses, unsigned long long *evictions);
+void fcuda_pool_trim_to_watermark(size_t watermark_bytes);
+int fcuda_pool_trim_to_watermark_checked(size_t watermark_bytes);
 /* fcuda_panel_peak_reset restarts the peak of panel bytes held plus cached. */
 void fcuda_panel_peak_reset(void);
 void fcuda_h2d(void *d, const void *h, size_t bytes);
@@ -717,6 +719,11 @@ int fcuda_paged_kv_write_pages_f32(float *k_cache, float *v_cache, float *k2_cac
 int fcuda_paged_kv_gather_f32(float *dst, const float *cache, const int *block_table, int tokens,
                               int num_kv_heads, int head_size, int block_size, int key_layout);
 int fcuda_paged_store_int(int *dst, int value);
+int fcuda_paged_chunked_prefill_attention_f32(
+    const float *dQ, const float *dKCache, const float *dVCache,
+    const int *dBlockTable, int maxBlocksPerSeq,
+    const float *dKFresh, const float *dVFresh, float *dOut,
+    int tokens, int prefix, int nH, int nKV, int hd, int block_size, float scale);
 
 /* Dense HAL prompt panel (model.promptPanelBackend). fcuda_rope_panel_f32 rotates row t of
  * dX [tokens, nHeads*headDim] at start+t into dY. fcuda_causal_attention_panel_f32 attends
@@ -732,6 +739,12 @@ int fcuda_causal_attention_panel_f32(const float *dQ, const float *dK, const flo
  * thread blocks and online softmax merging. */
 int fcuda_spec_verify_attention_f32(const float *dQ, const float *dK, const float *dV, float *dOut,
                                    int qLen, int kvLen, int nH, int nKV, int hd, float scale);
+int fcuda_spec_verify_attention_batch_invariant_f32(
+    const float *dQ, const float *dK, const float *dV, float *dOut,
+    int qLen, int kvLen, int nH, int nKV, int hd, float scale);
+int fcuda_spec_verify_recompute_check_f32(
+    const float *dQ, const float *dK, const float *dV, const float *dVerifyOut,
+    int qLen, int kvLen, int nH, int nKV, int hd, float scale, int *outFirstMismatch);
 
 /* Arbitrary 2D causal tree verification attention for K=qLen<=32. Mask row q
  * is a host uint32 bitset containing exactly self plus candidate ancestors;
@@ -771,6 +784,14 @@ int fcuda_argmax_f32(const float *dLogits, int n);
 int fcuda_dsa_index_select_f32(const float *dIndexQ, const float *dIndexK, const float *dWeights,
                                int nKeys, int nH, int indexDim, int queryPos,
                                int topK, float scale, int *outIdx);
+int fcuda_dsa_index_quant_and_cache_i8(
+    const float *dIndexK, int8_t *dKCache, float *dScaleCache,
+    const int *blocks, int num_map_blocks, int num_cache_blocks,
+    int first_offset, int tokens, int indexDim);
+int fcuda_dsa_index_select_quant_i8(const float *dIndexQ, const int8_t *dIndexKQ,
+                                    const float *dIndexKScales, const float *dWeights,
+                                    int nKeys, int nH, int indexDim, int queryPos,
+                                    int topK, float scale, int *outIdx);
 
 /* AWQ (Activation-aware Weight Quantization) 4-bit kernels.
  * AWQ format: 4-bit weights packed 2 per byte (nibble-packed), per-channel scales.

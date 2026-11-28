@@ -1,5 +1,6 @@
 #ifndef FAK_CUDA_INKLING2_PREFILL_DENSE_H
 #define FAK_CUDA_INKLING2_PREFILL_DENSE_H
+#include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
