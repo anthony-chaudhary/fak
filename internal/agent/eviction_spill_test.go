@@ -413,6 +413,7 @@ func TestSpillCopyBeforeReleaseAndSlotGate(t *testing.T) {
 			CheckpointSlots: 4,
 		}
 		store := newLocalSSDSnapshotStoreWithConfig(disk, 130, cfg)
+		t.Cleanup(func() { _ = store.Close() })
 
 		k1, k2, k3 := spillDigest(51), spillDigest(52), spillDigest(53)
 		p1, p2, p3 := bytes.Repeat([]byte("1"), 60), bytes.Repeat([]byte("2"), 60), bytes.Repeat([]byte("3"), 60)
@@ -459,12 +460,20 @@ func TestSpillCopyBeforeReleaseAndSlotGate(t *testing.T) {
 		blocked := &spillBlockedStore{inner: disk2, gate: gate, entered: entered}
 		bCfg := localSSDSpillConfig{MaxDiskBytes: 1 << 20, MaxEntryBytes: 1 << 20, PutTimeout: 5 * time.Second, StopBudget: 5 * time.Second}
 		bStore := newLocalSSDSnapshotStoreWithStore(blocked, disk2, 1<<20, bCfg)
-		defer close(gate)
+		var item1Done <-chan error
+		defer func() {
+			close(gate)
+			if item1Done != nil {
+				<-item1Done
+			}
+			_ = bStore.Close()
+		}()
 
 		item1, _, err := bStore.stageSpillItem(ctx, spillDigest(54), []byte("inflight"))
 		if err != nil {
 			t.Fatal(err)
 		}
+		item1Done = item1.done
 		select {
 		case <-entered:
 		case <-time.After(3 * time.Second):

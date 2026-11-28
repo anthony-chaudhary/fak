@@ -72,6 +72,7 @@ internal/compute/cuda/inkling2_loop.cuh	k_ink2_expert_iq<INK2_IQ2XS>	256	256	lit
 internal/compute/cuda/inkling2_loop.cuh	k_ink2_expert_iq<INK2_IQ3S>	256	256	literal	iqgrid	in * sizeof(float)
 internal/compute/cuda/inkling2_loop.cuh	k_ink2_expert_iq<INK2_IQ3XXS>	256	256	literal	iqgrid	in * sizeof(float)
 internal/compute/cuda/inkling2_loop.cuh	k_ink2_expert_iq<INK2_IQ4NL>	256	256	literal	iqgrid	in * sizeof(float)
+internal/compute/cuda/inkling2_loop.cuh	k_ink2_expert_iq<INK2_IQ4XS>	256	256	literal	iqgrid	in * sizeof(float)
 internal/compute/cuda/inkling2_loop.cuh	k_ink2_expert_iq<INK2_Q3K>	256	256	literal	iqgrid	in * sizeof(float)
 internal/compute/cuda/inkling2_loop.cuh	k_ink2_expert_nvfp4	256	256	literal	nvgrid	in * sizeof(float)
 internal/compute/cuda/inkling2_loop.cuh	k_ink2_expert_scale	256	256	literal	dim3((rows + 255) / 256, k)	0
