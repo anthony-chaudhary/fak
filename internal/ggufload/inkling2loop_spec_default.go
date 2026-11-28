@@ -26,6 +26,15 @@ func Inkling2MetalSpecDefault(be compute.Backend) Inkling2SpecDefault {
 	return Inkling2SpecDefault{Depth: inkling2SpecMaxDraft, Draft: inkling2DraftAuto}
 }
 
+// Inkling2CUDASpecDefault is the default-on greedy speculation for CUDA resident
+// sessions when the backend exposes the Inkling-2 verify ops.
+func Inkling2CUDASpecDefault(be compute.Backend) Inkling2SpecDefault {
+	if be == nil || !inkling2SpecCapable(be) || !strings.Contains(strings.ToLower(be.Name()), "cuda") {
+		return Inkling2SpecDefault{}
+	}
+	return Inkling2SpecDefault{Depth: 4, Draft: inkling2DraftAuto}
+}
+
 // inkling2SpecCapable reports whether be has every op family the resident
 // verify chunk calls.
 func inkling2SpecCapable(be compute.Backend) bool {

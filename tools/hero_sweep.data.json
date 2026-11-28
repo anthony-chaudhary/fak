@@ -125,48 +125,59 @@
       ]
     },
     {
-      "name": "Guard decision boundary",
-      "pillar": "SECURITY",
-      "foot": "in-process vs spawned hook · M3 Pro (log)",
-      "commit": "bcad56e",
-      "y_max": 1.0,
-      "log_multiplier": "2,849×",
+      "name": "C=16 batch decode",
+      "pillar": "INFERENCE",
+      "foot": "RTX PRO 6000 · f16 · ctx=512 · 1.70× stock",
+      "commit": "19c562aa68",
+      "callout": "1.70× vs stock",
+      "y_max": 1080,
       "bars": [
         {
           "who": "fak",
           "badge": "f",
-          "v": 1.0,
-          "label": "2.4 µs",
+          "v": 944.5,
+          "label": "944.5 tok/s",
           "subject": true
         },
         {
-          "who": "spawned hook",
-          "badge": "H",
-          "v": 0.22,
-          "label": "6.9 ms"
+          "who": "llama.cpp",
+          "badge": "L",
+          "v": 555.1,
+          "label": "555.1"
+        },
+        {
+          "who": "fork",
+          "badge": "F",
+          "v": 545.1,
+          "label": "545.1"
         }
       ]
     },
     {
-      "name": "Invalidation on external write",
-      "pillar": "CORRECTNESS",
-      "foot": "bit-exact vs a clean run",
-      "commit": "0fc39aa",
-      "y_max": 1.0,
-      "capability": true,
+      "name": "Greedy spec decode (C1)",
+      "pillar": "SERVING",
+      "foot": "RTX 5080 · temp=0 · dspark vs none/ngram",
+      "commit": "ad7083736feb",
+      "y_max": 145,
       "bars": [
         {
           "who": "fak",
           "badge": "f",
-          "v": 1.0,
-          "label": "max|Δ|=0",
+          "v": 123.6,
+          "label": "123.6 tok/s",
           "subject": true
         },
         {
-          "who": "field",
-          "badge": "—",
-          "v": 0.0,
-          "label": "—"
+          "who": "fork",
+          "badge": "F",
+          "v": 115.8,
+          "label": "115.8"
+        },
+        {
+          "who": "fork ngram",
+          "badge": "N",
+          "v": 114.9,
+          "label": "114.9"
         }
       ]
     },
@@ -200,29 +211,29 @@
       ]
     },
     {
-      "name": "Served C1 decode (2k)",
+      "name": "AMD Vulkan decode",
       "pillar": "FENCE",
-      "foot": "fak trails here; fork leads",
-      "commit": "7ba76a1caf",
-      "y_max": 134,
+      "foot": "last run Oct 2026; AMD deprioritized",
+      "commit": "caa02db68",
+      "y_max": 35,
       "fence": true,
       "bars": [
         {
           "who": "fak",
           "badge": "f",
-          "v": 93.2,
-          "label": "93.2 tok/s"
+          "v": 4.61,
+          "label": "4.61 tok/s"
         },
         {
-          "who": "llama.cpp fork",
-          "badge": "F",
-          "v": 116.0,
-          "label": "116.0 tok/s",
+          "who": "30 tok/s target",
+          "badge": "T",
+          "v": 30.0,
+          "label": "30.0 tok/s",
           "subject": true
         }
       ]
     }
   ],
-  "footer": "Same GGUF per comparison (Blackwell RTX 5080 sm_120f & RTX PRO 6000 sm_120; plain in-process decode 122.34 tok/s). 128k NVFP4 KV is opt-in (FAK_INKLING2_KV=nvfp4). M3 Pro Metal results pending. Kernel: BENCHMARK-AUTHORITY.md.",
-  "desc": "An eight-panel benchmark sweep sorted from largest leads to where fak trails. Inkling-2-Mini on NVIDIA Blackwell: opt-in 128k all-resident prefill 1,190 vs 283 tok/s FP16 KV (4.21x); NVFP4 W4A4 pp512 prefill 5,861 vs 3,012 fork and 2,145 stock llama.cpp; served C4 2k TTFT 2.02 s vs 3.72 s fork and 4.68 s stock (1.84x faster); concurrent HTTP prefill 6,038 vs 3,337 tok/s fork; guard decision 2.4 us vs 6.9 ms spawned hook (2,849x); bit-exact external-write invalidation (max|delta|=0); 512k deep-KV FP8 decode 59.3 vs 48.3 fork and 34.4 stock (1.23x vs fork); trailing case: served C1 2k decode 93.2 vs 116.0 tok/s for the fork."
+  "footer": "Same GGUF per comparison (Blackwell RTX 5080 sm_120f & RTX PRO 6000 sm_120; plain in-process decode 122.34 tok/s). 128k NVFP4 KV is opt-in (FAK_INKLING2_KV=nvfp4). AMD Vulkan Strix Halo last measured Oct 2026. Kernel: BENCHMARK-AUTHORITY.md.",
+  "desc": "An eight-panel benchmark sweep sorted from largest leads to where fak trails. Inkling-2-Mini on NVIDIA Blackwell: opt-in 128k all-resident prefill 1,190 vs 283 tok/s FP16 KV (4.21x); NVFP4 W4A4 pp512 prefill 5,861 vs 3,012 fork and 2,145 stock llama.cpp; served C4 2k TTFT 2.02 s vs 3.72 s fork and 4.68 s stock (1.84x faster); concurrent HTTP prefill 6,038 vs 3,337 tok/s fork; C=16 batch decode 944.5 vs 555.1 stock and 545.1 fork; greedy spec decode C1 123.6 vs 115.8 fork and 114.9 fork ngram; 512k deep-KV FP8 decode 59.3 vs 48.3 fork and 34.4 stock (1.23x vs fork); trailing case: AMD Vulkan decode 4.61 vs 30.0 tok/s target (Oct 2026, deprioritized)."
 }

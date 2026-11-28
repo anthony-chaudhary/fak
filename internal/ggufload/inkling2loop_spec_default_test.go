@@ -67,6 +67,39 @@ func TestInkling2MetalSpecDefault(t *testing.T) {
 	}
 }
 
+type cudaSpecCapableBackend struct {
+	specCapableBackend
+}
+
+func (cudaSpecCapableBackend) Name() string { return "cuda" }
+
+func TestInkling2CUDASpecDefault(t *testing.T) {
+	if d := Inkling2CUDASpecDefault(nil); d != (Inkling2SpecDefault{}) {
+		t.Fatalf("nil backend got %+v", d)
+	}
+	if d := Inkling2CUDASpecDefault(plainBackend{}); d != (Inkling2SpecDefault{}) {
+		t.Fatalf("plain backend got %+v", d)
+	}
+	if d := Inkling2CUDASpecDefault(specCapableBackend{}); d != (Inkling2SpecDefault{}) {
+		t.Fatalf("non-cuda backend got %+v", d)
+	}
+	d := Inkling2CUDASpecDefault(cudaSpecCapableBackend{})
+	if d.Depth != 4 || d.Draft != inkling2DraftAuto {
+		t.Fatalf("cuda default %+v, want depth 4 auto", d)
+	}
+	m := &Inkling2LoopModel{SpecDefault: d}
+	setOrUnset(t, "FAK_INKLING2_SPEC", "")
+	setOrUnset(t, "FAK_INKLING2_SPEC_DRAFT", "")
+	t.Setenv("FAK_INKLING2_MTP_DIR", "")
+	if got := Inkling2SpecLabel(m, cudaSpecCapableBackend{}); got != "spec=lookup depth=4" {
+		t.Fatalf("cuda default label = %q, want spec=lookup depth=4", got)
+	}
+	setOrUnset(t, "FAK_INKLING2_SPEC", "0")
+	if got := Inkling2SpecLabel(m, cudaSpecCapableBackend{}); got != "spec=off" {
+		t.Fatalf("FAK_INKLING2_SPEC=0 label = %q, want spec=off", got)
+	}
+}
+
 // setOrUnset sets env to v, or unsets it for the test when v is empty.
 func setOrUnset(t *testing.T, env, v string) {
 	t.Helper()

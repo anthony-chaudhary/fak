@@ -37,7 +37,7 @@ def test_eight_panels_inference_first_then_kernel_then_a_fence():
     assert len(DATA["panels"]) == 8
     pillars = [p["pillar"] for p in DATA["panels"]]
     assert pillars[0] == "INFERENCE" and pillars[-1] == "FENCE"
-    assert {"INFERENCE", "CORRECTNESS", "SECURITY", "FENCE"} <= set(pillars)
+    assert {"INFERENCE", "SERVING", "FENCE"} <= set(pillars)
     assert all(p in gen.PILLAR for p in pillars)
 
 
@@ -49,16 +49,17 @@ def test_every_panel_and_headline_figure_renders():
             assert b["label"] in svg, f"missing bar label {b['label']!r}"
     for fig in ["1,190 tok/s", "283", "4.21× faster", "5,861 tok/s", "3,012", "2,145",
                 "2.02 s", "3.72 s", "4.68 s", "1.84× faster",
-                "6,038 tok/s", "3,337", "2.4 µs", "6.9 ms", "2,849×",
-                "max|Δ|=0", "59.3 tok/s", "48.3", "34.4", "1.23× vs fork",
-                "93.2 tok/s", "116.0 tok/s"]:
+                "6,038 tok/s", "3,337", "944.5 tok/s", "555.1", "545.1",
+                "123.6 tok/s", "115.8", "114.9",
+                "59.3 tok/s", "48.3", "34.4", "1.23× vs fork",
+                "4.61 tok/s", "30.0 tok/s"]:
         assert fig in svg, f"missing headline figure {fig!r}"
 
 
 def test_desc_names_the_figures_shown():
     svg = _svg()
     assert DATA["desc"].split(".")[0] in svg
-    for fig in ["1,190", "283", "5,861", "3,012", "2.02 s", "3.72 s", "6,038", "3,337", "2,849x", "59.3", "48.3", "93.2", "116.0"]:
+    for fig in ["1,190", "283", "5,861", "3,012", "2.02 s", "3.72 s", "6,038", "3,337", "944.5", "555.1", "123.6", "115.8", "59.3", "48.3", "4.61", "30.0"]:
         assert fig in DATA["desc"]
 
 
@@ -92,9 +93,9 @@ def test_every_panel_carries_a_commit():
         assert p.get("commit") and p["commit"] in svg
 
 
-def test_log_multiplier_decode_panel_present():
+def test_greedy_spec_decode_panel_present():
     svg = _svg()
-    assert "2,849×" in svg  # in-process decide vs spawned hook
+    assert "123.6 tok/s" in svg
 
 
 def test_check_is_idempotent():

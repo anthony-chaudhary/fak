@@ -132,6 +132,7 @@ func loadServeInkling2Device(path string, backend compute.Backend, logw io.Write
 	if err != nil {
 		return nil, serveInkling2ClassifyDeviceOpen(path, err)
 	}
+	dev.SpecDefault = ggufload.Inkling2CUDASpecDefault(backend)
 	l := &serveInkling2Loaded{Model: dev, Backend: backend, Arch: dev.Arch}
 	p, ok := ggufload.Inkling2DevicePlacementOf(dev)
 	if ok {

@@ -269,14 +269,16 @@ func inkling2ResidentKVDTypeForMode(m *Inkling2LoopModel, be compute.Backend, lo
 		if inkling2KVHalfRequested {
 			return inkling2ResidentKVDType(be, Inkling2KVF16), false, nil
 		}
-		if forSpec || inkling2SpecDepthFor(m) > 0 {
-			return Inkling2KVF32, false, nil
-		}
+		specActive := forSpec || inkling2SpecDepthFor(m) > 0
 		if inkling2BackendSupportsHalfKV(be, false) {
 			if inkling2ShouldAutoFP8KV(m, be, lookup) {
-				return Inkling2KVFP8, false, nil
+				if !specActive || inkling2BackendSupportsSpecKV(be, Inkling2KVFP8) {
+					return Inkling2KVFP8, false, nil
+				}
 			}
-			return Inkling2KVF16, true, nil
+			if !specActive || inkling2BackendSupportsSpecKV(be, Inkling2KVF16) {
+				return Inkling2KVF16, true, nil
+			}
 		}
 		return Inkling2KVF32, false, nil
 	}
