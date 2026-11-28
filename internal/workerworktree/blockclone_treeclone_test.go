@@ -56,7 +56,7 @@ func treeCloneTestFixture(t *testing.T) (string, string) {
 	mustWrite("dir/empty.txt", nil, 0o644)
 	// Symlink tracked by git.
 	if err := os.Symlink("alpha.txt", filepath.Join(repo, "dir", "link")); err != nil {
-		t.Fatal(err)
+		t.Skipf("symlink unavailable on this host/environment: %v", err)
 	}
 
 	runBlockCloneGitTest(t, repo, "add", "-A")

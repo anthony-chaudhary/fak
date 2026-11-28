@@ -60,7 +60,13 @@ func cloneFileBlocks(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	defer syscall.CloseHandle(target)
+	var success bool
+	defer func() {
+		syscall.CloseHandle(target)
+		if !success {
+			_ = os.Remove(dst)
+		}
+	}()
 	if err := syscall.Ftruncate(target, info.Size()); err != nil {
 		return err
 	}
@@ -69,6 +75,7 @@ func cloneFileBlocks(src, dst string) error {
 	if err := syscall.DeviceIoControl(target, fsctlDuplicateExtentsToFile, (*byte)(unsafe.Pointer(&input)), uint32(unsafe.Sizeof(input)), nil, 0, &returned, nil); err != nil {
 		return fmt.Errorf("FSCTL_DUPLICATE_EXTENTS_TO_FILE: %w", err)
 	}
+	success = true
 	return nil
 }
 
