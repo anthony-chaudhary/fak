@@ -1,10 +1,15 @@
 package ctxmmu
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"sort"
 	"sync"
+
+	"github.com/anthony-chaudhary/fak/internal/blobfs"
 )
 
 // Typed errors for KV pool and sequence operations.
@@ -68,15 +73,18 @@ const (
 
 // KVPoolConfig parameterizes the paged attention KV memory pool.
 type KVPoolConfig struct {
-	TokensPerPage int        `json:"tokens_per_page"`
-	NumLayers     int        `json:"num_layers"`
-	NumKVHeads    int        `json:"num_kv_heads"`     // for GQA/MHA
-	HeadDim       int        `json:"head_dim"`         // for GQA/MHA
-	KVLoraRank    int        `json:"kv_lora_rank"`     // for MLA (e.g. 512)
-	QKRopeHeadDim int        `json:"qk_rope_head_dim"` // for MLA (e.g. 64)
-	DType         KVDType    `json:"dtype"`
-	Topology      KVTopology `json:"topology"`
-	TotalPages    int        `json:"total_pages"`
+	TokensPerPage          int                `json:"tokens_per_page"`
+	NumLayers              int                `json:"num_layers"`
+	NumKVHeads             int                `json:"num_kv_heads"`     // for GQA/MHA
+	HeadDim                int                `json:"head_dim"`         // for GQA/MHA
+	KVLoraRank             int                `json:"kv_lora_rank"`     // for MLA (e.g. 512)
+	QKRopeHeadDim          int                `json:"qk_rope_head_dim"` // for MLA (e.g. 64)
+	DType                  KVDType            `json:"dtype"`
+	Topology               KVTopology         `json:"topology"`
+	TotalPages             int                `json:"total_pages"`
+	HiCache                HiCacheTierOptions `json:"hicache,omitempty"`
+	DiskStore              *blobfs.Store      `json:"-"`
+	EnableTransferChecksum bool               `json:"enable_transfer_checksum,omitempty"`
 }
 
 // PageBytes calculates the byte footprint of a physical page according to attention geometry:
@@ -151,14 +159,55 @@ func (s *KVSequence) Len() int {
 
 // KVPool coordinates virtual memory management mapping logical sequence tokens
 // to non-contiguous physical pages across multiple concurrent generation streams.
+type kvSwapMeta struct {
+	seqID       string
+	pageIdx     int
+	blockID     int
+	nvmeDigest  string
+	inRAM       bool
+	inNVMe      bool
+	byteLen     int
+	checksum    KVTransferChecksum
+	pageIndices []uint64
+	dirty       bool
+}
+
+type kvSeqPageManifest struct {
+	PageIdx     int                `json:"page_idx"`
+	BlockID     int                `json:"block_id"`
+	NVMeDigest  string             `json:"nvme_digest"`
+	ByteLen     int                `json:"byte_len"`
+	Swapped     bool               `json:"swapped"`
+	PageIndices []uint64           `json:"page_indices"`
+	Checksum    KVTransferChecksum `json:"checksum"`
+}
+
+type kvSequenceCheckpointManifest struct {
+	Version          int                 `json:"version"`
+	SeqID            string              `json:"seq_id"`
+	TokenCount       int                 `json:"token_count"`
+	PagedKV          bool                `json:"paged_kv"`
+	Config           KVPoolConfig        `json:"config"`
+	Pages            []kvSeqPageManifest `json:"pages"`
+	AllPageIndices   []uint64            `json:"all_page_indices"`
+	TransferChecksum KVTransferChecksum  `json:"transfer_checksum"`
+}
+
 type KVPool struct {
-	mu            sync.RWMutex
-	cfg           KVPoolConfig
-	allocator     *PhysicalBlockAllocator
-	sequences     map[string]*KVSequence
-	swapMu        sync.Mutex
-	swapStore     map[string][]byte
-	pressureHooks []func(float64)
+	mu             sync.RWMutex
+	cfg            KVPoolConfig
+	allocator      *PhysicalBlockAllocator
+	sequences      map[string]*KVSequence
+	swapMu         sync.Mutex
+	swapStore      map[string][]byte
+	swapMeta       map[string]*kvSwapMeta
+	swapOrder      []string
+	swapRAMBytes   int64
+	maxHostBytes   int64
+	tier           ResolvedHiCacheTier
+	diskStore      *blobfs.Store
+	enableChecksum bool
+	pressureHooks  []func(float64)
 
 	// testHookSequenceResolved coordinates deterministic lifetime-race tests at
 	// the boundary between registry lookup and per-sequence locking.
@@ -203,14 +252,29 @@ func NewKVPool(cfg KVPoolConfig) (*KVPool, error) {
 		return nil, errors.New("ctxmmu: invalid page size calculation")
 	}
 
+	tier, err := ResolveHiCacheTier(cfg.HiCache)
+	if err != nil {
+		return nil, err
+	}
+	deviceBytes := int64(cfg.TotalPages) * int64(pageBytes)
+	hostMaxBytes, err := tier.HostPoolBytes(deviceBytes)
+	if err != nil {
+		return nil, err
+	}
+
 	alloc := NewPhysicalBlockAllocator(cfg.TotalPages, pageBytes)
 
 	return &KVPool{
-		cfg:           cfg,
-		allocator:     alloc,
-		sequences:     make(map[string]*KVSequence),
-		swapStore:     make(map[string][]byte),
-		pressureHooks: nil,
+		cfg:            cfg,
+		allocator:      alloc,
+		sequences:      make(map[string]*KVSequence),
+		swapStore:      make(map[string][]byte),
+		swapMeta:       make(map[string]*kvSwapMeta),
+		tier:           tier,
+		maxHostBytes:   hostMaxBytes,
+		diskStore:      cfg.DiskStore,
+		enableChecksum: cfg.EnableTransferChecksum,
+		pressureHooks:  nil,
 	}, nil
 }
 
@@ -288,10 +352,19 @@ func (p *KVPool) ReleaseSequence(seqID string) error {
 	// Clean up any swapped entries for this sequence
 	prefix := seqID + ":"
 	p.swapMu.Lock()
-	for k := range p.swapStore {
+	for k, data := range p.swapStore {
 		if len(k) >= len(prefix) && k[:len(prefix)] == prefix {
+			p.swapRAMBytes -= int64(len(data))
 			delete(p.swapStore, k)
 		}
+	}
+	for k := range p.swapMeta {
+		if len(k) >= len(prefix) && k[:len(prefix)] == prefix {
+			delete(p.swapMeta, k)
+		}
+	}
+	if p.swapRAMBytes < 0 {
+		p.swapRAMBytes = 0
 	}
 	p.swapMu.Unlock()
 
@@ -445,6 +518,12 @@ func (p *KVPool) WriteTokenKV(seqID string, tokenPos int, layer int, keyData, va
 	}
 
 	blockID := seq.PageTable[pageIdx]
+	if blockID < 0 {
+		if p.isPageSwapped(seqID, pageIdx) {
+			return ErrBlockSwapped
+		}
+		return ErrPageNotAllocated
+	}
 	block, err := p.allocator.GetBlock(blockID)
 	if err != nil {
 		return err
@@ -560,6 +639,12 @@ func (p *KVPool) ReadTokenKV(seqID string, tokenPos int, layer int) (keyData, va
 	}
 
 	blockID := seq.PageTable[pageIdx]
+	if blockID < 0 {
+		if p.isPageSwapped(seqID, pageIdx) {
+			return nil, nil, ErrBlockSwapped
+		}
+		return nil, nil, ErrPageNotAllocated
+	}
 	block, err := p.allocator.GetBlock(blockID)
 	if err != nil {
 		return nil, nil, err
@@ -631,17 +716,47 @@ func (p *KVPool) ForkSequence(parentID, childID string) (*KVSequence, error) {
 
 	pageCount := len(parent.PageTable)
 	childPageTable := make([]int, pageCount)
+	var swappedClones []int
 	for i, bID := range parent.PageTable {
+		if bID < 0 {
+			childPageTable[i] = -1
+			swappedClones = append(swappedClones, i)
+			continue
+		}
 		if err := p.allocator.Retain(bID); err != nil {
 			// Rollback retained blocks on error
 			for j := 0; j < i; j++ {
-				if b, getErr := p.allocator.GetBlock(childPageTable[j]); getErr == nil {
-					b.Release()
+				if childPageTable[j] >= 0 {
+					if b, getErr := p.allocator.GetBlock(childPageTable[j]); getErr == nil {
+						b.Release()
+					}
 				}
 			}
 			return nil, err
 		}
 		childPageTable[i] = bID
+	}
+
+	if len(swappedClones) > 0 {
+		p.swapMu.Lock()
+		for _, pageIdx := range swappedClones {
+			parentKey := fmt.Sprintf("%s:%d", parentID, pageIdx)
+			childKey := fmt.Sprintf("%s:%d", childID, pageIdx)
+			if ramData, ok := p.swapStore[parentKey]; ok {
+				cp := make([]byte, len(ramData))
+				copy(cp, ramData)
+				p.swapStore[childKey] = cp
+				p.swapRAMBytes += int64(len(cp))
+			}
+			if pm, ok := p.swapMeta[parentKey]; ok && pm != nil {
+				cloneMeta := *pm
+				cloneMeta.seqID = childID
+				cloneMeta.pageIndices = append([]uint64(nil), pm.pageIndices...)
+				p.swapMeta[childKey] = &cloneMeta
+				p.swapOrder = append(p.swapOrder, childKey)
+			}
+		}
+		p.swapMu.Unlock()
 	}
 
 	child := &KVSequence{
@@ -679,19 +794,122 @@ func (p *KVPool) TriggerPressure(pressure float64) {
 	}
 }
 
-// SwapBlock swaps out a sequence's physical page to the swap store and marks it swapped.
+// SetDiskStore binds a single-node NVMe blobfs store to the pool.
+func (p *KVPool) SetDiskStore(store *blobfs.Store) {
+	if p == nil {
+		return
+	}
+	p.swapMu.Lock()
+	p.diskStore = store
+	p.cfg.DiskStore = store
+	p.swapMu.Unlock()
+}
+
+// DiskStore returns the bound blobfs store, or nil if none is attached.
+func (p *KVPool) DiskStore() *blobfs.Store {
+	if p == nil {
+		return nil
+	}
+	p.swapMu.Lock()
+	s := p.diskStore
+	p.swapMu.Unlock()
+	return s
+}
+
+// Tier returns the resolved HiCache host tier policy for this pool.
+func (p *KVPool) Tier() ResolvedHiCacheTier {
+	if p == nil {
+		return ResolvedHiCacheTier{}
+	}
+	return p.tier
+}
+
+// HostMaxBytes returns the resolved HiCache host RAM pool byte limit.
+func (p *KVPool) HostMaxBytes() int64 {
+	if p == nil {
+		return 0
+	}
+	return p.maxHostBytes
+}
+
+// SwapRAMBytes returns the current byte footprint of KV swap pages held in host RAM.
+func (p *KVPool) SwapRAMBytes() int64 {
+	if p == nil {
+		return 0
+	}
+	p.swapMu.Lock()
+	b := p.swapRAMBytes
+	p.swapMu.Unlock()
+	return b
+}
+
+// SwapNVMeCount returns the number of sequence pages backed on blobfs NVMe.
+func (p *KVPool) SwapNVMeCount() int {
+	if p == nil {
+		return 0
+	}
+	p.swapMu.Lock()
+	n := 0
+	for _, m := range p.swapMeta {
+		if m != nil && m.inNVMe {
+			n++
+		}
+	}
+	p.swapMu.Unlock()
+	return n
+}
+
+func (p *KVPool) isPageSwapped(seqID string, pageIdx int) bool {
+	key := fmt.Sprintf("%s:%d", seqID, pageIdx)
+	p.swapMu.Lock()
+	_, inRAM := p.swapStore[key]
+	meta, hasMeta := p.swapMeta[key]
+	p.swapMu.Unlock()
+	return inRAM || (hasMeta && meta != nil && (meta.inRAM || meta.inNVMe))
+}
+
+// SwapBlock swaps out a sequence's physical page to the host swap tier (and NVMe per HiCache policy)
+// and marks the GPU block swapped.
 func (p *KVPool) SwapBlock(seqID string, pageIdx int) error {
 	seq, ok := p.resolveSequence(seqID)
 	if !ok {
 		return ErrSequenceNotFound
 	}
-	return p.swapBlock(seqID, seq, pageIdx, -1)
+	return p.swapBlockMode(seqID, seq, pageIdx, -1, false)
+}
+
+// SpillBlock swaps out a sequence's physical page to host RAM / NVMe blobfs and frees the GPU
+// physical block from the allocator, setting PageTable[pageIdx] = -1 for demand SwapInBlock.
+func (p *KVPool) SpillBlock(seqID string, pageIdx int) error {
+	seq, ok := p.resolveSequence(seqID)
+	if !ok {
+		return ErrSequenceNotFound
+	}
+	return p.swapBlockMode(seqID, seq, pageIdx, -1, true)
 }
 
 // swapBlock swaps a page from one exact sequence incarnation. expectedBlockID
 // is used by eviction snapshots to avoid applying an old candidate to a page
 // that has since been replaced by copy-on-write.
 func (p *KVPool) swapBlock(seqID string, seq *KVSequence, pageIdx, expectedBlockID int) error {
+	return p.swapBlockMode(seqID, seq, pageIdx, expectedBlockID, false)
+}
+
+func (p *KVPool) shouldWriteThroughNVMe(pageIdx int) bool {
+	if p.tier.Mode == HiCacheHostModeBufferOnly {
+		return true
+	}
+	switch p.tier.WritePolicy {
+	case HiCacheWriteBack:
+		return false
+	case HiCacheWriteThroughSelective:
+		return pageIdx == 0
+	default:
+		return true
+	}
+}
+
+func (p *KVPool) swapBlockMode(seqID string, seq *KVSequence, pageIdx, expectedBlockID int, releaseGPU bool) error {
 	seq.mu.Lock()
 	defer seq.mu.Unlock()
 	if seq.released {
@@ -722,16 +940,226 @@ func (p *KVPool) swapBlock(seqID string, seq *KVSequence, pageIdx, expectedBlock
 	key := fmt.Sprintf("%s:%d", seqID, pageIdx)
 	dataCopy := make([]byte, len(block.Data))
 	copy(dataCopy, block.Data)
+	pageIndices := []uint64{uint64(pageIdx), uint64(blockID), uint64(len(dataCopy))}
+	var chk KVTransferChecksum
+	if p.enableChecksum {
+		chk = NewKVTransferChecksum(pageIndices)
+	}
 
 	p.swapMu.Lock()
+	if prev, ok := p.swapStore[key]; ok {
+		p.swapRAMBytes -= int64(len(prev))
+	} else {
+		p.swapOrder = append(p.swapOrder, key)
+	}
 	p.swapStore[key] = dataCopy
+	p.swapRAMBytes += int64(len(dataCopy))
+	disk := p.diskStore
+	p.swapMeta[key] = &kvSwapMeta{
+		seqID:       seqID,
+		pageIdx:     pageIdx,
+		blockID:     blockID,
+		inRAM:       true,
+		inNVMe:      false,
+		byteLen:     len(dataCopy),
+		checksum:    chk,
+		pageIndices: pageIndices,
+		dirty:       true,
+	}
+	writeThrough := disk != nil && p.shouldWriteThroughNVMe(pageIdx)
+	bufferOnly := disk != nil && p.tier.Mode == HiCacheHostModeBufferOnly
+	overBudget := disk != nil && p.maxHostBytes > 0 && p.swapRAMBytes > p.maxHostBytes
 	p.swapMu.Unlock()
 
+	if writeThrough {
+		digest, spillErr := spillToBlobfs(context.Background(), disk, dataCopy, true)
+		if spillErr != nil {
+			p.swapMu.Lock()
+			if cur, ok := p.swapStore[key]; ok {
+				p.swapRAMBytes -= int64(len(cur))
+				delete(p.swapStore, key)
+			}
+			delete(p.swapMeta, key)
+			p.swapMu.Unlock()
+			return spillErr
+		}
+		p.swapMu.Lock()
+		if meta, ok := p.swapMeta[key]; ok && meta != nil {
+			meta.nvmeDigest = digest
+			meta.inNVMe = true
+			meta.dirty = false
+			if bufferOnly {
+				if cur, exists := p.swapStore[key]; exists {
+					p.swapRAMBytes -= int64(len(cur))
+					if p.swapRAMBytes < 0 {
+						p.swapRAMBytes = 0
+					}
+					delete(p.swapStore, key)
+				}
+				meta.inRAM = false
+			}
+		}
+		overBudget = p.maxHostBytes > 0 && p.swapRAMBytes > p.maxHostBytes
+		p.swapMu.Unlock()
+	}
+
+	if overBudget {
+		if _, evErr := p.EvictHostToNVMe(context.Background(), p.maxHostBytes); evErr != nil {
+			return evErr
+		}
+	}
+
 	block.SetSwapped(true)
+	if releaseGPU {
+		if block.Release() <= 0 {
+			p.allocator.Free(blockID)
+		}
+		seq.PageTable[pageIdx] = -1
+	}
 	return nil
 }
 
-// SwapInBlock restores a previously swapped-out page from the swap store.
+// EvictHostToNVMe spills oldest host-RAM swap entries to the attached blobfs store until
+// host RAM swap usage is at or below maxRAMBytes (0 = evict all RAM swap entries to NVMe).
+func (p *KVPool) EvictHostToNVMe(ctx context.Context, maxRAMBytes int64) (int, error) {
+	if p == nil {
+		return 0, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	type evictCand struct {
+		key    string
+		data   []byte
+		inNVMe bool
+	}
+
+	p.swapMu.Lock()
+	disk := p.diskStore
+	if disk == nil {
+		p.swapMu.Unlock()
+		return 0, ErrSpilloverDiskUnavailable
+	}
+	if maxRAMBytes < 0 {
+		maxRAMBytes = 0
+	}
+	projected := p.swapRAMBytes
+	var cands []evictCand
+	for _, k := range p.swapOrder {
+		if projected <= maxRAMBytes {
+			break
+		}
+		data, inRAM := p.swapStore[k]
+		if !inRAM {
+			continue
+		}
+		meta := p.swapMeta[k]
+		inNVMe := meta != nil && meta.inNVMe && !meta.dirty
+		var cp []byte
+		if !inNVMe {
+			cp = make([]byte, len(data))
+			copy(cp, data)
+		}
+		cands = append(cands, evictCand{key: k, data: cp, inNVMe: inNVMe})
+		projected -= int64(len(data))
+	}
+	p.swapMu.Unlock()
+
+	evicted := 0
+	for _, cand := range cands {
+		var digest string
+		if !cand.inNVMe {
+			var err error
+			digest, err = spillToBlobfs(ctx, disk, cand.data, true)
+			if err != nil {
+				return evicted, err
+			}
+		}
+		p.swapMu.Lock()
+		if meta, ok := p.swapMeta[cand.key]; ok && meta != nil {
+			if digest != "" {
+				meta.nvmeDigest = digest
+				meta.inNVMe = true
+				meta.dirty = false
+			}
+			meta.inRAM = false
+		}
+		if data, exists := p.swapStore[cand.key]; exists {
+			p.swapRAMBytes -= int64(len(data))
+			if p.swapRAMBytes < 0 {
+				p.swapRAMBytes = 0
+			}
+			delete(p.swapStore, cand.key)
+			evicted++
+		}
+		p.swapMu.Unlock()
+	}
+	return evicted, nil
+}
+
+// FlushSwapToNVMe persists all dirty host-RAM swap pages (e.g. write_back policy) to blobfs.
+func (p *KVPool) FlushSwapToNVMe(ctx context.Context) (int, error) {
+	if p == nil {
+		return 0, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	type flushItem struct {
+		key  string
+		data []byte
+	}
+	p.swapMu.Lock()
+	disk := p.diskStore
+	if disk == nil {
+		p.swapMu.Unlock()
+		return 0, ErrSpilloverDiskUnavailable
+	}
+	var items []flushItem
+	for _, k := range p.swapOrder {
+		meta := p.swapMeta[k]
+		if meta == nil || (meta.inNVMe && !meta.dirty) {
+			continue
+		}
+		if data, ok := p.swapStore[k]; ok {
+			cp := make([]byte, len(data))
+			copy(cp, data)
+			items = append(items, flushItem{key: k, data: cp})
+		}
+	}
+	bufferOnly := p.tier.Mode == HiCacheHostModeBufferOnly
+	p.swapMu.Unlock()
+
+	flushed := 0
+	for _, it := range items {
+		digest, err := spillToBlobfs(ctx, disk, it.data, true)
+		if err != nil {
+			return flushed, err
+		}
+		p.swapMu.Lock()
+		if meta, ok := p.swapMeta[it.key]; ok && meta != nil {
+			meta.nvmeDigest = digest
+			meta.inNVMe = true
+			meta.dirty = false
+			if bufferOnly {
+				if data, exists := p.swapStore[it.key]; exists {
+					p.swapRAMBytes -= int64(len(data))
+					if p.swapRAMBytes < 0 {
+						p.swapRAMBytes = 0
+					}
+					delete(p.swapStore, it.key)
+				}
+				meta.inRAM = false
+			}
+		}
+		p.swapMu.Unlock()
+		flushed++
+	}
+	return flushed, nil
+}
+
+// SwapInBlock restores a previously swapped-out page from host RAM or blobfs NVMe,
+// verifying SHA-256 and KVTransferChecksum integrity before returning to GPU VRAM (fail closed).
 func (p *KVPool) SwapInBlock(seqID string, pageIdx int) error {
 	seq, ok := p.resolveSequence(seqID)
 	if !ok {
@@ -750,19 +1178,57 @@ func (p *KVPool) SwapInBlock(seqID string, pageIdx int) error {
 
 	key := fmt.Sprintf("%s:%d", seqID, pageIdx)
 	p.swapMu.Lock()
-	swappedData, exists := p.swapStore[key]
-	if exists {
-		delete(p.swapStore, key)
+	ramData, hasRAM := p.swapStore[key]
+	meta := p.swapMeta[key]
+	disk := p.diskStore
+	var nvmeDigest string
+	var chk KVTransferChecksum
+	var pageIndices []uint64
+	if meta != nil {
+		nvmeDigest = meta.nvmeDigest
+		chk = meta.checksum
+		pageIndices = append([]uint64(nil), meta.pageIndices...)
+	}
+	var swappedData []byte
+	if hasRAM {
+		swappedData = make([]byte, len(ramData))
+		copy(swappedData, ramData)
 	}
 	p.swapMu.Unlock()
 
-	if !exists {
-		return ErrSwapNotFound
+	if !hasRAM {
+		if disk == nil || nvmeDigest == "" {
+			return ErrSwapNotFound
+		}
+		recovered, err := recoverFromBlobfs(context.Background(), disk, nvmeDigest)
+		if err != nil {
+			return err
+		}
+		swappedData = recovered
+	}
+
+	if len(pageIndices) == 0 && len(swappedData) > 0 {
+		pageIndices = []uint64{uint64(pageIdx), uint64(seq.PageTable[pageIdx]), uint64(len(swappedData))}
+	}
+	if err := chk.Verify(pageIndices); err != nil {
+		return err
+	}
+	if nvmeDigest != "" && isHex64(cleanDigest(nvmeDigest)) {
+		if err := verifyPayloadSHA256(nvmeDigest, swappedData); err != nil {
+			return err
+		}
 	}
 
 	blockID := seq.PageTable[pageIdx]
-	block, err := p.allocator.GetBlock(blockID)
-	if err != nil || block == nil {
+	var block *PhysicalBlock
+	if blockID >= 0 {
+		var err error
+		block, err = p.allocator.GetBlock(blockID)
+		if err != nil {
+			block = nil
+		}
+	}
+	if block == nil {
 		newBlock, allocErr := p.allocator.Allocate()
 		if allocErr != nil {
 			return allocErr
@@ -771,13 +1237,277 @@ func (p *KVPool) SwapInBlock(seqID string, pageIdx int) error {
 		newBlock.SetSwapped(false)
 		newBlock.Touch()
 		seq.PageTable[pageIdx] = newBlock.ID
-		return nil
+	} else {
+		copy(block.Data, swappedData)
+		block.SetSwapped(false)
+		block.Touch()
 	}
 
-	copy(block.Data, swappedData)
-	block.SetSwapped(false)
-	block.Touch()
+	p.swapMu.Lock()
+	if cur, ok := p.swapStore[key]; ok {
+		p.swapRAMBytes -= int64(len(cur))
+		if p.swapRAMBytes < 0 {
+			p.swapRAMBytes = 0
+		}
+		delete(p.swapStore, key)
+	}
+	delete(p.swapMeta, key)
+	p.swapMu.Unlock()
+
 	return nil
+}
+
+// SaveSequenceCheckpoint persists all resident and swapped KV pages of seqID to blobfs along
+// with a KVTransferChecksum-protected manifest, returning the manifest SHA-256 digest.
+func (p *KVPool) SaveSequenceCheckpoint(ctx context.Context, seqID string) (string, error) {
+	if p == nil {
+		return "", errors.New("ctxmmu: nil KVPool")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	seq, ok := p.resolveSequence(seqID)
+	if !ok {
+		return "", ErrSequenceNotFound
+	}
+	seq.mu.RLock()
+	defer seq.mu.RUnlock()
+	if seq.released {
+		return "", ErrSequenceNotFound
+	}
+
+	p.swapMu.Lock()
+	disk := p.diskStore
+	p.swapMu.Unlock()
+	if disk == nil {
+		return "", ErrSpilloverDiskUnavailable
+	}
+
+	manifest := kvSequenceCheckpointManifest{
+		Version:    1,
+		SeqID:      seqID,
+		TokenCount: seq.TokenCount,
+		PagedKV:    seq.PagedKV,
+		Config: KVPoolConfig{
+			TokensPerPage:          p.cfg.TokensPerPage,
+			NumLayers:              p.cfg.NumLayers,
+			NumKVHeads:             p.cfg.NumKVHeads,
+			HeadDim:                p.cfg.HeadDim,
+			KVLoraRank:             p.cfg.KVLoraRank,
+			QKRopeHeadDim:          p.cfg.QKRopeHeadDim,
+			DType:                  p.cfg.DType,
+			Topology:               p.cfg.Topology,
+			TotalPages:             p.cfg.TotalPages,
+			HiCache:                p.cfg.HiCache,
+			EnableTransferChecksum: true,
+		},
+		Pages: make([]kvSeqPageManifest, 0, len(seq.PageTable)),
+	}
+	var allIndices []uint64
+
+	for pageIdx, blockID := range seq.PageTable {
+		key := fmt.Sprintf("%s:%d", seqID, pageIdx)
+		var digest string
+		var byteLen int
+		var swapped bool
+		var pageIndices []uint64
+		var chk KVTransferChecksum
+
+		p.swapMu.Lock()
+		ramData, hasRAM := p.swapStore[key]
+		meta := p.swapMeta[key]
+		if meta != nil {
+			digest = meta.nvmeDigest
+			byteLen = meta.byteLen
+			chk = meta.checksum
+			pageIndices = append([]uint64(nil), meta.pageIndices...)
+		}
+		var body []byte
+		if hasRAM {
+			body = make([]byte, len(ramData))
+			copy(body, ramData)
+		}
+		p.swapMu.Unlock()
+
+		if len(body) > 0 && digest == "" {
+			d, err := spillToBlobfs(ctx, disk, body, true)
+			if err != nil {
+				return "", err
+			}
+			digest = d
+			byteLen = len(body)
+			swapped = true
+		} else if digest != "" {
+			swapped = true
+		} else if blockID >= 0 {
+			block, err := p.allocator.GetBlock(blockID)
+			if err != nil {
+				return "", err
+			}
+			swapped = block.Swapped()
+			d, err := spillToBlobfs(ctx, disk, block.Data, true)
+			if err != nil {
+				return "", err
+			}
+			digest = d
+			byteLen = len(block.Data)
+		} else {
+			return "", ErrPageNotAllocated
+		}
+
+		if len(pageIndices) == 0 {
+			pageIndices = []uint64{uint64(pageIdx), uint64(blockID), uint64(byteLen)}
+		}
+		if !chk.Enabled() {
+			chk = NewKVTransferChecksum(pageIndices)
+		}
+		allIndices = append(allIndices, pageIndices...)
+		manifest.Pages = append(manifest.Pages, kvSeqPageManifest{
+			PageIdx:     pageIdx,
+			BlockID:     blockID,
+			NVMeDigest:  digest,
+			ByteLen:     byteLen,
+			Swapped:     swapped,
+			PageIndices: pageIndices,
+			Checksum:    chk,
+		})
+	}
+	manifest.AllPageIndices = allIndices
+	manifest.TransferChecksum = NewKVTransferChecksum(allIndices)
+	return encodeJSONToBlobfs(ctx, disk, manifest, true)
+}
+
+// RecoverSequenceFromNVMe restores a checkpointed sequence from blobfs, verifying SHA-256 and
+// KVTransferChecksum integrity (fail closed on tampering). When keepSwapped is true, pages start
+// cold-backed on NVMe (PageTable[i] = -1) until demand SwapInBlock faults them back.
+func (p *KVPool) RecoverSequenceFromNVMe(ctx context.Context, store *blobfs.Store, manifestDigest string, keepSwapped bool) (*KVSequence, error) {
+	if p == nil {
+		return nil, errors.New("ctxmmu: nil KVPool")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if store == nil {
+		store = p.DiskStore()
+	}
+	if store == nil {
+		return nil, ErrSpilloverDiskUnavailable
+	}
+
+	var manifest kvSequenceCheckpointManifest
+	if err := decodeJSONFromBlobfs(ctx, store, manifestDigest, &manifest); err != nil {
+		return nil, err
+	}
+	if err := manifest.TransferChecksum.Verify(manifest.AllPageIndices); err != nil {
+		return nil, err
+	}
+	var recomputed []uint64
+	for _, pm := range manifest.Pages {
+		idx := []uint64{uint64(pm.PageIdx), uint64(pm.BlockID), uint64(pm.ByteLen)}
+		if len(pm.PageIndices) == 3 {
+			idx = pm.PageIndices
+		}
+		if err := pm.Checksum.Verify(idx); err != nil {
+			return nil, err
+		}
+		recomputed = append(recomputed, idx...)
+	}
+	if err := manifest.TransferChecksum.Verify(recomputed); err != nil {
+		return nil, err
+	}
+
+	p.SetDiskStore(store)
+	p.mu.Lock()
+	if _, exists := p.sequences[manifest.SeqID]; exists {
+		p.mu.Unlock()
+		return nil, ErrSequenceExists
+	}
+	seq := &KVSequence{
+		ID:           manifest.SeqID,
+		TokenCount:   manifest.TokenCount,
+		PageTable:    make([]int, len(manifest.Pages)),
+		PagedKV:      manifest.PagedKV,
+		swappedPages: make(map[int][]byte),
+	}
+	p.sequences[manifest.SeqID] = seq
+	p.mu.Unlock()
+
+	seq.mu.Lock()
+	defer seq.mu.Unlock()
+	for i, pm := range manifest.Pages {
+		if keepSwapped {
+			seq.PageTable[i] = -1
+			key := fmt.Sprintf("%s:%d", manifest.SeqID, pm.PageIdx)
+			p.swapMu.Lock()
+			p.swapMeta[key] = &kvSwapMeta{
+				seqID:       manifest.SeqID,
+				pageIdx:     pm.PageIdx,
+				blockID:     pm.BlockID,
+				nvmeDigest:  pm.NVMeDigest,
+				inRAM:       false,
+				inNVMe:      true,
+				byteLen:     pm.ByteLen,
+				checksum:    pm.Checksum,
+				pageIndices: append([]uint64(nil), pm.PageIndices...),
+				dirty:       false,
+			}
+			p.swapOrder = append(p.swapOrder, key)
+			p.swapMu.Unlock()
+			continue
+		}
+		raw, err := recoverFromBlobfs(ctx, store, pm.NVMeDigest)
+		if err != nil {
+			seq.PageTable[i] = -1
+			return nil, err
+		}
+		if len(raw) != pm.ByteLen {
+			return nil, fmt.Errorf("%w: recovered page %d len %d != manifest %d", ErrCorruptSpillover, pm.PageIdx, len(raw), pm.ByteLen)
+		}
+		blk, err := p.allocator.Allocate()
+		if err != nil {
+			return nil, err
+		}
+		copy(blk.Data, raw)
+		blk.SetSwapped(false)
+		blk.Touch()
+		seq.PageTable[i] = blk.ID
+	}
+	return seq, nil
+}
+
+// CorruptSwapChecksumForTest tampers with stored swap checksum metadata for adversarial
+// fail-closed testing.
+func (p *KVPool) CorruptSwapChecksumForTest(seqID string, pageIdx int) bool {
+	if p == nil {
+		return false
+	}
+	key := fmt.Sprintf("%s:%d", seqID, pageIdx)
+	p.swapMu.Lock()
+	defer p.swapMu.Unlock()
+	meta, ok := p.swapMeta[key]
+	if !ok || meta == nil {
+		return false
+	}
+	meta.checksum = NewKVTransferChecksum(append(append([]uint64(nil), meta.pageIndices...), 0xdeadbeef))
+	return true
+}
+
+// SwappedNVMeDigest returns the hex SHA-256 digest of a swapped page stored in NVMe blobfs.
+func (p *KVPool) SwappedNVMeDigest(seqID string, pageIdx int) string {
+	if p == nil {
+		return ""
+	}
+	key := fmt.Sprintf("%s:%d", seqID, pageIdx)
+	p.swapMu.Lock()
+	defer p.swapMu.Unlock()
+	if meta := p.swapMeta[key]; meta != nil && meta.nvmeDigest != "" {
+		return meta.nvmeDigest
+	}
+	if b, ok := p.swapStore[key]; ok && len(b) > 0 {
+		sum := sha256.Sum256(b)
+		return hex.EncodeToString(sum[:])
+	}
+	return ""
 }
 
 // EvictLRU reclaims up to targetBlocks physical blocks under memory pressure.
@@ -970,6 +1700,9 @@ func (m *MMU) KVPool(cfg ...KVPoolConfig) *KVPool {
 			c = cfg[0]
 		} else {
 			c = KVPoolConfig{TotalPages: 1024}
+		}
+		if c.DiskStore == nil {
+			c.DiskStore = m.DiskStore()
 		}
 		newP, err := NewKVPool(c)
 		if err == nil {

@@ -2,12 +2,15 @@ package ctxmmu
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/anthony-chaudhary/fak/internal/blobfs"
 )
 
 // CellKind identifies the structural role of a virtual context memory cell.
@@ -187,14 +190,53 @@ const (
 
 // VirtualContext coordinates structured virtual memory segmentation, demand-paging,
 // and prefix-cache-invariant context projection over lossy harness compaction.
+// VirtualContextConfig configures demand-paged context storage, HiCache host RAM
+// sizing/write policies, single-node NVMe spillover via blobfs, and KVTransferChecksum checks.
+type VirtualContextConfig struct {
+	RecentTurns            int
+	DeviceBytes            int64
+	HostRAMBytes           int64
+	HiCache                HiCacheTierOptions
+	DiskStore              *blobfs.Store
+	EnableTransferChecksum bool
+}
+
+type vcCellChecksumRecord struct {
+	Indices  []uint64           `json:"indices"`
+	Checksum KVTransferChecksum `json:"checksum"`
+}
+
+type vcSnapshotManifest struct {
+	Version          int                             `json:"version"`
+	RecentTurns      int                             `json:"recent_turns"`
+	MaxTurn          int                             `json:"max_turn"`
+	PrefixBytes      []byte                          `json:"prefix_bytes,omitempty"`
+	PrefixInline     map[uint64][]byte               `json:"prefix_inline,omitempty"`
+	DigestCards      map[uint64][]byte               `json:"digest_cards,omitempty"`
+	Cells            []ContextCell                   `json:"cells"`
+	PageIndices      []uint64                        `json:"page_indices"`
+	TransferChecksum KVTransferChecksum              `json:"transfer_checksum"`
+	CellChecksums    map[string]vcCellChecksumRecord `json:"cell_checksums,omitempty"`
+}
+
 type VirtualContext struct {
-	mu          sync.RWMutex
-	cells       []ContextCell
-	casStore    map[string][]byte // digestHex -> full content
-	nextID      uint64
-	prefixBytes []byte // frozen byte-prefix of immutable anchors
-	recentTurns int    // interactive turns to keep resident in full fidelity
-	maxTurn     int
+	mu             sync.RWMutex
+	cells          []ContextCell
+	casStore       map[string][]byte // digestHex -> full content in host RAM
+	casOrder       []string
+	nextID         uint64
+	prefixBytes    []byte // frozen byte-prefix of immutable anchors
+	recentTurns    int    // interactive turns to keep resident in full fidelity
+	maxTurn        int
+	diskStore      *blobfs.Store
+	tier           ResolvedHiCacheTier
+	hasTier        bool
+	maxRAMBytes    int64
+	hostRAMBytes   int64
+	enableChecksum bool
+	nvmeDigests    map[string]bool
+	cellChecksums  map[string]vcCellChecksumRecord
+	lastSpillErr   error
 }
 
 // NewVirtualContext creates a new VirtualContext with default settings.
@@ -208,17 +250,184 @@ func NewVirtualContextWithConfig(recentTurns int) *VirtualContext {
 		recentTurns = DefaultRecentTurnsResident
 	}
 	return &VirtualContext{
-		cells:       make([]ContextCell, 0, DefaultInitialVirtualCapacity),
-		casStore:    make(map[string][]byte),
-		recentTurns: recentTurns,
+		cells:         make([]ContextCell, 0, DefaultInitialVirtualCapacity),
+		casStore:      make(map[string][]byte),
+		recentTurns:   recentTurns,
+		nvmeDigests:   make(map[string]bool),
+		cellChecksums: make(map[string]vcCellChecksumRecord),
 	}
 }
 
-// AddCell inserts a ContextCell into virtual memory, indexing its SHA256 digest into the CAS store.
+// NewVirtualContextWithOptions constructs a VirtualContext configured with HiCache
+// host-RAM tiering, optional blobfs NVMe spillover, and KVTransferChecksum verification.
+func NewVirtualContextWithOptions(cfg VirtualContextConfig) (*VirtualContext, error) {
+	vc := NewVirtualContextWithConfig(cfg.RecentTurns)
+	if err := vc.ConfigureDiskSpillover(cfg.DiskStore, cfg.HiCache, cfg.HostRAMBytes, cfg.DeviceBytes, cfg.EnableTransferChecksum); err != nil {
+		return nil, err
+	}
+	return vc, nil
+}
+
+// ConfigureDiskSpillover wires single-node blobfs NVMe persistence and HiCache host
+// sizing/write policies onto an existing VirtualContext.
+func (v *VirtualContext) ConfigureDiskSpillover(store *blobfs.Store, opts HiCacheTierOptions, hostRAMBytes, deviceBytes int64, enableChecksum bool) error {
+	if v == nil {
+		return nil
+	}
+	tier, err := ResolveHiCacheTier(opts)
+	if err != nil {
+		return err
+	}
+	resolvedHostBytes := hostRAMBytes
+	if resolvedHostBytes <= 0 && (opts.FixedBytes > 0 || opts.Ratio > 0 || opts.Mode != "" || deviceBytes > 0) {
+		b, berr := tier.HostPoolBytes(deviceBytes)
+		if berr != nil {
+			return berr
+		}
+		resolvedHostBytes = b
+	}
+	v.mu.Lock()
+	v.diskStore = store
+	v.tier = tier
+	v.hasTier = true
+	v.maxRAMBytes = resolvedHostBytes
+	v.enableChecksum = enableChecksum
+	if v.nvmeDigests == nil {
+		v.nvmeDigests = make(map[string]bool)
+	}
+	if v.cellChecksums == nil {
+		v.cellChecksums = make(map[string]vcCellChecksumRecord)
+	}
+	v.mu.Unlock()
+	return nil
+}
+
+// SetDiskStore binds a blobfs store for durable NVMe spillover.
+func (v *VirtualContext) SetDiskStore(store *blobfs.Store) {
+	if v == nil {
+		return
+	}
+	v.mu.Lock()
+	v.diskStore = store
+	if !v.hasTier {
+		if t, err := ResolveHiCacheTier(HiCacheTierOptions{}); err == nil {
+			v.tier = t
+			v.hasTier = true
+		}
+	}
+	v.mu.Unlock()
+}
+
+// DiskStore returns the bound blobfs store, if any.
+func (v *VirtualContext) DiskStore() *blobfs.Store {
+	if v == nil {
+		return nil
+	}
+	v.mu.RLock()
+	s := v.diskStore
+	v.mu.RUnlock()
+	return s
+}
+
+// HostRAMBytes returns the current host-RAM CAS payload footprint in bytes.
+func (v *VirtualContext) HostRAMBytes() int64 {
+	if v == nil {
+		return 0
+	}
+	v.mu.RLock()
+	b := v.hostRAMBytes
+	v.mu.RUnlock()
+	return b
+}
+
+// HostMaxRAMBytes returns the configured host-RAM cap in bytes (0 = unbounded).
+func (v *VirtualContext) HostMaxRAMBytes() int64 {
+	if v == nil {
+		return 0
+	}
+	v.mu.RLock()
+	b := v.maxRAMBytes
+	v.mu.RUnlock()
+	return b
+}
+
+// NVMeSpilledCount returns the count of digests durably spilled to blobfs.
+func (v *VirtualContext) NVMeSpilledCount() int {
+	if v == nil {
+		return 0
+	}
+	v.mu.RLock()
+	n := len(v.nvmeDigests)
+	v.mu.RUnlock()
+	return n
+}
+
+// LastSpillError returns the last background/inline disk spillover error observed during AddCell.
+func (v *VirtualContext) LastSpillError() error {
+	if v == nil {
+		return nil
+	}
+	v.mu.RLock()
+	err := v.lastSpillErr
+	v.mu.RUnlock()
+	return err
+}
+
+func vcCellIndices(c ContextCell) []uint64 {
+	turn := uint64(0)
+	if c.Turn > 0 {
+		turn = uint64(c.Turn)
+	}
+	byteLen := uint64(c.OriginalBytes)
+	if byteLen == 0 && !c.PagedOut {
+		byteLen = uint64(len(c.Content))
+	}
+	return []uint64{c.ID, turn, byteLen}
+}
+
+func (v *VirtualContext) putCASLocked(digest string, content []byte) {
+	if prev, ok := v.casStore[digest]; ok {
+		v.hostRAMBytes -= int64(len(prev))
+	} else {
+		v.casOrder = append(v.casOrder, digest)
+	}
+	cp := make([]byte, len(content))
+	copy(cp, content)
+	v.casStore[digest] = cp
+	v.hostRAMBytes += int64(len(cp))
+}
+
+func (v *VirtualContext) dropRAMEntryLocked(digest string) {
+	if prev, ok := v.casStore[digest]; ok {
+		v.hostRAMBytes -= int64(len(prev))
+		if v.hostRAMBytes < 0 {
+			v.hostRAMBytes = 0
+		}
+		delete(v.casStore, digest)
+	}
+}
+
+func (v *VirtualContext) shouldWriteThroughLocked(c ContextCell) bool {
+	if !v.hasTier {
+		return v.diskStore != nil
+	}
+	if v.tier.Mode == HiCacheHostModeBufferOnly {
+		return true
+	}
+	switch v.tier.WritePolicy {
+	case HiCacheWriteBack:
+		return false
+	case HiCacheWriteThroughSelective:
+		return c.Pinned || c.Kind.IsZeroLoss() || c.Kind == CellKindToolOutput
+	default:
+		return true
+	}
+}
+
+// AddCell inserts a ContextCell into virtual memory, indexing its SHA256 digest into the CAS store
+// and applying configured HiCache write policies and NVMe spillover.
 func (v *VirtualContext) AddCell(c ContextCell) uint64 {
 	v.mu.Lock()
-	defer v.mu.Unlock()
-
 	id := atomic.AddUint64(&v.nextID, 1)
 	c.ID = id
 	c.computeDigest()
@@ -228,11 +437,52 @@ func (v *VirtualContext) AddCell(c ContextCell) uint64 {
 		c.Pinned = true
 	}
 
-	// Index raw content into CAS store
+	type spillItem struct {
+		digest string
+		body   []byte
+	}
+	var toSpill []spillItem
+	var dropAfterSpill []string
+
+	// Index raw content into host RAM CAS store
 	if len(c.Content) > 0 {
-		cp := make([]byte, len(c.Content))
-		copy(cp, c.Content)
-		v.casStore[c.DigestHex] = cp
+		v.putCASLocked(c.DigestHex, c.Content)
+		if v.enableChecksum {
+			idx := vcCellIndices(c)
+			v.cellChecksums[c.DigestHex] = vcCellChecksumRecord{
+				Indices:  idx,
+				Checksum: NewKVTransferChecksum(idx),
+			}
+		}
+		if v.diskStore != nil && v.shouldWriteThroughLocked(c) {
+			cp := make([]byte, len(c.Content))
+			copy(cp, c.Content)
+			toSpill = append(toSpill, spillItem{digest: c.DigestHex, body: cp})
+			if v.hasTier && v.tier.Mode == HiCacheHostModeBufferOnly {
+				dropAfterSpill = append(dropAfterSpill, c.DigestHex)
+			}
+		}
+		if v.diskStore != nil && v.maxRAMBytes > 0 && v.hostRAMBytes > v.maxRAMBytes {
+			// Spill oldest RAM CAS entries to NVMe so host RAM stays within HiCache budget.
+			projectedRAM := v.hostRAMBytes
+			for _, d := range v.casOrder {
+				if projectedRAM <= v.maxRAMBytes {
+					break
+				}
+				if d == c.DigestHex && !(v.hasTier && v.tier.Mode == HiCacheHostModeBufferOnly) {
+					continue
+				}
+				if body, exists := v.casStore[d]; exists {
+					if !v.nvmeDigests[d] {
+						cp := make([]byte, len(body))
+						copy(cp, body)
+						toSpill = append(toSpill, spillItem{digest: d, body: cp})
+					}
+					dropAfterSpill = append(dropAfterSpill, d)
+					projectedRAM -= int64(len(body))
+				}
+			}
+		}
 	}
 
 	if c.Turn > v.maxTurn {
@@ -246,6 +496,36 @@ func (v *VirtualContext) AddCell(c ContextCell) uint64 {
 	// the prefix anchor is strictly immutable.
 	if c.Kind.IsPrefixAnchor() && c.Turn == 0 {
 		v.prefixBytes = nil
+	}
+	disk := v.diskStore
+	v.mu.Unlock()
+
+	if disk != nil && len(toSpill) > 0 {
+		ctx := context.Background()
+		spilledOK := make(map[string]bool, len(toSpill))
+		var firstErr error
+		for _, item := range toSpill {
+			if _, err := spillToBlobfs(ctx, disk, item.body, true); err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			spilledOK[item.digest] = true
+		}
+		v.mu.Lock()
+		if firstErr != nil {
+			v.lastSpillErr = firstErr
+		}
+		for d := range spilledOK {
+			v.nvmeDigests[d] = true
+		}
+		for _, d := range dropAfterSpill {
+			if v.nvmeDigests[d] {
+				v.dropRAMEntryLocked(d)
+			}
+		}
+		v.mu.Unlock()
 	}
 
 	return id
@@ -317,19 +597,354 @@ func (v *VirtualContext) AddUserTurn(turn int, content []byte) uint64 {
 	})
 }
 
-// PageIn resolves paged-out content from the content-addressed store by SHA256 digest.
+// PageIn resolves paged-out content from the content-addressed store (RAM or blobfs NVMe)
+// by SHA256 digest, enforcing SHA-256 and KVTransferChecksum integrity (fail closed on corruption).
 func (v *VirtualContext) PageIn(digestHex string) ([]byte, error) {
-	v.mu.RLock()
-	defer v.mu.RUnlock()
-
 	digestHex = strings.TrimPrefix(digestHex, "sha256:")
+
+	v.mu.RLock()
 	content, ok := v.casStore[digestHex]
-	if !ok {
-		return nil, fmt.Errorf("ctxmmu: page fault: digest %s not found in CAS store", digestHex)
+	disk := v.diskStore
+	chkRec, hasChk := v.cellChecksums[digestHex]
+	enableChk := v.enableChecksum
+	hasTier := v.hasTier
+	tierMode := v.tier.Mode
+	maxRAM := v.maxRAMBytes
+	v.mu.RUnlock()
+
+	if ok {
+		if isHex64(digestHex) {
+			if err := verifyPayloadSHA256(digestHex, content); err != nil {
+				return nil, err
+			}
+		}
+		if enableChk && hasChk {
+			if err := chkRec.Checksum.Verify(chkRec.Indices); err != nil {
+				return nil, err
+			}
+		}
+		cp := make([]byte, len(content))
+		copy(cp, content)
+		return cp, nil
 	}
-	cp := make([]byte, len(content))
-	copy(cp, content)
-	return cp, nil
+
+	if disk != nil {
+		recovered, err := recoverFromBlobfs(context.Background(), disk, digestHex)
+		if err != nil {
+			return nil, err
+		}
+		if enableChk && hasChk {
+			if err := chkRec.Checksum.Verify(chkRec.Indices); err != nil {
+				return nil, err
+			}
+		}
+		if (!hasTier || tierMode != HiCacheHostModeBufferOnly) && (maxRAM <= 0 || int64(len(recovered)) <= maxRAM) {
+			v.mu.Lock()
+			v.putCASLocked(digestHex, recovered)
+			v.nvmeDigests[digestHex] = true
+			v.mu.Unlock()
+		}
+		cp := make([]byte, len(recovered))
+		copy(cp, recovered)
+		return cp, nil
+	}
+
+	return nil, fmt.Errorf("ctxmmu: page fault: digest %s not found in CAS store", digestHex)
+}
+
+// FlushToNVMe spills all resident host-RAM CAS entries onto the bound blobfs store.
+func (v *VirtualContext) FlushToNVMe() (int, error) {
+	if v == nil {
+		return 0, nil
+	}
+	type item struct {
+		digest string
+		body   []byte
+	}
+	v.mu.RLock()
+	disk := v.diskStore
+	if disk == nil {
+		v.mu.RUnlock()
+		return 0, ErrSpilloverDiskUnavailable
+	}
+	var pending []item
+	for _, d := range v.casOrder {
+		if body, ok := v.casStore[d]; ok && !v.nvmeDigests[d] {
+			cp := make([]byte, len(body))
+			copy(cp, body)
+			pending = append(pending, item{digest: d, body: cp})
+		}
+	}
+	v.mu.RUnlock()
+
+	ctx := context.Background()
+	flushed := 0
+	for _, it := range pending {
+		if _, err := spillToBlobfs(ctx, disk, it.body, true); err != nil {
+			return flushed, err
+		}
+		v.mu.Lock()
+		v.nvmeDigests[it.digest] = true
+		v.mu.Unlock()
+		flushed++
+	}
+	return flushed, nil
+}
+
+// SpillMiddleOutUnderBudget projects middle-out compaction under maxTokens, persists any
+// evicted/paged cell payloads to the bound blobfs store, and releases cold middle-cell RAM CAS copies.
+func (v *VirtualContext) SpillMiddleOutUnderBudget(maxTokens int) (ProjectedContext, error) {
+	projected := v.ProjectView(maxTokens)
+	if v == nil {
+		return projected, nil
+	}
+
+	type spillItem struct {
+		digest string
+		body   []byte
+	}
+	v.mu.Lock()
+	disk := v.diskStore
+	pagedSet := make(map[uint64]bool)
+	for _, pc := range projected.Cells {
+		if pc.PagedOut {
+			pagedSet[pc.ID] = true
+		}
+	}
+	var toSpill []spillItem
+	var pagedDigests []string
+	for i := range v.cells {
+		c := &v.cells[i]
+		if !pagedSet[c.ID] || c.Kind.IsPrefixAnchor() || c.Pinned {
+			continue
+		}
+		c.PagedOut = true
+		if c.Kind == CellKindToolOutput {
+			sum := c.Summary
+			if sum == "" {
+				sum = summarizeContent(c.Content, 96)
+			}
+			card := FormatDigestCard(c.ToolName, c.DigestHex, c.OriginalBytes, c.OriginalTokens, c.Query, sum)
+			c.Content = card
+			c.Tokens = EstimateTokens(card)
+		} else if c.Kind == CellKindAssistantTurn {
+			c.Content = nil
+			c.Tokens = EstimateTokens([]byte(fmt.Sprintf("[PAGED_OUT_ASSISTANT turn=%d digest=sha256:%s bytes=%d]\n", c.Turn, c.DigestHex, c.OriginalBytes)))
+		}
+		if body, ok := v.casStore[c.DigestHex]; ok {
+			if disk != nil && !v.nvmeDigests[c.DigestHex] {
+				cp := make([]byte, len(body))
+				copy(cp, body)
+				toSpill = append(toSpill, spillItem{digest: c.DigestHex, body: cp})
+			}
+			pagedDigests = append(pagedDigests, c.DigestHex)
+		}
+	}
+	v.mu.Unlock()
+
+	if disk != nil {
+		ctx := context.Background()
+		for _, it := range toSpill {
+			if _, err := spillToBlobfs(ctx, disk, it.body, true); err != nil {
+				return projected, err
+			}
+			v.mu.Lock()
+			v.nvmeDigests[it.digest] = true
+			v.mu.Unlock()
+		}
+		v.mu.Lock()
+		for _, d := range pagedDigests {
+			if v.nvmeDigests[d] {
+				v.dropRAMEntryLocked(d)
+			}
+		}
+		v.mu.Unlock()
+	}
+	return projected, nil
+}
+
+// SaveSnapshotToDisk flushes all cell payloads to blobfs, builds a KVTransferChecksum over the
+// ordered cell page-index vector, and stores a verifiable manifest blob returning its SHA-256 digest.
+func (v *VirtualContext) SaveSnapshotToDisk(ctx context.Context) (string, error) {
+	if v == nil {
+		return "", fmt.Errorf("ctxmmu: nil VirtualContext")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	v.mu.RLock()
+	disk := v.diskStore
+	if disk == nil {
+		v.mu.RUnlock()
+		return "", ErrSpilloverDiskUnavailable
+	}
+	cellsCopy := make([]ContextCell, len(v.cells))
+	copy(cellsCopy, v.cells)
+	prefixCopy := append([]byte(nil), v.prefixBytes...)
+	recentTurns := v.recentTurns
+	maxTurn := v.maxTurn
+	enableChk := v.enableChecksum
+	casSnap := make(map[string][]byte, len(v.casStore))
+	for k, val := range v.casStore {
+		cp := make([]byte, len(val))
+		copy(cp, val)
+		casSnap[k] = cp
+	}
+	existingChecksums := make(map[string]vcCellChecksumRecord, len(v.cellChecksums))
+	for k, rec := range v.cellChecksums {
+		existingChecksums[k] = rec
+	}
+	v.mu.RUnlock()
+
+	pageIndices := make([]uint64, 0, len(cellsCopy)*3)
+	metaCells := make([]ContextCell, len(cellsCopy))
+	cellChecksums := make(map[string]vcCellChecksumRecord, len(cellsCopy))
+	prefixInline := make(map[uint64][]byte)
+	digestCards := make(map[uint64][]byte)
+
+	for i, c := range cellsCopy {
+		var rawBody []byte
+		if c.DigestHex != "" {
+			if ramBody, ok := casSnap[c.DigestHex]; ok {
+				rawBody = ramBody
+			}
+		}
+		if len(rawBody) == 0 && !c.PagedOut {
+			rawBody = c.Content
+		}
+		if len(rawBody) > 0 {
+			if _, err := spillToBlobfs(ctx, disk, rawBody, true); err != nil {
+				return "", err
+			}
+			v.mu.Lock()
+			v.nvmeDigests[c.DigestHex] = true
+			v.mu.Unlock()
+		}
+		mc := c
+		// Keep small immutable prefix anchors inline; keep digest card in DigestCards when
+		// already paged out, and leave raw payloads out of the manifest for demand PageIn.
+		if c.Kind.IsPrefixAnchor() {
+			if len(rawBody) > 0 {
+				prefixInline[c.ID] = append([]byte(nil), rawBody...)
+			}
+		} else if c.PagedOut && c.Kind == CellKindToolOutput && len(c.Content) > 0 {
+			digestCards[c.ID] = append([]byte(nil), c.Content...)
+		}
+		mc.Content = nil
+		metaCells[i] = mc
+		idx := vcCellIndices(c)
+		pageIndices = append(pageIndices, idx...)
+		if rec, ok := existingChecksums[c.DigestHex]; ok {
+			cellChecksums[c.DigestHex] = rec
+		} else if c.DigestHex != "" && enableChk {
+			cellChecksums[c.DigestHex] = vcCellChecksumRecord{
+				Indices:  idx,
+				Checksum: NewKVTransferChecksum(idx),
+			}
+		}
+	}
+
+	manifest := vcSnapshotManifest{
+		Version:          1,
+		RecentTurns:      recentTurns,
+		MaxTurn:          maxTurn,
+		PrefixBytes:      prefixCopy,
+		PrefixInline:     prefixInline,
+		DigestCards:      digestCards,
+		Cells:            metaCells,
+		PageIndices:      pageIndices,
+		TransferChecksum: NewKVTransferChecksum(pageIndices),
+		CellChecksums:    cellChecksums,
+	}
+	return encodeJSONToBlobfs(ctx, disk, manifest, true)
+}
+
+// RecoverVirtualContextFromDisk restores a VirtualContext from a blobfs manifest digest,
+// verifying SHA-256 and KVTransferChecksum integrity (fail closed on corruption or tampering).
+// Cold non-prefix cells remain unloaded in host RAM until demand PageIn faults them back.
+func RecoverVirtualContextFromDisk(ctx context.Context, store *blobfs.Store, manifestDigest string, opts ...VirtualContextConfig) (*VirtualContext, error) {
+	if store == nil {
+		return nil, ErrSpilloverDiskUnavailable
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var manifest vcSnapshotManifest
+	if err := decodeJSONFromBlobfs(ctx, store, manifestDigest, &manifest); err != nil {
+		return nil, err
+	}
+	if err := manifest.TransferChecksum.Verify(manifest.PageIndices); err != nil {
+		return nil, err
+	}
+
+	var cfg VirtualContextConfig
+	if len(opts) > 0 {
+		cfg = opts[0]
+	}
+	if cfg.RecentTurns <= 0 {
+		cfg.RecentTurns = manifest.RecentTurns
+	}
+	cfg.DiskStore = store
+	vc, err := NewVirtualContextWithOptions(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	var maxID uint64
+	recomputedIndices := make([]uint64, 0, len(manifest.PageIndices))
+	for i := range manifest.Cells {
+		c := manifest.Cells[i]
+		if c.ID > maxID {
+			maxID = c.ID
+		}
+		if c.Kind.IsPrefixAnchor() {
+			if raw, ok := manifest.PrefixInline[c.ID]; ok && len(raw) > 0 {
+				c.Content = append([]byte(nil), raw...)
+			}
+		} else if c.PagedOut && c.Kind == CellKindToolOutput {
+			if card, ok := manifest.DigestCards[c.ID]; ok && len(card) > 0 {
+				c.Content = append([]byte(nil), card...)
+			}
+		}
+		manifest.Cells[i] = c
+
+		// Rebuild canonical page-index vector from manifest OriginalBytes/IDs/turns consistently,
+		// regardless of whether Content currently holds a paged-out digest card.
+		idx := vcCellIndices(c)
+		recomputedIndices = append(recomputedIndices, idx...)
+		if rec, ok := manifest.CellChecksums[c.DigestHex]; ok {
+			if err := rec.Checksum.Verify(idx); err != nil {
+				return nil, err
+			}
+			vc.cellChecksums[c.DigestHex] = rec
+		} else if vc.enableChecksum && c.DigestHex != "" {
+			vc.cellChecksums[c.DigestHex] = vcCellChecksumRecord{
+				Indices:  idx,
+				Checksum: NewKVTransferChecksum(idx),
+			}
+		}
+		if c.DigestHex != "" {
+			vc.nvmeDigests[c.DigestHex] = true
+		}
+		// Only seed RAM CAS from un-paged inline cells (e.g. prefix anchors); never hash or insert
+		// a paged-out digest card under the original payload DigestHex.
+		if !c.PagedOut && len(c.Content) > 0 && c.DigestHex != "" {
+			if err := verifyPayloadSHA256(c.DigestHex, c.Content); err != nil {
+				return nil, err
+			}
+			vc.putCASLocked(c.DigestHex, c.Content)
+		}
+	}
+	if err := manifest.TransferChecksum.Verify(recomputedIndices); err != nil {
+		return nil, err
+	}
+
+	vc.cells = manifest.Cells
+	vc.prefixBytes = append([]byte(nil), manifest.PrefixBytes...)
+	vc.maxTurn = manifest.MaxTurn
+	vc.nextID = maxID
+	return vc, nil
 }
 
 // formatCell renders a single ContextCell into its deterministic wire format.

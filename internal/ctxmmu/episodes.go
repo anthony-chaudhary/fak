@@ -2,6 +2,7 @@ package ctxmmu
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/anthony-chaudhary/fak/internal/blobfs"
 )
 
 // EpisodeType is the closed enum of semantic episode phases.
@@ -82,10 +85,11 @@ func (d EpisodeDigest) String() string {
 }
 
 // CASStore provides thread-safe, Content-Addressed Storage for paged-out tool output chatter
-// with tamper-evident SHA-256 validation.
+// with tamper-evident SHA-256 validation and optional blobfs NVMe backing.
 type CASStore struct {
 	mu      sync.RWMutex
 	entries map[string][]byte
+	disk    *blobfs.Store
 }
 
 // NewCASStore allocates a new in-memory CASStore.
@@ -93,6 +97,35 @@ func NewCASStore() *CASStore {
 	return &CASStore{
 		entries: make(map[string][]byte),
 	}
+}
+
+// NewCASStoreWithDisk allocates a CASStore backed by a durable blobfs store.
+func NewCASStoreWithDisk(store *blobfs.Store) *CASStore {
+	return &CASStore{
+		entries: make(map[string][]byte),
+		disk:    store,
+	}
+}
+
+// SetDiskStore binds a blobfs store for durable write-through and cold recovery.
+func (s *CASStore) SetDiskStore(store *blobfs.Store) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.disk = store
+	s.mu.Unlock()
+}
+
+// EvictInMemory drops RAM-cached entries from the CASStore while preserving
+// anything persisted on the attached blobfs disk store.
+func (s *CASStore) EvictInMemory() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.entries = make(map[string][]byte)
+	s.mu.Unlock()
 }
 
 // isHex64 checks whether s consists of exactly 64 hexadecimal characters.
@@ -173,7 +206,14 @@ func (s *CASStore) Put(data []byte, summary string) (string, error) {
 		copy(cp, data)
 		s.entries[hashHex] = cp
 	}
+	disk := s.disk
 	s.mu.Unlock()
+
+	if disk != nil {
+		if _, err := spillToBlobfs(context.Background(), disk, data, true); err != nil {
+			return "", err
+		}
+	}
 
 	return stub, nil
 }
@@ -192,9 +232,25 @@ func (s *CASStore) Get(casRef string) ([]byte, bool, error) {
 
 	s.mu.RLock()
 	data, ok := s.entries[hashHex]
+	disk := s.disk
 	s.mu.RUnlock()
 	if !ok {
-		return nil, false, nil
+		if disk == nil {
+			return nil, false, nil
+		}
+		recovered, err := recoverFromBlobfs(context.Background(), disk, hashHex)
+		if err != nil {
+			if isCorruptionError(err) {
+				return nil, false, err
+			}
+			return nil, false, nil
+		}
+		s.mu.Lock()
+		cp := make([]byte, len(recovered))
+		copy(cp, recovered)
+		s.entries[hashHex] = cp
+		s.mu.Unlock()
+		return recovered, true, nil
 	}
 
 	// Tamper-evident hash validation

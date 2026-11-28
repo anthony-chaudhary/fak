@@ -8,12 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
+	"github.com/anthony-chaudhary/fak/internal/blobfs"
 )
 
 // PageKind identifies the structural role of a token page in context.
@@ -131,6 +133,10 @@ type CompactorConfig struct {
 	// FileWindowTools names trusted tool-result producers using toolbound's
 	// complete WindowView format. Names match exactly; no tools are implicit.
 	FileWindowTools []string
+	// PageOutBackendID overrides FAK_PAGEOUT_BACKEND for this compactor when non-empty.
+	PageOutBackendID string
+	// DiskStore binds an optional single-node NVMe blobfs store for durable CAS page-out/re-fault.
+	DiskStore *blobfs.Store
 }
 
 // ScanReport summarizes context residency and compaction opportunities.
@@ -236,10 +242,12 @@ func (p *TokenPageFreelist) Stats() (allocated, reclaimed int64, freeCount int) 
 // Compactor implements sliding-window semantic compaction. The default scan and
 // reclamation path avoids allocation; opt-in file-window recognition allocates.
 type Compactor struct {
-	mu       sync.RWMutex
-	mmu      *MMU
-	config   CompactorConfig
-	freelist *TokenPageFreelist
+	mu        sync.RWMutex
+	mmu       *MMU
+	config    CompactorConfig
+	freelist  *TokenPageFreelist
+	diskStore *blobfs.Store
+	pageOutID string
 }
 
 // NewCompactor builds a compactor with the given configuration.
@@ -254,9 +262,18 @@ func NewCompactor(cfg CompactorConfig) *Compactor {
 	if cfg.VerboseThresholdTokens <= 0 {
 		cfg.VerboseThresholdTokens = DefaultVerboseThresholdTokens
 	}
+	backendID := cfg.PageOutBackendID
+	if backendID == "" {
+		backendID = pageOutBackendID()
+	}
+	if cfg.DiskStore != nil && backendID == "blob" && os.Getenv("FAK_PAGEOUT_BACKEND") == "" {
+		backendID = "blobfs"
+	}
 	return &Compactor{
-		config:   cfg,
-		freelist: NewTokenPageFreelist(1024),
+		config:    cfg,
+		freelist:  NewTokenPageFreelist(1024),
+		diskStore: cfg.DiskStore,
+		pageOutID: backendID,
 	}
 }
 
@@ -264,7 +281,79 @@ func NewCompactor(cfg CompactorConfig) *Compactor {
 func NewCompactorWithMMU(cfg CompactorConfig, m *MMU) *Compactor {
 	c := NewCompactor(cfg)
 	c.mmu = m
+	if m != nil && cfg.DiskStore != nil && m.DiskStore() == nil {
+		m.SetDiskStore(cfg.DiskStore)
+	}
 	return c
+}
+
+// SetDiskStore attaches a single-node NVMe blobfs store for durable CAS page-out and demand re-fault.
+func (c *Compactor) SetDiskStore(store *blobfs.Store) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.diskStore = store
+	if store != nil && (c.pageOutID == "" || c.pageOutID == "blob") && os.Getenv("FAK_PAGEOUT_BACKEND") == "" {
+		c.pageOutID = "blobfs"
+	}
+	c.mu.Unlock()
+	if c.mmu != nil && store != nil && c.mmu.DiskStore() == nil {
+		c.mmu.SetDiskStore(store)
+	}
+}
+
+// DiskStore returns the explicit blobfs store attached to this compactor (or its backing MMU).
+func (c *Compactor) DiskStore() *blobfs.Store {
+	if c == nil {
+		return nil
+	}
+	c.mu.RLock()
+	store := c.diskStore
+	c.mu.RUnlock()
+	if store != nil {
+		return store
+	}
+	if c.mmu != nil {
+		return c.mmu.DiskStore()
+	}
+	return nil
+}
+
+func (c *Compactor) effectiveDiskStore() *blobfs.Store {
+	if store := c.DiskStore(); store != nil {
+		return store
+	}
+	return blobfs.Active()
+}
+
+// PageOutBackendID returns the page-out backend identifier selected for this compactor.
+func (c *Compactor) PageOutBackendID() string {
+	return c.pageOutBackendID()
+}
+
+func (c *Compactor) pageOutBackendID() string {
+	if c != nil && c.config.PageOutBackendID != "" {
+		return c.config.PageOutBackendID
+	}
+	if id := os.Getenv("FAK_PAGEOUT_BACKEND"); id != "" {
+		return id
+	}
+	if c != nil {
+		c.mu.RLock()
+		id := c.pageOutID
+		c.mu.RUnlock()
+		if c.mmu != nil {
+			mmuID := c.mmu.PageOutBackendID()
+			if mmuID != "" && (mmuID != "blob" || id == "") {
+				return mmuID
+			}
+		}
+		if id != "" {
+			return id
+		}
+	}
+	return pageOutBackendID()
 }
 
 // Freelist returns the compactor's token page freelist.
@@ -695,25 +784,45 @@ func SubstituteCommittedReasoning(pages []TokenPage, committed []CommittedReason
 }
 
 func (c *Compactor) pageOutToCAS(body []byte) (string, error) {
+	ctx := context.Background()
+	backendID := c.pageOutBackendID()
+
 	if c.mmu != nil {
-		h := c.mmu.pageOut(context.Background(), body)
+		h := c.mmu.pageOutWithBackend(ctx, backendID, body)
 		if h.Digest != "" {
 			abi.PinResolved(h)
 			return h.Digest, nil
 		}
 	}
-	if b, ok := abi.PageOut("blob"); ok {
+	if store := c.DiskStore(); store != nil && (backendID == "blob" || backendID == "blobfs") {
+		digest, err := spillToBlobfs(ctx, store, body, true)
+		if err != nil {
+			return "", err
+		}
+		abi.PinResolved(abi.Ref{Kind: abi.RefBlob, Digest: digest, Len: int64(len(body))})
+		return digest, nil
+	}
+	if b, ok := abi.PageOut(backendID); ok {
 		inline := abi.Ref{Kind: abi.RefInline, Inline: body, Len: int64(len(body))}
-		if h, err := b.PageOut(context.Background(), inline); err == nil && h.Digest != "" {
+		if h, err := b.PageOut(ctx, inline); err == nil && h.Digest != "" {
 			abi.PinResolved(h)
 			return h.Digest, nil
 		}
+	}
+	if store := c.effectiveDiskStore(); store != nil {
+		digest, err := spillToBlobfs(ctx, store, body, true)
+		if err != nil {
+			return "", err
+		}
+		abi.PinResolved(abi.Ref{Kind: abi.RefBlob, Digest: digest, Len: int64(len(body))})
+		return digest, nil
 	}
 	sum := sha256.Sum256(body)
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// ReFault reads back the original payload bytes for a tombstoned page from the CAS store.
+// ReFault reads back the original payload bytes for a tombstoned page from the CAS store,
+// verifying SHA-256 integrity against the tombstone digest/ref and failing closed on corruption.
 func (c *Compactor) ReFault(ctx context.Context, page *TokenPage) ([]byte, error) {
 	if page == nil {
 		return nil, errors.New("ctxmmu: nil token page")
@@ -721,25 +830,72 @@ func (c *Compactor) ReFault(ctx context.Context, page *TokenPage) ([]byte, error
 	if !page.Tombstone.Active {
 		return page.Content, nil
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	ref := page.Tombstone.RefString()
+	if ref == "" && page.Tombstone.Digest != [32]byte{} {
+		ref = hex.EncodeToString(page.Tombstone.Digest[:])
+	}
 	if ref == "" {
 		return nil, errors.New("ctxmmu: tombstone has no CAS ref")
 	}
-	if res := abi.ActiveResolver(); res != nil {
-		handle := abi.Ref{Kind: abi.RefBlob, Digest: ref}
-		b, err := res.Resolve(ctx, handle)
-		if err == nil && len(b) > 0 {
-			return b, nil
+
+	backendID := c.pageOutBackendID()
+	if store := c.DiskStore(); store != nil && (backendID == "blob" || backendID == "blobfs") {
+		data, err := recoverFromBlobfs(ctx, store, ref)
+		if isCorruptionError(err) {
+			return nil, err
+		}
+		if err == nil && len(data) > 0 {
+			if verr := verifyTombstoneDigest(ref, page.Tombstone.Digest, data); verr != nil {
+				return nil, verr
+			}
+			return data, nil
 		}
 	}
-	if b, ok := abi.PageOut("blob"); ok {
+
+	if b, ok := abi.PageOut(backendID); ok {
 		handle := abi.Ref{Kind: abi.RefBlob, Digest: ref}
 		refRes, err := b.PageIn(ctx, handle)
+		if isCorruptionError(err) {
+			return nil, err
+		}
 		if err == nil && len(refRes.Inline) > 0 {
+			if verr := verifyTombstoneDigest(ref, page.Tombstone.Digest, refRes.Inline); verr != nil {
+				return nil, verr
+			}
 			return refRes.Inline, nil
 		}
 	}
-	return nil, fmt.Errorf("ctxmmu: ref %s not found in CAS store", ref)
+
+	if store := c.effectiveDiskStore(); store != nil {
+		data, err := recoverFromBlobfs(ctx, store, ref)
+		if isCorruptionError(err) {
+			return nil, err
+		}
+		if err == nil && len(data) > 0 {
+			if verr := verifyTombstoneDigest(ref, page.Tombstone.Digest, data); verr != nil {
+				return nil, verr
+			}
+			return data, nil
+		}
+	}
+
+	if res := abi.ActiveResolver(); res != nil {
+		handle := abi.Ref{Kind: abi.RefBlob, Digest: ref}
+		b, err := res.Resolve(ctx, handle)
+		if isCorruptionError(err) {
+			return nil, err
+		}
+		if err == nil && len(b) > 0 {
+			if verr := verifyTombstoneDigest(ref, page.Tombstone.Digest, b); verr != nil {
+				return nil, verr
+			}
+			return b, nil
+		}
+	}
+	return nil, fmt.Errorf("ctxmmu: ref %s not found in CAS store (backend=%s)", ref, backendID)
 }
 
 // VerifyPrefixWarmth confirms that all prefix pages (system prompt, tool definitions)
@@ -1185,6 +1341,159 @@ func (sw *SlidingWindow) PageCount() int {
 	sw.mu.RLock()
 	defer sw.mu.RUnlock()
 	return len(sw.pages)
+}
+
+// EnforceHeadroom evaluates context headroom against maxCapacity and runs prefix-preserving
+// middle-out compaction and NVMe/CAS spillover until usage fits under the target budget.
+func (sw *SlidingWindow) EnforceHeadroom(maxCapacity int, policy HeadroomPolicy) (HeadroomAssessment, CompactionReport, error) {
+	sw.mu.Lock()
+	defer sw.mu.Unlock()
+
+	beforePages := make([]TokenPage, len(sw.pages))
+	copy(beforePages, sw.pages)
+
+	curTokens := 0
+	curBytes := 0
+	maxTurn := 0
+	for i := range sw.pages {
+		tok := sw.pages[i].Tokens
+		if tok <= 0 {
+			tok = EstimateTokens(sw.pages[i].Content)
+			sw.pages[i].Tokens = tok
+		}
+		curTokens += tok
+		curBytes += len(sw.pages[i].Content)
+		if !sw.pages[i].Kind.IsPrefix() && sw.pages[i].TurnIndex > maxTurn {
+			maxTurn = sw.pages[i].TurnIndex
+		}
+	}
+
+	assess := AssessHeadroom(curTokens, maxCapacity, policy)
+	if assess.RecommendedAction == ActionNone && (maxCapacity <= 0 || curTokens <= maxCapacity) {
+		return assess, CompactionReport{
+			BeforeTokens: curTokens,
+			AfterTokens:  curTokens,
+			BeforeBytes:  curBytes,
+			AfterBytes:   curBytes,
+			PrefixWarm:   true,
+			NoOp:         true,
+		}, nil
+	}
+
+	var report CompactionReport
+	compacted, err := sw.compactor.CompactInPlace(sw.pages, &report)
+	if err != nil {
+		return assess, report, err
+	}
+	sw.pages = compacted
+
+	targetBudget := maxCapacity
+	if maxCapacity > 0 && assess.ReclaimTargetTokens > 0 {
+		candidate := curTokens - assess.ReclaimTargetTokens
+		if candidate > 0 && candidate < targetBudget {
+			targetBudget = candidate
+		}
+	}
+
+	sumTotals := func(pages []TokenPage) (int, int) {
+		t, b := 0, 0
+		for i := range pages {
+			tok := pages[i].Tokens
+			if tok <= 0 {
+				tok = EstimateTokens(pages[i].Content)
+			}
+			t += tok
+			b += len(pages[i].Content)
+		}
+		return t, b
+	}
+
+	afterTok, afterBytes := sumTotals(sw.pages)
+	windowK := sw.compactor.config.WindowSizeK
+	if windowK <= 0 {
+		windowK = DefaultWindowSizeK
+	}
+	activeWindowStart := maxTurn - windowK + 1
+	if activeWindowStart < 1 {
+		activeWindowStart = 1
+	}
+
+	// Tier 2 fallback: page out middle-turn tool results regardless of threshold if still over budget.
+	if targetBudget > 0 && afterTok > targetBudget {
+		for i := range sw.pages {
+			p := &sw.pages[i]
+			if p.Kind.IsPrefix() || p.TurnIndex < 1 || p.TurnIndex >= activeWindowStart || p.Pinned {
+				continue
+			}
+			if p.Kind == PageKindToolResult && !p.Tombstone.Active {
+				sum := sha256.Sum256(p.Content)
+				origBytes := len(p.Content)
+				origTok := p.Tokens
+				var casRef string
+				if sw.compactor.config.CASPageOut {
+					casRef, err = sw.compactor.pageOutToCAS(p.Content)
+					if err != nil {
+						return assess, report, err
+					}
+				}
+				ts := Tombstone{
+					Active:         true,
+					Ref:            casRef,
+					Digest:         sum,
+					OriginalBytes:  origBytes,
+					OriginalTokens: origTok,
+					Tool:           p.ToolName,
+					Summary:        FastSummary(p.Content),
+				}
+				p.Tombstone = ts
+				p.Content = FormatTombstone(ts, p.Content[:0])
+				p.Tokens = EstimateTokens(p.Content)
+				p.Resident = false
+				report.TombstonesCreated++
+				afterTok, afterBytes = sumTotals(sw.pages)
+				if afterTok <= targetBudget {
+					break
+				}
+			}
+		}
+	}
+
+	// Hard middle-out shedding: drop oldest non-prefix, non-pinned middle turns if still over maxCapacity.
+	if targetBudget > 0 && afterTok > targetBudget {
+		keep := make([]TokenPage, 0, len(sw.pages))
+		for i := range sw.pages {
+			p := sw.pages[i]
+			if targetBudget > 0 && afterTok > targetBudget &&
+				!p.Kind.IsPrefix() && p.TurnIndex >= 1 && p.TurnIndex < activeWindowStart && !p.Pinned {
+				if sw.compactor.config.CASPageOut && !p.Tombstone.Active && len(p.Content) > 0 {
+					if _, perr := sw.compactor.pageOutToCAS(p.Content); perr != nil {
+						return assess, report, perr
+					}
+				}
+				report.PagesReclaimed++
+				afterTok -= p.Tokens
+				afterBytes -= len(p.Content)
+				continue
+			}
+			keep = append(keep, p)
+		}
+		sw.pages = keep
+	}
+
+	afterTok, afterBytes = sumTotals(sw.pages)
+	report.BeforeTokens = curTokens
+	report.BeforeBytes = curBytes
+	report.AfterTokens = afterTok
+	report.AfterBytes = afterBytes
+	if curTokens > afterTok {
+		report.TokensReclaimed = curTokens - afterTok
+	}
+	if curBytes > afterBytes {
+		report.BytesReclaimed = curBytes - afterBytes
+	}
+	report.PrefixWarm = VerifyPrefixWarmth(beforePages, sw.pages)
+	report.NoOp = report.TombstonesCreated == 0 && report.PagesReclaimed == 0 && report.TokensReclaimed == 0
+	return assess, report, nil
 }
 
 // CompactPositive executes positive-state history compaction on the given turn trajectory.

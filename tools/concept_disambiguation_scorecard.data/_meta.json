@@ -1642,6 +1642,56 @@
           "category": "incidental",
           "reason": "Serialized state snapshot string/bytes produced by prime cache helpers in internal/agent/inkernel_planner_config.go; snapshot value, not a cache subsystem.",
           "token": "primeCacheStateSerialized"
+        },
+        {
+          "category": "incidental",
+          "reason": "Counter struct reporting single-node NVMe spillover and integrity stats on TieredPromptCache (internal/ctxmmu/tiered_cache.go); metrics struct, not a cache type.",
+          "token": "TieredCacheSpillStats"
+        },
+        {
+          "category": "incidental",
+          "reason": "Serialized restart-recovery manifest struct stored in blobfs for TieredPromptCache (internal/ctxmmu/tiered_cache.go); disk metadata struct, not a cache layer.",
+          "token": "tieredCacheManifest"
+        },
+        {
+          "category": "incidental",
+          "reason": "Option-accepting constructor for TieredPromptCache with HiCache/blobfs wiring in internal/ctxmmu/tiered_cache.go; constructor, not a separate cache type.",
+          "token": "NewTieredPromptCacheWithOptions"
+        },
+        {
+          "category": "incidental",
+          "reason": "Restart-recovery loader reconstructing TieredPromptCache from a verified blobfs manifest (internal/ctxmmu/tiered_cache.go); recovery helper, not a separate cache.",
+          "token": "RecoverTieredPromptCacheFromDisk"
+        },
+        {
+          "category": "incidental",
+          "reason": "Enum constant configuring host HiCache tier mode to buffer-only staging in internal/ctxmmu; configuration enum value, not a separate cache subsystem.",
+          "token": "HiCacheHostModeBufferOnly"
+        },
+        {
+          "category": "incidental",
+          "reason": "Configuration struct specifying single-node HiCache writeback and host staging behavior in internal/ctxmmu; option bundle, not a separate cache layer.",
+          "token": "HiCacheTierOptions"
+        },
+        {
+          "category": "incidental",
+          "reason": "Write policy enum constant selecting write-back staging on single-node HiCache tier in internal/ctxmmu; enum value, not a cache subsystem.",
+          "token": "HiCacheWriteBack"
+        },
+        {
+          "category": "incidental",
+          "reason": "Write policy enum constant selecting selective write-through on single-node HiCache tier in internal/ctxmmu; enum value, not a cache subsystem.",
+          "token": "HiCacheWriteThroughSelective"
+        },
+        {
+          "category": "incidental",
+          "reason": "Resolved runtime policy receipt struct returned by ResolveHiCacheTier in internal/ctxmmu; resolved config value, not a cache subsystem.",
+          "token": "ResolvedHiCacheTier"
+        },
+        {
+          "category": "incidental",
+          "reason": "Pure resolver mapping HiCacheTierOptions into effective single-node tier behavior in internal/ctxmmu; helper function, not a cache subsystem.",
+          "token": "ResolveHiCacheTier"
         }
       ],
       "exclude": [
@@ -1706,6 +1756,10 @@
         "GoCacheHighBytes",
         "GoCacheLowBytes",
         "GoCacheMinAge",
+        "HiCacheHostModeBufferOnly",
+        "HiCacheTierOptions",
+        "HiCacheWriteBack",
+        "HiCacheWriteThroughSelective",
         "inKernelCachePopulateFromContext",
         "inKernelCachePopulateKey",
         "INVALID_CACHE_EVIDENCE",
@@ -1726,6 +1780,7 @@
         "NewAsymmetricKVCache",
         "NewCacheStateAllowlist",
         "NewSlidingCacheMetrics",
+        "NewTieredPromptCacheWithOptions",
         "NonCache",
         "NonCacheParity",
         "OpCacheLoad",
@@ -1746,6 +1801,9 @@
         "radix_kv_cache_active",
         "radix_kv_cache_reason",
         "ReasonCacheState",
+        "RecoverTieredPromptCacheFromDisk",
+        "ResolvedHiCacheTier",
+        "ResolveHiCacheTier",
         "RestartCacheHits",
         "RunCacheSourceSelfTest",
         "SharedPrefixProviderCache",
@@ -1754,6 +1812,8 @@
         "TestJSONValueMaskLongValuesKeepCacheFinite",
         "TestMicroCacheWitnessCapturesOnOffProviderCounters",
         "TestMicroCacheWitnessRefusesSingleEndpoint",
+        "tieredCacheManifest",
+        "TieredCacheSpillStats",
         "TokenCacheDir",
         "TotalCachedTokens",
         "UncachedMS",
@@ -12445,6 +12505,11 @@
           "category": "incidental",
           "reason": "ReplicaDispatch.WithPickPolicy builder method reused inside internal/gateway/kv_fleet_routing.go when bridging FleetCacheRouter; attaches existing PickPolicy rather than defining a new policy concept.",
           "token": "WithPickPolicy"
+        },
+        {
+          "category": "incidental",
+          "reason": "Write-policy mode field and enum used by ResolveHiCacheTier in internal/ctxmmu; option type/field, not a security capability policy.",
+          "token": "WritePolicy"
         }
       ],
       "exclude": [
@@ -12731,6 +12796,7 @@
         "windowReceipt",
         "windowResult",
         "WithPickPolicy",
+        "WritePolicy",
         "wsl_preflight"
       ],
       "known_tokens": [],
@@ -13825,6 +13891,21 @@
           "category": "incidental",
           "reason": "Internal helper removing poisoned request/prefix IDs in internal/agent/inkernel_planner_config.go; cleanup helper, not a context abstraction.",
           "token": "evictPoisonedIDsContext"
+        },
+        {
+          "category": "incidental",
+          "reason": "Configuration struct for paged virtual context store in internal/ctxmmu/demand_page.go; option bundle, not a separate context model.",
+          "token": "VirtualContextConfig"
+        },
+        {
+          "category": "incidental",
+          "reason": "Constructor helper building VirtualContext with HiCache/blobfs options in internal/ctxmmu/demand_page.go; constructor, not a separate context type.",
+          "token": "NewVirtualContextWithOptions"
+        },
+        {
+          "category": "incidental",
+          "reason": "Restart-recovery constructor reloading persisted virtual context pages from blobfs in internal/ctxmmu/demand_page.go; loader helper, not a new context abstraction.",
+          "token": "RecoverVirtualContextFromDisk"
         }
       ],
       "exclude": [
@@ -13890,10 +13971,12 @@
         "MinCtx",
         "NativeCompactionObservation",
         "NewContextLayerMemo",
+        "NewVirtualContextWithOptions",
         "PackedContextSource",
         "PlanContextLayers",
         "ReconcileIncrementalContext",
         "ReconcileIncrementalContextNow",
+        "RecoverVirtualContextFromDisk",
         "registerActiveSessionLeafForContext",
         "RenderIncrementalContext",
         "RenderInvariantPrefix",
@@ -13913,6 +13996,7 @@
         "tryCtx",
         "V41EPOwnerMaxContextTokens",
         "ValidContextKey",
+        "VirtualContextConfig",
         "WithAffinity",
         "WithNativeCompactionObserver",
         "WithTraceContext",
@@ -16428,6 +16512,21 @@
           "category": "incidental",
           "reason": "Method evicting stale fingerprint offset index entries in internal/agent/inkernel_planner_config.go; cleanup method on FingerprintIndex, not an eviction policy.",
           "token": "EvictFingerprintOffset"
+        },
+        {
+          "category": "incidental",
+          "reason": "Helper evicting oldest resident episode records above threshold in internal/ctxmmu/episodes.go; cleanup method on existing episode store, not a separate eviction subsystem.",
+          "token": "EvictInMemory"
+        },
+        {
+          "category": "incidental",
+          "reason": "Method spilling idle host KV entries out to single-node NVMe blobfs in internal/ctxmmu/kv_pool.go; spillover method on KVPool, not an eviction policy.",
+          "token": "EvictHostToNVMe"
+        },
+        {
+          "category": "incidental",
+          "reason": "Local candidate variable iterating KV spillover targets inside internal/ctxmmu/kv_pool.go; local struct, not an eviction policy.",
+          "token": "evictCand"
         }
       ],
       "id": "evict",
@@ -16436,13 +16535,16 @@
         "CauseCacheEviction",
         "CompactReasonPinEvictRefused",
         "CounterCacheEvictions",
+        "evictCand",
         "EvictDigest",
         "EvictFingerprintOffset",
         "EvictHostSnapshot",
+        "EvictHostToNVMe",
         "EvictHotKVPrefix",
         "EvictHotSnapshot",
         "EvictedByteCount",
         "EvictedReceipts",
+        "EvictInMemory",
         "EvictionPolicyFIFO",
         "EvictionPolicyLRU",
         "EvictionPriority",

@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
+	"github.com/anthony-chaudhary/fak/internal/blobfs"
 	"github.com/anthony-chaudhary/fak/internal/canon"
 )
 
@@ -83,6 +84,7 @@ type MMU struct {
 	orderHead int                // consumed-prefix index into order (compacted in place)
 	maxHeld   int                // cap on len(held); 0 in zero-value, set by constructors
 	pageOutID string             // keyed page-out codec id (default "blob"; FAK_PAGEOUT_BACKEND)
+	diskStore *blobfs.Store      // optional single-node NVMe blobfs persistence tier
 	staging   *PagedStore        // in-memory staging and read-through cache for paged refs (#10018)
 	ledger    *QuarantineLedger  // quarantine ledger tracking quarantined digests across operations (#12055, #12057)
 }
@@ -378,13 +380,65 @@ func pageOutBackendID() string {
 	return "blob"
 }
 
+// PageOutBackendID returns the process-configured page-out backend identifier
+// (FAK_PAGEOUT_BACKEND, defaulting to "blob").
+func PageOutBackendID() string {
+	return pageOutBackendID()
+}
+
 // codecID returns the configured page-out codec id, falling back to "blob" for a
 // zero-value MMU (a struct literal that bypassed the constructors).
 func (m *MMU) codecID() string {
-	if m.pageOutID == "" {
+	if m == nil || m.pageOutID == "" {
 		return "blob"
 	}
 	return m.pageOutID
+}
+
+// PageOutBackendID returns the page-out backend identifier bound to this MMU.
+func (m *MMU) PageOutBackendID() string {
+	if m == nil {
+		return pageOutBackendID()
+	}
+	if m.pageOutID == "" {
+		return pageOutBackendID()
+	}
+	return m.pageOutID
+}
+
+// SetDiskStore attaches a single-node NVMe blobfs store for durable spillover and demand paging.
+func (m *MMU) SetDiskStore(store *blobfs.Store) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.diskStore = store
+	if store != nil && m.pageOutID == "blob" && os.Getenv("FAK_PAGEOUT_BACKEND") == "" {
+		m.pageOutID = "blobfs"
+	}
+	m.mu.Unlock()
+}
+
+// DiskStore returns the attached blobfs store, or nil if none is bound directly.
+func (m *MMU) DiskStore() *blobfs.Store {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	store := m.diskStore
+	m.mu.Unlock()
+	return store
+}
+
+func (m *MMU) explicitDiskStore() *blobfs.Store {
+	return m.DiskStore()
+}
+
+func (m *MMU) effectiveDiskStore() *blobfs.Store {
+	if store := m.explicitDiskStore(); store != nil {
+		return store
+	}
+	return blobfs.Active()
 }
 
 // NewWithHeldLimit is a back-compat alias for NewWithLimit (the pre-merge constructor
@@ -681,6 +735,15 @@ func (m *MMU) quarantineResult(ctx context.Context, r *abi.Result, reason abi.Re
 // its key, which cannot be made crash-safe by a post-call digest comparison.
 func (m *MMU) quarantinePageOut(ctx context.Context, body []byte) abi.Ref {
 	codec := m.codecID()
+	if store := m.explicitDiskStore(); store != nil && (codec == "blob" || codec == "blobfs") {
+		if digest, err := spillToBlobfs(ctx, store, body, true); err == nil && digest != "" {
+			return abi.Ref{
+				Kind:   abi.RefBlob,
+				Digest: digest,
+				Len:    int64(len(body)),
+			}
+		}
+	}
 	switch codec {
 	case "blob", "blobfs", "blobhttp", "store":
 		// These registered implementations derive Ref.Digest from the bytes.
@@ -699,6 +762,15 @@ func (m *MMU) quarantinePageOut(ctx context.Context, body []byte) abi.Ref {
 		inline := abi.Ref{Kind: abi.RefInline, Inline: body, Len: int64(len(body))}
 		if h, err := b.PageOut(ctx, inline); err == nil {
 			return h
+		}
+	}
+	if store := m.effectiveDiskStore(); store != nil {
+		if digest, err := spillToBlobfs(ctx, store, body, true); err == nil && digest != "" {
+			return abi.Ref{
+				Kind:   abi.RefBlob,
+				Digest: digest,
+				Len:    int64(len(body)),
+			}
 		}
 	}
 	return abi.Ref{}
@@ -814,21 +886,25 @@ func (m *MMU) ResolvePagedRef(ctx context.Context, digest string) ([]byte, bool)
 	}
 	m.mu.Unlock()
 	if !ok {
-		// Read-through fallback: check in-memory staging store
+		// Read-through fallback: check explicit blobfs disk store, then in-memory staging store
+		if store := m.effectiveDiskStore(); store != nil && isHex64(clean) {
+			if raw, err := recoverFromBlobfs(ctx, store, clean); err == nil && len(raw) > 0 {
+				return raw, true
+			} else if isCorruptionError(err) {
+				return nil, false
+			}
+		}
 		if staged, ok := m.getStaged(clean); ok && len(staged) > 0 {
 			return staged, true
 		}
 		return nil, false
 	}
-	if b, has := abi.PageOut(m.codecID()); has {
-		if ref, err := b.PageIn(ctx, handle); err == nil && len(ref.Inline) > 0 {
-			return ref.Inline, true
-		}
+	body, err := m.readPagedHandle(ctx, handle, clean)
+	if err == nil && len(body) > 0 {
+		return body, true
 	}
-	if res := abi.ActiveResolver(); res != nil {
-		if raw, err := res.Resolve(ctx, handle); err == nil && len(raw) > 0 {
-			return raw, true
-		}
+	if isCorruptionError(err) {
+		return nil, false
 	}
 	// In-memory read-through fallback: check pending writeback buffers / staging store (#10018)
 	if staged, ok := m.getStaged(clean); ok && len(staged) > 0 {
@@ -922,13 +998,93 @@ func (m *MMU) digestToPointer(ctx context.Context, body []byte, digest, by strin
 }
 
 func (m *MMU) pageOut(ctx context.Context, body []byte) abi.Ref {
-	if b, ok := abi.PageOut(m.codecID()); ok {
+	return m.pageOutWithBackend(ctx, m.codecID(), body)
+}
+
+func (m *MMU) pageOutWithBackend(ctx context.Context, codec string, body []byte) abi.Ref {
+	if codec == "" {
+		codec = m.codecID()
+	}
+	if store := m.explicitDiskStore(); store != nil && (codec == "blob" || codec == "blobfs") {
+		if digest, err := spillToBlobfs(ctx, store, body, true); err == nil && digest != "" {
+			return abi.Ref{
+				Kind:   abi.RefBlob,
+				Digest: digest,
+				Len:    int64(len(body)),
+			}
+		}
+	}
+	if b, ok := abi.PageOut(codec); ok {
 		inline := abi.Ref{Kind: abi.RefInline, Inline: body, Len: int64(len(body))}
 		if h, err := b.PageOut(ctx, inline); err == nil {
 			return h
 		}
 	}
+	if store := m.effectiveDiskStore(); store != nil {
+		if digest, err := spillToBlobfs(ctx, store, body, true); err == nil && digest != "" {
+			return abi.Ref{
+				Kind:   abi.RefBlob,
+				Digest: digest,
+				Len:    int64(len(body)),
+			}
+		}
+	}
 	return abi.Ref{}
+}
+
+func (m *MMU) readPagedHandle(ctx context.Context, handle abi.Ref, fallbackID string) ([]byte, error) {
+	expected := cleanDigest(handle.Digest)
+	if !isHex64(expected) {
+		expected = cleanDigest(fallbackID)
+	}
+	codec := m.codecID()
+	if store := m.explicitDiskStore(); store != nil && (codec == "blob" || codec == "blobfs") && isHex64(expected) {
+		raw, err := recoverFromBlobfs(ctx, store, expected)
+		if err == nil && len(raw) > 0 {
+			return raw, nil
+		}
+		if isCorruptionError(err) {
+			return nil, err
+		}
+	}
+	if b, has := abi.PageOut(codec); has {
+		ref, err := b.PageIn(ctx, handle)
+		if isCorruptionError(err) {
+			return nil, err
+		}
+		if err == nil && len(ref.Inline) > 0 {
+			if isHex64(expected) {
+				if verr := verifyPayloadSHA256(expected, ref.Inline); verr != nil {
+					return nil, verr
+				}
+			}
+			return ref.Inline, nil
+		}
+	}
+	if store := m.effectiveDiskStore(); store != nil && isHex64(expected) {
+		raw, err := recoverFromBlobfs(ctx, store, expected)
+		if err == nil && len(raw) > 0 {
+			return raw, nil
+		}
+		if isCorruptionError(err) {
+			return nil, err
+		}
+	}
+	if res := abi.ActiveResolver(); res != nil {
+		raw, err := res.Resolve(ctx, handle)
+		if isCorruptionError(err) {
+			return nil, err
+		}
+		if err == nil && len(raw) > 0 {
+			if isHex64(expected) {
+				if verr := verifyPayloadSHA256(expected, raw); verr != nil {
+					return nil, verr
+				}
+			}
+			return raw, nil
+		}
+	}
+	return nil, nil
 }
 
 // Clear records a witness clearance for a quarantined id (unit 67): only after
@@ -1022,17 +1178,12 @@ func (m *MMU) PageIn(ctx context.Context, id string) ([]byte, error) {
 	if !cleared {
 		return nil, fmt.Errorf("ctxmmu: page-in of %s refused — no witness clear()", id)
 	}
-	if b, has := abi.PageOut(m.codecID()); has {
-		ref, err := b.PageIn(ctx, handle)
-		if err == nil && len(ref.Inline) > 0 {
-			return ref.Inline, nil
-		}
+	body, err := m.readPagedHandle(ctx, handle, id)
+	if err == nil && len(body) > 0 {
+		return body, nil
 	}
-	if res := abi.ActiveResolver(); res != nil {
-		raw, err := res.Resolve(ctx, handle)
-		if err == nil && len(raw) > 0 {
-			return raw, nil
-		}
+	if isCorruptionError(err) {
+		return nil, err
 	}
 	// In-memory read-through fallback: check pending writeback buffers / staging store (#10018)
 	if staged, ok := m.getStaged(handle.Digest); ok && len(staged) > 0 {
@@ -1075,17 +1226,12 @@ func (m *MMU) Override(ctx context.Context, id, justification string) ([]byte, e
 
 	m.logSecurityOverride(nil, abi.ReasonNone, justification, "quarantine_override:"+id)
 
-	if b, has := abi.PageOut(m.codecID()); has {
-		ref, err := b.PageIn(ctx, handle)
-		if err == nil && len(ref.Inline) > 0 {
-			return ref.Inline, nil
-		}
+	body, err := m.readPagedHandle(ctx, handle, id)
+	if err == nil && len(body) > 0 {
+		return body, nil
 	}
-	if res := abi.ActiveResolver(); res != nil {
-		raw, err := res.Resolve(ctx, handle)
-		if err == nil && len(raw) > 0 {
-			return raw, nil
-		}
+	if isCorruptionError(err) {
+		return nil, err
 	}
 	if staged, ok := m.getStaged(handle.Digest); ok && len(staged) > 0 {
 		return staged, nil

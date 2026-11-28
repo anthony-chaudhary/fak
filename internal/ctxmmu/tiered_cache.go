@@ -1,13 +1,17 @@
 package ctxmmu
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
 	"sync"
 	"time"
+
+	"github.com/anthony-chaudhary/fak/internal/blobfs"
 )
 
 var (
@@ -175,10 +179,55 @@ func (e *PromptEntry) Trim(targetLen int) error {
 
 // TieredCacheConfig configures capacity and eviction limits for TieredPromptCache.
 type TieredCacheConfig struct {
-	MaxTokens   int   `json:"max_tokens"`  // 0 = unbounded
-	MaxEntries  int   `json:"max_entries"` // 0 = unbounded
-	MaxBytes    int64 `json:"max_bytes"`   // 0 = unbounded
-	BytesPerTok int   `json:"bytes_per_tok"`
+	MaxTokens              int                `json:"max_tokens"`  // 0 = unbounded
+	MaxEntries             int                `json:"max_entries"` // 0 = unbounded
+	MaxBytes               int64              `json:"max_bytes"`   // 0 = unbounded
+	BytesPerTok            int                `json:"bytes_per_tok"`
+	HiCache                HiCacheTierOptions `json:"hicache,omitempty"`
+	DiskStore              *blobfs.Store      `json:"-"`
+	EnableTransferChecksum bool               `json:"enable_transfer_checksum,omitempty"`
+}
+
+// TieredCacheSpillStats reports single-node NVMe spillover and integrity metrics
+// separately so TieredCacheStats equality checks stay unchanged.
+type TieredCacheSpillStats struct {
+	SpilledEntries     int   `json:"spilled_entries"`
+	SpilledTotal       int64 `json:"spilled_total"`
+	SpilledBytes       int64 `json:"spilled_bytes"`
+	DiskRecoveries     int64 `json:"disk_recoveries"`
+	CorruptionFailures int64 `json:"corruption_failures"`
+}
+
+type spilledPromptMeta struct {
+	ID         string             `json:"id"`
+	Role       PromptRole         `json:"role"`
+	Tokens     []int              `json:"tokens"`
+	TokenHash  string             `json:"token_hash"`
+	Digest     string             `json:"digest"`
+	ByteSize   int64              `json:"byte_size"`
+	Checksum   KVTransferChecksum `json:"checksum"`
+	CreatedAt  time.Time          `json:"created_at"`
+	LastAccess time.Time          `json:"last_access"`
+}
+
+type persistedPromptBlob struct {
+	ID          string             `json:"id"`
+	Role        PromptRole         `json:"role"`
+	Tokens      []int              `json:"tokens"`
+	HasBuffer   bool               `json:"has_buffer,omitempty"`
+	SequenceLen int                `json:"sequence_len"`
+	Capacity    int                `json:"capacity"`
+	BytesPerTok int                `json:"bytes_per_tok"`
+	TrimCount   int                `json:"trim_count,omitempty"`
+	KVData      []byte             `json:"kv_data,omitempty"`
+	Checksum    KVTransferChecksum `json:"checksum"`
+}
+
+type tieredCacheManifest struct {
+	Version          int                 `json:"version"`
+	Spilled          []spilledPromptMeta `json:"spilled"`
+	PageIndices      []uint64            `json:"page_indices"`
+	TransferChecksum KVTransferChecksum  `json:"transfer_checksum"`
 }
 
 // TieredCacheStats reports operational metrics for TieredPromptCache.
@@ -201,20 +250,27 @@ type TieredCacheStats struct {
 // TieredPromptCache implements role-tiered prompt cache eviction with trimmable prefix reuse.
 // Eviction hierarchy: assistant (evict first) -> user (evict next) -> system (retain longest).
 type TieredPromptCache struct {
-	mu           sync.RWMutex
-	trie         *PromptTrie
-	config       TieredCacheConfig
-	entries      map[string]*PromptEntry
-	assistantLRU []string // IDs of assistant entries, oldest first
-	userLRU      []string // IDs of user entries, oldest first
-	systemLRU    []string // IDs of system entries, oldest first
-	totalTokens  int
-	totalBytes   int64
-	hits         int64
-	misses       int64
-	evictions    int64
-	trimHits     int64
-	nextID       uint64
+	mu              sync.RWMutex
+	trie            *PromptTrie
+	config          TieredCacheConfig
+	entries         map[string]*PromptEntry
+	assistantLRU    []string // IDs of assistant entries, oldest first
+	userLRU         []string // IDs of user entries, oldest first
+	systemLRU       []string // IDs of system entries, oldest first
+	totalTokens     int
+	totalBytes      int64
+	hits            int64
+	misses          int64
+	evictions       int64
+	trimHits        int64
+	nextID          uint64
+	diskStore       *blobfs.Store
+	tier            ResolvedHiCacheTier
+	hasTier         bool
+	enableChecksum  bool
+	spilled         map[string]*spilledPromptMeta
+	spilledByTokens map[string]string // tokenHash -> entry ID
+	spillStats      TieredCacheSpillStats
 }
 
 // NewTieredPromptCache constructs a new TieredPromptCache with the specified configuration.
@@ -222,14 +278,70 @@ func NewTieredPromptCache(cfg TieredCacheConfig) *TieredPromptCache {
 	if cfg.BytesPerTok <= 0 {
 		cfg.BytesPerTok = 2
 	}
+	tier, err := ResolveHiCacheTier(cfg.HiCache)
+	hasTier := err == nil
 	return &TieredPromptCache{
-		trie:         NewPromptTrie(),
-		config:       cfg,
-		entries:      make(map[string]*PromptEntry),
-		assistantLRU: make([]string, 0),
-		userLRU:      make([]string, 0),
-		systemLRU:    make([]string, 0),
+		trie:            NewPromptTrie(),
+		config:          cfg,
+		entries:         make(map[string]*PromptEntry),
+		assistantLRU:    make([]string, 0),
+		userLRU:         make([]string, 0),
+		systemLRU:       make([]string, 0),
+		diskStore:       cfg.DiskStore,
+		tier:            tier,
+		hasTier:         hasTier,
+		enableChecksum:  cfg.EnableTransferChecksum,
+		spilled:         make(map[string]*spilledPromptMeta),
+		spilledByTokens: make(map[string]string),
 	}
+}
+
+// NewTieredPromptCacheWithOptions validates HiCache options and constructs a TieredPromptCache
+// with optional blobfs NVMe spillover and KVTransferChecksum verification.
+func NewTieredPromptCacheWithOptions(cfg TieredCacheConfig) (*TieredPromptCache, error) {
+	if _, err := ResolveHiCacheTier(cfg.HiCache); err != nil {
+		return nil, err
+	}
+	return NewTieredPromptCache(cfg), nil
+}
+
+// ConfigureDiskSpillover attaches a single-node NVMe blobfs store and HiCache write policy.
+func (c *TieredPromptCache) ConfigureDiskSpillover(store *blobfs.Store, opts HiCacheTierOptions, enableChecksum bool) error {
+	if c == nil {
+		return nil
+	}
+	tier, err := ResolveHiCacheTier(opts)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.diskStore = store
+	c.tier = tier
+	c.hasTier = true
+	c.enableChecksum = enableChecksum
+	c.config.DiskStore = store
+	c.config.HiCache = opts
+	c.config.EnableTransferChecksum = enableChecksum
+	if c.spilled == nil {
+		c.spilled = make(map[string]*spilledPromptMeta)
+	}
+	if c.spilledByTokens == nil {
+		c.spilledByTokens = make(map[string]string)
+	}
+	c.mu.Unlock()
+	return nil
+}
+
+// SpillStats returns the NVMe spillover and checksum verification counters for this cache.
+func (c *TieredPromptCache) SpillStats() TieredCacheSpillStats {
+	if c == nil {
+		return TieredCacheSpillStats{}
+	}
+	c.mu.RLock()
+	st := c.spillStats
+	st.SpilledEntries = len(c.spilled)
+	c.mu.RUnlock()
+	return st
 }
 
 // NewTieredPromptCacheWithMaxTokens constructs a cache constrained by a maximum token limit.
@@ -320,6 +432,9 @@ func (c *TieredPromptCache) evictOne() bool {
 		return false
 	}
 
+	if c.diskStore != nil {
+		_ = c.spillEntryLocked(entry)
+	}
 	c.deleteEntryLocked(entry)
 	c.evictions++
 	return true
@@ -438,10 +553,18 @@ func (c *TieredPromptCache) PutWithID(id string, role PromptRole, tokens []int, 
 		c.systemLRU = append(c.systemLRU, id)
 	}
 
+	if c.diskStore != nil && c.shouldWriteThroughRoleLocked(role) {
+		if err := c.spillEntryLocked(entry); err != nil {
+			c.deleteEntryLocked(entry)
+			return nil, err
+		}
+	}
+
 	return entry, nil
 }
 
-// Get performs an exact match lookup for the given token sequence.
+// Get performs an exact match lookup for the given token sequence, faulting spilled
+// entries back from blobfs NVMe (and verifying SHA-256 + KVTransferChecksum) on demand.
 func (c *TieredPromptCache) Get(tokens []int) (*PromptEntry, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -452,11 +575,21 @@ func (c *TieredPromptCache) Get(tokens []int) (*PromptEntry, bool) {
 		c.hits++
 		return entry, true
 	}
+	if c.diskStore != nil && len(c.spilledByTokens) > 0 {
+		if id, ok := c.spilledByTokens[tokensHashKey(tokens)]; ok {
+			if recovered, err := c.recoverEntryLocked(id); err == nil && recovered != nil {
+				c.touchEntryLocked(recovered)
+				c.hits++
+				return recovered, true
+			}
+		}
+	}
 	c.misses++
 	return nil, false
 }
 
-// GetByID looks up a cached entry by its identifier and updates its access recency.
+// GetByID looks up a cached entry by its identifier and updates its access recency,
+// faulting spilled entries back from blobfs NVMe on demand.
 func (c *TieredPromptCache) GetByID(id string) (*PromptEntry, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -466,6 +599,15 @@ func (c *TieredPromptCache) GetByID(id string) (*PromptEntry, bool) {
 		c.touchEntryLocked(entry)
 		c.hits++
 		return entry, true
+	}
+	if c.diskStore != nil {
+		if _, isSpilled := c.spilled[id]; isSpilled {
+			if recovered, err := c.recoverEntryLocked(id); err == nil && recovered != nil {
+				c.touchEntryLocked(recovered)
+				c.hits++
+				return recovered, true
+			}
+		}
 	}
 	c.misses++
 	return nil, false
@@ -732,6 +874,8 @@ func (c *TieredPromptCache) Clear() {
 	c.assistantLRU = make([]string, 0)
 	c.userLRU = make([]string, 0)
 	c.systemLRU = make([]string, 0)
+	c.spilled = make(map[string]*spilledPromptMeta)
+	c.spilledByTokens = make(map[string]string)
 	c.totalTokens = 0
 	c.totalBytes = 0
 }
@@ -761,4 +905,287 @@ func SurrogateImageTokenIds(tokens []int, padID int, images [][]byte) []int {
 		}
 	}
 	return out
+}
+
+func tokensHashKey(tokens []int) string {
+	h := sha256.New()
+	var buf [8]byte
+	binary.LittleEndian.PutUint64(buf[:], uint64(len(tokens)))
+	h.Write(buf[:])
+	for _, t := range tokens {
+		binary.LittleEndian.PutUint64(buf[:], uint64(t))
+		h.Write(buf[:])
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func tokensToUint64(tokens []int) []uint64 {
+	out := make([]uint64, len(tokens))
+	for i, t := range tokens {
+		out[i] = uint64(t)
+	}
+	return out
+}
+
+func (c *TieredPromptCache) shouldWriteThroughRoleLocked(role PromptRole) bool {
+	if !c.hasTier {
+		return c.diskStore != nil
+	}
+	if c.tier.Mode == HiCacheHostModeBufferOnly {
+		return true
+	}
+	switch c.tier.WritePolicy {
+	case HiCacheWriteBack:
+		return false
+	case HiCacheWriteThroughSelective:
+		return role != RoleAssistant
+	default:
+		return true
+	}
+}
+
+func (c *TieredPromptCache) spillEntryLocked(entry *PromptEntry) error {
+	if c.diskStore == nil || entry == nil {
+		return nil
+	}
+	var chk KVTransferChecksum
+	if c.enableChecksum {
+		chk = NewKVTransferChecksum(tokensToUint64(entry.Tokens))
+	}
+	payload := persistedPromptBlob{
+		ID:       entry.ID,
+		Role:     entry.Role,
+		Tokens:   append([]int(nil), entry.Tokens...),
+		Checksum: chk,
+	}
+	if entry.Buffer != nil {
+		entry.Buffer.mu.RLock()
+		payload.HasBuffer = true
+		payload.SequenceLen = entry.Buffer.SequenceLen
+		payload.Capacity = entry.Buffer.Capacity
+		payload.BytesPerTok = entry.Buffer.BytesPerTok
+		payload.TrimCount = entry.Buffer.TrimCount
+		if len(entry.Buffer.Data) > 0 {
+			payload.KVData = make([]byte, len(entry.Buffer.Data))
+			copy(payload.KVData, entry.Buffer.Data)
+		}
+		entry.Buffer.mu.RUnlock()
+	}
+	digest, err := encodeJSONToBlobfs(context.Background(), c.diskStore, payload, true)
+	if err != nil {
+		return err
+	}
+	tokHash := tokensHashKey(entry.Tokens)
+	if c.spilled == nil {
+		c.spilled = make(map[string]*spilledPromptMeta)
+	}
+	if c.spilledByTokens == nil {
+		c.spilledByTokens = make(map[string]string)
+	}
+	if prev, exists := c.spilled[entry.ID]; !exists || prev.Digest != digest {
+		c.spillStats.SpilledTotal++
+		c.spillStats.SpilledBytes += entry.ByteSize()
+	}
+	c.spilled[entry.ID] = &spilledPromptMeta{
+		ID:         entry.ID,
+		Role:       entry.Role,
+		Tokens:     append([]int(nil), entry.Tokens...),
+		TokenHash:  tokHash,
+		Digest:     digest,
+		ByteSize:   entry.ByteSize(),
+		Checksum:   chk,
+		CreatedAt:  entry.CreatedAt,
+		LastAccess: entry.LastAccess,
+	}
+	c.spilledByTokens[tokHash] = entry.ID
+	return nil
+}
+
+func (c *TieredPromptCache) recoverEntryLocked(id string) (*PromptEntry, error) {
+	meta, ok := c.spilled[id]
+	if !ok || meta == nil {
+		return nil, ErrPromptNotFound
+	}
+	if c.diskStore == nil {
+		return nil, ErrSpilloverDiskUnavailable
+	}
+	var payload persistedPromptBlob
+	if err := decodeJSONFromBlobfs(context.Background(), c.diskStore, meta.Digest, &payload); err != nil {
+		c.spillStats.CorruptionFailures++
+		return nil, err
+	}
+	tokU64 := tokensToUint64(payload.Tokens)
+	if err := meta.Checksum.Verify(tokU64); err != nil {
+		c.spillStats.CorruptionFailures++
+		return nil, err
+	}
+	if err := payload.Checksum.Verify(tokU64); err != nil {
+		c.spillStats.CorruptionFailures++
+		return nil, err
+	}
+	if payload.ID != meta.ID || tokensHashKey(payload.Tokens) != meta.TokenHash {
+		c.spillStats.CorruptionFailures++
+		return nil, fmt.Errorf("%w: prompt payload identity mismatch for %s", ErrCorruptSpillover, id)
+	}
+
+	var buf *CacheBuffer
+	if payload.HasBuffer {
+		buf = NewCacheBuffer(payload.SequenceLen, payload.Capacity, payload.BytesPerTok)
+		buf.TrimCount = payload.TrimCount
+		if len(payload.KVData) == len(buf.Data) {
+			copy(buf.Data, payload.KVData)
+		} else if len(payload.KVData) > 0 {
+			buf.Data = append([]byte(nil), payload.KVData...)
+		}
+	}
+
+	tokenCount := len(payload.Tokens)
+	bytesPerTok := int64(c.config.BytesPerTok)
+	seqLen := int64(tokenCount)
+	if buf != nil {
+		seqLen = int64(buf.SequenceLen)
+		bytesPerTok = int64(buf.BytesPerTok)
+	}
+	byteSize := seqLen * bytesPerTok
+	if (c.config.MaxTokens > 0 && tokenCount > c.config.MaxTokens) || (c.config.MaxBytes > 0 && byteSize > c.config.MaxBytes) {
+		return nil, ErrCacheCapacityExceeded
+	}
+	c.evictUnderPressure(tokenCount, byteSize)
+
+	entry := &PromptEntry{
+		ID:          payload.ID,
+		Role:        payload.Role,
+		Tokens:      payload.Tokens,
+		Buffer:      buf,
+		CreatedAt:   meta.CreatedAt,
+		LastAccess:  time.Now(),
+		AccessCount: 1,
+	}
+	c.entries[entry.ID] = entry
+	c.trie.Insert(entry.Tokens, entry)
+	c.totalTokens += tokenCount
+	c.totalBytes += byteSize
+	switch entry.Role {
+	case RoleAssistant:
+		c.assistantLRU = append(c.assistantLRU, entry.ID)
+	case RoleUser:
+		c.userLRU = append(c.userLRU, entry.ID)
+	case RoleSystem:
+		c.systemLRU = append(c.systemLRU, entry.ID)
+	}
+	delete(c.spilled, id)
+	delete(c.spilledByTokens, meta.TokenHash)
+	c.spillStats.DiskRecoveries++
+	return entry, nil
+}
+
+// RestoreByID returns a cached entry from RAM or faults a spilled entry back from blobfs,
+// surfacing integrity or checksum errors directly (fail closed on corruption).
+func (c *TieredPromptCache) RestoreByID(id string) (*PromptEntry, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if entry, found := c.entries[id]; found {
+		c.touchEntryLocked(entry)
+		c.hits++
+		return entry, nil
+	}
+	return c.recoverEntryLocked(id)
+}
+
+// FlushToNVMe spills all resident cache entries onto the configured blobfs store.
+func (c *TieredPromptCache) FlushToNVMe() (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.diskStore == nil {
+		return 0, ErrSpilloverDiskUnavailable
+	}
+	flushed := 0
+	for _, entry := range c.entries {
+		if err := c.spillEntryLocked(entry); err != nil {
+			return flushed, err
+		}
+		flushed++
+	}
+	return flushed, nil
+}
+
+// SaveManifestToDisk flushes all resident entries and persists an index manifest protected by
+// KVTransferChecksum to blobfs, returning the manifest SHA-256 digest.
+func (c *TieredPromptCache) SaveManifestToDisk(ctx context.Context) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.diskStore == nil {
+		return "", ErrSpilloverDiskUnavailable
+	}
+	for _, entry := range c.entries {
+		if err := c.spillEntryLocked(entry); err != nil {
+			return "", err
+		}
+	}
+	spilledList := make([]spilledPromptMeta, 0, len(c.spilled))
+	var pageIndices []uint64
+	for _, m := range c.spilled {
+		if m == nil {
+			continue
+		}
+		cp := *m
+		cp.Tokens = append([]int(nil), m.Tokens...)
+		spilledList = append(spilledList, cp)
+		pageIndices = append(pageIndices, tokensToUint64(cp.Tokens)...)
+	}
+	manifest := tieredCacheManifest{
+		Version:          1,
+		Spilled:          spilledList,
+		PageIndices:      pageIndices,
+		TransferChecksum: NewKVTransferChecksum(pageIndices),
+	}
+	return encodeJSONToBlobfs(ctx, c.diskStore, manifest, true)
+}
+
+// RecoverTieredPromptCacheFromDisk reconstructs a TieredPromptCache after process restart
+// using a manifest digest stored in blobfs, verifying KVTransferChecksum and failing closed
+// on any corruption. Recovered entries are lazily faulted in on Get / GetByID / RestoreByID.
+func RecoverTieredPromptCacheFromDisk(ctx context.Context, store *blobfs.Store, cfg TieredCacheConfig, manifestDigest string) (*TieredPromptCache, error) {
+	if store == nil {
+		return nil, ErrSpilloverDiskUnavailable
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var manifest tieredCacheManifest
+	if err := decodeJSONFromBlobfs(ctx, store, manifestDigest, &manifest); err != nil {
+		return nil, err
+	}
+	if err := manifest.TransferChecksum.Verify(manifest.PageIndices); err != nil {
+		return nil, err
+	}
+	var recomputed []uint64
+	for _, m := range manifest.Spilled {
+		tokU64 := tokensToUint64(m.Tokens)
+		if err := m.Checksum.Verify(tokU64); err != nil {
+			return nil, err
+		}
+		recomputed = append(recomputed, tokU64...)
+	}
+	if err := manifest.TransferChecksum.Verify(recomputed); err != nil {
+		return nil, err
+	}
+
+	cfg.DiskStore = store
+	cache, err := NewTieredPromptCacheWithOptions(cfg)
+	if err != nil {
+		return nil, err
+	}
+	for i := range manifest.Spilled {
+		m := manifest.Spilled[i]
+		metaCopy := m
+		metaCopy.Tokens = append([]int(nil), m.Tokens...)
+		cache.spilled[m.ID] = &metaCopy
+		cache.spilledByTokens[m.TokenHash] = m.ID
+	}
+	return cache, nil
 }
