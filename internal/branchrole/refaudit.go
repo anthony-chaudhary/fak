@@ -264,6 +264,10 @@ var refClassByExactPath = map[string]string{
 	"internal/validate/validate.go":                                  RefClassDevelopmentSource,
 	"internal/versionskew/versionskew.go":                            RefClassDevelopmentSource,
 	"internal/workerworktree/land.go":                                RefClassDevelopmentSource,
+	"internal/workerworktree/trunk_unpublished.go":                   RefClassDevelopmentSource,
+	"tools/fleet_control_pane_core.py":                               RefClassDevelopmentSource,
+	"tools/fleet_control_pane_git.py":                                RefClassDevelopmentSource,
+	"tools/issue_resolve_dispatch_witness.py":                        RefClassDevelopmentSource,
 	"internal/modelroute/testdata/issue_audit_bundle_real_3851.json": RefClassFixture,
 	"tools/concept_disambiguation_scorecard.data/rows-witness-proof-20260709.json": RefClassFixture,
 
