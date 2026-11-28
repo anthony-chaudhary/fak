@@ -391,6 +391,9 @@ func TestValidateWSLCapabilityPreflightTypesEachAttemptOutcome(t *testing.T) {
 }
 
 func TestValidateWSLCapabilityScriptReportsCheckTimeUnderRealWSL(t *testing.T) {
+	if testing.Short() {
+		t.Skip("WSL tests skipped under -short")
+	}
 	if runtime.GOOS != "windows" {
 		t.Skip("WSL is Windows-only")
 	}

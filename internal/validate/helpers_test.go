@@ -129,6 +129,9 @@ func TestValidateGoVetArgsWithinUsesSelectedCgoMetadata(t *testing.T) {
 
 // fak-test:runtime slow est=60s
 func TestValidateGoVetArgsWithinAvoidsRemovedCgoWorkspaceCachePath(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow WSL cache-path test under -short")
+	}
 	if runtime.GOOS != "windows" {
 		t.Skip("WSL cache-path regression applies to Windows validation")
 	}

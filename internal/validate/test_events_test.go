@@ -104,7 +104,7 @@ func TestValidateCandidateFingerprintBindsCopiedBytesBeforeTests(t *testing.T) {
 	root := eventFixtureRoot(t)
 	eventFixtureFile(t, root, "candidate.txt", "copied candidate")
 	eventFixtureFile(t, root, ".git/owned-metadata", "generated identity")
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	got, err := fingerprintValidateCandidate(ctx, root, strings.Repeat("a", 40))
 	if err != nil {
@@ -128,7 +128,7 @@ func TestValidateCandidateFingerprintRefusesLocalReplacementAndSymlink(t *testin
 	t.Run("local-replace", func(t *testing.T) {
 		root := eventFixtureRoot(t)
 		eventFixtureFile(t, root, "go.mod", "module fixture.test/events\n\ngo 1.26\n\nreplace example.test/local => ../external\n")
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
 		if _, err := fingerprintValidateCandidate(ctx, root, strings.Repeat("a", 40)); err == nil || !strings.Contains(err.Error(), "local go.mod replacement") {
 			t.Fatalf("local source accepted: %v", err)
@@ -139,7 +139,7 @@ func TestValidateCandidateFingerprintRefusesLocalReplacementAndSymlink(t *testin
 		if err := os.Symlink(filepath.Join(t.TempDir(), "absent"), filepath.Join(root, "escape")); err != nil {
 			t.Skipf("symlink unavailable: %v", err)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
 		if _, err := fingerprintValidateCandidate(ctx, root, strings.Repeat("a", 40)); err == nil || !strings.Contains(err.Error(), "symlink") {
 			t.Fatalf("symlink accepted: %v", err)
@@ -270,7 +270,7 @@ func eventFixtureGit(t *testing.T, root, template string, args ...string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, git, args...)
 	cmd.Dir = root

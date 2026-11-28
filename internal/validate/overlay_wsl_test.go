@@ -35,6 +35,9 @@ var (
 // overlayWSLTestRequire skips unless this is a Windows host with a working WSL.
 func overlayWSLTestRequire(t *testing.T) {
 	t.Helper()
+	if testing.Short() {
+		t.Skip("WSL tests skipped under -short")
+	}
 	if runtime.GOOS != "windows" {
 		t.Skip("WSL overlay requires a Windows host")
 	}
