@@ -138,6 +138,21 @@ func (d *fakeInk2Cohort) Ink2PMatMulRows(w compute.Tensor, x, y compute.Ink2Ref,
 	return d.matmul(w, x, y, T)
 }
 
+func (d *fakeInk2Cohort) Ink2MatVec(w compute.Tensor, x, y compute.Ink2Ref) error {
+	return d.matmul(w, x, y, 1)
+}
+
+func (d *fakeInk2Cohort) Ink2MatVecQ8(compute.Tensor, compute.Ink2Ref, compute.Ink2Ref, compute.Ink2Ref, bool, compute.Ink2Ref) (bool, error) {
+	return false, nil
+}
+
+func (d *fakeInk2Cohort) Ink2CombineConv(_, _ compute.Ink2Ref, _ int, _, _, out, resid compute.Ink2Ref, n, _ int, _ float32) error {
+	if resid.T.Buf() != nil {
+		copy(d.rows(out)[:n], d.rows(resid)[:n])
+	}
+	return nil
+}
+
 func (d *fakeInk2Cohort) matmul(w compute.Tensor, x, y compute.Ink2Ref, T int) error {
 	rows, cols := w.Shape[0], w.Shape[1]
 	for t := 0; t < T; t++ {

@@ -687,3 +687,110 @@ func TestInkling2BatchGraphStabilityAcrossPureDecode(t *testing.T) {
 		t.Fatalf("graphResets = %d, want 1 (only from begin)", d.graphResets)
 	}
 }
+
+func TestInkling2BatchGraphPreservedAcrossMatchingCohorts(t *testing.T) {
+	t.Setenv("FAK_INKLING2_COHORT_PREFILL", "1")
+	t.Setenv("FAK_INKLING2_GRAPH", "1")
+	t.Setenv("FAK_INKLING2_BATCH_GRAPH", "1")
+	t.Setenv("FAK_INKLING2_BATCH_PREFIX_CACHE_MIB", "64")
+	d := newFakeInk2GraphCohort()
+	bt := NewInkling2LoopCohorts(fakeInk2CohortModel(), d)
+	if _, err := bt.UsePrefixStore(func(k string) (string, bool) {
+		if k == "FAK_INKLING2_BATCH_PREFIX_CACHE_MIB" {
+			return "64", true
+		}
+		return "", false
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defer bt.Close()
+
+	// First C=1 cohort: warms on step 0, captures+launches on step 1, replays on steps 2..4.
+	req := []Inkling2LoopBatchRequest{
+		{Prompt: make([]int, 8), MaxTokens: 6, Emit: func(int) bool { return true }},
+	}
+	if _, err := bt.Generate(req); err != nil {
+		t.Fatal(err)
+	}
+	if !bt.b.graphReady {
+		t.Fatal("expected graphReady=true after first C=1 cohort")
+	}
+	if d.graphBegins != 1 || d.graphEnds != 1 || d.graphResets != 1 {
+		t.Fatalf("after 1st C=1 cohort: begins=%d ends=%d resets=%d, want (1,1,1)", d.graphBegins, d.graphEnds, d.graphResets)
+	}
+	launchesAfterFirst := d.graphLaunches
+
+	// Second identical-shape C=1 cohort: must preserve graphReady without re-capturing or resetting.
+	if _, err := bt.Generate(req); err != nil {
+		t.Fatal(err)
+	}
+	if !bt.b.graphReady {
+		t.Fatal("expected graphReady=true after second matching C=1 cohort")
+	}
+	if d.graphBegins != 1 || d.graphEnds != 1 || d.graphResets != 1 {
+		t.Fatalf("after 2nd matching C=1 cohort: begins=%d ends=%d resets=%d, want (1,1,1)", d.graphBegins, d.graphEnds, d.graphResets)
+	}
+	if d.graphLaunches <= launchesAfterFirst {
+		t.Fatalf("expected graphLaunches to advance on 2nd cohort: %d -> %d", launchesAfterFirst, d.graphLaunches)
+	}
+
+	// Shape change to C=2 must reset and re-capture.
+	reqs2 := []Inkling2LoopBatchRequest{
+		{Prompt: make([]int, 8), MaxTokens: 6, Emit: func(int) bool { return true }},
+		{Prompt: make([]int, 8), MaxTokens: 6, Emit: func(int) bool { return true }},
+	}
+	if _, err := bt.Generate(reqs2); err != nil {
+		t.Fatal(err)
+	}
+	if d.graphResets < 2 || d.graphBegins != 2 || d.graphEnds != 2 {
+		t.Fatalf("after C=2 shape change: begins=%d ends=%d resets=%d, want (2,2,>=2)", d.graphBegins, d.graphEnds, d.graphResets)
+	}
+}
+
+type fakeInk2C1KernelCounter struct {
+	*fakeInk2GraphCohort
+	matVec      int
+	matVecQ8    int
+	combineConv int
+}
+
+func (c *fakeInk2C1KernelCounter) Ink2MatVec(w compute.Tensor, x, out compute.Ink2Ref) error {
+	c.matVec++
+	return c.fakeInk2GraphCohort.Ink2MatVec(w, x, out)
+}
+
+func (c *fakeInk2C1KernelCounter) Ink2MatVecQ8(w compute.Tensor, x, gate, q compute.Ink2Ref, quant bool, out compute.Ink2Ref) (bool, error) {
+	c.matVecQ8++
+	return c.fakeInk2GraphCohort.Ink2MatVecQ8(w, x, gate, q, quant, out)
+}
+
+func (c *fakeInk2C1KernelCounter) Ink2CombineConv(down, wts compute.Ink2Ref, k int, w, hist, out, resid compute.Ink2Ref, n, kn int, norm float32) error {
+	c.combineConv++
+	return c.fakeInk2GraphCohort.Ink2CombineConv(down, wts, k, w, hist, out, resid, n, kn, norm)
+}
+
+func TestInkling2BatchC1UsesFusedScalarKernels(t *testing.T) {
+	t.Setenv("FAK_INKLING2_COHORT_PREFILL", "1")
+	t.Setenv("FAK_INKLING2_BATCH_PREFIX_CACHE_MIB", "64")
+	d := &fakeInk2C1KernelCounter{fakeInk2GraphCohort: newFakeInk2GraphCohort()}
+	bt := NewInkling2LoopCohorts(fakeInk2CohortModel(), d)
+	if _, err := bt.UsePrefixStore(func(k string) (string, bool) {
+		if k == "FAK_INKLING2_BATCH_PREFIX_CACHE_MIB" {
+			return "64", true
+		}
+		return "", false
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defer bt.Close()
+
+	req := []Inkling2LoopBatchRequest{
+		{Prompt: make([]int, 8), MaxTokens: 4, Emit: func(int) bool { return true }},
+	}
+	if _, err := bt.Generate(req); err != nil {
+		t.Fatal(err)
+	}
+	if d.matVec == 0 && d.matVecQ8 == 0 {
+		t.Fatalf("expected C=1 decode to dispatch Ink2MatVec/Ink2MatVecQ8, got matVec=%d matVecQ8=%d", d.matVec, d.matVecQ8)
+	}
+}

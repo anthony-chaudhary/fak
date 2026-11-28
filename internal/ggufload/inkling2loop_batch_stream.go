@@ -433,7 +433,7 @@ func (bt *Inkling2LoopCohorts) acquireFor(C, ctx, longest int) (*inkling2Batch, 
 	if err := bt.bind(); err != nil {
 		return nil, err
 	}
-	want := inkling2CohortChunk(bt.s.chunkWanted, longest)
+	want := min(inkling2CohortChunk(bt.s.chunkWanted, longest), C*ctx)
 	if bt.wideCooldown > 0 {
 		if bt.b != nil && want > bt.b.capT {
 			bt.wideCooldown--
@@ -698,7 +698,9 @@ func (bt *Inkling2LoopCohorts) runCohortRound(reqs []Inkling2LoopBatchRequest, h
 		clean = errors.As(err, &refused)
 		return nil, nil, err
 	}
-	bt.device().Claim(bt)
+	if bt.device().Claim(bt) && bt.b != nil {
+		bt.b.graphReady, bt.b.warm = false, false
+	}
 
 	b.store = bt.store
 	started := time.Now()
@@ -1093,7 +1095,7 @@ func prefillMixedStep(b *inkling2Batch, lanes []inkling2BatchLane, longCap int,
 	}
 	// a mixed chunk runs prefill kernels between captured steps, which may grow scratch
 	// a captured step still addresses, so reset through the device owner and warm again.
-	if b.graphReady {
+	if b.graphReady && len(decoding) > 0 {
 		inkling2DeviceFor(b.s.dev).Reset()
 		b.graphReady, b.warm = false, false
 	}

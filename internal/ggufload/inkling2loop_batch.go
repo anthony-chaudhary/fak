@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -48,6 +49,11 @@ type inkling2Batch struct {
 	in, meta, argIdx ink2Ref
 
 	graph, graphReady, warm bool
+	graphC, graphCtx        int
+	graphScoreStride        int
+	graphCaps               []int
+	graphFewRows            bool
+	graphGrouped            bool
 
 	// prefillT is the token width of a cohort prefill chunk; 0 sizes the state for
 	// lockstep prompts only
@@ -459,13 +465,21 @@ func (b *inkling2Batch) begin(C, ctx int) error {
 		maxCap = max(maxCap, c)
 	}
 	b.scoreStride = 2 * hp.Heads * maxCap
-	// a captured step bakes the previous cohort's width and strides; reset through
-	// the per-device owner so any prior owner drops its stale capture flags too.
-	if s.dev != nil {
-		inkling2DeviceFor(s.dev).Reset()
-	}
-	b.graphReady, b.warm = false, false
 	b.graph = inkling2BatchGraph() && inkling2DefaultOn(s.be, "FAK_INKLING2_GRAPH", os.LookupEnv)
+	sameGraph := b.graphReady && b.graph &&
+		b.graphC == C && b.graphCtx == ctx &&
+		b.graphScoreStride == b.scoreStride &&
+		b.graphFewRows == b.p.fewRows &&
+		b.graphGrouped == b.p.grouped &&
+		slices.Equal(b.graphCaps, b.caps)
+	if !sameGraph {
+		// a captured step bakes the previous cohort's width, strides, and kernel
+		// selection; reset through the per-device owner only when the shape changed.
+		if s.dev != nil {
+			inkling2DeviceFor(s.dev).Reset()
+		}
+		b.graphReady, b.warm = false, false
+	}
 	if n := C * b.histStride; n > 0 {
 		zero := make([]float32, n)
 		for _, h := range b.hist {
@@ -800,7 +814,15 @@ func (b *inkling2Batch) layer(slot, ip int, cur ink2Ref, blocks *[]ink2Ref, msgs
 		}
 	}
 	if msgs != nil {
-		if p.fewRows {
+		if b.C == 1 {
+			norms := []ink2Ref{l.qNorm, l.kNorm, l.vNorm}
+			if local {
+				norms = []ink2Ref{l.attnNorm, l.attnNorm, l.attnNorm}
+			}
+			o := b.controlC1(in[:], msgs[:3], c, []int{0, 1, 2}, norms)
+			in = [3]ink2Ref{o, at(o, h), at(o, 2*h)}
+			normed = true
+		} else if p.fewRows {
 			o := p.controls(in[:], msgs[:3], c)
 			in = [3]ink2Ref{o[0], o[1], o[2]}
 		} else {
@@ -828,15 +850,26 @@ func (b *inkling2Batch) layer(slot, ip int, cur ink2Ref, blocks *[]ink2Ref, msgs
 		in[2] = p.rms(in[2], l.vNorm, h, hp.NormEps)
 	}
 
-	q := p.mm(l.wq, in[0])
-	var kDyn, vDyn ink2Ref
-	if !local {
-		kDyn = p.mm(l.kconv, in[1])
-		vDyn = p.mm(l.vconv, in[2])
+	var q, kDyn, vDyn, k, v, r, sinks ink2Ref
+	if b.C == 1 {
+		q = b.mvC1(l.wq, in[0])
+		if !local {
+			kDyn = b.mvC1(l.kconv, in[1])
+			vDyn = b.mvC1(l.vconv, in[2])
+		}
+		k, v = b.mvC1(l.wk, in[1]), b.mvC1(l.wv, in[2])
+		r = b.mvC1(l.rel, in[0])
+		sinks = b.mvC1(l.sink, in[0])
+	} else {
+		q = p.mm(l.wq, in[0])
+		if !local {
+			kDyn = p.mm(l.kconv, in[1])
+			vDyn = p.mm(l.vconv, in[2])
+		}
+		k, v = p.mm(l.wk, in[1]), p.mm(l.wv, in[2])
+		r = p.mm(l.rel, in[0])
+		sinks = p.mm(l.sink, in[0])
 	}
-	k, v := p.mm(l.wk, in[1]), p.mm(l.wv, in[2])
-	r := p.mm(l.rel, in[0])
-	sinks := p.mm(l.sink, in[0])
 
 	ap := compute.Ink2AttnParams{
 		Heads: hp.Heads, KVHeads: hp.KVHeads, HeadDim: hp.HeadDim, RelLen: hp.RelLength,
@@ -877,11 +910,17 @@ func (b *inkling2Batch) layer(slot, ip int, cur ink2Ref, blocks *[]ink2Ref, msgs
 				inkling2SeqRow(attn, st.Out, i), meta, ap, extent, window, cap))
 		}
 	}
-	gate := p.mm(l.gate, in[0])
-	if s.err == nil {
-		s.fail(s.dev.Ink2SigmoidMul(attn, gate, b.C*qd))
+	var o ink2Ref
+	if b.C == 1 {
+		gate := b.mvC1(l.gate, in[0])
+		o = b.mvGatedC1(l.wo, attn, gate, qd)
+	} else {
+		gate := p.mm(l.gate, in[0])
+		if s.err == nil {
+			s.fail(s.dev.Ink2SigmoidMul(attn, gate, b.C*qd))
+		}
+		o = p.mm(l.wo, attn)
 	}
-	o := p.mm(l.wo, attn)
 	var ffnInp ink2Ref
 	if ip%hp.AttnResBlock == 0 {
 		*blocks = append(*blocks, inpSA)
@@ -891,6 +930,15 @@ func (b *inkling2Batch) layer(slot, ip int, cur ink2Ref, blocks *[]ink2Ref, msgs
 	}
 
 	var x ink2Ref
+	if b.C == 1 {
+		if msgs != nil {
+			x = p.mix(with(*blocks, ffnInp), l.ffnResQ, 1)[0]
+			x = b.controlC1([]ink2Ref{x}, msgs[3:4], c, []int{3}, []ink2Ref{l.ffnNorm})
+		} else {
+			x = p.mixNorm(with(*blocks, ffnInp), l.ffnResQ, 1, []ink2Ref{l.ffnNorm})[0]
+		}
+		return b.moeConvC1(l, x, slot, ffnInp, 2*kvDim+h)
+	}
 	if p.fewRows && msgs == nil {
 		x = p.mixNorm(with(*blocks, ffnInp), l.ffnResQ, 1, []ink2Ref{l.ffnNorm})[0]
 	} else {
@@ -927,6 +975,131 @@ func (b *inkling2Batch) conv(slot int, x, weight, resid ink2Ref, offset int, kee
 	for i := 0; i < b.C && s.err == nil; i++ {
 		s.fail(s.dev.Ink2Conv(inkling2SeqRow(x, st.X, i), weight, ink2Ref{}, inkling2SeqRow(hist, st.Hist, i), inkling2SeqRow(out, st.Out, i),
 			inkling2SeqRow(resid, st.Resid, i), h, 1, kn, norm))
+	}
+	return out
+}
+
+func (b *inkling2Batch) mvC1(m ink2Mat, x ink2Ref) ink2Ref {
+	p := &b.p
+	s := b.s
+	y := p.tmp(m.rows)
+	if s.err != nil {
+		return y
+	}
+	if m.t.Dtype == compute.Q8_0 && x.T.Buf() == p.scr.T.Buf() {
+		q, seen := p.q8[x.Off]
+		if !seen {
+			q = p.tmp(m.cols/4 + m.cols/32)
+			p.q8[x.Off] = q
+		}
+		ok, err := s.dev.Ink2MatVecQ8(m.t, x, ink2Ref{}, q, !seen, y)
+		if err != nil || ok {
+			s.fail(err)
+			return y
+		}
+	}
+	s.fail(s.dev.Ink2MatVec(m.t, x, y))
+	return y
+}
+
+func (b *inkling2Batch) mvGatedC1(m ink2Mat, x, gate ink2Ref, n int) ink2Ref {
+	p := &b.p
+	s := b.s
+	if s.err == nil && m.t.Dtype == compute.Q8_0 {
+		y := p.tmp(m.rows)
+		ok, err := s.dev.Ink2MatVecQ8(m.t, x, gate, p.tmp(m.cols/4+m.cols/32), true, y)
+		if err != nil || ok {
+			s.fail(err)
+			return y
+		}
+	}
+	if s.err == nil {
+		s.fail(s.dev.Ink2SigmoidMul(x, gate, n))
+	}
+	return b.mvC1(m, x)
+}
+
+func (b *inkling2Batch) controlC1(curs, msgs []ink2Ref, c *ink2Ctrl, js []int, norms []ink2Ref) ink2Ref {
+	p := &b.p
+	s := b.s
+	h := s.hp.Hidden
+	weights := func(down, gain, forget *[4]ink2Ref) compute.Ink2Controls {
+		ctl := compute.Ink2Controls{Cur: curs, Msg: msgs}
+		for _, j := range js {
+			ctl.Down = append(ctl.Down, down[j])
+			ctl.Gain = append(ctl.Gain, gain[j])
+			ctl.Forget = append(ctl.Forget, forget[j])
+		}
+		return ctl
+	}
+	g := p.tmp(len(js) * c.rank)
+	out := p.tmp(len(js) * h)
+	if s.err != nil {
+		return out
+	}
+	if c.half != nil {
+		if bf16, ok := s.dev.(ink2BF16Controls); ok {
+			done, err := bf16.Ink2ControlBF16(weights(&c.half.down, &c.half.gain, &c.half.forget), g, out, h, c.rank, norms, s.hp.NormEps)
+			if err != nil || done {
+				s.fail(err)
+				return out
+			}
+		}
+	}
+	s.fail(s.dev.Ink2Control(weights(&c.down, &c.gain, &c.forget), g, out, h, c.rank, norms, s.hp.NormEps))
+	return out
+}
+
+func (b *inkling2Batch) expertMatVecC1(e *ink2Experts, ids, x ink2Ref, xStride int, y ink2Ref, rows int) {
+	s := b.s
+	hp := s.hp
+	if s.err != nil {
+		return
+	}
+	ok, err := s.dev.Ink2ExpertMatVec(e.stack, rows, ids, x, xStride, y, hp.ExpertsUsed, e.scale, nil)
+	if err != nil || ok {
+		s.fail(err)
+		return
+	}
+	got, err := s.dev.Ink2ReadInts(ids, hp.ExpertsUsed)
+	if err != nil {
+		s.fail(err)
+		return
+	}
+	for t, id := range got {
+		if s.err == nil {
+			s.fail(s.dev.Ink2MatVec(e.views[id], at(x, t*xStride), at(y, t*rows)))
+		}
+	}
+	if e.scale.T.Buf() != nil && s.err == nil {
+		s.fail(s.dev.Ink2ExpertScale(y, ids, e.scale, hp.ExpertsUsed, rows))
+	}
+}
+
+func (b *inkling2Batch) moeConvC1(l *ink2Layer, x ink2Ref, slot int, resid ink2Ref, offset int) ink2Ref {
+	p := &b.p
+	s := b.s
+	hp := s.hp
+	k, width := hp.ExpertsUsed, hp.ExpertWidth
+	logits := b.mvC1(l.router, x)
+	ids, wts := p.tmp(k), p.tmp(k)
+	if s.err == nil {
+		s.fail(s.dev.Ink2Route(logits, l.probsBias, ids, wts, l.router.rows, k, hp.ExpertWeightsScale))
+	}
+	gu := p.tmp(k * 2 * width)
+	b.expertMatVecC1(&l.gateUp, ids, x, 0, gu, 2*width)
+	padK := l.down.padK
+	act := p.tmp(k * padK)
+	if s.err == nil {
+		s.fail(s.dev.Ink2Situ(gu, act, k, width, padK, float64(hp.SituBeta), float64(hp.SituLinearBeta)))
+	}
+	down := p.tmp(k * hp.Hidden)
+	b.expertMatVecC1(&l.down, ids, act, padK, down, hp.Hidden)
+	kn := hp.ConvKernel
+	out := p.hold(hp.Hidden)
+	if s.err == nil {
+		s.fail(s.dev.Ink2CombineConv(down, wts, k, l.ffnPostConv, at(b.hist[slot], offset*(kn-1)), out, resid,
+			hp.Hidden, kn, float32(1/math.Sqrt(float64(kn+1)))))
 	}
 	return out
 }
@@ -991,7 +1164,12 @@ func (b *inkling2Batch) forward() {
 		x := p.mix(with(blocks, cur), s.outResQ, 1)[0]
 		xn = p.rms(x, s.outNorm, h, hp.NormEps)
 	}
-	logits := p.mm(s.output, xn)
+	var logits ink2Ref
+	if b.C == 1 {
+		logits = b.mvC1(s.output, xn)
+	} else {
+		logits = p.mm(s.output, xn)
+	}
 	if b.seq != nil {
 		if s.err == nil {
 			s.fail(b.seq.Ink2BSoftcapArgmax(logits, hp.VocabUnpadded, s.output.rows, hp.FinalLogitSoftcap, b.argIdx, b.C))
@@ -1041,6 +1219,9 @@ func (b *inkling2Batch) step(tokens []int) ([]int, error) {
 			break
 		}
 		b.graphReady = true
+		b.graphC, b.graphCtx, b.graphScoreStride = b.C, b.ctx, b.scoreStride
+		b.graphCaps = slices.Clone(b.caps)
+		b.graphFewRows, b.graphGrouped = b.p.fewRows, b.p.grouped
 		s.fail(s.dev.Ink2GraphLaunch())
 	default:
 		b.forward()
