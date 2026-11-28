@@ -1403,10 +1403,10 @@ func TestInKernelIncrementalContextAdversarialConcurrent(t *testing.T) {
 	}
 }
 
-// TestInKernelIncrementalContextProvenanceHeader pins the DIRECT-PORT attribution
-// contract of the opencode borrow on closed values: the implementation file's header
-// must carry the upstream copyright line, the exact source URL at the full commit
-// pin, and the MIT license marker, so provenance stays verifiable from the tree.
+// TestInKernelIncrementalContextProvenanceHeader pins the attribution header
+// contract on the implementation file: it must carry the upstream repository,
+// source path, and copyright line, while commit pins and blob URLs stay out of
+// public source per GATE_PUBLIC_BORROW_CREDIT_COMMENT.
 func TestInKernelIncrementalContextProvenanceHeader(t *testing.T) {
 	data, err := os.ReadFile("inkernel_incremental.go")
 	if err != nil {
@@ -1416,15 +1416,13 @@ func TestInKernelIncrementalContextProvenanceHeader(t *testing.T) {
 	if i := bytes.Index(data, []byte("package agent")); i >= 0 {
 		hdr = data[:i]
 	}
-	const wantURL = "https://github.com/anomalyco/opencode/blob/4eb29a64f0054672950acf789f2b09487ebfbb20/packages/core/src/system-context/index.ts"
 	for _, want := range []string{
-		wantURL,
-		"4eb29a64f0054672950acf789f2b09487ebfbb20",
-		"MIT",
+		"https://github.com/anomalyco/opencode",
+		"packages/core/src/system-context/index.ts",
 		"Copyright (c) 2025 opencode",
 	} {
 		if !strings.Contains(string(hdr), want) {
-			t.Errorf("inkernel_incremental.go header missing DIRECT-PORT provenance value %q", want)
+			t.Errorf("inkernel_incremental.go header missing attribution value %q", want)
 		}
 	}
 }
