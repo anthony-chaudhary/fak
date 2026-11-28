@@ -21,9 +21,6 @@ type offtakeConfig struct {
 }
 
 func defaultOfftakeConfigPath() string {
-	if p := strings.TrimSpace(os.Getenv("FAK_OFFTAKE_CONFIG")); p != "" {
-		return p
-	}
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
 		return filepath.Join(".", ".fak", "offtake.json")
