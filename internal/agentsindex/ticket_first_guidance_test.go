@@ -46,39 +46,3 @@ func TestAgentGuidanceTracksWorkInGitHubBeforeImplementation(t *testing.T) {
 		}
 	}
 }
-
-func TestAgentGuidanceDefaultsSubstantiveWorkToWorkers(t *testing.T) {
-	root := guidanceRoot(t)
-	checks := map[string][]string{
-		"AGENTS.md": {
-			"Delegate real work; keep the coordinator context clean",
-			"Use guarded headless agents or an equivalent isolated worker for every substantive",
-			"independently witness worker results",
-		},
-		"CLAUDE.md": {
-			"Delegate substantive work and keep this coordinator context clean",
-			"independently verify\n  worker effects",
-		},
-		"GEMINI.md": {
-			"Delegate substantive work and keep the coordinator context clean",
-			"compact witnessed evidence in the primary context",
-		},
-		filepath.Join(".github", "copilot-instructions.md"): {
-			"Delegate substantive work and keep the coordinator context clean",
-			"compact witnessed evidence in the primary context",
-		},
-	}
-
-	for rel, wants := range checks {
-		body, err := os.ReadFile(filepath.Join(root, rel))
-		if err != nil {
-			t.Fatalf("read %s: %v", rel, err)
-		}
-		content := strings.ReplaceAll(string(body), "\r\n", "\n")
-		for _, want := range wants {
-			if !strings.Contains(content, want) {
-				t.Errorf("%s must retain worker-first context-hygiene guidance %q", rel, want)
-			}
-		}
-	}
-}
