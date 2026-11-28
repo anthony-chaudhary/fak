@@ -166,6 +166,7 @@ func NewInKernelPlannerWithConfig(m *model.Model, tok *tokenizer.Tokenizer, mode
 	}
 	if cfg.IncrementalContext {
 		p.incrementalContext = EmptyIncrementalContext()
+		p.ctxLayerMemo = NewContextLayerMemo()
 	}
 	if m != nil {
 		p.kvPrecision, p.kvPrecisionFallback = pickDeviceKVTier(m.Cfg, backend, cfg.KVPrecision)

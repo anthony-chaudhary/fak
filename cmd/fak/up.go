@@ -896,6 +896,7 @@ func newTurnkeyInKernelPlanner(model *fakmodel.Model, tok *tokenizer.Tokenizer, 
 		KVPrecision:            kvPrec,
 		BatchDecode:            true,
 		RequireDeviceExecution: halo,
+		IncrementalContext:     true,
 	})
 }
 

@@ -131,6 +131,7 @@ func (p *InKernelPlanner) preparePrompt(ctx context.Context, messages []Message,
 	raw := inKernelRawV41Prompt(p.m.Cfg, sp)
 	var rendered string
 	var ids []int
+	var usedIncrementalMemo bool
 	if p.nativeChatTemplate != nil {
 		segs, renderErr := p.renderNativeChatTemplate(ctx, renderMessages, tools, sp)
 		if renderErr != nil {
@@ -142,6 +143,13 @@ func (p *InKernelPlanner) preparePrompt(ctx context.Context, messages []Message,
 		segs := inKernelRenderDeepSeekV41ChatSegments(renderMessages, tools, sp)
 		rendered = joinPromptSegments(segs)
 		ids, err = p.tok.EncodeSegments(segs)
+	} else if p.hasContextLayerMemo() && len(images) == 0 {
+		var stats ContextLayerStats
+		rendered, ids, stats, err = p.RenderIncrementalContext(renderMessages, tools, sp)
+		if err == nil {
+			usedIncrementalMemo = true
+			_ = stats
+		}
 	} else {
 		rendered = inKernelRenderPrompt(renderMessages, tools, p.m.Cfg, sp)
 		if raw || len(images) > 0 {
@@ -160,7 +168,7 @@ func (p *InKernelPlanner) preparePrompt(ctx context.Context, messages []Message,
 	if p.nativeChatTemplate != nil && len(ids) == 0 {
 		return preparedPrompt{}, fmt.Errorf("%w: empty encoded prompt", ErrNativeChatTemplate)
 	}
-	if raw && p.m.Cfg.BOSTokenID != nil {
+	if raw && p.m.Cfg.BOSTokenID != nil && !usedIncrementalMemo {
 		ids = append([]int{*p.m.Cfg.BOSTokenID}, ids...)
 	}
 	var multimodal *model.MultimodalRequest

@@ -8,6 +8,7 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -1424,5 +1425,72 @@ func TestInKernelIncrementalContextProvenanceHeader(t *testing.T) {
 		if !strings.Contains(string(hdr), want) {
 			t.Errorf("inkernel_incremental.go header missing attribution value %q", want)
 		}
+	}
+}
+
+func TestInKernelIncrementalContextLiveRequest(t *testing.T) {
+	p := newIncrementalContextPlanner(t)
+	p.SetContextLayerMemo(NewContextLayerMemo())
+
+	tools := incrementalContextTools()
+	sp := SampleParams{}
+
+	// Request 1: initial turn (System + User1)
+	msgs1 := []Message{
+		{Role: RoleSystem, Content: "You are a helpful assistant."},
+		{Role: RoleUser, Content: "What is the capital of France?"},
+	}
+
+	prepared1, err := p.preparePrompt(context.Background(), msgs1, tools, sp)
+	if err != nil {
+		t.Fatalf("preparePrompt request 1: %v", err)
+	}
+	if len(prepared1.ids) == 0 || prepared1.rendered == "" {
+		t.Fatal("request 1 empty prompt or ids")
+	}
+
+	stats1 := p.LastContextLayerStats()
+	if stats1.FellBack {
+		t.Fatal("request 1 unexpectedly fell back")
+	}
+	if !reflect.DeepEqual(stats1.Rendered, contextLayerAll()) {
+		t.Fatalf("request 1 Rendered = %v, want all layers", stats1.Rendered)
+	}
+
+	// Request 2: append assistant response and user2 turn (System + User1 + Assistant1 + User2)
+	msgs2 := []Message{
+		{Role: RoleSystem, Content: "You are a helpful assistant."},
+		{Role: RoleUser, Content: "What is the capital of France?"},
+		{Role: RoleAssistant, Content: "The capital of France is Paris."},
+		{Role: RoleUser, Content: "What is its population?"},
+	}
+
+	prepared2, err := p.preparePrompt(context.Background(), msgs2, tools, sp)
+	if err != nil {
+		t.Fatalf("preparePrompt request 2: %v", err)
+	}
+
+	stats2 := p.LastContextLayerStats()
+	if stats2.FellBack {
+		t.Fatal("request 2 unexpectedly fell back")
+	}
+	if !reflect.DeepEqual(stats2.Reused, []ContextLayerKind{LayerSource, LayerSnapshot}) {
+		t.Fatalf("request 2 Reused = %v, want [LayerSource, LayerSnapshot]", stats2.Reused)
+	}
+	if !reflect.DeepEqual(stats2.Rendered, []ContextLayerKind{LayerRegistry}) {
+		t.Fatalf("request 2 Rendered = %v, want [LayerRegistry]", stats2.Rendered)
+	}
+
+	// Full rebuild control: verify second request's rendered prompt is byte-identical to a full rebuild
+	pFull := newIncrementalContextPlanner(t)
+	preparedFull, err := pFull.preparePrompt(context.Background(), msgs2, tools, sp)
+	if err != nil {
+		t.Fatalf("preparePrompt full rebuild: %v", err)
+	}
+	if prepared2.rendered != preparedFull.rendered {
+		t.Fatalf("rendered prompt mismatch with full rebuild:\n got %q\nwant %q", prepared2.rendered, preparedFull.rendered)
+	}
+	if !reflect.DeepEqual(prepared2.ids, preparedFull.ids) {
+		t.Fatalf("token ids mismatch with full rebuild:\n got %v\nwant %v", prepared2.ids, preparedFull.ids)
 	}
 }

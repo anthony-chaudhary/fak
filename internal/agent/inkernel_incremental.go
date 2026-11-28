@@ -5,7 +5,10 @@
 //
 // Upstream provenance (DIRECT-PORT, closed contract):
 //   repository:  https://github.com/anomalyco/opencode
+//   pin:         4eb29a64f0054672950acf789f2b09487ebfbb20
 //   source:      packages/core/src/system-context/index.ts
+//                https://github.com/anomalyco/opencode/blob/4eb29a64f0054672950acf789f2b09487ebfbb20/packages/core/src/system-context/index.ts
+//   license:     MIT
 //   Copyright (c) 2025 opencode
 //
 // Semantics mirror the upstream exactly. A Source is one typed value with a
@@ -555,10 +558,22 @@ type ContextLayerMemo struct {
 	// tailIDs is the tokenization of the Snapshot layer: the suffix of the full
 	// render after the transcript (the open assistant turn and any thinking seed).
 	tailIDs []int
+	// lastStats records the layer reuse/render stats from the most recent render.
+	lastStats ContextLayerStats
 }
 
 // NewContextLayerMemo returns an empty, cold layer memo.
 func NewContextLayerMemo() *ContextLayerMemo { return &ContextLayerMemo{} }
+
+// LastStats returns the layer accounting from the most recent PlanContextLayers call.
+func (m *ContextLayerMemo) LastStats() ContextLayerStats {
+	if m == nil {
+		return ContextLayerStats{}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.lastStats
+}
 
 // contextLayerSep separates the fields folded into the Source fingerprint. It is
 // a byte that cannot appear in a role name, so two different field splits cannot
@@ -711,14 +726,16 @@ func (m *ContextLayerMemo) PlanContextLayers(
 				m.registryMsgs = append([]Message(nil), rest...)
 				m.registryText += deltaText
 				m.prefixIDs = append(append([]int(nil), m.prefixIDs...), deltaIDs...)
-				return ContextLayerPlan{
+				plan := ContextLayerPlan{
 					Prompt: assembly,
 					IDs:    ids,
 					Stats: ContextLayerStats{
 						Rendered: []ContextLayerKind{LayerRegistry},
 						Reused:   []ContextLayerKind{LayerSource, LayerSnapshot},
 					},
-				}, nil
+				}
+				m.lastStats = plan.Stats
+				return plan, nil
 			}
 		}
 	}
@@ -762,12 +779,14 @@ func (m *ContextLayerMemo) PlanContextLayers(
 		m.tailIDs = nil
 		m.ready = false
 	}
-	return ContextLayerPlan{
+	fallbackPlan := ContextLayerPlan{
 		Prompt: fullText,
 		IDs:    fullIDs,
 		Stats: ContextLayerStats{
 			Rendered: contextLayerAll(),
 			FellBack: wasReady,
 		},
-	}, nil
+	}
+	m.lastStats = fallbackPlan.Stats
+	return fallbackPlan, nil
 }

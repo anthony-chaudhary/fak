@@ -115,6 +115,26 @@ func (p *InKernelPlanner) SetContextLayerMemo(m *ContextLayerMemo) {
 	p.ctxLayerMemo = m
 }
 
+func (p *InKernelPlanner) hasContextLayerMemo() bool {
+	if p == nil {
+		return false
+	}
+	p.ctxMu.Lock()
+	defer p.ctxMu.Unlock()
+	return p.ctxLayerMemo != nil
+}
+
+// LastContextLayerStats reports the layer reuse/render stats from the most recent
+// RenderIncrementalContext or preparePrompt render.
+func (p *InKernelPlanner) LastContextLayerStats() ContextLayerStats {
+	if p == nil {
+		return ContextLayerStats{}
+	}
+	p.ctxMu.Lock()
+	defer p.ctxMu.Unlock()
+	return p.lastContextStats
+}
+
 // RenderIncrementalContext renders messages/tools through the installed layer memo and
 // returns the prompt plus its token ids. With no memo installed (or a nil planner, model,
 // or tokenizer) it returns the full rebuild and an all-rendered stats record.
@@ -167,6 +187,9 @@ func (p *InKernelPlanner) RenderIncrementalContext(messages []Message, tools []T
 	if err != nil {
 		return "", nil, ContextLayerStats{}, err
 	}
+	p.ctxMu.Lock()
+	p.lastContextStats = plan.Stats
+	p.ctxMu.Unlock()
 	return plan.Prompt, p.applyInKernelBOS(plan.IDs, sp), plan.Stats, nil
 }
 

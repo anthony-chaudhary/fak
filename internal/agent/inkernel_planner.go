@@ -406,8 +406,9 @@ type InKernelPlanner struct {
 	// SetContextLayerMemo ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â leaves RenderIncrementalContext on the historical full
 	// rebuild. It is guarded by ctxMu alongside the registry fields above; its own
 	// internal state is guarded by the memo's own mutex.
-	ctxLayerMemo *ContextLayerMemo
-	ctxMu        sync.Mutex
+	ctxLayerMemo     *ContextLayerMemo
+	lastContextStats ContextLayerStats
+	ctxMu            sync.Mutex
 }
 
 type inKernelOOMRetryClassStats struct {
