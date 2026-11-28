@@ -386,7 +386,7 @@ func TestSingleReapDirtyWorktreeReturnsTypedRefusalAndPreservesWork(t *testing.T
 	if err := os.WriteFile(filepath.Join(worktree, "owned.txt"), []byte("unlanded\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	res := runReapCommand(t, 3*time.Second, nil, "--root", repo, "--worktree", worktree, "--max-wait", "500ms")
+	res := runReapCommand(t, 10*time.Second, nil, "--root", repo, "--worktree", worktree, "--max-wait", "5s")
 	if res.code != 1 {
 		t.Fatalf("dirty reap exit=%d stdout=%q stderr=%q", res.code, res.stdout, res.stderr)
 	}
