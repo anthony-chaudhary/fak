@@ -105,3 +105,18 @@ func TestArmsCLIFullLifecycle(t *testing.T) {
 		t.Errorf("expected released successfully confirmation, got: %s", stdout.String())
 	}
 }
+
+func TestArmsDispatch(t *testing.T) {
+	oldExit := armsExit
+	exitCode := -1
+	armsExit = func(code int) { exitCode = code }
+	t.Cleanup(func() { armsExit = oldExit })
+
+	handled := dispatchCoreVerbA("arms", []string{"help"})
+	if !handled {
+		t.Fatalf("dispatchCoreVerbA failed to handle 'arms'")
+	}
+	if exitCode != 0 {
+		t.Fatalf("arms help exited with %d, want 0", exitCode)
+	}
+}

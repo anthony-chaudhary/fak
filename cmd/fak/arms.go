@@ -21,8 +21,10 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/researcharm"
 )
 
+var armsExit = os.Exit
+
 func cmdArms(argv []string) {
-	os.Exit(runArms(os.Stdout, os.Stderr, argv))
+	armsExit(runArms(os.Stdout, os.Stderr, argv))
 }
 
 func armsUsage(w io.Writer) {
