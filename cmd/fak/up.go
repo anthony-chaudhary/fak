@@ -1144,46 +1144,6 @@ type chatCompletionResponse = gateway.ChatResponse
 type chatCompletionRequest = gateway.ChatRequest
 type chatCompletionMessage = agent.Message
 
-// turnkeyCompletionRequest is the LEGACY OpenAI text-completion wire for the
-// turnkey server (POST /v1/completions). It mirrors gateway.CompletionRequest but is
-// local to keep this file's wire surface explicit; `prompt` is raw because the wire
-// allows a bare string or an array of strings.
-type turnkeyCompletionRequest struct {
-	Model                 string          `json:"model"`
-	Prompt                json.RawMessage `json:"prompt"`
-	MaxTokens             int             `json:"max_tokens,omitempty"`
-	Temperature           *float64        `json:"temperature,omitempty"`
-	TopP                  *float64        `json:"top_p,omitempty"`
-	Stream                bool            `json:"stream,omitempty"`
-	ResponseFormat        json.RawMessage `json:"response_format,omitempty"`
-	GuidedJSON            json.RawMessage `json:"guided_json,omitempty"`
-	GuidedRegex           json.RawMessage `json:"guided_regex,omitempty"`
-	GuidedChoice          json.RawMessage `json:"guided_choice,omitempty"`
-	GuidedGrammar         json.RawMessage `json:"guided_grammar,omitempty"`
-	GuidedDecodingBackend json.RawMessage `json:"guided_decoding_backend,omitempty"`
-	JSONSchema            json.RawMessage `json:"json_schema,omitempty"`
-	Regex                 json.RawMessage `json:"regex,omitempty"`
-	EBNF                  json.RawMessage `json:"ebnf,omitempty"`
-	StructuredOutputs     json.RawMessage `json:"structured_outputs,omitempty"`
-}
-
-// turnkeyNormalizePrompt folds the legacy `prompt` field (bare string, or array of
-// strings joined with newlines) into one prompt string.
-func turnkeyNormalizePrompt(raw json.RawMessage) string {
-	if len(raw) == 0 {
-		return ""
-	}
-	var one string
-	if err := json.Unmarshal(raw, &one); err == nil {
-		return one
-	}
-	var many []string
-	if err := json.Unmarshal(raw, &many); err == nil {
-		return strings.Join(many, "\n")
-	}
-	return ""
-}
-
 func (s *turnkeyServer) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -1201,24 +1161,12 @@ func (s *turnkeyServer) handleChatCompletions(w http.ResponseWriter, r *http.Req
 	}
 	defer s.endChatRequest()
 
-	var req gateway.ChatRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "bad request: "+err.Error(), http.StatusBadRequest)
+	decoded, herr := decodeTurnkeyChatRequest(r.Body, s.plan.Tier.ModelID)
+	if herr != nil {
+		herr.write(w)
 		return
 	}
-	if req.Fak != nil && req.Fak.BeamSearch != nil {
-		http.Error(w, "native beam search is not supported by fak up; use the native fak serve chat route", http.StatusBadRequest)
-		return
-	}
-	if req.Stream && req.Fak != nil && req.Fak.NativeInferenceReceipt {
-		http.Error(w, "native inference receipt requires a buffered response", http.StatusBadRequest)
-		return
-	}
-
-	modelID := s.plan.Tier.ModelID
-	if req.Model != "" {
-		modelID = req.Model
-	}
+	req, modelID := decoded.Req, decoded.ModelID
 	if req.Stream && !s.mock {
 		if sp, ok := s.planner.(agent.StreamingPlanner); ok && sp.StreamingSupported() {
 			s.handleChatCompletionsStream(w, r, req, modelID, sp)
@@ -1324,59 +1272,7 @@ func (s *turnkeyServer) handleChatCompletions(w http.ResponseWriter, r *http.Req
 	cmplID := fmt.Sprintf("chatcmpl-%d", time.Now().UnixNano())
 
 	if req.Stream {
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.Header().Set("Cache-Control", "no-cache")
-		w.Header().Set("Connection", "keep-alive")
-		w.WriteHeader(http.StatusOK)
-		flusher, _ := w.(http.Flusher)
-
-		sendChunk := func(delta map[string]any, finishReason *string) {
-			chunk := map[string]any{
-				"id":      cmplID,
-				"object":  "chat.completion.chunk",
-				"created": created,
-				"model":   modelID,
-				"choices": []map[string]any{
-					{
-						"index":         0,
-						"delta":         delta,
-						"finish_reason": finishReason,
-					},
-				},
-			}
-			if finishReason != nil {
-				chunk["usage"] = usage
-				if len(adjudications) > 0 {
-					chunk["fak"] = gateway.FakExt{Adjudications: adjudications}
-				}
-			}
-			raw, _ := json.Marshal(chunk)
-			_, _ = fmt.Fprintf(w, "data: %s\n\n", raw)
-			if flusher != nil {
-				flusher.Flush()
-			}
-		}
-
-		sendChunk(map[string]any{"role": "assistant"}, nil)
-		if answer.ReasoningContent != "" {
-			sendChunk(map[string]any{"reasoning_content": answer.ReasoningContent}, nil)
-		}
-		if answer.Content != "" {
-			sendChunk(map[string]any{"content": answer.Content}, nil)
-		}
-		if len(answer.ToolCalls) > 0 {
-			calls := make([]gateway.ChatDeltaToolCall, 0, len(answer.ToolCalls))
-			for i, call := range answer.ToolCalls {
-				calls = append(calls, gateway.ChatDeltaToolCall{Index: i, ID: call.ID, Type: call.Type, Function: call.Function})
-			}
-			sendChunk(map[string]any{"tool_calls": calls}, nil)
-		}
-		stop := finishReason
-		sendChunk(map[string]any{}, &stop)
-		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
-		if flusher != nil {
-			flusher.Flush()
-		}
+		writeTurnkeyBufferedChatSSE(w, cmplID, created, modelID, answer, finishReason, usage, adjudications)
 		return
 	}
 
@@ -1406,6 +1302,65 @@ func (s *turnkeyServer) handleChatCompletions(w http.ResponseWriter, r *http.Req
 		resp.Fak.NativeInferenceReceipt = nativeReceipt
 	}
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// writeTurnkeyBufferedChatSSE replays an already-complete assistant turn as an
+// OpenAI chat.completion.chunk stream when stream=true but token-by-token streaming
+// is unavailable (mock mode or a non-streaming planner).
+func writeTurnkeyBufferedChatSSE(w http.ResponseWriter, cmplID string, created int64, modelID string, answer agent.Message, finishReason string, usage agent.Usage, adjudications []gateway.ToolAdjudication) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.WriteHeader(http.StatusOK)
+	flusher, _ := w.(http.Flusher)
+
+	sendChunk := func(delta map[string]any, finishReason *string) {
+		chunk := map[string]any{
+			"id":      cmplID,
+			"object":  "chat.completion.chunk",
+			"created": created,
+			"model":   modelID,
+			"choices": []map[string]any{
+				{
+					"index":         0,
+					"delta":         delta,
+					"finish_reason": finishReason,
+				},
+			},
+		}
+		if finishReason != nil {
+			chunk["usage"] = usage
+			if len(adjudications) > 0 {
+				chunk["fak"] = gateway.FakExt{Adjudications: adjudications}
+			}
+		}
+		raw, _ := json.Marshal(chunk)
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", raw)
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+
+	sendChunk(map[string]any{"role": "assistant"}, nil)
+	if answer.ReasoningContent != "" {
+		sendChunk(map[string]any{"reasoning_content": answer.ReasoningContent}, nil)
+	}
+	if answer.Content != "" {
+		sendChunk(map[string]any{"content": answer.Content}, nil)
+	}
+	if len(answer.ToolCalls) > 0 {
+		calls := make([]gateway.ChatDeltaToolCall, 0, len(answer.ToolCalls))
+		for i, call := range answer.ToolCalls {
+			calls = append(calls, gateway.ChatDeltaToolCall{Index: i, ID: call.ID, Type: call.Type, Function: call.Function})
+		}
+		sendChunk(map[string]any{"tool_calls": calls}, nil)
+	}
+	stop := finishReason
+	sendChunk(map[string]any{}, &stop)
+	_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+	if flusher != nil {
+		flusher.Flush()
+	}
 }
 
 // armHostMemoryBudget hands the --max-rss ceiling to the in-kernel planner (#13267) so
