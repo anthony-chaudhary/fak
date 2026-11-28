@@ -60,6 +60,8 @@ type DFly2AcceptanceStats struct {
 	AcceptanceRate    float64 // AcceptedTokens / ProposedTokens
 	MeanAcceptedDraft float64 // AcceptedTokens / Steps
 	Tau               float64 // 1 + MeanAcceptedDraft (mean tokens per verify step)
+	MeanExpectedTau   float64 // Mean expected tau (1 + sum survival_i) from confidence scores
+	MeanDPACEWeighted float64 // Mean D-PACE weighted acceptance across verified steps
 }
 
 // DFly2DrafterRuntime wraps a stateless *model.DFly2Reference and *model.DFly2Config
@@ -67,15 +69,18 @@ type DFly2AcceptanceStats struct {
 // PD-disaggregation prefill bypass, and fail-closed fallback accounting.
 // It holds zero standalone draft KV cache state.
 type DFly2DrafterRuntime struct {
-	mu              sync.Mutex
-	cfg             *model.DFly2Config
-	ref             *model.DFly2Reference
-	causal          bool
-	steps           int64
-	prefillBypasses int64
-	fallbacks       int64
-	proposedTokens  int64
-	acceptedTokens  int64
+	mu               sync.Mutex
+	cfg              *model.DFly2Config
+	ref              *model.DFly2Reference
+	causal           bool
+	steps            int64
+	prefillBypasses  int64
+	fallbacks        int64
+	proposedTokens   int64
+	acceptedTokens   int64
+	expectedTauSum   float64
+	expectedTauSteps int64
+	dpaceWeightedSum float64
 }
 
 // NewDFly2DrafterRuntime constructs a DFly2 drafter runtime over cfg and ref.
@@ -273,6 +278,26 @@ func (r *DFly2DrafterRuntime) Step(
 	}
 
 	accepted := AcceptedPrefixLen(draftTokens, targetTokens)
+	dpaceWeighted := DFly2DPACEWeightedAcceptance(accepted, wantBlock, defaultDFly2DPACEGamma)
+	var expectedTau float64
+	hasExpectedTau := false
+	if len(conf) > 0 {
+		probs := make([]float64, len(conf))
+		for i, c := range conf {
+			p := float64(c)
+			if p < 0 {
+				p = 0
+			} else if p > 1 {
+				p = 1
+			}
+			probs[i] = p
+		}
+		if tau, _, tauErr := DFly2OPDExpectedAcceptLength(probs); tauErr == nil {
+			expectedTau = tau
+			hasExpectedTau = true
+		}
+	}
+
 	var bonusToken int
 	var hasBonus bool
 	if len(targetTokens) > accepted {
@@ -284,6 +309,11 @@ func (r *DFly2DrafterRuntime) Step(
 	r.steps++
 	r.proposedTokens += int64(len(draftTokens))
 	r.acceptedTokens += int64(accepted)
+	r.dpaceWeightedSum += dpaceWeighted
+	if hasExpectedTau {
+		r.expectedTauSum += expectedTau
+		r.expectedTauSteps++
+	}
 	r.mu.Unlock()
 
 	return DFly2StepResult{
@@ -340,6 +370,10 @@ func (r *DFly2DrafterRuntime) Stats() DFly2AcceptanceStats {
 	if r.steps > 0 {
 		stats.MeanAcceptedDraft = float64(r.acceptedTokens) / float64(r.steps)
 		stats.Tau = 1.0 + stats.MeanAcceptedDraft
+		stats.MeanDPACEWeighted = r.dpaceWeightedSum / float64(r.steps)
+	}
+	if r.expectedTauSteps > 0 {
+		stats.MeanExpectedTau = r.expectedTauSum / float64(r.expectedTauSteps)
 	}
 	return stats
 }
