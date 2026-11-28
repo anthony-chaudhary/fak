@@ -47,8 +47,15 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: '1.26.11'
           cache: false
+      - name: Cache Go build
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/go-build
+          key: ${{ runner.os }}-linux-amd64-vulkan-workflow-gobuild-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-linux-amd64-vulkan-workflow-gobuild-
       - name: Install Vulkan build tools and packaging smoke driver
         run: |
           sudo apt-get update
@@ -157,14 +164,20 @@ jobs:
             ${{ runner.temp }}/vulkan-release-relocated/backends.txt
           if-no-files-found: error
 
+      - name: Check out release tooling from the workflow revision
+        if: env.PUBLISH == 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-tooling
+          sparse-checkout: .github/actions
+          persist-credentials: false
+
       - name: Upload verified Vulkan archive to release
         if: env.PUBLISH == 'true'
+        uses: ./.release-tooling/.github/actions/release-upload
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          for i in $(seq 1 24); do
-            gh release view "$RELEASE_TAG" >/dev/null 2>&1 && break
-            sleep 5
-          done
-          gh release upload "$RELEASE_TAG" "dist/$ASSET_NAME" "dist/$ASSET_NAME.sha256" --clobber
+        with:
+          tag: ${{ env.RELEASE_TAG }}
+          files: dist/${{ env.ASSET_NAME }} dist/${{ env.ASSET_NAME }}.sha256

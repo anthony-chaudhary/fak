@@ -33,7 +33,7 @@ jobs:
       - uses: actions/configure-pages@v5
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: '1.26.11'
           cache: false
       - name: Reject stale marketing pages
         run: >-

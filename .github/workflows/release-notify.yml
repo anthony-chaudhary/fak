@@ -76,7 +76,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: '1.26.11'
           cache: false
 
       # Classify the triggering cadence run from its step outcomes. We read the run's
@@ -289,7 +289,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: '1.26.11'
           cache: false
 
       # Name the first failed job (build leg / checksums / verify) so the alert says

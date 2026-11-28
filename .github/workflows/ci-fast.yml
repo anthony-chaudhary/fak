@@ -166,7 +166,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: '1.26.11'
           cache: false # zero external deps -> no go.sum to key a cache on
 
       - name: record verification environment
@@ -327,7 +327,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: '1.26.11'
           cache: false # zero external deps -> no go.sum to key a cache on
 
       - name: record verification environment
