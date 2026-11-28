@@ -446,3 +446,130 @@ func TestApplyExpertSpillPlacementReplacesDispatch(t *testing.T) {
 		})
 	}
 }
+
+// fak-test:runtime fast est=10ms lane=default
+// TestExpertSpillUnequalLayerBytes pins the #14258 mixed-quantification MoE accounting:
+// - Two routed-expert layers with Q4_K (110592 bytes) and Q6_K (161280 bytes).
+// - Preserves exact retained-byte reports and smallest-fitting-N AUTO decisions.
+func TestExpertSpillUnequalLayerBytes(t *testing.T) {
+	// Construct a model with 2 MoE layers (layer 0 and layer 1).
+	// Layer 0 is Q4_K: 256x256, 1 expert with gate/up/down projections.
+	// Q4_K bytes per projection = 256*256/256 * 144 = 36864 bytes; 3 proj = 110592 bytes.
+	// Layer 1 is Q6_K: 256x256, 1 expert with gate/up/down projections.
+	// Q6_K bytes per projection = 256*256/256 * 210 = 53760 bytes; 3 proj = 161280 bytes.
+	cfg := Config{HiddenSize: 256, IntermediateSize: 256, NumExperts: 1, NumLayers: 2}
+	b := NewQuantBuilder(cfg, false)
+
+	// Add dense LM head to make model valid and provide a known base cost (e.g. 0 dense base for pure test, or lm_head).
+	// With lm_head.weight in manifest or f32, let's add it via builder.
+	lmHeadRaw := make([]byte, 256*256/256*144)
+	if err := b.AddResidentQ4K("lm_head.weight", []int{256, 256}, lmHeadRaw); err != nil {
+		t.Fatalf("AddResidentQ4K lm_head: %v", err)
+	}
+
+	for _, suffix := range []string{"gate_proj.weight", "up_proj.weight", "down_proj.weight"} {
+		// Layer 0: Q4_K
+		name0 := expertName(0, 0, suffix)
+		if err := b.AddResidentQ4K(name0, []int{256, 256}, make([]byte, 256*256/256*144)); err != nil {
+			t.Fatalf("AddResidentQ4K layer 0: %v", err)
+		}
+		// Layer 1: Q6_K
+		name1 := expertName(1, 0, suffix)
+		if err := b.AddResidentQ6K(name1, []int{256, 256}, make([]byte, 256*256/256*kindQ6K.blockBytes())); err != nil {
+			t.Fatalf("AddResidentQ6K layer 1: %v", err)
+		}
+	}
+
+	m, err := b.Build()
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	replicated, expert, ok := m.MoEResidentWeightBytes()
+	if !ok {
+		t.Fatal("MoEResidentWeightBytes reports not resident")
+	}
+	const (
+		q4Bytes = int64(110592)
+		q6Bytes = int64(161280)
+	)
+	if expert != q4Bytes+q6Bytes {
+		t.Fatalf("total expert bytes = %d, want %d", expert, q4Bytes+q6Bytes)
+	}
+
+	// Case 1: Order Q4_K then Q6_K with deviceBudget = replicated + 138240 bytes.
+	// Total expert is 271872. Average per layer is 135936.
+	// Spilling N=1 leaves layer 1 (Q6_K), which requires 161280 bytes.
+	// Budget 138240 cannot hold Q6_K (161280 > 138240).
+	// Correct AUTO choice must select N=2 (spill both, retained 0 <= 138240).
+	// Old averaged calculation selected N=1 and claimed 135936 retained bytes/Fits=true.
+	p1, ok, err := m.ResolveExpertSpillPlacement(replicated+138240, -1)
+	if err != nil || !ok {
+		t.Fatalf("ResolveExpertSpillPlacement(budget=replicated+138240): ok=%v err=%v", ok, err)
+	}
+	if p1.Fit.SpillLayers != 2 {
+		t.Errorf("Case 1: AutoFit chose SpillLayers=%d, want 2", p1.Fit.SpillLayers)
+	}
+	if !p1.Fit.Fits {
+		t.Errorf("Case 1: Fits=false, want true with N=2")
+	}
+
+	// Verify explicit N=1 accurately reports exact retained bytes and Fits=false.
+	pExplicit1, ok, err := m.ResolveExpertSpillPlacement(replicated+138240, 1)
+	if err != nil || !ok {
+		t.Fatalf("ResolveExpertSpillPlacement(explicit N=1): ok=%v err=%v", ok, err)
+	}
+	if pExplicit1.Fit.DeviceResidentBytes != replicated+q6Bytes {
+		t.Errorf("Case 1 (explicit N=1): DeviceResidentBytes = %d, want %d", pExplicit1.Fit.DeviceResidentBytes, replicated+q6Bytes)
+	}
+	if pExplicit1.Fit.HostSpillBytes != q4Bytes {
+		t.Errorf("Case 1 (explicit N=1): HostSpillBytes = %d, want %d", pExplicit1.Fit.HostSpillBytes, q4Bytes)
+	}
+	if pExplicit1.Fit.Fits {
+		t.Errorf("Case 1 (explicit N=1): Fits=true, want false because Q6_K (161280) > budget (138240)")
+	}
+
+	// Case 2: Reverse layer ordering (Layer 0 is Q6_K, Layer 1 is Q4_K) with budget replicated + 120000 bytes.
+	// When layer 0 (Q6_K) spills, retained suffix is layer 1 (Q4_K, 110592 bytes).
+	// Since 110592 <= 120000, N=1 fits!
+	// Old averaged calculation (need = 271872 - 120000 = 151872 > 135936) selected N=2.
+	bRev := NewQuantBuilder(cfg, false)
+	if err := bRev.AddResidentQ4K("lm_head.weight", []int{256, 256}, lmHeadRaw); err != nil {
+		t.Fatalf("AddResidentQ4K lm_head: %v", err)
+	}
+	for _, suffix := range []string{"gate_proj.weight", "up_proj.weight", "down_proj.weight"} {
+		// Layer 0: Q6_K
+		name0 := expertName(0, 0, suffix)
+		if err := bRev.AddResidentQ6K(name0, []int{256, 256}, make([]byte, 256*256/256*kindQ6K.blockBytes())); err != nil {
+			t.Fatalf("AddResidentQ6K layer 0: %v", err)
+		}
+		// Layer 1: Q4_K
+		name1 := expertName(1, 0, suffix)
+		if err := bRev.AddResidentQ4K(name1, []int{256, 256}, make([]byte, 256*256/256*144)); err != nil {
+			t.Fatalf("AddResidentQ4K layer 1: %v", err)
+		}
+	}
+	mRev, err := bRev.Build()
+	if err != nil {
+		t.Fatalf("Build rev: %v", err)
+	}
+	p2, ok, err := mRev.ResolveExpertSpillPlacement(replicated+120000, -1)
+	if err != nil || !ok {
+		t.Fatalf("ResolveExpertSpillPlacement(rev, budget=replicated+120000): ok=%v err=%v", ok, err)
+	}
+	if p2.Fit.SpillLayers != 1 {
+		t.Errorf("Case 2: AutoFit chose SpillLayers=%d, want 1", p2.Fit.SpillLayers)
+	}
+	if !p2.Fit.Fits {
+		t.Errorf("Case 2: Fits=false, want true with N=1")
+	}
+	if p2.Fit.DeviceResidentBytes != replicated+q4Bytes {
+		t.Errorf("Case 2: DeviceResidentBytes = %d, want %d", p2.Fit.DeviceResidentBytes, replicated+q4Bytes)
+	}
+	if p2.Fit.HostSpillBytes != q6Bytes {
+		t.Errorf("Case 2: HostSpillBytes = %d, want %d", p2.Fit.HostSpillBytes, q6Bytes)
+	}
+	if p2.RingBytes != q4Bytes {
+		t.Errorf("Case 2: RingBytes = %d, want %d", p2.RingBytes, q4Bytes)
+	}
+}

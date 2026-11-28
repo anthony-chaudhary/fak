@@ -80,6 +80,8 @@ type Record struct {
 	PrefillTPS           float64        `json:"prefill_tps,omitempty"`
 	DecodeTPS            float64        `json:"decode_tps,omitempty"`
 	NativeTiming         *NativeTiming  `json:"native_timing,omitempty"`
+	// HostOverhead is the request-owned decode host-overhead decomposition (#14235).
+	HostOverhead *HostOverhead `json:"host_overhead,omitempty"`
 	// PrefillRoute preserves observed and unobserved executed native prefill
 	// calls. Absent means no aggregate with executed calls was supplied.
 	PrefillRoute *PrefillRoute `json:"prefill_route,omitempty"`
@@ -115,6 +117,20 @@ type Record struct {
 	Identity
 
 	BenchEvidence *BenchEvidence `json:"bench_evidence,omitempty"`
+}
+
+// HostOverhead is the request-owned v3 decode host-overhead decomposition (#14235).
+// All times are microseconds; all counts and bytes are whole-window totals.
+// Nil fields represent unobserved fields; HostOverheadGaps carries closed reasons.
+type HostOverhead struct {
+	HostPhaseUs               *float64 `json:"host_phase_us,omitempty"`
+	KernelLaunchCount         *uint64  `json:"kernel_launch_count,omitempty"`
+	InterKernelGapSumUs       *float64 `json:"inter_kernel_gap_sum_us,omitempty"`
+	H2DCopyBytes              *uint64  `json:"h2d_copy_bytes,omitempty"`
+	SyncRoundtrips            *uint64  `json:"sync_roundtrips,omitempty"`
+	GraphReplayEngagedTokens  *uint64  `json:"graph_replay_engaged_tokens,omitempty"`
+	GraphReplayDegradedTokens *uint64  `json:"graph_replay_degraded_tokens,omitempty"`
+	HostOverheadGaps          []string `json:"host_overhead_gaps,omitempty"`
 }
 
 // LoadLifecycle binds a request admission to one installed model profile.

@@ -23,7 +23,7 @@ import (
 // semantics: N counts the FIRST N layers whose experts move to host, so the device keeps the
 // last (MoELayers-N) layers' experts resident.
 
-// ExpertSpillBudget is the pure input to the sizing math: the device byte budget and the three
+// ExpertSpillBudget is the pure input to the sizing math: the device byte budget and the
 // byte quantities that determine device residency at any spill count. All bytes are non-negative
 // counts; a negative field is a miscomputed input and is refused (fail-closed) rather than sized.
 type ExpertSpillBudget struct {
@@ -31,8 +31,12 @@ type ExpertSpillBudget struct {
 	// moves the first N of these; the last (MoELayers-N) stay device-resident.
 	MoELayers int
 	// ExpertBytesPerLayer is the device byte cost of one layer's expert weights — the amount each
-	// spilled layer removes from device residency. Zero means spilling frees no device bytes.
+	// spilled layer removes from device residency in scalar/uniform mode. Zero means spilling frees no device bytes.
 	ExpertBytesPerLayer int64
+	// ExpertBytesByLayer optionally provides the exact ordered per-MoE-layer expert byte cost for
+	// non-uniform/mixed-quant checkpoints (#14258). When present, it must contain exactly MoELayers non-negative
+	// entries corresponding to the sorted MoE layer sequence. When absent/nil, scalar ExpertBytesPerLayer is used.
+	ExpertBytesByLayer []int64
 	// DeviceBaseBytes is the byte cost that ALWAYS stays device-resident regardless of the spill
 	// count: the dense projections, attention, router, and LM head that every token touches.
 	DeviceBaseBytes int64
@@ -86,6 +90,25 @@ func (b ExpertSpillBudget) validate() error {
 	if b.BudgetBytes < 0 {
 		return fmt.Errorf("model: ExpertSpillBudget BudgetBytes = %d, want >= 0", b.BudgetBytes)
 	}
+	if b.ExpertBytesByLayer != nil {
+		if len(b.ExpertBytesByLayer) != b.MoELayers {
+			return fmt.Errorf("model: ExpertSpillBudget ExpertBytesByLayer length = %d, want MoELayers = %d", len(b.ExpertBytesByLayer), b.MoELayers)
+		}
+		var totalExpert int64
+		for idx, c := range b.ExpertBytesByLayer {
+			if c < 0 {
+				return fmt.Errorf("model: ExpertSpillBudget ExpertBytesByLayer[%d] = %d, want >= 0", idx, c)
+			}
+			if c > math.MaxInt64-totalExpert {
+				return fmt.Errorf("model: ExpertSpillBudget total expert bytes overflow int64")
+			}
+			totalExpert += c
+		}
+		if b.DeviceBaseBytes > math.MaxInt64-totalExpert {
+			return fmt.Errorf("model: ExpertSpillBudget full residency overflows int64 (%d + %d)", b.DeviceBaseBytes, totalExpert)
+		}
+		return nil
+	}
 	if b.MoELayers > 0 && b.ExpertBytesPerLayer > 0 {
 		if b.ExpertBytesPerLayer > math.MaxInt64/int64(b.MoELayers) {
 			return fmt.Errorf("model: ExpertSpillBudget total expert bytes overflow int64 (%d * %d)", b.MoELayers, b.ExpertBytesPerLayer)
@@ -106,6 +129,23 @@ func (b ExpertSpillBudget) fitAt(n int) ExpertSpillFit {
 	}
 	if n > b.MoELayers {
 		n = b.MoELayers
+	}
+	if b.ExpertBytesByLayer != nil {
+		var hostSpill int64
+		for i := 0; i < n; i++ {
+			hostSpill += b.ExpertBytesByLayer[i]
+		}
+		var retainedExpert int64
+		for i := n; i < b.MoELayers; i++ {
+			retainedExpert += b.ExpertBytesByLayer[i]
+		}
+		deviceBytes := b.DeviceBaseBytes + retainedExpert
+		return ExpertSpillFit{
+			SpillLayers:         n,
+			HostSpillBytes:      hostSpill,
+			DeviceResidentBytes: deviceBytes,
+			Fits:                deviceBytes <= b.BudgetBytes,
+		}
 	}
 	residentLayers := b.MoELayers - n
 	deviceBytes := b.DeviceBaseBytes + int64(residentLayers)*b.ExpertBytesPerLayer
@@ -135,6 +175,15 @@ func AutoFitExpertSpill(b ExpertSpillBudget) (ExpertSpillFit, error) {
 	full := b.fitAt(0)
 	if full.Fits {
 		return full, nil // everything already fits; spill nothing.
+	}
+	if b.ExpertBytesByLayer != nil {
+		for n := 1; n <= b.MoELayers; n++ {
+			fit := b.fitAt(n)
+			if fit.Fits {
+				return fit, nil
+			}
+		}
+		return b.fitAt(b.MoELayers), nil
 	}
 	if b.ExpertBytesPerLayer == 0 {
 		// Spilling frees no device bytes, so no N can improve the fit; spill all layers and report
