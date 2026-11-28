@@ -254,3 +254,104 @@ func TestPartitionCommandHonorsExcludeFile(t *testing.T) {
 		t.Fatal("out-of-range index must be refused")
 	}
 }
+
+// fak-test:runtime fast est=10ms
+func TestWeightedBucketsBalancesSkewedDistribution(t *testing.T) {
+	// 900s (15m) total: 1x300s, 2x150s, 6x30s, 12x10s -> 3 buckets of 300s each.
+	weights := map[string]float64{
+		"TestHeavy": 300,
+		"TestMedA":  150,
+		"TestMedB":  150,
+	}
+	names := []string{"TestHeavy", "TestMedA", "TestMedB", "BenchmarkIgnored", "TestHeavy"}
+	for i := 0; i < 6; i++ {
+		n := fmt.Sprintf("TestMid%02d", i)
+		weights[n] = 30
+		names = append(names, n)
+	}
+	for i := 0; i < 12; i++ {
+		n := fmt.Sprintf("TestSmall%02d", i)
+		weights[n] = 10
+		names = append(names, n)
+	}
+
+	buckets := WeightedBuckets(names, weights, 3)
+	if len(buckets) != 3 {
+		t.Fatalf("got %d buckets, want 3", len(buckets))
+	}
+	seen := map[string]int{}
+	for idx, b := range buckets {
+		if !sort.StringsAreSorted(b) {
+			t.Errorf("bucket %d not sorted: %v", idx, b)
+		}
+		var sum float64
+		for _, n := range b {
+			seen[n]++
+			sum += weights[n]
+		}
+		if sum != 300 {
+			t.Errorf("bucket %d load %.1fs, want 300.0s (tests=%v)", idx, sum, b)
+		}
+	}
+	for n := range weights {
+		if seen[n] != 1 {
+			t.Errorf("test %s assigned %d times, want 1", n, seen[n])
+		}
+	}
+	if seen["BenchmarkIgnored"] != 0 {
+		t.Errorf("BenchmarkIgnored must be excluded")
+	}
+
+	// Deterministic across reversed input.
+	rev := make([]string, len(names))
+	for i := range names {
+		rev[i] = names[len(names)-1-i]
+	}
+	if !reflect.DeepEqual(buckets, WeightedBuckets(rev, weights, 3)) {
+		t.Fatal("WeightedBuckets depends on input order")
+	}
+}
+
+// fak-test:runtime fast est=10ms
+func TestBucketsCommandWithTestWeightsFlatAndNested(t *testing.T) {
+	dir := t.TempDir()
+	flatFile := filepath.Join(dir, "flat.json")
+	if err := os.WriteFile(flatFile, []byte(`{"TestA":100,"TestB":50,"TestC":50}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	nestedFile := filepath.Join(dir, "nested.json")
+	if err := os.WriteFile(nestedFile, []byte(`{"github.com/anthony-chaudhary/fak/cmd/fak":{"TestA":100,"TestB":50,"TestC":50}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	collect := func(extraArgs ...string) [][]string {
+		out := make([][]string, 2)
+		for i := 0; i < 2; i++ {
+			var buf bytes.Buffer
+			args := append([]string{"-buckets", "2", "-index", strconv.Itoa(i)}, extraArgs...)
+			if err := runBuckets(args, strings.NewReader("TestA\nTestB\nTestC\nTestUnweighed\n"), &buf); err != nil {
+				t.Fatal(err)
+			}
+			out[i] = strings.Fields(buf.String())
+		}
+		return out
+	}
+
+	flat := collect("-test-weights", flatFile)
+	nestedFull := collect("-test-weights", nestedFile, "-pkg", "github.com/anthony-chaudhary/fak/cmd/fak")
+	nestedRel := collect("-test-weights", nestedFile, "-pkg", "./cmd/fak")
+	if !reflect.DeepEqual(flat, nestedFull) || !reflect.DeepEqual(flat, nestedRel) {
+		t.Fatalf("flat=%v nestedFull=%v nestedRel=%v must match", flat, nestedFull, nestedRel)
+	}
+	// TestA (100s) goes to bucket 0; TestB (50s) + TestC (50s) go to bucket 1; TestUnweighed (1s) goes to bucket 0 or 1.
+	if !reflect.DeepEqual(flat[0], []string{"TestA", "TestUnweighed"}) && !reflect.DeepEqual(flat[0], []string{"TestA"}) {
+		t.Fatalf("unexpected bucket 0 with TestA=100s: %v", flat)
+	}
+
+	// Missing package in nested weights falls back cleanly to unweighted parity.
+	fallback := collect("-test-weights", nestedFile, "-pkg", "./cmd/other")
+	plain := collect()
+	if !reflect.DeepEqual(fallback, plain) {
+		t.Fatalf("missing pkg fallback=%v, want plain=%v", fallback, plain)
+	}
+}

@@ -1,9 +1,10 @@
 // Command cifastshard divides ci-fast's `go test` work into parallel jobs.
 //
 //	cifastshard partition -weights F -shards N -index I [-exclude-file X] < go-list-output
-//	cifastshard buckets -buckets K -index I < go-test-list-output
+//	cifastshard buckets -buckets K -index I [-test-weights F] [-pkg P] < go-test-list-output
 //	cifastshard weights [-default S] [-overhead S] [-partial P,...] < go-test-log
 //	cifastshard plan -weights F -shards N|-min-shards [-unit-budget S] [-parallel P] [-overhead S] [-split P=K,...] < go-list-output
+//	cifastshard scope -base SHA -head SHA [-repo dir] [-mode-file path] < go-list-output
 //
 // partition prints shard I's packages: every package from stdin lands in exactly
 // one of N shards by a deterministic greedy fill on committed per-package
@@ -33,7 +34,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: cifastshard partition|buckets|weights|plan [flags]")
+		fmt.Fprintln(os.Stderr, "usage: cifastshard partition|buckets|weights|plan|scope [flags]")
 		os.Exit(2)
 	}
 	var err error
@@ -46,6 +47,8 @@ func main() {
 		err = runWeights(os.Args[2:], os.Stdin, os.Stdout)
 	case "plan":
 		err = runPlan(os.Args[2:], os.Stdin, os.Stdout)
+	case "scope":
+		err = runScope(os.Args[2:], os.Stdin, os.Stdout)
 	default:
 		err = fmt.Errorf("unknown subcommand %q", os.Args[1])
 	}
@@ -178,6 +181,86 @@ func Buckets(names []string, k int) [][]string {
 	return out
 }
 
+// WeightedBuckets splits a package's top-level test names into k disjoint
+// buckets using deterministic greedy heaviest-first bin-packing (ties by test
+// name), each into the currently lightest bucket (ties by lowest index). Each
+// bucket's test names come back sorted by name. Tests missing from weights (or
+// with negative weights) fall back to 1.0s.
+func WeightedBuckets(names []string, weights map[string]float64, k int) [][]string {
+	if k < 1 {
+		return nil
+	}
+	uniq := map[string]bool{}
+	var tests []string
+	for _, n := range names {
+		if testName.MatchString(n) && !uniq[n] {
+			uniq[n] = true
+			tests = append(tests, n)
+		}
+	}
+	cost := func(name string) int64 {
+		if w, ok := weights[name]; ok && w >= 0 {
+			return millis(w)
+		}
+		return millis(1.0)
+	}
+	sort.Slice(tests, func(i, j int) bool {
+		ci, cj := cost(tests[i]), cost(tests[j])
+		if ci != cj {
+			return ci > cj
+		}
+		return tests[i] < tests[j]
+	})
+	buckets := make([][]string, k)
+	load := make([]int64, k)
+	for _, n := range tests {
+		best := 0
+		for i := 1; i < k; i++ {
+			if load[i] < load[best] {
+				best = i
+			}
+		}
+		buckets[best] = append(buckets[best], n)
+		load[best] += cost(n)
+	}
+	for _, b := range buckets {
+		sort.Strings(b)
+	}
+	return buckets
+}
+
+func loadTestWeights(path, pkg string) (map[string]float64, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if pkg != "" {
+		candidates := []string{pkg}
+		if strings.HasPrefix(pkg, "./") {
+			candidates = append(candidates, modulePath+"/"+strings.TrimPrefix(pkg, "./"))
+		} else if strings.HasPrefix(pkg, modulePath+"/") {
+			candidates = append(candidates, "./"+strings.TrimPrefix(pkg, modulePath+"/"))
+		}
+		for _, c := range candidates {
+			if msg, ok := raw[c]; ok {
+				var m map[string]float64
+				if err := json.Unmarshal(msg, &m); err == nil {
+					return m, nil
+				}
+			}
+		}
+	}
+	var flat map[string]float64
+	if err := json.Unmarshal(data, &flat); err == nil {
+		return flat, nil
+	}
+	return map[string]float64{}, nil
+}
+
 func readLines(r io.Reader) ([]string, error) {
 	var lines []string
 	sc := bufio.NewScanner(r)
@@ -251,6 +334,8 @@ func runBuckets(args []string, in io.Reader, out io.Writer) error {
 	fs := flag.NewFlagSet("buckets", flag.ContinueOnError)
 	buckets := fs.Int("buckets", 0, "number of buckets")
 	index := fs.Int("index", -1, "0-based bucket to print")
+	testWeightsPath := fs.String("test-weights", "", "optional per-test weights JSON file")
+	pkg := fs.String("pkg", "", "optional package import path for nested test-weights JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -261,7 +346,17 @@ func runBuckets(args []string, in io.Reader, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	for _, n := range Buckets(names, *buckets)[*index] {
+	var split [][]string
+	if *testWeightsPath != "" {
+		tw, err := loadTestWeights(*testWeightsPath, *pkg)
+		if err != nil {
+			return err
+		}
+		split = WeightedBuckets(names, tw, *buckets)
+	} else {
+		split = Buckets(names, *buckets)
+	}
+	for _, n := range split[*index] {
 		fmt.Fprintln(out, n)
 	}
 	return nil
