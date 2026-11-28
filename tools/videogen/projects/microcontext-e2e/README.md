@@ -42,5 +42,6 @@ go run ./tools/videogen -trailer -config tools/videogen/projects/microcontext-e2
 go run ./tools/videogen -trailer -config tools/videogen/projects/microcontext-e2e/cutdown.json -all -ffmpeg $ffmpeg
 ```
 
-The checked outputs are `visuals/fak-microcontext-best-hits.{mp4,gif}`, its
-poster, and the machine-readable readability audit.
+The checked outputs are `visuals/fak-microcontext-best-hits.mp4` (its GIF can be
+regenerated on demand via `cutdown.json`), its poster, and the machine-readable
+readability audit.

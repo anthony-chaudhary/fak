@@ -65,3 +65,10 @@ The August 2026 refresh removed 33 unreferenced numbered families (88 generated 
 and render files) that represented superseded architecture, economics, and launch-story
 iterations. Git history remains the archive. The retained collection has a current live
 consumer or reproducibility role; the three figures above are the new stable front door.
+
+The November 2026 reap removed 58 orphaned and unreferenced files (~33.9 MiB) across
+the unlinked `recall-01`–`recall-12` deck, superseded `fleet-sweep-*` figures (retaining
+`fleet-sweep-03-honest-test.png` for active videogen input), `loops-all-the-way-down`,
+and unreferenced GIF and homepage-hero renders, along with dead entries in
+[`_meta.json`](_meta.json) and [`refresh-stale.sh`](refresh-stale.sh). Git history
+remains the archive.

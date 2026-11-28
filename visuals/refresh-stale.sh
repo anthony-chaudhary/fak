@@ -20,20 +20,14 @@ SCALE="${SCALE:-2}"
 # The whitespace-defect set: text=0, all-foreignObject, root width="100%"
 # (measured 2026-07-03). The newer 15-24 / 39-67 charts already carry real text.
 STALE=(
-  00-legend 01-master 02-boundaries 03-syscall-mapping 04-syscall-path
-  05-preflight 06-context-mmu 07-kv-hierarchy 08-residency-fsm 09-shared-prefix
-  10-compute-tiers 11-stewards 12-rsi 13-kpis 14-economics
-  25-three-lane-stacking-map 26-claims-vs-reality 27-sound-not-complete-not-precise
-  29-session-core-dump 30-readmit-ladder 31-machine-facts 34-fleet-advantage-activation
+  02-boundaries
+  05-preflight 06-context-mmu 07-kv-hierarchy 09-shared-prefix
+  10-compute-tiers
+  29-session-core-dump 31-machine-facts
   35-permission-options-map 37-permission-two-gate-path 38-api-host-bridge-proof-stack
   51-webbench-prefill-elimination 52-getting-started-journey
   68-adoption-seat-map 69-adoption-onramp 70-adoption-value-split
   71-adoption-shape-picker 72-adoption-perf-gate
-  fleet-sweep-01-two-knobs fleet-sweep-02-shared-whiteboard fleet-sweep-03-honest-test
-  fleet-sweep-04-the-law fleet-sweep-05-the-catch
-  recall-01-coredump recall-02-survives-boundary recall-03-rung4-gates
-  recall-04-rosetta recall-07-ladder recall-08-toctou-rescreen
-  recall-09-floor-moved recall-10-taint recall-11-driver-stack
 )
 
 if [ "$#" -gt 0 ]; then
