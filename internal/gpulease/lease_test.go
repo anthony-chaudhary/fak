@@ -882,3 +882,37 @@ func TestAcquireNoWaitBoundedRetries(t *testing.T) {
 		t.Fatal("Acquire with NoWait: true spun in unbounded retry loop")
 	}
 }
+
+// fak-test:runtime fast est=2ms lane=default
+func TestAcquireCarriesOptionalByteReservations(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "reservations.lease")
+	const gib = int64(1 << 30)
+
+	l, err := Acquire(Options{
+		Path:        path,
+		NoWait:      true,
+		DeviceBytes: 24 * gib,
+		HostBytes:   16 * gib,
+	})
+	if err != nil {
+		t.Fatalf("acquire with reservations: %v", err)
+	}
+	if l.DeviceBytes != 24*gib || l.HostBytes != 16*gib {
+		t.Fatalf("lease reservations = (device=%d, host=%d), want (%d, %d)", l.DeviceBytes, l.HostBytes, 24*gib, 16*gib)
+	}
+	l.Release()
+
+	// Unspecified or negative reservations clamp to zero.
+	shared, err := AcquireShared(Options{
+		Path:        path,
+		NoWait:      true,
+		DeviceBytes: -1,
+	})
+	if err != nil {
+		t.Fatalf("acquire shared: %v", err)
+	}
+	defer shared.Release()
+	if shared.DeviceBytes != 0 || shared.HostBytes != 0 {
+		t.Fatalf("shared reservations = (device=%d, host=%d), want (0, 0)", shared.DeviceBytes, shared.HostBytes)
+	}
+}

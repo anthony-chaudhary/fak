@@ -734,3 +734,49 @@ func TestExplicitExpertRingSilentAcceptanceClosed(t *testing.T) {
 		}
 	})
 }
+
+// fak-test:runtime fast est=1ms lane=default
+func TestServeExpertRingSize96GiBV41FlashDiscreteReserve(t *testing.T) {
+	f := ringSizingFit()
+	const token = 3 * ringGiB
+	deviceAvail := 80725 * ringGiB / 1000
+	nonRing := compute.MemoryPlan{
+		{Class: compute.MemoryWeights, Bytes: 4*ringGiB + 689*ringGiB/1000, Detail: serveActivatedRingBaseDetail, Scope: compute.MemoryScopeDevice},
+		{Class: compute.MemoryKVCache, Bytes: 2 * ringGiB, Detail: "kv", Scope: compute.MemoryScopeDevice},
+		{Class: compute.MemoryScratchpad, Bytes: 4*ringGiB + 400*ringGiB/1000, Detail: serveV41TransientDetail, Scope: compute.MemoryScopeHost},
+	}
+	if d, ok := f.HostGatheredDemand(); ok {
+		nonRing = append(nonRing, d)
+	}
+	// 192 GiB discrete host: pool_cap (76.8 GiB) is above the old 74.036 GiB device_bound.
+	host := serveExpertRingHost{Total: 192 * ringGiB, Avail: 180 * ringGiB, Known: true, RSSAnonPeak: 2 * ringGiB, SharedPool: false}
+
+	auto, err := sizeServeExpertRing(serveExpertRingSize{Mode: serveExpertRingAuto}, f, token, nonRing, deviceAvail, host)
+	if err != nil {
+		t.Fatalf("auto sizing failed: %v", err)
+	}
+	if auto.Binding != serveExpertRingBindingDevice {
+		t.Fatalf("auto binding=%s, want %s", auto.Binding, serveExpertRingBindingDevice)
+	}
+	if auto.RingBytes > 54*ringGiB || auto.RingBytes < 48*ringGiB {
+		t.Fatalf("auto ring=%s (device_bound=%s non_ring_device=%s), want in [48 GiB, 54 GiB]",
+			bytesText(uint64(auto.RingBytes)), bytesText(uint64(auto.DeviceBound)), bytesText(uint64(auto.NonRingDevice)))
+	}
+
+	// Explicit --expert-ring-bytes must remain honored without the auto-only reserve.
+	explicit, err := sizeServeExpertRing(serveExpertRingSize{Mode: serveExpertRingExplicit, Bytes: 64 * ringGiB}, f, token, nonRing, deviceAvail, host)
+	if err != nil || explicit.RingBytes != 64*ringGiB || explicit.Binding != serveExpertRingBindingNone {
+		t.Fatalf("explicit 64GiB ring=%d binding=%s err=%v, want 64GiB honored", explicit.RingBytes, explicit.Binding, err)
+	}
+
+	// Integrated/UMA hosts (SharedPool=true) must not apply the discrete CUDA reserve.
+	uma := host
+	uma.SharedPool = true
+	umaAuto, err := sizeServeExpertRing(serveExpertRingSize{Mode: serveExpertRingAuto, PoolFraction: 0.5}, f, token, nonRing, deviceAvail, uma)
+	if err != nil {
+		t.Fatalf("UMA auto sizing failed: %v", err)
+	}
+	if want := deviceAvail - nonRing.DeviceTotal(); umaAuto.RingBytes != want {
+		t.Fatalf("UMA auto ring=%s, want %s without discrete reserve", bytesText(uint64(umaAuto.RingBytes)), bytesText(uint64(want)))
+	}
+}

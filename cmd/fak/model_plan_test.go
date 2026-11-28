@@ -106,6 +106,14 @@ func TestRunModelPlanAutoProbesHostMemory(t *testing.T) {
 	if !known || total <= 0 {
 		t.Skip("host system memory not probeable on this environment")
 	}
+	var probedTotal, probedFree int64
+	var probedKnown bool
+	orig := modelPlanHostMemoryInfo
+	modelPlanHostMemoryInfo = func() (int64, int64, bool) {
+		probedTotal, probedFree, probedKnown = orig()
+		return probedTotal, probedFree, probedKnown
+	}
+	t.Cleanup(func() { modelPlanHostMemoryInfo = orig })
 
 	var out, errOut bytes.Buffer
 	code := runModelPlan(&out, &errOut, []string{"--disk-gib", "50", "--json"})
@@ -117,8 +125,11 @@ func TestRunModelPlanAutoProbesHostMemory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if p.Request.DeviceBytes != total && p.Request.HostBytes != total {
-		t.Fatalf("expected auto-probed memory (%d), got device=%d host=%d", total, p.Request.DeviceBytes, p.Request.HostBytes)
+	liveBase := compute.LiveBudgetBase(probedTotal, probedFree, 0, probedKnown)
+	wantDevice := compute.BudgetAfterHeadroomFloor(liveBase, compute.DefaultDeviceHeadroomFraction, compute.DefaultDeviceHeadroomFloorBytes)
+	wantHost := compute.BudgetAfterHeadroomFloor(liveBase, compute.DefaultHostHeadroomFraction, compute.DefaultHostHeadroomFloorBytes)
+	if p.Request.DeviceBytes != wantDevice && p.Request.HostBytes != wantHost {
+		t.Fatalf("expected auto-probed floored live memory (device=%d or host=%d), got device=%d host=%d", wantDevice, wantHost, p.Request.DeviceBytes, p.Request.HostBytes)
 	}
 
 	for _, c := range p.Candidates {
@@ -130,6 +141,73 @@ func TestRunModelPlanAutoProbesHostMemory(t *testing.T) {
 			}
 		}
 	}
+}
+
+// fak-test:runtime fast est=1s lane=default
+func TestModelPlanUsesLiveAvailableAndHeadroomFloor(t *testing.T) {
+	const gib = int64(1 << 30)
+	orig := modelPlanHostMemoryInfo
+	t.Cleanup(func() { modelPlanHostMemoryInfo = orig })
+
+	t.Run("unified uses live MemAvailable with device floor and prints total as ceiling", func(t *testing.T) {
+		modelPlanHostMemoryInfo = func() (int64, int64, bool) { return 64 * gib, 40 * gib, true }
+		var out, errOut bytes.Buffer
+		code := runModelPlan(&out, &errOut, []string{"--memory", "unified", "--disk-gib", "50"})
+		if code != 0 {
+			t.Fatalf("code=%d stderr=%s", code, errOut.String())
+		}
+		if !strings.Contains(out.String(), "physical total ceiling") || !strings.Contains(out.String(), "64.00 GiB") {
+			t.Fatalf("expected text output to print physical total as ceiling:\n%s", out.String())
+		}
+
+		var jsonOut, jsonErr bytes.Buffer
+		code = runModelPlan(&jsonOut, &jsonErr, []string{"--memory", "unified", "--disk-gib", "50", "--json"})
+		if code != 0 {
+			t.Fatalf("json code=%d stderr=%s", code, jsonErr.String())
+		}
+		var p modelloadplan.Plan
+		if err := json.Unmarshal(jsonOut.Bytes(), &p); err != nil {
+			t.Fatal(err)
+		}
+		want := compute.BudgetAfterHeadroomFloor(40*gib, compute.DefaultDeviceHeadroomFraction, compute.DefaultDeviceHeadroomFloorBytes)
+		if p.Request.DeviceBytes != want {
+			t.Fatalf("DeviceBytes = %d, want %d (live 40 GiB after device headroom floor)", p.Request.DeviceBytes, want)
+		}
+	})
+
+	t.Run("split uses live MemAvailable with host 16 GiB floor", func(t *testing.T) {
+		modelPlanHostMemoryInfo = func() (int64, int64, bool) { return 64 * gib, 40 * gib, true }
+		var out, errOut bytes.Buffer
+		code := runModelPlan(&out, &errOut, []string{"--memory", "split", "--device-gib", "24", "--disk-gib", "50", "--json"})
+		if code != 0 {
+			t.Fatalf("code=%d stderr=%s", code, errOut.String())
+		}
+		var p modelloadplan.Plan
+		if err := json.Unmarshal(out.Bytes(), &p); err != nil {
+			t.Fatal(err)
+		}
+		wantHost := compute.BudgetAfterHeadroomFloor(40*gib, compute.DefaultHostHeadroomFraction, compute.DefaultHostHeadroomFloorBytes)
+		if p.Request.HostBytes != wantHost {
+			t.Fatalf("HostBytes = %d, want %d (live 40 GiB - 16 GiB host floor)", p.Request.HostBytes, wantHost)
+		}
+	})
+
+	t.Run("FreeUnknown falls back to total ceiling via LiveBudgetBase", func(t *testing.T) {
+		modelPlanHostMemoryInfo = func() (int64, int64, bool) { return 64 * gib, compute.FreeUnknown, true }
+		var out, errOut bytes.Buffer
+		code := runModelPlan(&out, &errOut, []string{"--memory", "unified", "--disk-gib", "50", "--json"})
+		if code != 0 {
+			t.Fatalf("code=%d stderr=%s", code, errOut.String())
+		}
+		var p modelloadplan.Plan
+		if err := json.Unmarshal(out.Bytes(), &p); err != nil {
+			t.Fatal(err)
+		}
+		want := compute.BudgetAfterHeadroomFloor(64*gib, compute.DefaultDeviceHeadroomFraction, compute.DefaultDeviceHeadroomFloorBytes)
+		if p.Request.DeviceBytes != want {
+			t.Fatalf("DeviceBytes = %d, want %d (total 64 GiB after device headroom floor)", p.Request.DeviceBytes, want)
+		}
+	})
 }
 
 // fak-test:runtime fast est=1s lane=default

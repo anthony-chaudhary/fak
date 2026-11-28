@@ -35,6 +35,10 @@ var modelPlanProbeGPUName = func() (string, bool) {
 	return snap.GPUs[0].Name, true
 }
 
+// modelPlanHostMemoryInfo probes host physical total and live available memory;
+// stubbed in tests.
+var modelPlanHostMemoryInfo = compute.HostSystemMemoryInfo
+
 // resolveModelPlanDeviceSpec turns a --device-spec value (a catalog key, a
 // human spelling, or "auto") into a cited spec row, printing the typed refusal
 // and returning false when unresolvable.
@@ -218,12 +222,18 @@ func runModelPlan(stdout, stderr io.Writer, args []string) int {
 		}
 		return 0
 	}
-	if device == 0 {
-		if total, _, known := compute.HostSystemMemoryInfo(); known && total > 0 {
-			if *memory == "unified" || (runtime.GOOS == "darwin" && runtime.GOARCH == "arm64") {
-				device = total
-			} else {
-				host = total
+	var hostCeilingNote string
+	if device == 0 || (host == 0 && *memory == "split" && !(runtime.GOOS == "darwin" && runtime.GOARCH == "arm64")) {
+		if total, free, known := modelPlanHostMemoryInfo(); known && total > 0 {
+			liveBase := compute.LiveBudgetBase(total, free, 0, known)
+			if device == 0 && (*memory == "unified" || (runtime.GOOS == "darwin" && runtime.GOARCH == "arm64")) {
+				device = compute.BudgetAfterHeadroomFloor(liveBase, compute.DefaultDeviceHeadroomFraction, compute.DefaultDeviceHeadroomFloorBytes)
+				hostCeilingNote = fmt.Sprintf("host unified memory: live available %d bytes (%.2f GiB), physical total ceiling %d bytes (%.2f GiB), usable after headroom floor %d bytes (%.2f GiB)",
+					liveBase, float64(liveBase)/(1<<30), total, float64(total)/(1<<30), device, float64(device)/(1<<30))
+			} else if host == 0 {
+				host = compute.BudgetAfterHeadroomFloor(liveBase, compute.DefaultHostHeadroomFraction, compute.DefaultHostHeadroomFloorBytes)
+				hostCeilingNote = fmt.Sprintf("host memory: live available %d bytes (%.2f GiB), physical total ceiling %d bytes (%.2f GiB), usable after headroom floor %d bytes (%.2f GiB)",
+					liveBase, float64(liveBase)/(1<<30), total, float64(total)/(1<<30), host, float64(host)/(1<<30))
 			}
 		}
 	}
@@ -244,6 +254,9 @@ func runModelPlan(stdout, stderr io.Writer, args []string) int {
 	if deviceSpecNote != "" {
 		plan.Provenance = append(plan.Provenance, deviceSpecNote)
 	}
+	if hostCeilingNote != "" {
+		plan.Provenance = append(plan.Provenance, hostCeilingNote)
+	}
 	if *jsonOut {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
@@ -256,6 +269,9 @@ func runModelPlan(stdout, stderr io.Writer, args []string) int {
 	fmt.Fprintf(stdout, "model: %s\nsetup: %s  goal: %s  local: %s  memory: %s\n", plan.Model, plan.Request.Setup, plan.Request.Goal, plan.Request.LocalPolicy, plan.Request.Memory)
 	if deviceSpecNote != "" {
 		fmt.Fprintf(stdout, "device basis: %s\n", deviceSpecNote)
+	}
+	if hostCeilingNote != "" {
+		fmt.Fprintf(stdout, "memory basis: %s\n", hostCeilingNote)
 	}
 	if plan.Selected == nil {
 		fmt.Fprintln(stdout, "selected: NONE (no candidate fits the declared policy and capacities)")

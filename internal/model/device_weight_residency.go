@@ -20,10 +20,11 @@ type modelHALWeightResidency struct {
 // Backend names are deliberately not identity: two CUDA objects with the same name may
 // address different devices or contexts, and sharing a handle across them is unsafe.
 type backendHALWeightResidency struct {
-	mu      sync.Mutex
-	be      compute.Backend
-	weights map[string]compute.Tensor
-	closed  bool
+	mu            sync.Mutex
+	be            compute.Backend
+	weights       map[string]compute.Tensor
+	residentBytes int64
+	closed        bool
 }
 
 // backendHasComparableIdentity reports whether interface equality is a safe object-
@@ -76,7 +77,22 @@ func (r *backendHALWeightResidency) getOrStageReport(key string, stage func() co
 	}
 	resident := stage()
 	r.weights[key] = resident
+	r.residentBytes += tensorBytesOf(resident)
 	return resident, true
+}
+
+// ResidentBytes returns the cumulative byte footprint of immutable weights
+// currently resident on this backend instance.
+func (r *backendHALWeightResidency) ResidentBytes() int64 {
+	if r == nil {
+		return 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return 0
+	}
+	return r.residentBytes
 }
 
 func (r *modelHALWeightResidency) close() {
@@ -110,6 +126,7 @@ func (resident *backendHALWeightResidency) close() {
 			resident.be.Free(weight)
 			delete(resident.weights, key)
 		}
+		resident.residentBytes = 0
 	}
 	// A failed Free leaves retirement uncertain. Preserve its unwind, including
 	// legacy panic(nil), rather than allowing the checkpoint owner to unmap.
@@ -251,4 +268,37 @@ func (m *Model) VisitImmutableDeviceWeights(be compute.Backend, visit func(compu
 		break
 	}
 	return true
+}
+
+// ResidentDeviceWeightBytes returns the cumulative byte footprint of immutable
+// model-owned weights currently resident on be without creating owner state.
+// Returns 0 when no weights are staged, the owner is closed, or be lacks
+// comparable object identity.
+func (m *Model) ResidentDeviceWeightBytes(be compute.Backend) int64 {
+	if m == nil || !backendHasComparableIdentity(be) {
+		return 0
+	}
+	weightCloserInitMu.Lock()
+	closer := m.weightCloser
+	weightCloserInitMu.Unlock()
+	if closer == nil {
+		return 0
+	}
+	closer.mu.Lock()
+	defer closer.mu.Unlock()
+	if closer.closing || closer.closed || closer.halWeights == nil {
+		return 0
+	}
+	registry := closer.halWeights
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	if registry.closed {
+		return 0
+	}
+	for _, resident := range registry.backends {
+		if resident.be == be {
+			return resident.ResidentBytes()
+		}
+	}
+	return 0
 }

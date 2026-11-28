@@ -179,3 +179,38 @@ func TestAdmitHostLoadPeakUsesDefaultBoundaryAndCheckedArithmetic(t *testing.T) 
 		t.Fatalf("overflowing peak+margin error = %v, want ErrHostLoadPeakTooBig", err)
 	}
 }
+
+// fak-test:runtime fast est=2ms lane=default
+func TestAdmitHostLoadPeakWithHeadroomFloor(t *testing.T) {
+	const gib = int64(1 << 30)
+	// 32 GiB available: DefaultHostHeadroomFloorBytes (16 GiB) dominates 15% (4.8 GiB)
+	// and HostLoadPeakDefaultMarginBytes (2 GiB), leaving 16 GiB usable.
+	if got, want := HostLoadPeakEffectiveMarginBytes(32*gib, HostLoadPeakDefaultMarginBytes), 16*gib; got != want {
+		t.Fatalf("effective margin on 32 GiB = %d, want %d", got, want)
+	}
+	// 128 GiB available: 15% fraction (19.2 GiB) dominates 16 GiB floor and 2 GiB margin.
+	want128Reserve := 128*gib - compute.BudgetAfterHeadroomFloor(128*gib, compute.DefaultHostHeadroomFraction, compute.DefaultHostHeadroomFloorBytes)
+	if got := HostLoadPeakEffectiveMarginBytes(128*gib, HostLoadPeakDefaultMarginBytes); got != want128Reserve {
+		t.Fatalf("effective margin on 128 GiB = %d, want %d", got, want128Reserve)
+	}
+	// Explicit 20 GiB margin on 64 GiB available dominates both 16 GiB floor and 15% (9.6 GiB).
+	if got, want := HostLoadPeakEffectiveMarginBytes(64*gib, 20*gib), 20*gib; got != want {
+		t.Fatalf("effective margin on 64 GiB with 20 GiB override = %d, want %d", got, want)
+	}
+
+	peak := HostLoadPeak{PeakAnonBytes: 17 * gib, SteadyAnonBytes: 15 * gib, TransientBytes: 2 * gib}
+	if err := AdmitHostLoadPeakWithHeadroomFloor(peak, 0, false, HostLoadPeakDefaultMarginBytes); err != nil {
+		t.Fatalf("unknown availability refused: %v", err)
+	}
+	if err := AdmitHostLoadPeakWithHeadroomFloor(peak, 33*gib, true, HostLoadPeakDefaultMarginBytes); err != nil {
+		t.Fatalf("exact 33 GiB - 16 GiB floor = 17 GiB boundary refused: %v", err)
+	}
+	err := AdmitHostLoadPeakWithHeadroomFloor(peak, 32*gib, true, HostLoadPeakDefaultMarginBytes)
+	if !errors.Is(err, ErrHostLoadPeakTooBig) {
+		t.Fatalf("over-floor-budget error = %v, want ErrHostLoadPeakTooBig", err)
+	}
+	var typed *HostLoadPeakError
+	if !errors.As(err, &typed) || typed.MarginBytes != 16*gib {
+		t.Fatalf("typed refusal = %+v, want MarginBytes=%d", typed, 16*gib)
+	}
+}

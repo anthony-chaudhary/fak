@@ -1,6 +1,11 @@
 package model
 
-import "github.com/anthony-chaudhary/fak/internal/kvbudget"
+import (
+	"fmt"
+	"math"
+
+	"github.com/anthony-chaudhary/fak/internal/kvbudget"
+)
 
 // KVCacheShape reads this model's attention architecture from its loaded header
 // and returns the kvbudget.Shape that sizes its KV cache — the general branch
@@ -196,4 +201,45 @@ func kvPerLayerOverride(xs []int, layers, uniform int) []int {
 		return nil
 	}
 	return out
+}
+
+// PostSpillKVBlockCap computes the maximum paged KV blocks that fit in the
+// remaining device budget after expert-spill residency (budgetBytes -
+// fit.DeviceResidentBytes), sized from this Config's KVCacheShape at blockTokens
+// and quant q. When fit.SpillLayers <= 0 (no expert offload), it returns
+// (0, false, nil) so callers leave the default KV cap untouched. When
+// fit.SpillLayers > 0 and remaining bytes <= 0, it returns (0, true, nil) so
+// the pool ceiling lowers to 0 (reuse-only, no new backing).
+func (c Config) PostSpillKVBlockCap(budgetBytes int64, fit ExpertSpillFit, blockTokens int, q kvbudget.Quant) (int, bool, error) {
+	if fit.SpillLayers <= 0 {
+		return 0, false, nil
+	}
+	if blockTokens <= 0 {
+		return 0, false, fmt.Errorf("model: blockTokens = %d, want > 0", blockTokens)
+	}
+	bytesPerBlockFloat := c.KVCacheShape().KVBytesPerStream(blockTokens, q)
+	if bytesPerBlockFloat <= 0 {
+		return 0, false, fmt.Errorf("model: zero KV bytes per block for config")
+	}
+	bytesPerBlock := uint64(math.Ceil(bytesPerBlockFloat))
+	rem := budgetBytes - fit.DeviceResidentBytes
+	if rem <= 0 {
+		return 0, true, nil
+	}
+	blocks, err := kvbudget.DeriveMaxBlocks(uint64(rem), 0, 1.0, bytesPerBlock)
+	if err != nil {
+		return 0, false, err
+	}
+	return blocks, true, nil
+}
+
+// LowerKVCapFromSpill derives the post-offload KV block ceiling via
+// PostSpillKVBlockCap and monotonically lowers pool's reservation ceiling via
+// fit.LowerPagedKVCap. When fit.SpillLayers <= 0, pool is left untouched.
+func (c Config) LowerKVCapFromSpill(pool *PagedKVPool, budgetBytes int64, fit ExpertSpillFit, blockTokens int, q kvbudget.Quant) (int, bool, error) {
+	blocks, ok, err := c.PostSpillKVBlockCap(budgetBytes, fit, blockTokens, q)
+	if err != nil || !ok {
+		return blocks, false, err
+	}
+	return blocks, fit.LowerPagedKVCap(pool, blocks), nil
 }

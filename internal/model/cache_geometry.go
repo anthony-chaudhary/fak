@@ -29,9 +29,10 @@ type CacheGeometry struct {
 
 // CacheGeometryRequest describes one explicit idle maintenance transaction.
 type CacheGeometryRequest struct {
-	ExpertRingBytes   int64
-	KVCapacityTokens  int
-	DeviceBudgetBytes int64
+	ExpertRingBytes     int64
+	KVCapacityTokens    int
+	DeviceBudgetBytes   int64
+	ResidentWeightBytes int64
 }
 
 // CacheRebuildReport is the witnessed terminal result of a rebuild.
@@ -72,8 +73,8 @@ type cacheGeometryAlloc func(*Session, CacheGeometry) (allocatedCacheGeometry, e
 var cacheGeometryAllocator cacheGeometryAlloc = allocateCacheGeometry
 
 func planCacheGeometry(cfg Config, req CacheGeometryRequest) (CacheGeometry, error) {
-	if req.ExpertRingBytes < 0 || req.KVCapacityTokens < 1 || req.DeviceBudgetBytes < 1 {
-		return CacheGeometry{}, &CacheRebuildError{Reason: CacheRebuildInvalidBudget, Err: errors.New("expert bytes must be non-negative and KV capacity and device budget must be positive")}
+	if req.ExpertRingBytes < 0 || req.KVCapacityTokens < 1 || req.DeviceBudgetBytes < 1 || req.ResidentWeightBytes < 0 {
+		return CacheGeometry{}, &CacheRebuildError{Reason: CacheRebuildInvalidBudget, Err: errors.New("expert and resident weight bytes must be non-negative and KV capacity and device budget must be positive")}
 	}
 	kv, ok := checkedMul(int64(cfg.NumLayers), int64(req.KVCapacityTokens), int64(cfg.NumKVHeads), int64(cfg.HeadDim), 3, 4)
 	if !ok {
@@ -83,12 +84,19 @@ func planCacheGeometry(cfg Config, req CacheGeometryRequest) (CacheGeometry, err
 	if !ok {
 		return CacheGeometry{}, &CacheRebuildError{Reason: CacheRebuildInvalidBudget, Err: errors.New("recurrent geometry overflows int64")}
 	}
+	// Reserve deterministic activation headroom and already-resident device weights
+	// so KV/expert pools cannot starve concurrent-decode activation headroom.
+	poolBudget := compute.BudgetAfterHeadroomFloor(req.DeviceBudgetBytes, compute.DefaultDeviceHeadroomFraction, compute.DefaultDeviceHeadroomFloorBytes)
+	poolBudget -= req.ResidentWeightBytes
+	if poolBudget < 0 {
+		poolBudget = 0
+	}
 	// Adapt the existing rebuild recipe to allocator-independent byte planning.
 	plan, err := PlanMemoryComponents([]MemoryComponent{
 		{Kind: MemoryComponentKV, Bytes: kv},
 		{Kind: MemoryComponentRecurrent, Bytes: recurrent},
 		{Kind: MemoryComponentExpert, Bytes: req.ExpertRingBytes},
-	}, req.DeviceBudgetBytes)
+	}, poolBudget)
 	if err != nil {
 		return CacheGeometry{}, err
 	}
@@ -214,6 +222,9 @@ func (s *Session) rebuildCacheGeometryOwned(req CacheGeometryRequest) (report Ca
 	if s.sharedRing != nil {
 		// A model-scoped ring belongs to every attached session; rebuilding would free a peer's experts.
 		return report, &CacheRebuildError{Reason: CacheRebuildBusy, Err: ErrSharedRingResidency}
+	}
+	if req.ResidentWeightBytes == 0 && s.M != nil && s.Backend != nil {
+		req.ResidentWeightBytes = s.M.ResidentDeviceWeightBytes(s.Backend)
 	}
 	target, err := planCacheGeometry(s.M.Cfg, req)
 	if err != nil {

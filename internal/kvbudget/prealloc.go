@@ -150,6 +150,85 @@ func AdmitAllCapped(freeBlocks, capNewTokens int, streams []Stream) ([]Verdict, 
 	return out, r
 }
 
+// DownwardKVCap holds a monotone downward-only ceiling over a configured KV cap:
+// expert-offload or memory-pressure decisions may call Lower to reduce the
+// effective cap, never raise it. With no Lower call, Effective returns
+// Configured unchanged so callers stay bit-identical to pre-change admission.
+type DownwardKVCap struct {
+	Configured  int
+	lastLowered int
+	lowered     bool
+}
+
+// NewDownwardKVCap returns a DownwardKVCap initialized at configured.
+func NewDownwardKVCap(configured int) *DownwardKVCap {
+	return &DownwardKVCap{Configured: configured}
+}
+
+// Effective returns the active ceiling: min(Configured, lastLowered) once
+// lowered (or lastLowered when Configured <= 0), and Configured when never
+// lowered.
+func (c *DownwardKVCap) Effective() int {
+	if c == nil {
+		return 0
+	}
+	if !c.lowered {
+		return c.Configured
+	}
+	if c.Configured > 0 && c.Configured < c.lastLowered {
+		return c.Configured
+	}
+	return c.lastLowered
+}
+
+// IsLowered reports whether Lower has succeeded at least once.
+func (c *DownwardKVCap) IsLowered() bool {
+	return c != nil && c.lowered
+}
+
+// Lower latches a stricter ceiling n. It returns true only when n is
+// nonnegative and strictly below the current effective cap (or when Configured
+// is non-positive and not yet lowered). Equal, larger, or negative calls are
+// rejected and leave the cap unchanged.
+func (c *DownwardKVCap) Lower(n int) bool {
+	if c == nil || n < 0 {
+		return false
+	}
+	eff := c.Effective()
+	if c.lowered {
+		if n >= eff {
+			return false
+		}
+	} else if c.Configured > 0 && n >= c.Configured {
+		return false
+	}
+	c.lastLowered = n
+	c.lowered = true
+	return true
+}
+
+// AdmitDownwardCapped admits a stream against cap.Effective() via AdmitCapped.
+// When cap has not been lowered, the verdict and budget mutation are
+// bit-identical to AdmitCapped(s, cap.Configured). A nil cap fails closed with
+// ReasonInvalidCap.
+func (r *Reservation) AdmitDownwardCapped(s Stream, cap *DownwardKVCap) Verdict {
+	if cap == nil {
+		return Verdict{Reason: ReasonInvalidCap, AvailableBlocks: r.Available()}
+	}
+	return r.AdmitCapped(s, cap.Effective())
+}
+
+// AdmitAllDownwardCapped folds a sequence of arrivals against a fresh
+// free-block pool under cap.Effective().
+func AdmitAllDownwardCapped(freeBlocks int, cap *DownwardKVCap, streams []Stream) ([]Verdict, Reservation) {
+	r := Reservation{FreeBlocks: freeBlocks}
+	out := make([]Verdict, len(streams))
+	for i, s := range streams {
+		out[i] = r.AdmitDownwardCapped(s, cap)
+	}
+	return out, r
+}
+
 // QuestPageSelection holds per-layer selected page indices under a token budget
 // with last-page exclusion (Quest quest-3).
 type QuestPageSelection struct {

@@ -75,6 +75,10 @@ const (
 	// a host with this much RAM keeps tens of GiB of routed experts resident instead of
 	// re-streaming one token's experts per token.
 	serveExpertRingHighRAMHostMin int64 = 64 << 30
+	// serveExpertRingDiscreteV41PoolReserveFloor and Fraction reserve uncounted CUDA runtime,
+	// allocator-pool slack, and staging memory for V4.1-Flash auto rings on discrete GPUs (#14541).
+	serveExpertRingDiscreteV41PoolReserveFloor    int64   = 16 << 30
+	serveExpertRingDiscreteV41PoolReserveFraction float64 = 0.22
 )
 
 type serveExpertRingMode string
@@ -212,6 +216,26 @@ func serveExpertRingHostMargin(total int64) int64 {
 	return max(serveExpertRingHostMarginFloor, int64(float64(max(total, 0))*serveExpertRingHostMarginFraction))
 }
 
+// serveExpertRingDiscreteV41Reserve returns the extra device-side reserve for V4.1-Flash auto
+// rings on discrete GPUs, where host-scoped transient scratch and CUDA allocator pool/staging
+// slack consume VRAM beyond nonRing.DeviceTotal().
+func serveExpertRingDiscreteV41Reserve(nonRing compute.MemoryPlan, deviceAvail int64) int64 {
+	if deviceAvail <= 0 {
+		return 0
+	}
+	var scratchBytes int64
+	for _, d := range nonRing {
+		if d.Detail == serveV41TransientDetail && !d.DeviceScoped() {
+			scratchBytes += max(d.Bytes, 0)
+		}
+	}
+	if scratchBytes == 0 {
+		return 0
+	}
+	poolReserve := max(serveExpertRingDiscreteV41PoolReserveFloor, int64(float64(deviceAvail)*serveExpertRingDiscreteV41PoolReserveFraction))
+	return scratchBytes + poolReserve
+}
+
 // serveExpertRingBinding names the bound that set an auto ring, so a startup log shows which
 // live reading (device ceiling, host MemAvailable, pool cap, routed band, floor or the load-time
 // guard's live budget) chose the size instead of leaving it to be inferred from the inputs.
@@ -284,6 +308,9 @@ func sizeServeExpertRing(size serveExpertRingSize, f ggufload.ActivatedExpertFit
 	s.Binding = serveExpertRingBindingNone
 	if s.Mode == serveExpertRingToken {
 		return s, nil
+	}
+	if s.Mode == serveExpertRingAuto && !host.SharedPool {
+		s.NonRingDevice += serveExpertRingDiscreteV41Reserve(nonRing, deviceAvail)
 	}
 	if deviceAvail > 0 {
 		s.DeviceBound, s.DeviceBoundKnown = deviceAvail-s.NonRingDevice, true

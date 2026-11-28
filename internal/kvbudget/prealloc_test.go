@@ -206,3 +206,84 @@ func TestQuestPageBudgetSelect(t *testing.T) {
 		}
 	}
 }
+
+// fak-test:runtime fast est=5ms lane=default
+func TestDownwardCapMonotoneAndIdempotent(t *testing.T) {
+	cap := NewDownwardKVCap(1024)
+	if cap.IsLowered() || cap.Effective() != 1024 {
+		t.Fatalf("initial cap = (%d, lowered=%v), want (1024, false)", cap.Effective(), cap.IsLowered())
+	}
+	if cap.Lower(1024) || cap.Lower(2048) || cap.Lower(-1) {
+		t.Fatal("equal, larger, or negative Lower must be rejected")
+	}
+	if cap.IsLowered() {
+		t.Fatal("rejected Lower must not mark cap as lowered")
+	}
+	if !cap.Lower(512) || !cap.IsLowered() || cap.Effective() != 512 {
+		t.Fatalf("Lower(512) -> (%d, lowered=%v), want (512, true)", cap.Effective(), cap.IsLowered())
+	}
+	if cap.Lower(512) || cap.Lower(768) || cap.Lower(-5) {
+		t.Fatal("repeat, raise, or negative Lower after lowering must be rejected")
+	}
+	if cap.Effective() != 512 {
+		t.Fatalf("Effective() = %d after rejected raises, want 512", cap.Effective())
+	}
+	// Configured cap still bounds Effective if Configured is lowered below lastLowered.
+	cap.Configured = 256
+	if cap.Effective() != 256 {
+		t.Fatalf("Effective() = %d, want min(256, 512) = 256", cap.Effective())
+	}
+	// Raising Configured cannot regrow past the latched 512.
+	cap.Configured = 4096
+	if cap.Effective() != 512 {
+		t.Fatalf("Effective() = %d, want min(4096, 512) = 512", cap.Effective())
+	}
+	if !cap.Lower(0) || cap.Effective() != 0 || cap.Lower(0) || cap.Lower(1) {
+		t.Fatal("Lower(0) must latch at 0 and reject subsequent raises")
+	}
+}
+
+// fak-test:runtime fast est=5ms lane=default
+func TestDownwardCapDefaultByteIdentical(t *testing.T) {
+	streams := []Stream{
+		{PromptTokens: 128, MaxNewTokens: 120000, BlockSize: 128},
+		{PromptTokens: 64, MaxNewTokens: 512, BlockSize: 128},
+	}
+	wantV, wantR := AdmitAllCapped(100, DefaultPreallocNewTokens, streams)
+	cap := NewDownwardKVCap(DefaultPreallocNewTokens)
+	gotV, gotR := AdmitAllDownwardCapped(100, cap, streams)
+	if gotR != wantR {
+		t.Fatalf("Reservation = %+v, want %+v", gotR, wantR)
+	}
+	for i := range wantV {
+		if gotV[i] != wantV[i] {
+			t.Fatalf("Verdict[%d] = %+v, want %+v", i, gotV[i], wantV[i])
+		}
+	}
+}
+
+// fak-test:runtime fast est=5ms lane=default
+func TestDownwardCapAdmitRefusesAboveLowered(t *testing.T) {
+	s := Stream{PromptTokens: 128, MaxNewTokens: 120000, BlockSize: 128}
+	cap := NewDownwardKVCap(1024)
+	r := Reservation{FreeBlocks: 100}
+	v1 := r.AdmitDownwardCapped(s, cap)
+	if !v1.Admitted || v1.ReservedBlocks != 9 {
+		t.Fatalf("pre-lower admit = %+v, want Admitted=true ReservedBlocks=9", v1)
+	}
+	if !cap.Lower(256) {
+		t.Fatal("Lower(256) failed")
+	}
+	v2 := r.AdmitDownwardCapped(s, cap)
+	if !v2.Admitted || v2.ReservedBlocks != 3 { // ceilDiv(128+256, 128) = 3
+		t.Fatalf("post-lower admit = %+v, want Admitted=true ReservedBlocks=3", v2)
+	}
+	if !cap.Lower(0) {
+		t.Fatal("Lower(0) failed")
+	}
+	before := r
+	v3 := r.AdmitDownwardCapped(s, cap)
+	if v3.Admitted || v3.Reason != ReasonInvalidCap || r != before {
+		t.Fatalf("zero-cap admit = (%+v, r=%+v), want refused with ReasonInvalidCap and unchanged budget", v3, r)
+	}
+}

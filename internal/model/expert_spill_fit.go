@@ -3,6 +3,8 @@ package model
 import (
 	"fmt"
 	"math"
+
+	"github.com/anthony-chaudhary/fak/internal/kvbudget"
 )
 
 // expert_spill_fit.go — graded expert-spill sizing (the llama.cpp `--n-cpu-moe N` +
@@ -220,4 +222,25 @@ func ResolveExpertSpill(b ExpertSpillBudget, userN int) (ExpertSpillFit, error) 
 		return ExpertSpillFit{}, &ExpertSpillRangeError{N: userN, Layers: b.MoELayers}
 	}
 	return b.fitAt(userN), nil
+}
+
+// LowerPagedKVCap monotonically lowers pool's reservation ceiling to maxBlocks
+// when this fit performed a positive expert spill (SpillLayers > 0). When no
+// spill occurred or pool is nil, it is a no-op returning false so default
+// capacity stays unchanged.
+func (f ExpertSpillFit) LowerPagedKVCap(pool *PagedKVPool, maxBlocks int) bool {
+	if f.SpillLayers <= 0 || pool == nil {
+		return false
+	}
+	return pool.LowerMaxBlocks(maxBlocks)
+}
+
+// LowerKVCap monotonically lowers cap to newCap when this fit performed a
+// positive expert spill (SpillLayers > 0). When no spill occurred or cap is
+// nil, it is a no-op returning false.
+func (f ExpertSpillFit) LowerKVCap(cap *kvbudget.DownwardKVCap, newCap int) bool {
+	if f.SpillLayers <= 0 || cap == nil {
+		return false
+	}
+	return cap.Lower(newCap)
 }

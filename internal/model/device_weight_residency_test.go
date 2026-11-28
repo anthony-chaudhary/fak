@@ -460,3 +460,67 @@ func TestImmutableDeviceWeightVisitorReleasesLocksAfterRejectedObservation(t *te
 		t.Fatal("owned observation failed")
 	}
 }
+
+// fak-test:runtime fast est=5ms lane=default
+func TestDeviceWeightResidencyTracksCumulativeResidentBytes(t *testing.T) {
+	m := NewSynthetic(immutableResidencyTestConfig())
+	be := newImmutableWeightRecordingBackend()
+	other := newImmutableWeightRecordingBackend()
+
+	if got := m.ResidentDeviceWeightBytes(be); got != 0 || m.weightCloser != nil {
+		t.Fatalf("empty ResidentDeviceWeightBytes=%d closer=%v, want 0 and nil", got, m.weightCloser)
+	}
+
+	s1, err := m.NewBackendSessionChecked(be)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wNorm := s1.weightHAL("model.norm.weight")
+	wantNorm := tensorBytesOf(wNorm)
+	if wantNorm <= 0 {
+		t.Fatalf("expected positive weight bytes, got %d", wantNorm)
+	}
+	resident := m.immutableDeviceWeights(be)
+	if got := resident.ResidentBytes(); got != wantNorm {
+		t.Fatalf("ResidentBytes after first weight = %d, want %d", got, wantNorm)
+	}
+	if got := m.ResidentDeviceWeightBytes(be); got != wantNorm {
+		t.Fatalf("ResidentDeviceWeightBytes after first weight = %d, want %d", got, wantNorm)
+	}
+	if got := m.ResidentDeviceWeightBytes(other); got != 0 {
+		t.Fatalf("unrelated backend ResidentDeviceWeightBytes = %d, want 0", got)
+	}
+
+	// Re-fetching or borrowing the same weight from another session must not double-count.
+	s2, err := m.NewBackendSessionChecked(be)
+	if err != nil {
+		s1.Close()
+		t.Fatal(err)
+	}
+	_ = s2.weightHAL("model.norm.weight")
+	if got := resident.ResidentBytes(); got != wantNorm {
+		t.Fatalf("ResidentBytes after duplicate/borrowed weight = %d, want %d", got, wantNorm)
+	}
+
+	// Staging a second distinct weight accumulates cumulatively.
+	wEmbed := s2.weightHAL("model.embed_tokens.weight")
+	wantTotal := wantNorm + tensorBytesOf(wEmbed)
+	if got := resident.ResidentBytes(); got != wantTotal {
+		t.Fatalf("ResidentBytes after second weight = %d, want %d", got, wantTotal)
+	}
+	if got := m.ResidentDeviceWeightBytes(be); got != wantTotal {
+		t.Fatalf("ResidentDeviceWeightBytes after second weight = %d, want %d", got, wantTotal)
+	}
+
+	s1.Close()
+	s2.Close()
+	if err := m.CloseWeights(); err != nil {
+		t.Fatal(err)
+	}
+	if got := resident.ResidentBytes(); got != 0 {
+		t.Fatalf("ResidentBytes after CloseWeights = %d, want 0", got)
+	}
+	if got := m.ResidentDeviceWeightBytes(be); got != 0 {
+		t.Fatalf("ResidentDeviceWeightBytes after CloseWeights = %d, want 0", got)
+	}
+}

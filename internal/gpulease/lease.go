@@ -92,6 +92,10 @@ type Lease struct {
 	f      *os.File
 	path   string
 	shared bool
+	// DeviceBytes and HostBytes optionally record the device and host memory
+	// reservations (in bytes) associated with this lease. Zero means unspecified.
+	DeviceBytes int64
+	HostBytes   int64
 }
 
 // Mode returns the lease admission mode (ModeExclusive or ModeShared).
@@ -126,6 +130,12 @@ type Options struct {
 	NoWait bool
 	// Timeout bounds the wait (ignored when NoWait). Zero waits indefinitely.
 	Timeout time.Duration
+	// DeviceBytes optionally records the device memory reservation (in bytes)
+	// associated with this lease. Zero means unspecified.
+	DeviceBytes int64
+	// HostBytes optionally records the host memory reservation (in bytes)
+	// associated with this lease. Zero means unspecified.
+	HostBytes int64
 	// Logf receives a one-line notice the first time Acquire has to wait, so a
 	// queued process is never silent. Nil logs to stderr.
 	Logf func(format string, args ...any)
@@ -208,7 +218,13 @@ func Acquire(opts Options) (*Lease, error) {
 				// lease, and a failed write just fails a later probe closed.
 				writeHolderMeta(path, os.Getpid(), time.Now())
 			}
-			return &Lease{f: f, path: path, shared: isShared}, nil
+			return &Lease{
+				f:           f,
+				path:        path,
+				shared:      isShared,
+				DeviceBytes: max(opts.DeviceBytes, 0),
+				HostBytes:   max(opts.HostBytes, 0),
+			}, nil
 		}
 		if !errors.Is(err, flock.ErrLockBusy) {
 			f.Close()

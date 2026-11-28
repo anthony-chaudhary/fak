@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/anthony-chaudhary/fak/internal/compute"
 	"github.com/anthony-chaudhary/fak/internal/model"
 )
 
@@ -350,4 +351,28 @@ func AdmitHostLoadPeak(peak HostLoadPeak, availBytes int64, availKnown bool, mar
 		Peak:        peak,
 		Dominant:    peak.Dominant(3),
 	}
+}
+
+// HostLoadPeakEffectiveMarginBytes folds an operator or default margin (such as
+// HostLoadPeakDefaultMarginBytes) into compute.DefaultHostHeadroomFraction and
+// compute.DefaultHostHeadroomFloorBytes, returning the effective reserve bytes left
+// unclaimed out of availBytes.
+func HostLoadPeakEffectiveMarginBytes(availBytes, marginBytes int64) int64 {
+	if availBytes <= 0 {
+		return 0
+	}
+	floor := max(marginBytes, compute.DefaultHostHeadroomFloorBytes)
+	usable := compute.BudgetAfterHeadroomFloor(availBytes, compute.DefaultHostHeadroomFraction, floor)
+	return availBytes - usable
+}
+
+// AdmitHostLoadPeakWithHeadroomFloor admits peak against availBytes while folding
+// marginBytes into compute.DefaultHostHeadroomFraction and
+// compute.DefaultHostHeadroomFloorBytes via HostLoadPeakEffectiveMarginBytes.
+func AdmitHostLoadPeakWithHeadroomFloor(peak HostLoadPeak, availBytes int64, availKnown bool, marginBytes int64) error {
+	if !availKnown || availBytes < 0 || peak.PeakAnonBytes <= 0 {
+		return nil
+	}
+	effectiveMargin := HostLoadPeakEffectiveMarginBytes(availBytes, marginBytes)
+	return AdmitHostLoadPeak(peak, availBytes, availKnown, effectiveMargin)
 }
