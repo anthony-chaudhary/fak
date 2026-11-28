@@ -94,6 +94,10 @@ func IsSchemaCollision(err error) bool {
 // share mutable hook state.
 var fileStoreFaultHook func(stage string)
 
+// fileStoreSaveHook is a test-only observation seam invoked whenever saveLocked
+// successfully commits a file write. Production leaves it nil (#14275).
+var fileStoreSaveHook func()
+
 func fileStoreBoundary(stage string) {
 	if fileStoreFaultHook != nil {
 		fileStoreFaultHook(stage)
@@ -173,6 +177,16 @@ func (s *FileStore) Put(d Descriptor) error {
 
 // Delete removes id from the file. Deleting a missing id is a no-op.
 func (s *FileStore) Delete(id string) error {
+	return s.DeleteMany([]string{id})
+}
+
+// DeleteMany removes multiple ids from the file in a single transaction (single lock,
+// single load, drop all matching stale rows, and single save). If none of the requested
+// ids exist in the store, it performs a pure-read fast path and performs zero writes (#14275).
+func (s *FileStore) DeleteMany(ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
 	if s == nil || s.path == "" {
 		return registryError("descriptor file path must be non-empty")
 	}
@@ -190,10 +204,16 @@ func (s *FileStore) Delete(id string) error {
 	if err != nil {
 		return err
 	}
-	if _, ok := byID[id]; !ok {
+	changed := false
+	for _, id := range ids {
+		if _, ok := byID[id]; ok {
+			delete(byID, id)
+			changed = true
+		}
+	}
+	if !changed {
 		return nil
 	}
-	delete(byID, id)
 	return s.saveLocked(byID)
 }
 
@@ -327,6 +347,10 @@ func (s *FileStore) saveLocked(byID map[string]Descriptor) error {
 		return err
 	}
 	committed = true
+	fileStoreBoundary("commit")
+	if fileStoreSaveHook != nil {
+		fileStoreSaveHook()
+	}
 	return nil
 }
 

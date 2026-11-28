@@ -271,13 +271,15 @@ func (d Descriptor) RestoredState() State {
 // GC core.
 //
 // Put writes (or overwrites — idempotent by ID) one descriptor. Delete removes one by
-// ID (the GC reap). List returns every persisted descriptor (unordered; the Registry
-// sorts). All three may return an error the Registry surfaces to its caller; none is
+// ID (the GC reap). DeleteMany removes multiple descriptors in one batch (#14275).
+// List returns every persisted descriptor (unordered; the Registry sorts).
+// All four may return an error the Registry surfaces to its caller; none is
 // called under the Registry lock for an unbounded duration (the store owns its own I/O
 // concurrency).
 type DescriptorStore interface {
 	Put(d Descriptor) error
 	Delete(id string) error
+	DeleteMany(ids []string) error
 	List() ([]Descriptor, error)
 }
 
@@ -315,9 +317,19 @@ func (s *MemStore) Put(d Descriptor) error {
 // Delete removes the descriptor for id. Deleting a missing id is a no-op (the GC reap
 // is idempotent — a descriptor swept twice is not an error).
 func (s *MemStore) Delete(id string) error {
+	return s.DeleteMany([]string{id})
+}
+
+// DeleteMany removes multiple descriptors by id. Missing ids are ignored (idempotent).
+func (s *MemStore) DeleteMany(ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.m, id)
+	for _, id := range ids {
+		delete(s.m, id)
+	}
 	return nil
 }
 
@@ -482,7 +494,8 @@ func (r *Registry) Get(id string) (Descriptor, bool, error) {
 // sweeps the stale ones — the read-time TTL-GC. A descriptor whose LastSeen is older
 // than its TTL is Deleted from the store and excluded from the result; a fresh one
 // (re-stamped within its TTL) is never reaped, so the sweep never kills a live lease.
-// The sweep is best-effort: a Delete error does not abort the listing (the row is
+// The sweep is batched (#14275): stale rows are removed in one store transaction.
+// The sweep is best-effort: a Delete error does not abort the listing (stale rows are
 // simply omitted and retried on the next sweep). A nil receiver returns no descriptors.
 func (r *Registry) List(now time.Time) ([]Descriptor, error) {
 	if r == nil {
@@ -494,13 +507,17 @@ func (r *Registry) List(now time.Time) ([]Descriptor, error) {
 	if err != nil {
 		return nil, err
 	}
-	live := all[:0]
+	var staleIDs []string
+	live := make([]Descriptor, 0, len(all))
 	for _, d := range all {
 		if d.stale(now) {
-			_ = r.store.Delete(d.ID) // best-effort reap; retried next sweep on error
+			staleIDs = append(staleIDs, d.ID)
 			continue
 		}
 		live = append(live, d)
+	}
+	if len(staleIDs) > 0 {
+		_ = r.store.DeleteMany(staleIDs) // best-effort batched reap; retried next sweep on error
 	}
 	out := make([]Descriptor, len(live))
 	copy(out, live)
@@ -521,15 +538,19 @@ func (r *Registry) GC(now time.Time) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	reaped := 0
+	var staleIDs []string
 	for _, d := range all {
 		if d.stale(now) {
-			if err := r.store.Delete(d.ID); err == nil {
-				reaped++
-			}
+			staleIDs = append(staleIDs, d.ID)
 		}
 	}
-	return reaped, nil
+	if len(staleIDs) == 0 {
+		return 0, nil
+	}
+	if err := r.store.DeleteMany(staleIDs); err != nil {
+		return 0, err
+	}
+	return len(staleIDs), nil
 }
 
 // lookupLocked finds one descriptor by id via the store's List (the store is the source
