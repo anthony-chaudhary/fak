@@ -81,7 +81,7 @@ var guardFlagGroups = []guardFlagGroup{
 		"compact-history-budget", "compact-anchor-head", "assume-session-turns",
 		"compact-solvency-floor",
 		"elide-result-bytes", "elide-stale-reads", "ctx-view-budget", "managed-cache", "compress",
-		"vcache-anchor", "defer-cold-tools",
+		"vcache-anchor", "defer-cold-tools", "toolproc-reuse",
 	}},
 	{"Session lifecycle hooks (Claude Code)", []string{
 		"precompact-hook", "deny-all-continue", "toolproc-hooks", "task-handoff", "task-handoff-file",
