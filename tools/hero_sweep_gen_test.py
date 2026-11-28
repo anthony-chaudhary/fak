@@ -50,7 +50,7 @@ def test_every_panel_and_headline_figure_renders():
     for fig in ["1,190 tok/s", "283", "4.21× faster", "5,861 tok/s", "3,012", "2,145",
                 "2.02 s", "3.72 s", "4.68 s", "1.84× faster",
                 "6,038 tok/s", "3,337", "944.5 tok/s", "555.1", "545.1",
-                "123.6 tok/s", "115.8", "114.9",
+                "136.4 tok/s", "116.2", "116.1",
                 "59.3 tok/s", "48.3", "34.4", "1.23× vs fork",
                 "4.61 tok/s", "30.0 tok/s"]:
         assert fig in svg, f"missing headline figure {fig!r}"
@@ -59,7 +59,7 @@ def test_every_panel_and_headline_figure_renders():
 def test_desc_names_the_figures_shown():
     svg = _svg()
     assert DATA["desc"].split(".")[0] in svg
-    for fig in ["1,190", "283", "5,861", "3,012", "2.02 s", "3.72 s", "6,038", "3,337", "944.5", "555.1", "123.6", "115.8", "59.3", "48.3", "4.61", "30.0"]:
+    for fig in ["1,190", "283", "5,861", "3,012", "2.02 s", "3.72 s", "6,038", "3,337", "944.5", "555.1", "136.4", "116.2", "59.3", "48.3", "4.61", "30.0"]:
         assert fig in DATA["desc"]
 
 
@@ -95,7 +95,7 @@ def test_every_panel_carries_a_commit():
 
 def test_greedy_spec_decode_panel_present():
     svg = _svg()
-    assert "123.6 tok/s" in svg
+    assert "136.4 tok/s" in svg
 
 
 def test_check_is_idempotent():

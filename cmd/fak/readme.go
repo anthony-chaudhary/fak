@@ -36,6 +36,8 @@ func runReadme(stdout, stderr io.Writer, args []string) int {
 		return runReadmePublish(stdout, stderr, args[1:])
 	case "record":
 		return runReadmeRecord(stdout, stderr, args[1:])
+	case "sync-headlines":
+		return runReadmeSyncHeadlines(stdout, stderr, args[1:])
 	case "init-fragment":
 		return runReadmeInitFragment(stdout, stderr, args[1:])
 	case "help", "-h", "--help":
@@ -56,6 +58,7 @@ func printReadmeHelp(w io.Writer) {
 	fmt.Fprintln(w, "  preview-next    Preview README synthesis with staged fragments applied")
 	fmt.Fprintln(w, "  publish         Publish staged fragments to README.md and archives")
 	fmt.Fprintln(w, "  record          Update hero sweep, README, and hardware manifest on a beaten record")
+	fmt.Fprintln(w, "  sync-headlines  Auto-sync bound hero sweep panels from docs/benchmarks/published/HEADLINES.json")
 	fmt.Fprintln(w, "  init-fragment   Initialize a clean candidate fragment template")
 	fmt.Fprintln(w, "  help            Show this help message")
 	fmt.Fprintln(w, "")
@@ -703,6 +706,79 @@ func runReadmeRecord(stdout, stderr io.Writer, args []string) int {
 		mode, outcome.Panel, outcome.PriorValue, outcome.NewValue, outcome.DeltaPct, outcome.FlippedFence)
 	for _, f := range outcome.UpdatedFiles {
 		fmt.Fprintf(stdout, "  file: %s\n", f)
+	}
+	return 0
+}
+
+func runReadmeSyncHeadlines(stdout, stderr io.Writer, args []string) int {
+	fs := flag.NewFlagSet("readme sync-headlines", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	var repoFlag, dateStr string
+	var apply, dryRun, force, render, jsonOut bool
+	var minDeltaPct float64
+
+	fs.StringVar(&repoFlag, "repo", "", "Repository root path (default: auto-detect)")
+	fs.BoolVar(&apply, "apply", false, "Write updated hero_sweep.data.json, README.md stamp, and regenerate SVG/PNG")
+	fs.BoolVar(&dryRun, "dry-run", false, "Preview updates without writing files")
+	fs.BoolVar(&force, "force", false, "Apply bound headline values even if delta is below --min-delta-pct")
+	fs.Float64Var(&minDeltaPct, "min-delta-pct", readmenext.DefaultMinDeltaPct, "Minimum improvement percentage to trigger auto-update")
+	fs.BoolVar(&render, "render", true, "Regenerate visuals/61-hero-benchmark-sweep.{svg,png} via tools/hero_sweep_gen.py when applied")
+	fs.StringVar(&dateStr, "date", "", "Observation date YYYY-MM-DD (default: today UTC)")
+	fs.BoolVar(&jsonOut, "json", false, "Output JSON result")
+
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	repoRoot, _ := resolveRepoAndDir(repoFlag, "")
+	if dryRun {
+		apply = false
+	}
+
+	outcome, err := readmenext.SyncHeadlines(repoRoot, readmenext.SyncHeadlinesOptions{
+		Date:        dateStr,
+		MinDeltaPct: minDeltaPct,
+		Apply:       apply,
+		Force:       force,
+	})
+	if err != nil {
+		if jsonOut {
+			b, _ := json.MarshalIndent(map[string]any{"success": false, "error": err.Error()}, "", "  ")
+			fmt.Fprintln(stdout, string(b))
+		} else {
+			fmt.Fprintf(stderr, "readme sync-headlines failed: %v\n", err)
+		}
+		return 1
+	}
+
+	if apply && len(outcome.UpdatedPanels) > 0 && render {
+		genScript := filepath.Join(repoRoot, "tools", "hero_sweep_gen.py")
+		if _, statErr := os.Stat(genScript); statErr == nil {
+			pyBin := "python"
+			if _, lookErr := exec.LookPath(pyBin); lookErr != nil {
+				pyBin = "python3"
+			}
+			cmd := exec.Command(pyBin, genScript)
+			cmd.Dir = repoRoot
+			if outBytes, runErr := cmd.CombinedOutput(); runErr != nil {
+				fmt.Fprintf(stderr, "hero_sweep_gen.py failed: %v\n%s\n", runErr, string(outBytes))
+				return 1
+			}
+			outcome.UpdatedFiles = append(outcome.UpdatedFiles, readmenext.DefaultHeroSweepSVGPath, readmenext.DefaultHeroSweepPNGPath)
+		}
+	}
+
+	if jsonOut {
+		b, _ := json.MarshalIndent(outcome, "", "  ")
+		fmt.Fprintln(stdout, string(b))
+		return 0
+	}
+	fmt.Fprintf(stdout, "sync-headlines (applied=%v): bound=%d updated=%d skipped=%d\n",
+		outcome.Applied, outcome.BoundPanels, len(outcome.UpdatedPanels), len(outcome.SkippedPanels))
+	for _, u := range outcome.UpdatedPanels {
+		fmt.Fprintf(stdout, "  updated %s: %.4g -> %.4g (delta=%.2f%%)\n", u.Panel, u.PriorValue, u.NewValue, u.DeltaPct)
+	}
+	for _, s := range outcome.SkippedPanels {
+		fmt.Fprintf(stdout, "  skipped %s: %s\n", s.Panel, s.SkipReason)
 	}
 	return 0
 }

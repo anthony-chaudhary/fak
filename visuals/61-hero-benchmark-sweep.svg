@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1320" height="860" viewBox="0 0 1320 860" role="img" aria-labelledby="sw-title sw-desc">
   <title id="sw-title">fak benchmark sweep</title>
-  <desc id="sw-desc">An eight-panel benchmark sweep sorted from largest leads to where fak trails. Inkling-2-Mini on NVIDIA Blackwell: opt-in 128k all-resident prefill 1,190 vs 283 tok/s FP16 KV (4.21x); NVFP4 W4A4 pp512 prefill 5,861 vs 3,012 fork and 2,145 stock llama.cpp; served C4 2k TTFT 2.02 s vs 3.72 s fork and 4.68 s stock (1.84x faster); concurrent HTTP prefill 6,038 vs 3,337 tok/s fork; C=16 batch decode 944.5 vs 555.1 stock and 545.1 fork; greedy spec decode C1 123.6 vs 115.8 fork and 114.9 fork ngram; 512k deep-KV FP8 decode 59.3 vs 48.3 fork and 34.4 stock (1.23x vs fork); trailing case: AMD Vulkan decode 4.61 vs 30.0 tok/s target (Oct 2026, deprioritized).</desc>
+  <desc id="sw-desc">An eight-panel benchmark sweep sorted from largest leads to where fak trails. Inkling-2-Mini on NVIDIA Blackwell: opt-in 128k all-resident prefill 1,190 vs 283 tok/s FP16 KV (4.21x); NVFP4 W4A4 pp512 prefill 5,861 vs 3,012 fork and 2,145 stock llama.cpp; served C4 2k TTFT 2.02 s vs 3.72 s fork and 4.68 s stock (1.84x faster); concurrent HTTP prefill 6,038 vs 3,337 tok/s fork; C=16 batch decode 944.5 vs 555.1 stock and 545.1 fork; greedy spec decode C1 136.4 vs 116.2 fork and 116.1 fork ngram; 512k deep-KV FP8 decode 59.3 vs 48.3 fork and 34.4 stock (1.23x vs fork); trailing case: AMD Vulkan decode 4.61 vs 30.0 tok/s target (Oct 2026, deprioritized).</desc>
   <defs>
     <linearGradient id="sw-bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#fbfcfd"/>
@@ -123,23 +123,23 @@
   <text x="198" y="740" class="cm" text-anchor="middle">19c562aa68</text>
   <line x1="376" y1="650" x2="636" y2="650" stroke="#dfe5ea" stroke-width="1.5"/>
   <rect x="413" y="522.1" width="50" height="127.9" rx="5" fill="#2e8b57" stroke="#1f6b46" stroke-width="1"/>
-  <text x="438" y="512.1" class="val" text-anchor="middle">123.6 tok/s</text>
+  <text x="438" y="512.1" class="val" text-anchor="middle">136.4 tok/s</text>
   <rect x="429" y="526.1" width="18" height="18" rx="5" fill="#2e8b57" stroke="#1f6b46" stroke-width="1.1"/>
   <text x="438" y="539.1" class="bdg" text-anchor="middle" style="fill:#ffffff;">f</text>
   <text x="438" y="665" class="who" text-anchor="middle">fak</text>
-  <rect x="481" y="530.2" width="50" height="119.8" rx="5" fill="#cdd5dd" stroke="#aeb9c4" stroke-width="1"/>
-  <text x="506" y="520.2" class="valm" text-anchor="middle">115.8</text>
-  <rect x="497" y="534.2" width="18" height="18" rx="5" fill="#ffffff" stroke="#c2ccd6" stroke-width="1.1"/>
-  <text x="506" y="547.2" class="bdg" text-anchor="middle" style="fill:#5b6a7a;">F</text>
+  <rect x="481" y="541.1" width="50" height="108.9" rx="5" fill="#cdd5dd" stroke="#aeb9c4" stroke-width="1"/>
+  <text x="506" y="531.1" class="valm" text-anchor="middle">116.2</text>
+  <rect x="497" y="545.1" width="18" height="18" rx="5" fill="#ffffff" stroke="#c2ccd6" stroke-width="1.1"/>
+  <text x="506" y="558.1" class="bdg" text-anchor="middle" style="fill:#5b6a7a;">F</text>
   <text x="506" y="665" class="who" text-anchor="middle">fork</text>
-  <rect x="549" y="531.1" width="50" height="118.9" rx="5" fill="#cdd5dd" stroke="#aeb9c4" stroke-width="1"/>
-  <text x="574" y="521.1" class="valm" text-anchor="middle">114.9</text>
-  <rect x="565" y="535.1" width="18" height="18" rx="5" fill="#ffffff" stroke="#c2ccd6" stroke-width="1.1"/>
-  <text x="574" y="548.1" class="bdg" text-anchor="middle" style="fill:#5b6a7a;">N</text>
+  <rect x="549" y="541.2" width="50" height="108.8" rx="5" fill="#cdd5dd" stroke="#aeb9c4" stroke-width="1"/>
+  <text x="574" y="531.2" class="valm" text-anchor="middle">116.1</text>
+  <rect x="565" y="545.2" width="18" height="18" rx="5" fill="#ffffff" stroke="#c2ccd6" stroke-width="1.1"/>
+  <text x="574" y="558.2" class="bdg" text-anchor="middle" style="fill:#5b6a7a;">N</text>
   <text x="574" y="665" class="who" text-anchor="middle">fork ngram</text>
   <rect x="408" y="680" width="197" height="26" rx="13" fill="#ffffff" stroke="#3a7d9c" stroke-width="1.5"/>
   <text x="506" y="698" class="pill" text-anchor="middle">Greedy spec decode (C1)</text>
-  <text x="506" y="724" class="foot" text-anchor="middle">RTX 5080 · temp=0 · dspark vs none/ngram</text>
+  <text x="506" y="724" class="foot" text-anchor="middle">RTX 5080 · temp=0 · 3-prompt coding · 1.18× fork</text>
   <text x="506" y="740" class="cm" text-anchor="middle">ad7083736feb</text>
   <line x1="684" y1="650" x2="944" y2="650" stroke="#dfe5ea" stroke-width="1.5"/>
   <rect x="721" y="519.2" width="50" height="130.8" rx="5" fill="#2e8b57" stroke="#1f6b46" stroke-width="1"/>

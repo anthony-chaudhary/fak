@@ -1208,6 +1208,35 @@
       "receipt_sha256": "1021669c7ba5aee7b605362a49a3cc9fbfa53144c5ea57bc8bb8f2a549fccc50",
       "receipt_pointer": "/samples_before",
       "caveat": ""
+    },
+    {
+      "id": "spec.d4.coding_http.tok_s",
+      "kind": "win",
+      "metric": "decode_tok_s",
+      "unit": "tok/s",
+      "higher_is_better": true,
+      "samples": [
+        133.26,
+        133.28,
+        142.63,
+        142.71,
+        136.43,
+        136.42
+      ],
+      "agg": "median",
+      "value": 136.43,
+      "display_decimals": 1,
+      "comparator_id": "realugbun.c1_coding_http.tok_s",
+      "comparator_value": 116.20,
+      "ratio": 1.174,
+      "method": "3-prompt Go/Python coding HTTP suite (temp=0, max_tokens=128, 1 warmup + 2 timed runs/prompt) on RTX 5080 vs realugbun/llama.cpp 2eb2530ec4da (--spec-type none 116.20, --spec-type ngram-simple 116.08)",
+      "bit_exact": "n/a",
+      "hw_class": "RTX 5080 16 GB sm_120f",
+      "fak_commit": "ad7083736feb",
+      "campaign": "aegis-inkling2-coding-spec-20261128",
+      "receipt_sha256": "",
+      "receipt_pointer": "/v1/chat/completions",
+      "caveat": ""
     }
   ]
 }

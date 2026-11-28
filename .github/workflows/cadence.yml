@@ -267,6 +267,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set +e
+          go run ./cmd/fak readme sync-headlines --dry-run --json > readme-sync-headlines.json || true
           python tools/readme_freshness_audit.py --json > readme-freshness.json
           readme_exit=$?
           python tools/public_readiness_audit.py --check frontdoor-present,version-drift,doc-placement,frontdoor-leaks --json > public-readiness.json

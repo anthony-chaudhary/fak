@@ -21,6 +21,8 @@ const (
 	DefaultHeroSweepSVGPath = "visuals/61-hero-benchmark-sweep.svg"
 	// DefaultHeroSweepPNGPath is the rasterized PNG hero visual path.
 	DefaultHeroSweepPNGPath = "visuals/61-hero-benchmark-sweep.png"
+	// DefaultHeadlinesPath is the canonical published headlines ledger path.
+	DefaultHeadlinesPath = "docs/benchmarks/published/HEADLINES.json"
 	// DefaultMinDeltaPct is the default materiality threshold (5%) for updating the hero.
 	DefaultMinDeltaPct = 5.0
 )
@@ -61,6 +63,7 @@ type HeroSweepLegend struct {
 // HeroSweepPanel describes one benchmark panel in the hero sweep grid.
 type HeroSweepPanel struct {
 	Name          string         `json:"name"`
+	HeadlineID    string         `json:"headline_id,omitempty"`
 	Pillar        string         `json:"pillar"`
 	Foot          string         `json:"foot"`
 	Commit        string         `json:"commit"`
