@@ -12,7 +12,7 @@ import (
 const (
 	vulkanQualifiedQ2TokenPairStem      = "v41_q2k_token_pair"
 	vulkanQualifiedQ2TokenPairHeader    = "internal/compute/v41_q2k_token_pair_spirv.h"
-	vulkanQualifiedQ2TokenPairSourceSHA = "e1a3fd8e3c1f8ce268e29e0f75a89ee2abcc4ecddce2d0b76f2854abd1b42442"
+	vulkanQualifiedQ2TokenPairSourceSHA = "3ac4d059cef303b72432e53b35ca0f0e96286c2161b6af9c885c9277dba274cd"
 	vulkanQualifiedQ2TokenPairHeaderSHA = "7357a7cf34de2b6cb5f27dda673f25a5198ae12827f5cf34dd469759aa966b5c"
 	vulkanQualifiedQ2TokenPairModuleSHA = "106f42d56d87f0d2ce44704a1e944efefc7a67320cf1a44cb492c4bacf07acbf"
 	vulkanQualifiedQ2TokenPairBytes     = 11796
