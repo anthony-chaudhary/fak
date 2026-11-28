@@ -354,6 +354,14 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+          cache: false
+      - name: Restore Go build cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/go-build
+          key: ${{ runner.os }}-linux-amd64-release-gobuild-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-linux-amd64-release-gobuild-
       - name: root module zip budget
         run: go test -count=1 -v ./internal/architest/ -run '^TestRootModuleZipBudget$'
       - name: module zip builds from the tag
@@ -384,11 +392,10 @@ jobs:
           VERSION="${TAG#v}"
           install_dir="$(mktemp -d)"
           mod_cache="$(mktemp -d)"
-          build_cache="$(mktemp -d)"
           env \
             GOBIN="$install_dir" \
             GOMODCACHE="$mod_cache" \
-            GOCACHE="$build_cache" \
+            GOCACHE="$HOME/.cache/go-build" \
             GOPROXY=direct \
             go install "github.com/anthony-chaudhary/fak/cmd/fak@${TAG}"
           got="$("${install_dir}/fak" version 2>/dev/null | head -1 || true)"
@@ -529,6 +536,186 @@ jobs:
         with:
           subject-path: ${{ env.SHA256SUMS_PATH }}
 
+  verify-archives:
+    # Overlap non-OCI archive checksum, extraction, binary version, backend, and
+    # Vulkan software-device verification with the slow CUDA/container aggregation
+    # in `checksums` and the separate `release-macos.yml` workflow. `verify-release`
+    # still checks aggregate `SHA256SUMS` and the macOS-workflow archives.
+    name: verify built archives
+    needs: [build, vulkan-build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Install Vulkan software-device verification dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y jq libvulkan1 mesa-vulkan-drivers
+
+      - name: verify built archives and sidecar checksums
+        run: |
+          set -euo pipefail
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VERSION="${TAG#v}"
+          tmp="$(mktemp -d)"
+          assets="${tmp}/assets"
+          unpacked="${tmp}/unpacked"
+          mkdir -p "$assets" "$unpacked"
+
+          built_archives=(
+            "fak_${VERSION}_linux_amd64.tar.gz"
+            "fak_${VERSION}_linux_arm64.tar.gz"
+            "fak_${VERSION}_darwin_amd64.tar.gz"
+            "fak_${VERSION}_darwin_arm64.tar.gz"
+            "fak_${VERSION}_windows_amd64.zip"
+            "fak_${VERSION}_linux_amd64_vulkan.tar.gz"
+          )
+
+          dl_patterns=()
+          for archive in "${built_archives[@]}"; do
+            dl_patterns+=(--pattern "$archive" --pattern "${archive}.sha256")
+          done
+
+          settle_ok=0
+          for attempt in $(seq 1 24); do
+            rm -rf "$assets"; mkdir -p "$assets"
+            gh release download "$TAG" --dir "$assets" "${dl_patterns[@]}" --clobber >/dev/null 2>&1 || true
+            missing=0
+            for archive in "${built_archives[@]}"; do
+              [ -s "${assets}/${archive}" ] || { missing=1; break; }
+              [ -s "${assets}/${archive}.sha256" ] || { missing=1; break; }
+            done
+            if [ "$missing" -eq 0 ]; then
+              settle_ok=1
+              echo "all built archives present and non-empty (attempt ${attempt})"
+              break
+            fi
+            echo "built archives not fully propagated yet (attempt ${attempt}/24); waiting 5s..."
+            sleep 5
+          done
+          if [ "$settle_ok" -ne 1 ]; then
+            echo "::warning::built archives did not fully settle within timeout; verifying the last snapshot so a real gap still fails loud"
+          fi
+          cd "$assets"
+
+          fail=0
+
+          echo "== checking built release assets =="
+          for archive in "${built_archives[@]}"; do
+            if [ ! -f "$archive" ]; then
+              echo "::error::expected built archive missing: $archive"; fail=1
+              continue
+            fi
+            if [ ! -f "${archive}.sha256" ]; then
+              echo "::error::expected checksum sidecar missing: ${archive}.sha256"; fail=1
+            fi
+          done
+
+          bash "${GITHUB_WORKSPACE}/.github/scripts/verify-release-checksums.sh" "$assets" || fail=1
+
+          echo "== extracting built archives =="
+          for archive in "${built_archives[@]}"; do
+            [ -f "$archive" ] || continue
+            dest="${unpacked}/${archive}"
+            mkdir -p "$dest"
+            case "$archive" in
+              *.tar.gz) tar -xzf "${PWD}/${archive}" -C "$dest" ;;
+              *.zip) unzip -q "${PWD}/${archive}" -d "$dest" ;;
+              *) echo "::error::unknown archive format: $archive"; fail=1; continue ;;
+            esac
+            bin="fak"
+            case "$archive" in
+              *windows*) bin="fak.exe" ;;
+            esac
+            if [ ! -f "${dest}/${bin}" ]; then
+              echo "::error::${archive} did not contain ${bin} at archive root"; fail=1
+            fi
+          done
+
+          # Verify the linux/amd64 binary actually runs and reports the right version.
+          lin="${unpacked}/fak_${VERSION}_linux_amd64.tar.gz/fak"
+          if [ -f "$lin" ]; then
+            chmod +x "$lin"
+            got="$("$lin" version 2>/dev/null | head -1 || true)"
+            echo "linux_amd64 fak version -> ${got}"
+            case "$got" in
+              *"$VERSION"*) echo "ok: binary reports $VERSION" ;;
+              *) echo "::error::published linux_amd64 binary version mismatch: got '$got', want '$VERSION'"; fail=1 ;;
+            esac
+          else
+            echo "::error::linux/amd64 archive did not extract a runnable fak binary"; fail=1
+          fi
+          # Backend-presence probe: run the same extracted linux/amd64 binary as
+          # `fak backends` and assert the compute registry is ALIVE in the shipped
+          # asset — non-empty and containing the cpu-ref Reference floor.
+          if [ -f "$lin" ]; then
+            bl="$("$lin" backends 2>/dev/null || true)"
+            echo "linux_amd64 fak backends -> $(echo "$bl" | tr '\n' ' ')"
+            if [ -z "$bl" ]; then
+              echo "::error::published linux_amd64 binary reports NO registered backends (registry is not alive)"; fail=1
+            elif ! echo "$bl" | grep -qx "cpu-ref"; then
+              echo "::error::published linux_amd64 binary backends output lacks cpu-ref: '$bl'"; fail=1
+            else
+              echo "ok: binary reports a live backend registry including cpu-ref"
+            fi
+            bj="$("$lin" backends --json 2>/dev/null || true)"
+            if ! echo "$bj" | python3 -c 'import json,sys; a=json.load(sys.stdin); sys.exit(0 if isinstance(a,list) and a and "cpu-ref" in a else 1)' 2>/dev/null; then
+              echo "::error::published linux_amd64 binary 'backends --json' is not a non-empty JSON array containing cpu-ref: '$bj'"; fail=1
+            else
+              echo "ok: binary backends --json is a live JSON array including cpu-ref"
+            fi
+          fi
+
+          # Exercise the published Vulkan binary from its extracted archive with
+          # the environment override absent. Lavapipe makes this a deterministic
+          # software-only build/registration gate; physical Halo qualification is
+          # recorded separately and is never inferred from this check.
+          vulkan_dir="${unpacked}/fak_${VERSION}_linux_amd64_vulkan.tar.gz"
+          vulkan_bin="${vulkan_dir}/fak"
+          mapfile -t lvp_icds < <(find /usr/share/vulkan/icd.d -maxdepth 1 -type f -name 'lvp_icd*.json' -print | sort)
+          if [ ! -x "$vulkan_bin" ]; then
+            echo "::error::published Vulkan archive did not extract a runnable fak binary"; fail=1
+          elif [ "${#lvp_icds[@]}" -ne 1 ]; then
+            echo "::error::expected exactly one Lavapipe ICD, found ${#lvp_icds[@]}"; fail=1
+          elif [ ! -d "${vulkan_dir}/spirv" ] || \
+               [ "$(find "${vulkan_dir}/spirv" -maxdepth 1 -type f -name '*.spv' | wc -l)" -eq 0 ]; then
+            echo "::error::published Vulkan archive lacks bundled SPIR-V assets"; fail=1
+          else
+            lvp_icd="${lvp_icds[0]}"
+            unset FAK_VULKAN_SPIRV
+            if ! vulkan_version_json="$(VK_ICD_FILENAMES="$lvp_icd" "$vulkan_bin" version --json)"; then
+              echo "::error::published Vulkan binary version command failed"; fail=1
+            elif ! vulkan_version="$(jq -er '.app_version | select(type == "string")' <<<"$vulkan_version_json")"; then
+              echo "::error::published Vulkan binary returned invalid version JSON"; fail=1
+            elif [ "$vulkan_version" = "$VERSION" ]; then
+              echo "ok: Vulkan binary reports $VERSION"
+            else
+              echo "::error::published Vulkan binary version mismatch: got '$vulkan_version', want '$VERSION'"; fail=1
+            fi
+            vulkan_backends="$(VK_ICD_FILENAMES="$lvp_icd" "$vulkan_bin" backends 2>/dev/null || true)"
+            echo "linux_amd64_vulkan fak backends -> $(echo "$vulkan_backends" | tr '\n' ' ')"
+            if ! echo "$vulkan_backends" | grep -Fxq vulkan; then
+              echo "::error::published Vulkan binary does not register vulkan with bundled assets: '$vulkan_backends'"; fail=1
+            fi
+            if ! ldd "$vulkan_bin" | grep -Fq 'libvulkan.so'; then
+              echo "::error::published Vulkan binary is not linked to libvulkan"; fail=1
+            fi
+          fi
+          {
+            echo "## verify built archives — ${TAG}"
+            echo "Built archives: ${#built_archives[@]}"
+            echo "Sidecar checksums, extraction, linux/amd64 binary-version verification, backend-registry presence, and Vulkan bundled-asset registration under Lavapipe ran."
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$fail"
+
   verify-release:
     # Post-publish verification (#1369, epic #1354). A release that "succeeded" (tag +
     # page + assets present) can still be unusable — a corrupt archive, a binary that
@@ -539,7 +726,7 @@ jobs:
     # run the binary to assert it reports the tag's version. It runs the PUBLISHED
     # artifact (not the source tree) on purpose — that is what a consumer gets.
     name: verify published artifacts
-    needs: [checksums, module-installable]
+    needs: [checksums, module-installable, verify-archives]
     # Run even when aggregation fails so this job can quarantine a release whose
     # required GPU artifact never arrived. Without always(), GitHub skips the job
     # and leaves the release page eligible for Latest despite the failed gate.
@@ -558,13 +745,16 @@ jobs:
       GOTOOLCHAIN: auto
     steps:
       - name: require complete artifact aggregation
-        if: ${{ needs.checksums.result != 'success' || needs.module-installable.result != 'success' }}
+        if: ${{ needs.checksums.result != 'success' || needs.module-installable.result != 'success' || needs.verify-archives.result != 'success' }}
         run: |
           if [ "${{ needs.checksums.result }}" != "success" ]; then
             echo "::error::artifact aggregation failed; required CPU/GPU release set is incomplete"
           fi
           if [ "${{ needs.module-installable.result }}" != "success" ]; then
             echo "::error::module-installable failed; go install ...@TAG verification did not pass"
+          fi
+          if [ "${{ needs.verify-archives.result }}" != "success" ]; then
+            echo "::error::verify-archives failed; built archive verification did not pass"
           fi
           exit 1
 
@@ -577,10 +767,13 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      - name: Install Vulkan software-device verification dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y jq libvulkan1 mesa-vulkan-drivers
+      - name: Restore Go build cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/go-build
+          key: ${{ runner.os }}-linux-amd64-release-gobuild-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-linux-amd64-release-gobuild-
 
       - uses: docker/setup-buildx-action@v3
 
@@ -682,102 +875,27 @@ jobs:
           # belt-and-suspenders readability layer under it.
           bash "${GITHUB_WORKSPACE}/.github/scripts/verify-release-checksums.sh" "$assets" || fail=1
 
-          echo "== extracting published archives =="
-          for archive in "${expected_archives[@]}"; do
+          # The 6 archives from `build` and `vulkan-build` were already extracted and
+          # binary-verified in `verify-archives` (overlapped with `checksums`). Here
+          # we extract and verify the 2 archives uploaded by `release-macos.yml`.
+          echo "== extracting macOS-workflow published archives =="
+          macos_archives=(
+            "fak_${VERSION}_darwin_universal.tar.gz"
+            "fak_${VERSION}_darwin_arm64_metal.tar.gz"
+          )
+          for archive in "${macos_archives[@]}"; do
             [ -f "$archive" ] || continue
             dest="${unpacked}/${archive}"
             mkdir -p "$dest"
-            case "$archive" in
-              *.tar.gz) tar -xzf "${PWD}/${archive}" -C "$dest" ;;
-              *.zip) unzip -q "${PWD}/${archive}" -d "$dest" ;;
-              *) echo "::error::unknown archive format: $archive"; fail=1; continue ;;
-            esac
-            bin="fak"
-            case "$archive" in
-              *windows*) bin="fak.exe" ;;
-            esac
-            if [ ! -f "${dest}/${bin}" ]; then
-              echo "::error::${archive} did not contain ${bin} at archive root"; fail=1
+            tar -xzf "${PWD}/${archive}" -C "$dest"
+            if [ ! -f "${dest}/fak" ]; then
+              echo "::error::${archive} did not contain fak at archive root"; fail=1
             fi
           done
-
-          # Verify the linux/amd64 binary actually runs and reports the right version.
-          lin="${unpacked}/fak_${VERSION}_linux_amd64.tar.gz/fak"
-          if [ -f "$lin" ]; then
-            chmod +x "$lin"
-            got="$("$lin" version 2>/dev/null | head -1 || true)"
-            echo "linux_amd64 fak version -> ${got}"
-            case "$got" in
-              *"$VERSION"*) echo "ok: binary reports $VERSION" ;;
-              *) echo "::error::published linux_amd64 binary version mismatch: got '$got', want '$VERSION'"; fail=1 ;;
-            esac
-          else
-            echo "::error::linux/amd64 archive did not extract a runnable fak binary"; fail=1
-          fi
-          # Backend-presence probe: run the same extracted linux/amd64 binary as
-          # `fak backends` and assert the compute registry is ALIVE in the shipped
-          # asset — non-empty and containing the cpu-ref Reference floor, which
-          # self-registers in EVERY build. These 5 default assets are CGO0/pure-Go
-          # by design, so the assertion is presence + non-empty, NOT GPU
-          # completeness; the darwin metal legs and the cuda container assert
-          # their richer backend sets in their own workflows.
-          if [ -f "$lin" ]; then
-            bl="$("$lin" backends 2>/dev/null || true)"
-            echo "linux_amd64 fak backends -> $(echo "$bl" | tr '\n' ' ')"
-            if [ -z "$bl" ]; then
-              echo "::error::published linux_amd64 binary reports NO registered backends (registry is not alive)"; fail=1
-            elif ! echo "$bl" | grep -qx "cpu-ref"; then
-              echo "::error::published linux_amd64 binary backends output lacks cpu-ref: '$bl'"; fail=1
-            else
-              echo "ok: binary reports a live backend registry including cpu-ref"
-            fi
-            bj="$("$lin" backends --json 2>/dev/null || true)"
-            if ! echo "$bj" | python3 -c 'import json,sys; a=json.load(sys.stdin); sys.exit(0 if isinstance(a,list) and a and "cpu-ref" in a else 1)' 2>/dev/null; then
-              echo "::error::published linux_amd64 binary 'backends --json' is not a non-empty JSON array containing cpu-ref: '$bj'"; fail=1
-            else
-              echo "ok: binary backends --json is a live JSON array including cpu-ref"
-            fi
-          fi
-
-          # Exercise the published Vulkan binary from its extracted archive with
-          # the environment override absent. Lavapipe makes this a deterministic
-          # software-only build/registration gate; physical Halo qualification is
-          # recorded separately and is never inferred from this check.
-          vulkan_dir="${unpacked}/fak_${VERSION}_linux_amd64_vulkan.tar.gz"
-          vulkan_bin="${vulkan_dir}/fak"
-          mapfile -t lvp_icds < <(find /usr/share/vulkan/icd.d -maxdepth 1 -type f -name 'lvp_icd*.json' -print | sort)
-          if [ ! -x "$vulkan_bin" ]; then
-            echo "::error::published Vulkan archive did not extract a runnable fak binary"; fail=1
-          elif [ "${#lvp_icds[@]}" -ne 1 ]; then
-            echo "::error::expected exactly one Lavapipe ICD, found ${#lvp_icds[@]}"; fail=1
-          elif [ ! -d "${vulkan_dir}/spirv" ] || \
-               [ "$(find "${vulkan_dir}/spirv" -maxdepth 1 -type f -name '*.spv' | wc -l)" -eq 0 ]; then
-            echo "::error::published Vulkan archive lacks bundled SPIR-V assets"; fail=1
-          else
-            lvp_icd="${lvp_icds[0]}"
-            unset FAK_VULKAN_SPIRV
-            if ! vulkan_version_json="$(VK_ICD_FILENAMES="$lvp_icd" "$vulkan_bin" version --json)"; then
-              echo "::error::published Vulkan binary version command failed"; fail=1
-            elif ! vulkan_version="$(jq -er '.app_version | select(type == "string")' <<<"$vulkan_version_json")"; then
-              echo "::error::published Vulkan binary returned invalid version JSON"; fail=1
-            elif [ "$vulkan_version" = "$VERSION" ]; then
-              echo "ok: Vulkan binary reports $VERSION"
-            else
-              echo "::error::published Vulkan binary version mismatch: got '$vulkan_version', want '$VERSION'"; fail=1
-            fi
-            vulkan_backends="$(VK_ICD_FILENAMES="$lvp_icd" "$vulkan_bin" backends 2>/dev/null || true)"
-            echo "linux_amd64_vulkan fak backends -> $(echo "$vulkan_backends" | tr '\n' ' ')"
-            if ! echo "$vulkan_backends" | grep -Fxq vulkan; then
-              echo "::error::published Vulkan binary does not register vulkan with bundled assets: '$vulkan_backends'"; fail=1
-            fi
-            if ! ldd "$vulkan_bin" | grep -Fq 'libvulkan.so'; then
-              echo "::error::published Vulkan binary is not linked to libvulkan"; fail=1
-            fi
-          fi
           {
             echo "## verify published artifacts — ${TAG}"
             echo "Required archives: ${#expected_archives[@]}"
-            echo "Checksum sidecars, SHA256SUMS, extraction, linux/amd64 binary-version verification, backend-registry presence, and Vulkan bundled-asset registration under Lavapipe ran."
+            echo "Aggregate SHA256SUMS, sidecars, and macOS-workflow archive extraction ran (built archives verified in verify-archives)."
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$fail"
 
