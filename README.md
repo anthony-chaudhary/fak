@@ -64,7 +64,7 @@ Use the path to your GGUF file.
 
 ```sh
 fak serve --engine inkernel --backend cuda \
-  --gguf /path/to/Inkling-2-Mini-UD-Q3_K_XL.gguf \
+  --gguf <Inkling-2-Mini-UD-Q3_K_XL.gguf> \
   --addr 127.0.0.1:8080
 ```
 
@@ -74,7 +74,7 @@ NVFP4 (or `fp8`) global KV cache:
 ```sh
 FAK_INKLING2_CTX=131072 FAK_INKLING2_KV=nvfp4 \
   fak serve --engine inkernel --backend cuda \
-  --gguf /path/to/Inkling-2-Mini-UD-Q3_K_XL.gguf \
+  --gguf <Inkling-2-Mini-UD-Q3_K_XL.gguf> \
   --addr 127.0.0.1:8080
 ```
 

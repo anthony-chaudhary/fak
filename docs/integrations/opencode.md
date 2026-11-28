@@ -17,7 +17,7 @@ OpenCode auto-loads the repo's [`AGENTS.md`](https://github.com/anthony-chaudhar
 - **Dedicated launcher (`fak opencode`):** one-command launcher wrapping OpenCode with kernel adjudication, prompt-cache preservation, and live split view.
 - **One-touch Mac Quickstart (`fak serve` / `fak opencode`):** Apple Silicon Metal GPU acceleration and default in-kernel Qwen GGUF model active by default.
 - **`fak manage` wrapper:** launch `fak manage opencode` or `fak manage -- opencode`.
-- **Dogfood scripts:** `scripts/dogfood-opencode.ps1` (Windows) and `scripts/dogfood-opencode.sh` (Linux/macOS).
+- **Dogfood script:** `scripts/dogfood-opencode-glm.sh` fronts an OpenCode worker on a local GLM server with `fak guard` (bash; Linux/macOS, or Git Bash/WSL on Windows).
 - **MCP:** add `fak` as a local MCP server in OpenCode's config (`opencode.json`).
 - **OpenAI-compatible gateway:** point an OpenCode provider at `fak serve`.
 
@@ -96,22 +96,18 @@ a headless turn. A second `--` ends the OpenCode `run` flags, so the remaining
 prompt is passed through unchanged; text in that prompt is never reinterpreted
 as a fak launcher option.
 
-## Path 2 — Dogfood scripts
+## Path 2 — Dogfood script
 
-Windows (PowerShell):
-```powershell
-.\scripts\dogfood-opencode.ps1 --dry-run
-.\scripts\dogfood-opencode.ps1 --probe "Reply with pong"
-.\scripts\dogfood-opencode.ps1 --smoke
-.\scripts\dogfood-opencode.ps1 --print-env
-```
+`scripts/dogfood-opencode-glm.sh` fronts an OpenCode worker on a local GLM server
+with `fak guard --provider openai --base-url <glm>`. Set `FAK_GLM_BASE_URL` to the
+server's OpenAI-compatible base URL; otherwise the script probes localhost ports
+listed in `FAK_GLM_PORTS` (default `8001 8000 8080 11434`). A `--lane` is required.
+It runs under bash on Linux/macOS, or Git Bash/WSL on Windows.
 
-macOS / Linux:
 ```bash
-./scripts/dogfood-opencode.sh --dry-run
-./scripts/dogfood-opencode.sh --probe "Reply with pong"
-./scripts/dogfood-opencode.sh --smoke
-./scripts/dogfood-opencode.sh --print-env
+./scripts/dogfood-opencode-glm.sh --lane glm              # dry run: print the guarded argv
+./scripts/dogfood-opencode-glm.sh --lane glm --print-env  # print the export line, then exit
+./scripts/dogfood-opencode-glm.sh --lane glm --live       # spawn one guarded opencode worker
 ```
 
 ## Path 3 — MCP server
