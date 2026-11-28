@@ -2163,30 +2163,29 @@ extern "C" int fcuda_ink2_expert_gemv_ptrs(int fmt, const uint8_t *W, const uint
     }
     break;
   case INK2_IQ2XS:
-    if (ink2_expert_iq_v3(fmt, W, Wptrs, ids, X, xStride, Y, k, rows, in, escale, situW, beta, lb)) break;
+    if (!Wptrs && ink2_expert_iq_v3(fmt, W, ids, X, xStride, Y, k, rows, in, escale, situW, beta, lb)) break;
     FCUDA_TS("k_ink2_expert_iq", iqgrid, k_ink2_expert_iq<INK2_IQ2XS><<<iqgrid, 256, in * sizeof(float), g_stream>>>(W, Wptrs, ids, X, xStride, Y, rows, in, escale, situW, beta, lb));
     break;
   case INK2_IQ2S:
-    if (ink2_expert_iq_v3(fmt, W, Wptrs, ids, X, xStride, Y, k, rows, in, escale, situW, beta, lb)) break;
+    if (!Wptrs && ink2_expert_iq_v3(fmt, W, ids, X, xStride, Y, k, rows, in, escale, situW, beta, lb)) break;
     FCUDA_TS("k_ink2_expert_iq", iqgrid, k_ink2_expert_iq<INK2_IQ2S><<<iqgrid, 256, in * sizeof(float), g_stream>>>(W, Wptrs, ids, X, xStride, Y, rows, in, escale, situW, beta, lb));
     break;
   case INK2_IQ3XXS:
-    if (ink2_expert_iq_v3(fmt, W, Wptrs, ids, X, xStride, Y, k, rows, in, escale, situW, beta, lb)) break;
+    if (!Wptrs && ink2_expert_iq_v3(fmt, W, ids, X, xStride, Y, k, rows, in, escale, situW, beta, lb)) break;
     FCUDA_TS("k_ink2_expert_iq", iqgrid, k_ink2_expert_iq<INK2_IQ3XXS><<<iqgrid, 256, in * sizeof(float), g_stream>>>(W, Wptrs, ids, X, xStride, Y, rows, in, escale, situW, beta, lb));
     break;
   case INK2_IQ3S:
-    if (ink2_expert_iq_v3(fmt, W, Wptrs, ids, X, xStride, Y, k, rows, in, escale, situW, beta, lb)) break;
+    if (!Wptrs && ink2_expert_iq_v3(fmt, W, ids, X, xStride, Y, k, rows, in, escale, situW, beta, lb)) break;
     FCUDA_TS("k_ink2_expert_iq", iqgrid, k_ink2_expert_iq<INK2_IQ3S><<<iqgrid, 256, in * sizeof(float), g_stream>>>(W, Wptrs, ids, X, xStride, Y, rows, in, escale, situW, beta, lb));
     break;
   case INK2_Q3K:
     FCUDA_TS("k_ink2_expert_iq", iqgrid, k_ink2_expert_iq<INK2_Q3K><<<iqgrid, 256, in * sizeof(float), g_stream>>>(W, Wptrs, ids, X, xStride, Y, rows, in, escale, situW, beta, lb));
     break;
   case INK2_IQ4NL:
-    if (ink2_expert_iq4nl_v3(W, Wptrs, ids, X, xStride, Y, k, rows, in, escale, situW, beta, lb)) break;
+    if (!Wptrs && ink2_expert_iq4nl_v3(W, ids, X, xStride, Y, k, rows, in, escale, situW, beta, lb)) break;
     FCUDA_TS("k_ink2_expert_iq", iqgrid, k_ink2_expert_iq<INK2_IQ4NL><<<iqgrid, 256, in * sizeof(float), g_stream>>>(W, Wptrs, ids, X, xStride, Y, rows, in, escale, situW, beta, lb));
     break;
   case INK2_IQ4XS:
-    if (ink2_expert_iq4xs_v3(W, Wptrs, ids, X, xStride, Y, k, rows, in, escale, situW, beta, lb)) break;
     FCUDA_TS("k_ink2_expert_iq", iqgrid, k_ink2_expert_iq<INK2_IQ4XS><<<iqgrid, 256, in * sizeof(float), g_stream>>>(W, Wptrs, ids, X, xStride, Y, rows, in, escale, situW, beta, lb));
     break;
   default:
@@ -2203,7 +2202,7 @@ extern "C" int fcuda_ink2_expert_gemv(int fmt, const uint8_t *W, const uint8_t *
 
 extern "C" int fcuda_ink2_ptr_table_alloc(int nExperts, void **outDevPtrs) {
   if (nExperts <= 0 || !outDevPtrs) return (int)cudaErrorInvalidValue;
-  return (int)cudaMalloc(outDevPtrs, (size_t)nExperts * sizeof(void *));
+  return (int)fcuda_alloc_status(cudaMalloc(outDevPtrs, (size_t)nExperts * sizeof(void *)));
 }
 
 extern "C" void fcuda_ink2_ptr_table_free(void *devPtrs) {
@@ -2212,12 +2211,16 @@ extern "C" void fcuda_ink2_ptr_table_free(void *devPtrs) {
 
 extern "C" int fcuda_ink2_ptr_table_write(void *devPtrs, const void *const *hostPtrs, int nExperts) {
   if (!devPtrs || !hostPtrs || nExperts <= 0) return (int)cudaErrorInvalidValue;
-  return (int)cudaMemcpyAsync(devPtrs, hostPtrs, (size_t)nExperts * sizeof(void *), cudaMemcpyDefault, g_stream);
+  cudaError_t e = cudaSuccess;
+  FCUDA_TS("h2d_upload", dim3(0, 0), e = cudaMemcpyAsync(devPtrs, hostPtrs, (size_t)nExperts * sizeof(void *), cudaMemcpyHostToDevice, g_stream));
+  return (int)e;
 }
 
 extern "C" int fcuda_ink2_copy_expert_async(void *dstSlotDevPtr, const void *srcHostPtr, size_t nbytes) {
   if (!dstSlotDevPtr || !srcHostPtr || nbytes == 0) return (int)cudaErrorInvalidValue;
-  return (int)cudaMemcpyAsync(dstSlotDevPtr, srcHostPtr, nbytes, cudaMemcpyDefault, g_stream);
+  cudaError_t e = cudaSuccess;
+  FCUDA_TS("h2d_upload", dim3(0, 0), e = cudaMemcpyAsync(dstSlotDevPtr, srcHostPtr, nbytes, cudaMemcpyHostToDevice, g_stream));
+  return (int)e;
 }
 
 extern "C" int fcuda_ink2_stream_sync(void) {
