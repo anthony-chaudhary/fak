@@ -1,6 +1,18 @@
 package vdso
 
-import "sync"
+import (
+	"container/list"
+	"sync"
+)
+
+// DefaultWitnessTrackerLimit bounds WitnessTracker's resource->witness map so
+// long-running daemons cannot leak memory across unbounded distinct file paths.
+const DefaultWitnessTrackerLimit = 8192
+
+type witnessTrackerEntry struct {
+	resource string
+	witness  string
+}
 
 // witness_tracker.go — the §A4 (GLM52-HOSTED-CACHE-COHERENCE) revocation SOURCE:
 // re-check-on-observation world-change detection.
@@ -21,12 +33,41 @@ import "sync"
 type WitnessTracker struct {
 	mu   sync.Mutex
 	v    *VDSO
-	seen map[string]string // resource id -> witness last observed for it
+	cap  int
+	seen map[string]*list.Element // resource id -> *list.Element of *witnessTrackerEntry
+	lru  *list.List
 }
 
-// NewWitnessTracker tracks resource->witness changes against v's revocation set.
+// NewWitnessTracker tracks resource->witness changes against v's revocation set,
+// bounded by DefaultWitnessTrackerLimit.
 func NewWitnessTracker(v *VDSO) *WitnessTracker {
-	return &WitnessTracker{v: v, seen: map[string]string{}}
+	return NewWitnessTrackerWithCap(v, DefaultWitnessTrackerLimit)
+}
+
+// NewWitnessTrackerWithCap tracks resource->witness changes against v's revocation set
+// with a bounded LRU capacity (<=0 falls back to DefaultWitnessTrackerLimit).
+func NewWitnessTrackerWithCap(v *VDSO, capacity int) *WitnessTracker {
+	if capacity <= 0 {
+		capacity = DefaultWitnessTrackerLimit
+	}
+	return &WitnessTracker{
+		v:    v,
+		cap:  capacity,
+		seen: make(map[string]*list.Element),
+		lru:  list.New(),
+	}
+}
+
+func (t *WitnessTracker) ensureInitLocked() {
+	if t.cap <= 0 {
+		t.cap = DefaultWitnessTrackerLimit
+	}
+	if t.seen == nil {
+		t.seen = make(map[string]*list.Element)
+	}
+	if t.lru == nil {
+		t.lru = list.New()
+	}
 }
 
 // Observe records the witness currently seen for resource. If resource was previously
@@ -39,13 +80,34 @@ func (t *WitnessTracker) Observe(resource, witness string) (changed bool) {
 		return false
 	}
 	t.mu.Lock()
-	prev, had := t.seen[resource]
+	t.ensureInitLocked()
+	el, had := t.seen[resource]
 	if witness == "" {
-		delete(t.seen, resource)
+		if had {
+			t.lru.Remove(el)
+			delete(t.seen, resource)
+		}
 		t.mu.Unlock()
 		return false
 	}
-	t.seen[resource] = witness
+	var prev string
+	if had {
+		ent := el.Value.(*witnessTrackerEntry)
+		prev = ent.witness
+		ent.witness = witness
+		t.lru.MoveToFront(el)
+	} else {
+		el = t.lru.PushFront(&witnessTrackerEntry{resource: resource, witness: witness})
+		t.seen[resource] = el
+		for t.lru.Len() > t.cap {
+			back := t.lru.Back()
+			if back == nil {
+				break
+			}
+			t.lru.Remove(back)
+			delete(t.seen, back.Value.(*witnessTrackerEntry).resource)
+		}
+	}
 	t.mu.Unlock()
 	if had && prev != witness {
 		t.v.Revoke(prev) // the world moved: refute the stale witness on the coherence bus
@@ -58,7 +120,25 @@ func (t *WitnessTracker) Observe(resource, witness string) (changed bool) {
 func (t *WitnessTracker) Witness(resource string) string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.seen[resource]
+	if el, ok := t.seen[resource]; ok {
+		return el.Value.(*witnessTrackerEntry).witness
+	}
+	return ""
+}
+
+// Len returns the number of resources currently tracked.
+func (t *WitnessTracker) Len() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.seen)
+}
+
+// Reset clears all tracked resource->witness entries.
+func (t *WitnessTracker) Reset() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.seen = make(map[string]*list.Element)
+	t.lru = list.New()
 }
 
 // Revoked reports whether a witness has been refuted on this tracker's revocation bus —

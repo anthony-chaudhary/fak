@@ -99,6 +99,7 @@ func (v *VDSO) Revoke(witness string) (evicted int) {
 		if e := el.Value.(*entry); e.witness == witness {
 			v.lru.Remove(el)
 			delete(v.cache, e.key)
+			v.untrackFileWitnessLocked(e.filePath, e.witness)
 			abi.UnpinResolved(e.ref) // refutation-evicted under v.mu -> release its CAS pin
 			evicted++
 			revokedJobs = append(revokedJobs, emitJob{key: e.key, ref: e.ref, witness: e.witness})

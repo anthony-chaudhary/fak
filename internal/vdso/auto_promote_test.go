@@ -270,3 +270,22 @@ func TestVDSO_AutoPromoteConcurrencyRace(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestPromotedRegistryBoundedCapacity(t *testing.T) {
+	reg := NewPromotedRegistryWithCap(3)
+	reg.Promote("t1")
+	reg.Promote("t2")
+	reg.Promote("t3")
+	reg.Promote("t4")
+	reg.Promote("t5")
+
+	if got := reg.Len(); got != 3 {
+		t.Fatalf("Len() = %d, want 3", got)
+	}
+	if reg.IsPromoted("t1") || reg.IsPromoted("t2") {
+		t.Fatalf("expected oldest promoted tools t1/t2 to be evicted")
+	}
+	if !reg.IsPromoted("t3") || !reg.IsPromoted("t4") || !reg.IsPromoted("t5") {
+		t.Fatalf("expected newest promoted tools t3..t5 to remain")
+	}
+}

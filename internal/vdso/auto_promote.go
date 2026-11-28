@@ -1,6 +1,7 @@
 package vdso
 
 import (
+	"container/list"
 	"sort"
 	"strings"
 	"sync"
@@ -8,16 +9,45 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/abi"
 )
 
-// PromotedRegistry is a thread-safe registry of dynamically promoted read-only tool signatures.
+// DefaultPromotedRegistryLimit bounds PromotedRegistry so dynamic tool
+// promotion cannot grow without bound in long-running processes.
+const DefaultPromotedRegistryLimit = 4096
+
+// PromotedRegistry is a thread-safe, bounded registry of dynamically promoted read-only tool signatures.
 type PromotedRegistry struct {
 	mu       sync.RWMutex
-	promoted map[string]bool
+	cap      int
+	promoted map[string]*list.Element
+	lru      *list.List
 }
 
-// NewPromotedRegistry creates a fresh dynamic promotion table.
+// NewPromotedRegistry creates a fresh dynamic promotion table bounded by DefaultPromotedRegistryLimit.
 func NewPromotedRegistry() *PromotedRegistry {
+	return NewPromotedRegistryWithCap(DefaultPromotedRegistryLimit)
+}
+
+// NewPromotedRegistryWithCap creates a dynamic promotion table bounded by capacity
+// (<=0 falls back to DefaultPromotedRegistryLimit).
+func NewPromotedRegistryWithCap(capacity int) *PromotedRegistry {
+	if capacity <= 0 {
+		capacity = DefaultPromotedRegistryLimit
+	}
 	return &PromotedRegistry{
-		promoted: make(map[string]bool),
+		cap:      capacity,
+		promoted: make(map[string]*list.Element),
+		lru:      list.New(),
+	}
+}
+
+func (p *PromotedRegistry) ensureInitLocked() {
+	if p.cap <= 0 {
+		p.cap = DefaultPromotedRegistryLimit
+	}
+	if p.promoted == nil {
+		p.promoted = make(map[string]*list.Element)
+	}
+	if p.lru == nil {
+		p.lru = list.New()
 	}
 }
 
@@ -29,7 +59,21 @@ func (p *PromotedRegistry) Promote(tool string) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.promoted[tool] = true
+	p.ensureInitLocked()
+	if el, ok := p.promoted[tool]; ok {
+		p.lru.MoveToFront(el)
+		return
+	}
+	el := p.lru.PushFront(tool)
+	p.promoted[tool] = el
+	for p.lru.Len() > p.cap {
+		back := p.lru.Back()
+		if back == nil {
+			break
+		}
+		p.lru.Remove(back)
+		delete(p.promoted, back.Value.(string))
+	}
 }
 
 // IsPromoted reports whether the tool signature has been dynamically promoted.
@@ -40,7 +84,8 @@ func (p *PromotedRegistry) IsPromoted(tool string) bool {
 	}
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	return p.promoted[tool]
+	_, ok := p.promoted[tool]
+	return ok
 }
 
 // Invalidate removes a tool signature from the dynamic promotion table.
@@ -51,14 +96,20 @@ func (p *PromotedRegistry) Invalidate(tool string) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	delete(p.promoted, tool)
+	if el, ok := p.promoted[tool]; ok {
+		if p.lru != nil {
+			p.lru.Remove(el)
+		}
+		delete(p.promoted, tool)
+	}
 }
 
 // InvalidateAll clears all promoted tool signatures.
 func (p *PromotedRegistry) InvalidateAll() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.promoted = make(map[string]bool)
+	p.promoted = make(map[string]*list.Element)
+	p.lru = list.New()
 }
 
 // Len returns the count of currently promoted tools.

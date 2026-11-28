@@ -1282,14 +1282,55 @@ func (v *VDSO) recordFileWitnessLocked(path, witness string) {
 	}
 }
 
+func deleteFileWitnessKey(m map[string]map[string]struct{}, key, witness string) {
+	if inner := m[key]; inner != nil {
+		delete(inner, witness)
+		if len(inner) == 0 {
+			delete(m, key)
+		}
+	}
+}
+
 func (v *VDSO) untrackFileWitnessLocked(path, witness string) {
 	if path == "" || witness == "" || v.fileWitnesses == nil {
 		return
 	}
-	if m := v.fileWitnesses[path]; m != nil {
-		delete(m, witness)
-		if len(m) == 0 {
-			delete(v.fileWitnesses, path)
+	var stillPath, stillDir, stillDot bool
+	isDirWitness := strings.HasPrefix(witness, "dir:")
+	dir := filepath.ToSlash(filepath.Dir(path))
+	checkDot := isDirWitness && dir != "." && !filepath.IsAbs(path)
+	if v.lru != nil {
+		for el := v.lru.Front(); el != nil; el = el.Next() {
+			e := el.Value.(*entry)
+			if e.witness != witness {
+				continue
+			}
+			if e.filePath == path {
+				stillPath = true
+				if !isDirWitness {
+					break
+				}
+			}
+			if isDirWitness && e.filePath != "" {
+				eDir := filepath.ToSlash(filepath.Dir(e.filePath))
+				if eDir == dir {
+					stillDir = true
+				}
+				if checkDot && eDir != "." && !filepath.IsAbs(e.filePath) {
+					stillDot = true
+				}
+			}
+		}
+	}
+	if !stillPath {
+		deleteFileWitnessKey(v.fileWitnesses, path, witness)
+	}
+	if isDirWitness {
+		if dir != "" && !stillDir {
+			deleteFileWitnessKey(v.fileWitnesses, dir, witness)
+		}
+		if checkDot && !stillDot {
+			deleteFileWitnessKey(v.fileWitnesses, ".", witness)
 		}
 	}
 }

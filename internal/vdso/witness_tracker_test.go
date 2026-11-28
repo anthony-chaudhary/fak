@@ -69,3 +69,29 @@ func TestWitnessTrackerEmptyWitnessClearsWithoutRevoking(t *testing.T) {
 		t.Fatalf("resource should be untracked after clear")
 	}
 }
+
+func TestWitnessTrackerBoundedCapacity(t *testing.T) {
+	v := New(16)
+	tr := NewWitnessTrackerWithCap(v, 3)
+
+	tr.Observe("r1", "w1")
+	tr.Observe("r2", "w2")
+	tr.Observe("r3", "w3")
+	tr.Observe("r4", "w4")
+	tr.Observe("r5", "w5")
+
+	if got := tr.Len(); got != 3 {
+		t.Fatalf("Len() = %d, want 3", got)
+	}
+	if tr.Witness("r1") != "" || tr.Witness("r2") != "" {
+		t.Fatalf("expected oldest entries r1/r2 to be evicted")
+	}
+	if tr.Witness("r3") != "w3" || tr.Witness("r4") != "w4" || tr.Witness("r5") != "w5" {
+		t.Fatalf("expected newest entries r3..r5 to remain")
+	}
+
+	tr.Reset()
+	if got := tr.Len(); got != 0 {
+		t.Fatalf("Len() after Reset = %d, want 0", got)
+	}
+}

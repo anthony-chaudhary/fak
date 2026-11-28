@@ -359,3 +359,53 @@ func TestCheckpointRingBranchAndRestoreLatest(t *testing.T) {
 		t.Fatalf("blkB RefCount after RestoreLatest = %d, want 1", ref)
 	}
 }
+
+func TestCheckpointRingEraseAndCloseReleasesBlocks(t *testing.T) {
+	_, kvPool := makeTestPool(t, 64, 16)
+	alloc := kvPool.Allocator()
+	ring := radixkv.NewCheckpointRing(alloc, 4, 16)
+
+	blkA, err := alloc.Allocate()
+	if err != nil {
+		t.Fatalf("Allocate A: %v", err)
+	}
+	blkB, err := alloc.Allocate()
+	if err != nil {
+		t.Fatalf("Allocate B: %v", err)
+	}
+
+	if err := ring.Advance("lane-1", 16, []int{blkA.ID}); err != nil {
+		t.Fatalf("Advance lane-1: %v", err)
+	}
+	id1, err := ring.Save("lane-1")
+	if err != nil {
+		t.Fatalf("Save lane-1: %v", err)
+	}
+	if err := ring.Erase("lane-1", id1); err != nil {
+		t.Fatalf("Erase lane-1: %v", err)
+	}
+	if got := ring.Len("lane-1"); got != 0 {
+		t.Fatalf("Len(lane-1) after Erase = %d, want 0", got)
+	}
+
+	if err := ring.Advance("lane-2", 16, []int{blkB.ID}); err != nil {
+		t.Fatalf("Advance lane-2: %v", err)
+	}
+	if _, err := ring.Save("lane-2"); err != nil {
+		t.Fatalf("Save lane-2: %v", err)
+	}
+
+	ring.Close()
+	if ref := blkA.RefCount(); ref != 1 {
+		t.Fatalf("blkA RefCount after Close = %d, want 1", ref)
+	}
+	if ref := blkB.RefCount(); ref != 1 {
+		t.Fatalf("blkB RefCount after Close = %d, want 1", ref)
+	}
+	if _, ok := ring.TokenPosition("lane-1"); ok {
+		t.Fatalf("expected lane-1 TokenPosition to be cleared after Close")
+	}
+	if _, ok := ring.TokenPosition("lane-2"); ok {
+		t.Fatalf("expected lane-2 TokenPosition to be cleared after Close")
+	}
+}

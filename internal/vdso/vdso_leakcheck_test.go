@@ -243,3 +243,51 @@ func TestLeakCheck_VDSOLookupAllocScaling(t *testing.T) {
 		t.Fatal("positive control: AllocScaling must fail when per-lookup allocation scales linearly with occupancy")
 	}
 }
+
+// fak-test:runtime fast est=10ms lane=default
+func TestFileWitnessesCleanedOnEvictAndRevoke(t *testing.T) {
+	v := New(2)
+	v.mu.Lock()
+	v.recordFileWitnessLocked("pkg/a/file1.go", "dir:w1")
+	v.lru.PushFront(&entry{key: "k1", filePath: "pkg/a/file1.go", witness: "dir:w1"})
+	v.cache["k1"] = v.lru.Front()
+
+	v.recordFileWitnessLocked("pkg/b/file2.go", "dir:w2")
+	v.lru.PushFront(&entry{key: "k2", filePath: "pkg/b/file2.go", witness: "dir:w2"})
+	v.cache["k2"] = v.lru.Front()
+	v.mu.Unlock()
+
+	// Evict k1 via LRU: fileWitnesses must drop pkg/a/file1.go, pkg/a, and dir:w1 from ".".
+	v.mu.Lock()
+	back := v.lru.Back()
+	e1 := back.Value.(*entry)
+	v.lru.Remove(back)
+	delete(v.cache, e1.key)
+	v.untrackFileWitnessLocked(e1.filePath, e1.witness)
+	if _, ok := v.fileWitnesses["pkg/a/file1.go"]; ok {
+		v.mu.Unlock()
+		t.Fatal("expected pkg/a/file1.go to be untracked after eviction")
+	}
+	if _, ok := v.fileWitnesses["pkg/a"]; ok {
+		v.mu.Unlock()
+		t.Fatal("expected directory pkg/a to be untracked after eviction of dir:w1")
+	}
+	if dot := v.fileWitnesses["."]; dot != nil {
+		if _, hasW1 := dot["dir:w1"]; hasW1 {
+			v.mu.Unlock()
+			t.Fatal("expected dir:w1 to be removed from '.' after eviction")
+		}
+	}
+	v.mu.Unlock()
+
+	// Revoke dir:w2: fileWitnesses must become completely empty.
+	if evicted := v.Revoke("dir:w2"); evicted != 1 {
+		t.Fatalf("Revoke(dir:w2) evicted = %d, want 1", evicted)
+	}
+	v.mu.Lock()
+	rem := len(v.fileWitnesses)
+	v.mu.Unlock()
+	if rem != 0 {
+		t.Fatalf("expected fileWitnesses to be empty after eviction + revoke, got %d keys", rem)
+	}
+}

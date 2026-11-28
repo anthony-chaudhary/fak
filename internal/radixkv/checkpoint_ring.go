@@ -402,6 +402,41 @@ func (r *CheckpointRing) evictLocked(lane string, id CheckpointID) {
 	if len(r.checkpts[lane]) == 0 {
 		delete(r.checkpts, lane)
 	}
+	if len(r.order[lane]) == 0 {
+		delete(r.order, lane)
+	}
+}
+
+// Close drops all lanes and checkpoints, releasing every retained physical block
+// reference back to the allocator. Safe to call on nil or multiple times.
+func (r *CheckpointRing) Close() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	for lane, cur := range r.lanes {
+		r.releasePageSet(cur.pageSet)
+		delete(r.lanes, lane)
+	}
+	for lane, ids := range r.order {
+		for _, id := range ids {
+			if cp := r.checkpts[lane][id]; cp != nil {
+				r.releasePageSet(cp.pageSet)
+			}
+		}
+		delete(r.checkpts, lane)
+		delete(r.order, lane)
+	}
+	for lane, cps := range r.checkpts {
+		for _, cp := range cps {
+			if cp != nil {
+				r.releasePageSet(cp.pageSet)
+			}
+		}
+		delete(r.checkpts, lane)
+	}
 }
 
 // String implements fmt.Stringer for a checkpoint id.
