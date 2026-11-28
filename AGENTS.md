@@ -1,10 +1,6 @@
 # AGENTS.md: orientation for coding agents
 
-> Automated-contributor instructions for the shared checkout. Humans: read [`README.md`](README.md) and [`CONTRIBUTING.md`](CONTRIBUTING.md); curated doc map: [`llms.txt`](llms.txt).
-
-## First-class multi-platform invariant (any OS, any GPU)
-
-Keep `fak` co-equal across **macOS, Linux, and Windows** and architected for first-class native inference across **heterogeneous GPUs** behind `internal/compute.Backend` (current top-3 focus: **Apple Metal, NVIDIA CUDA, and AMD ROCm/Vulkan**, plus the `cpu-ref` oracle), rather than hyper-fitting the engine to a single OS or vendor. Vendor-specific kernels, layouts, and fast paths stay behind the HAL and dispatch on `Caps`; never leak single-vendor assumptions into the model loop, scheduler, KV/context MMU, policy floor, or user contract, and never extrapolate a single-box witness across platforms. Canonical doctrine and deterministic docs guard: [`docs/multi-platform-doctrine.md`](docs/multi-platform-doctrine.md).
+> Automated-contributor instructions for the shared checkout. Humans: [`README.md`](README.md), [`CONTRIBUTING.md`](CONTRIBUTING.md); doc map: [`llms.txt`](llms.txt); OS/GPU doctrine: [`docs/multi-platform-doctrine.md`](docs/multi-platform-doctrine.md).
 
 ## What this project is
 
@@ -114,7 +110,7 @@ For transient locks (`MERGE_IN_PROGRESS`, `COLLISION_RISK`, `LOCK_BUSY`), run `g
 
 ## Releasing, planning, and doc map
 
-Use `/release` for full releases ([`docs/releases-channel.md`](docs/releases-channel.md), [`docs/on-demand-releases.md`](docs/on-demand-releases.md)); rollback runbook: [`docs/ROLLBACK.md`](docs/ROLLBACK.md). Keep phased deliverables accurate across product, evidence, and queue axes ([`docs/progress-state-defaults.md`](docs/progress-state-defaults.md), `fak plan-audit`), and update plans in the same commit as the work.
+Use `/release` ([`docs/releases-channel.md`](docs/releases-channel.md), [`docs/on-demand-releases.md`](docs/on-demand-releases.md)); rollback: [`docs/ROLLBACK.md`](docs/ROLLBACK.md). Keep plans accurate ([`docs/progress-state-defaults.md`](docs/progress-state-defaults.md), `fak plan-audit`) in the same commit.
 
 | Need | Read |
 |---|---|
