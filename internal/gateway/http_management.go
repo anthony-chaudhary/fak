@@ -248,7 +248,7 @@ func (s *Server) handleFakSession(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if s.activity != nil {
-				if _, _, _, _, _, ok := s.activity.tokenTotals(traceID); ok || !s.activity.actionCounts(traceID).IsZero() {
+				if s.activity.hasObserved(traceID) {
 					st := SessionState{TraceID: traceID, Run: "running"}
 					writeJSON(w, http.StatusOK, s.enrichSessionState(st))
 					return

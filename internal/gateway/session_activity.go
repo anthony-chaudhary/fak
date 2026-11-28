@@ -187,6 +187,19 @@ func (a *sessionActivity) traces() []string {
 	return res
 }
 
+func (a *sessionActivity) hasObserved(trace string) bool {
+	if a == nil || trace == "" {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	r := a.rec[trace]
+	if r == nil {
+		return false
+	}
+	return r.merger != nil || r.syscallSinceUnixNano != 0 || r.lastActivityUnix != 0 || r.inflightSinceUnix != 0
+}
+
 // traceActivityView is the read projection debugSessions folds onto a session row. Every
 // field is zero-valued when unknown so the wire keeps its omitempty tags: a trace with no
 // record contributes nothing and the pre-activity wire shape stays byte-identical.

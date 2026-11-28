@@ -54,15 +54,16 @@ func (s *Server) handleFakSessions(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if s.activity != nil {
-			traces := s.activity.traces()
-			sessions := make([]SessionState, 0, len(traces))
-			for _, id := range traces {
-				st := SessionState{TraceID: id, Run: "running"}
-				sessions = append(sessions, s.enrichSessionState(st))
+			if traces := s.activity.traces(); len(traces) > 0 {
+				sessions := make([]SessionState, 0, len(traces))
+				for _, id := range traces {
+					st := SessionState{TraceID: id, Run: "running"}
+					sessions = append(sessions, s.enrichSessionState(st))
+				}
+				rows := s.sessionTenantView(r, sessions)
+				writeJSON(w, http.StatusOK, SessionListResponse{Sessions: rows, Count: len(rows)})
+				return
 			}
-			rows := s.sessionTenantView(r, sessions)
-			writeJSON(w, http.StatusOK, SessionListResponse{Sessions: rows, Count: len(rows)})
-			return
 		}
 		writeErr(w, http.StatusNotFound, "session list is not configured")
 		return
