@@ -55,6 +55,8 @@ const (
 
 type servedSessionTurn struct {
 	traceID     string
+	callID      string
+	turnIndex   int
 	state       SessionState
 	maxTokens   int
 	minGapMs    int
@@ -114,6 +116,14 @@ func (s *Server) beginServedRequest(w http.ResponseWriter, r *http.Request) (con
 		}
 	}
 	turn, ok, canceled := s.beginServedSessionTurn(ctx, trace)
+	if r != nil {
+		turn.callID = strings.TrimSpace(r.Header.Get("X-Fak-Call-Id"))
+		if tStr := strings.TrimSpace(r.Header.Get("X-Fak-Turn-Index")); tStr != "" {
+			if idx, err := strconv.Atoi(tStr); err == nil {
+				turn.turnIndex = idx
+			}
+		}
+	}
 	if ok && !canceled && r != nil {
 		markRequestAdmitted(r)
 	}
@@ -448,6 +458,31 @@ func (s *Server) debitServedSessionTurn(ctx context.Context, turn servedSessionT
 	// DebitSession hook. A breach fires its counter + webhook here; the NEXT turn's
 	// beginServedSessionTurn refuses on the accumulated total. No-op when unattached.
 	s.chargeSpend(turn.traceID, usage)
+	if s.activity != nil && turn.traceID != "" && (su.CompletionTokens > 0 || su.PromptTokens > 0 || su.ContextTokens > 0 || su.CacheReadInputTokens > 0 || su.CacheCreationInputTokens > 0) {
+		tIdx := turn.turnIndex
+		if tIdx == 0 && turn.callID == "" {
+			tIdx = s.activity.nextTurnIndex(turn.traceID)
+		}
+		prompt := su.PromptTokens
+		if prompt == 0 {
+			prompt = su.ContextTokens
+		}
+		tot := usage.TotalTokens
+		if tot == 0 {
+			tot = prompt + su.CompletionTokens
+		}
+		s.activity.observeTokenUsage(session.TokenRecord{
+			Source:        session.TokenSourceNetwork,
+			SessionID:     turn.traceID,
+			TurnIndex:     tIdx,
+			CallID:        turn.callID,
+			PromptTokens:  prompt,
+			OutputTokens:  su.CompletionTokens,
+			TotalTokens:   tot,
+			CachedTokens:  su.CacheReadInputTokens,
+			CreatedTokens: su.CacheCreationInputTokens,
+		})
+	}
 	if armLease := armLeaseFromContext(ctx); armLease != nil {
 		armLease.Done(su.CompletionTokens+su.ContextTokens, nil)
 	}

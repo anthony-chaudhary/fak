@@ -43,6 +43,7 @@ type traceActivity struct {
 	syscallSinceUnixNano int64
 	syscallLastUnix      int64
 	merger               *session.MultiSourceTokenMerger
+	turnCounter          int
 }
 
 func (a *sessionActivity) observeSyscallResult(trace, verdict string, result *ResultEnvelope, now time.Time) {
@@ -148,6 +149,42 @@ func (a *sessionActivity) tokenTotals(trace string) (prompt, output, total, cach
 		return p, o, tot, c, cr, true
 	}
 	return 0, 0, 0, 0, 0, false
+}
+
+func (a *sessionActivity) nextTurnIndex(trace string) int {
+	if a == nil || trace == "" {
+		return 0
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	rec := a.getOrMakeLocked(trace, time.Now())
+	rec.turnCounter++
+	return rec.turnCounter
+}
+
+func (a *sessionActivity) tokenRecords(trace string) []session.TokenRecord {
+	if a == nil || trace == "" {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if rec := a.rec[trace]; rec != nil && rec.merger != nil {
+		return rec.merger.Records()
+	}
+	return nil
+}
+
+func (a *sessionActivity) traces() []string {
+	if a == nil {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	res := make([]string, 0, len(a.rec))
+	for id := range a.rec {
+		res = append(res, id)
+	}
+	return res
 }
 
 // traceActivityView is the read projection debugSessions folds onto a session row. Every

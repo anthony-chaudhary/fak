@@ -542,7 +542,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	if s.observeSession == nil && s.table != nil {
 		s.observeSession = func(_ context.Context, traceID string) SessionState {
-			return toGatewaySessionState(s.table.Get(traceID))
+			return s.enrichSessionState(toGatewaySessionState(s.table.Get(traceID)))
 		}
 	}
 	if s.listSessions == nil && s.table != nil {
@@ -550,7 +550,7 @@ func New(cfg Config) (*Server, error) {
 			snap := s.table.Snapshot()
 			out := make([]SessionState, 0, len(snap))
 			for _, st := range snap {
-				out = append(out, toGatewaySessionState(st))
+				out = append(out, s.enrichSessionState(toGatewaySessionState(st)))
 			}
 			return out
 		}

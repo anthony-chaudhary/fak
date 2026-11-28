@@ -228,6 +228,9 @@ func (s *Server) handleFakSession(w http.ResponseWriter, r *http.Request) {
 			s.handleFakSessionSubscribe(w, r, traceID)
 			return
 		}
+		if s.handleSessionTokensVerb(w, r, traceID, verb) {
+			return
+		}
 		if s.handleFakSessionClient(w, r, traceID, verb) {
 			return
 		}
@@ -237,10 +240,21 @@ func (s *Server) handleFakSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if s.observeSession == nil {
+			if s.table != nil {
+				writeJSON(w, http.StatusOK, s.enrichSessionState(toGatewaySessionState(s.table.Get(traceID))))
+				return
+			}
+			if s.activity != nil {
+				if _, _, _, _, _, ok := s.activity.tokenTotals(traceID); ok || !s.activity.actionCounts(traceID).IsZero() {
+					st := SessionState{TraceID: traceID, Run: "running"}
+					writeJSON(w, http.StatusOK, s.enrichSessionState(st))
+					return
+				}
+			}
 			writeErr(w, http.StatusNotFound, "session observe is not configured")
 			return
 		}
-		writeJSON(w, http.StatusOK, s.observeSession(r.Context(), traceID))
+		writeJSON(w, http.StatusOK, s.enrichSessionState(s.observeSession(r.Context(), traceID)))
 	case http.MethodPost:
 		// POST applies a control verb. The verb is required from the path.
 		if verb == "" {
@@ -281,6 +295,9 @@ func (s *Server) handleFakSession(w http.ResponseWriter, r *http.Request) {
 		// git tree witness in one record, so it carries its own body and answers its own
 		// document (session_checkpoint.go) rather than the drive-state control shape.
 		if s.handleSessionCheckpointVerb(w, r, traceID, verb) {
+			return
+		}
+		if s.handleSessionTokensVerb(w, r, traceID, verb) {
 			return
 		}
 		if s.handleFakSessionClient(w, r, traceID, verb) {

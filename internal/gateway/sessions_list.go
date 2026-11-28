@@ -46,9 +46,19 @@ func (s *Server) handleFakSessions(w http.ResponseWriter, r *http.Request) {
 			snap := s.table.Snapshot()
 			sessions := make([]SessionState, 0, len(snap))
 			for _, st := range snap {
-				row := toGatewaySessionState(st)
-				row.Activity = s.activity.actionCounts(row.TraceID)
+				row := s.enrichSessionState(toGatewaySessionState(st))
 				sessions = append(sessions, row)
+			}
+			rows := s.sessionTenantView(r, sessions)
+			writeJSON(w, http.StatusOK, SessionListResponse{Sessions: rows, Count: len(rows)})
+			return
+		}
+		if s.activity != nil {
+			traces := s.activity.traces()
+			sessions := make([]SessionState, 0, len(traces))
+			for _, id := range traces {
+				st := SessionState{TraceID: id, Run: "running"}
+				sessions = append(sessions, s.enrichSessionState(st))
 			}
 			rows := s.sessionTenantView(r, sessions)
 			writeJSON(w, http.StatusOK, SessionListResponse{Sessions: rows, Count: len(rows)})
@@ -59,11 +69,7 @@ func (s *Server) handleFakSessions(w http.ResponseWriter, r *http.Request) {
 	}
 	sessions := append([]SessionState(nil), s.listSessions(r.Context())...)
 	for i := range sessions {
-		// Explicit coverage or nonzero legacy counters belong to the provider;
-		// their observation window cannot safely be summed with this registry.
-		if sessions[i].Activity.IsZero() {
-			sessions[i].Activity = s.activity.actionCounts(sessions[i].TraceID)
-		}
+		sessions[i] = s.enrichSessionState(sessions[i])
 	}
 	rows := s.sessionTenantView(r, sessions)
 	writeJSON(w, http.StatusOK, SessionListResponse{Sessions: rows, Count: len(rows)})
