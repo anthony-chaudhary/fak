@@ -13,7 +13,7 @@ Set total estimate: 4 points (2 tickets x 2 points, ESTIMATED).
 | ID | Title | Status | Unblock event / gate | Estimate |
 | --- | --- | --- | --- | --- |
 | GR-02 | [Read and validate `.rco-allocation.txt` sidecars against the parsed tensor inventory](GR-02-allocation-sidecar-reader.md) | open ([#14093](https://github.com/anthony-chaudhary/fak/issues/14093)) | none (host-testable now) | 2 |
-| GR-04 | [Tensor-class residency mapping with measured NVMe row-read latency floor](GR-04-tensor-class-residency-mapping.md) | open ([#14094](https://github.com/anthony-chaudhary/fak/issues/14094)) | none (design + host measurement now); planner tiering is a named follow-on | 2 |
+| GR-04 | [Tensor-class residency mapping with measured NVMe row-read latency floor](GR-04-tensor-class-residency-mapping.md) | complete ([#14094](https://github.com/anthony-chaudhary/fak/issues/14094)) | none (design + host measurement now); planner tiering is a named follow-on | 2 |
 
 Notes:
 
