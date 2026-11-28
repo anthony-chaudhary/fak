@@ -471,3 +471,52 @@ func TestServeQuantCapabilityBoundedTurnOnSupportedBands(t *testing.T) {
 		t.Fatalf("retained Q6_K expert bulk refused on metal: %v", ref)
 	}
 }
+
+// TestServeArtifactNativeIQResident verifies #14540: native IQ1_M/IQ2_XS/IQ2_XXS
+// artifacts (single or mixed) enter serveArtifactResidentQ4K when every quant
+// band has backend device support, and refuse cleanly otherwise.
+// Calls serveArtifactResidentQ4K directly so fail-to-pass overlays compile against parent.
+//
+// fak-test:runtime fast est=10ms
+func TestServeArtifactNativeIQResident(t *testing.T) {
+	t.Setenv("FAK_Q4K", "")
+
+	newIQBackend := func(iqDtypes ...compute.Dtype) v41PackedBackend {
+		b := v41PackedNativeBackend()
+		for _, dt := range iqDtypes {
+			b.dtypes[dt] = true
+		}
+		return b
+	}
+
+	full := newIQBackend(compute.IQ1_M, compute.IQ2_XXS, compute.IQ2_XS, compute.IQ4_NL, compute.Q5_K, compute.Q8_0)
+	ds41Mixed := ggufload.ArtifactQuant{Name: "mixed(IQ1_M+IQ2_XXS+IQ2_XS+IQ4_NL+Q5_K+Q8_0)"}
+	if !serveArtifactResidentQ4K(full, ds41Mixed) {
+		t.Fatalf("serveArtifactResidentQ4K(%s) = false, want true when all dtypes supported", ds41Mixed.Name)
+	}
+	if !serveArtifactResidentQ4K(full, ggufload.ArtifactQuant{Name: "IQ2_XXS"}) {
+		t.Fatal("single IQ2_XXS artifact refused despite native backend support")
+	}
+	if serveArtifactResidentQ4K(full, ggufload.ArtifactQuant{Name: "Q8_0"}) {
+		t.Fatal("pure Q8_0 artifact admitted as native IQ resident")
+	}
+	if serveArtifactResidentQ4K(full, ggufload.ArtifactQuant{Name: "IQ4_NL"}) {
+		t.Fatal("IQ4_NL-only artifact admitted without low-bit IQ1_M/IQ2_XS/IQ2_XXS")
+	}
+	if serveArtifactResidentQ4K(full, ggufload.ArtifactQuant{Name: "mixed(IQ2_XXS+type999)"}) {
+		t.Fatal("mixed IQ artifact with unknown band type999 admitted")
+	}
+
+	missingIQ2XXS := newIQBackend(compute.IQ1_M, compute.IQ2_XS, compute.IQ4_NL, compute.Q5_K, compute.Q8_0)
+	if serveArtifactResidentQ4K(missingIQ2XXS, ds41Mixed) {
+		t.Fatal("admitted mixed IQ artifact despite missing IQ2_XXS backend support")
+	}
+	if serveArtifactResidentQ4K(nil, ds41Mixed) {
+		t.Fatal("admitted native IQ resident with nil backend")
+	}
+
+	t.Setenv("FAK_Q4K", "0")
+	if serveArtifactResidentQ4K(full, ds41Mixed) {
+		t.Fatal("admitted native IQ resident despite FAK_Q4K=0")
+	}
+}

@@ -428,6 +428,31 @@ func TestExpertCheckpointSourceQ2KFaultMatchesTheEagerSlabSlice(t *testing.T) {
 // kind (compute.NewQ3K, fak#13149), so the tier stages a Q3_K expert exactly like Q2_K. A
 // descriptor is therefore promised AND deliverable; checkpointExpertQuant must ADMIT Q3_K, and the
 // mixed Q2_K/Q3_K V4.1 artifact depends on it.
+// TestExpertCheckpointSourceMapsIQDtypes locks #14540: IQ1_M, IQ2_XS, and
+// IQ2_XXS routed-expert dtypes map into ExpertCheckpointTier so V4.1-Flash IQ
+// checkpoints stage onto the device expert ring without host fallback.
+//
+// fak-test:runtime fast est=5ms
+func TestExpertCheckpointSourceMapsIQDtypes(t *testing.T) {
+	cases := []struct {
+		tensorType TensorType
+		wantQuant  model.ExpertCheckpointQuant
+		wantOK     bool
+	}{
+		{TensorIQ2_XXS, model.ExpertCheckpointIQ2XXS, true},
+		{TensorIQ2_XS, model.ExpertCheckpointIQ2XS, true},
+		{TensorIQ1_M, model.ExpertCheckpointIQ1M, true},
+		{TensorF32, 0, false},
+		{TensorF16, 0, false},
+	}
+	for _, tc := range cases {
+		got, ok := checkpointExpertQuant(tc.tensorType)
+		if ok != tc.wantOK || got != tc.wantQuant {
+			t.Errorf("checkpointExpertQuant(%s) = (%v, %t), want (%v, %t)", tc.tensorType, got, ok, tc.wantQuant, tc.wantOK)
+		}
+	}
+}
+
 func TestExpertCheckpointSourceAdmitsQ3K(t *testing.T) {
 	path, E := glmMoeDsaCheckpointFixture(t, TensorQ3_K)
 

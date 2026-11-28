@@ -91,6 +91,12 @@ func checkpointExpertQuant(t TensorType) (model.ExpertCheckpointQuant, bool) {
 		return model.ExpertCheckpointQ5K, true
 	case TensorQ6_K:
 		return model.ExpertCheckpointQ6K, true
+	case TensorIQ2_XXS:
+		return model.ExpertCheckpointIQ2XXS, true
+	case TensorIQ2_XS:
+		return model.ExpertCheckpointIQ2XS, true
+	case TensorIQ1_M:
+		return model.ExpertCheckpointIQ1M, true
 	}
 	return 0, false
 }

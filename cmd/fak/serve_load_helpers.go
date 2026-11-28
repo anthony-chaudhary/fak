@@ -380,6 +380,69 @@ func serveDeviceResidentQ4K(backend compute.Backend) bool {
 	return os.Getenv("FAK_Q4K") != "0"
 }
 
+// serveArtifactNativeIQResident reports whether an artifact containing IQ1_M,
+// IQ2_XS, or IQ2_XXS tensors has native device support for every quant band
+// present so it can serve through the resident/streamed expert tier (#14540).
+func serveArtifactNativeIQResident(backend compute.Backend, artifact ggufload.ArtifactQuant) bool {
+	if backend == nil || os.Getenv("FAK_Q4K") == "0" ||
+		!backend.Caps().DeviceMemory || !backend.Caps().UploadDtype {
+		return false
+	}
+	raw := strings.TrimSpace(artifact.Name)
+	var parts []string
+	if strings.HasPrefix(raw, "mixed(") && strings.HasSuffix(raw, ")") {
+		inner := strings.TrimSuffix(strings.TrimPrefix(raw, "mixed("), ")")
+		parts = strings.Split(inner, "+")
+	} else if raw != "" && !strings.Contains(raw, "+") {
+		parts = []string{raw}
+	} else {
+		return false
+	}
+	simpleDtypes := map[string]compute.Dtype{
+		"IQ1_M":   compute.IQ1_M,
+		"IQ2_XXS": compute.IQ2_XXS,
+		"IQ2_XS":  compute.IQ2_XS,
+		"IQ4_NL":  compute.IQ4_NL,
+		"Q8_0":    compute.Q8_0,
+		"Q4_K":    compute.Q4_K,
+	}
+	hasLowBitIQ := false
+	for _, part := range parts {
+		name := strings.TrimSpace(part)
+		if name == "IQ1_M" || name == "IQ2_XXS" || name == "IQ2_XS" {
+			hasLowBitIQ = true
+		}
+		if dtype, ok := simpleDtypes[name]; ok {
+			if !compute.BackendSupportsDeviceWeightDtype(backend, dtype) {
+				return false
+			}
+			continue
+		}
+		switch name {
+		case "Q5_K":
+			if !serveNativeDenseQ5K(backend) {
+				return false
+			}
+		case "Q6_K":
+			if !serveNativeDenseQ6K(backend) {
+				return false
+			}
+		case "Q2_K":
+			native, ok := backend.(q2kCapableBackend)
+			if !ok || !native.SupportsQ2K() || !compute.BackendSupportsDeviceWeightDtype(backend, compute.Q2_K) {
+				return false
+			}
+		case "Q3_K":
+			if !serveNativeDenseQ3K(backend) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return hasLowBitIQ
+}
+
 // serveArtifactResidentQ4K gates the runtime load path on both device capability and
 // the encodings in the artifact itself. Backend capability alone must never relabel an
 // all-Q8_0 checkpoint as resident Q4_K.
@@ -394,7 +457,8 @@ func serveArtifactResidentQ4K(backend compute.Backend, artifact ggufload.Artifac
 		return backend == nil && os.Getenv("FAK_Q4K") != "0"
 	}
 	return (artifact.Q4KResident || artifact.Recipe == "UD-Q2_K_XL" || serveArtifactNativeKQuant(backend, artifact) ||
-		serveArtifactMixedQuantHostFallback(backend, artifact)) && serveDeviceResidentQ4K(backend)
+		serveArtifactMixedQuantHostFallback(backend, artifact) ||
+		serveArtifactNativeIQResident(backend, artifact)) && serveDeviceResidentQ4K(backend)
 }
 
 func servePQ2Artifact(artifact ggufload.ArtifactQuant) bool { return artifact.Name == "PQ2_0" }
