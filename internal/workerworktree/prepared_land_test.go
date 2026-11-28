@@ -408,7 +408,7 @@ func TestAcceptPreparedLandLostCASRequiresReprepareWithoutRetry(t *testing.T) {
 
 	cas := 0
 	git := func(root string, args []string) (int, string) {
-		if len(args) >= 4 && args[0] == "update-ref" && args[1] == "refs/heads/main" {
+		if pos, ok := updateRefPositional(args); ok && len(pos) >= 3 && pos[0] == "refs/heads/main" {
 			cas++
 			if rc, out := defaultGit(root, []string{"update-ref", "refs/heads/main", peer, f.base}); rc != 0 {
 				t.Fatalf("advance peer during CAS window: rc=%d out=%s", rc, out)

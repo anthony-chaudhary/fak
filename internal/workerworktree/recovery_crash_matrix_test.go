@@ -151,7 +151,7 @@ var crashTrace string
 
 func crashRun(root string, env map[string]string, args []string) (int, string) {
 	crashTrace += strings.Join(args, " ") + "\n"
-	if len(args) >= 2 && args[0] == "update-ref" && args[1] == "refs/heads/main" {
+	if pos, ok := updateRefPositional(args); ok && len(pos) >= 1 && pos[0] == "refs/heads/main" {
 		return 1, "injected crash before trunk CAS"
 	}
 	c := exec.Command("git", args...)

@@ -98,7 +98,7 @@ func TestIsolatedLandAnchorsCandidateBeforeTrunkCAS(t *testing.T) {
 		t.Fatalf("land = %+v handled=%v", res, handled)
 	}
 	anchors := g.envCallsWithPrefix("update-ref", "--create-reflog")
-	cas := g.callsWithPrefix("update-ref", "refs/heads/main")
+	cas := g.trunkCASCalls("refs/heads/main")
 	if len(anchors) != 1 || len(cas) != 1 {
 		t.Fatalf("anchor=%v cas=%v", anchors, cas)
 	}

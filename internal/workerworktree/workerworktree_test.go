@@ -171,6 +171,40 @@ func (f *fakeGit) callsWithPrefix(prefix ...string) [][]string {
 	return out
 }
 
+// updateRefPositional strips `update-ref` and leading reflog/no-deref flags so
+// test assertions can inspect `<ref> <new> [<old>]` regardless of `-m` attribution.
+func updateRefPositional(args []string) ([]string, bool) {
+	c := stripGlobalFlags(args)
+	if len(c) == 0 || c[0] != "update-ref" {
+		return nil, false
+	}
+	i := 1
+	for i < len(c) {
+		switch c[i] {
+		case "-m":
+			i += 2
+		case "--create-reflog", "--no-deref":
+			i++
+		default:
+			if strings.HasPrefix(c[i], "-") {
+				return nil, false
+			}
+			return c[i:], true
+		}
+	}
+	return nil, false
+}
+
+func (f *fakeGit) trunkCASCalls(target string) [][]string {
+	var out [][]string
+	for _, raw := range f.calls {
+		if pos, ok := updateRefPositional(raw); ok && len(pos) >= 1 && pos[0] == target {
+			out = append(out, pos)
+		}
+	}
+	return out
+}
+
 func contains(args []string, want string) bool {
 	for _, a := range args {
 		if a == want {
@@ -1152,8 +1186,8 @@ func TestLandIsolatedHappyPathUsesTempIndexAndCASRefUpdate(t *testing.T) {
 		t.Fatalf("commit-tree must parent captured HEAD: %v", g.envCalls)
 	}
 	// Branch advanced by a compare-and-swap: new AND old value both pinned.
-	ur := g.callsWithPrefix("update-ref", "refs/heads/main")
-	if len(ur) != 1 || len(ur[0]) != 4 || !strings.HasPrefix(ur[0][2], "newc222") || ur[0][3] != "oldhead000" {
+	ur := g.trunkCASCalls("refs/heads/main")
+	if len(ur) != 1 || len(ur[0]) != 3 || !strings.HasPrefix(ur[0][1], "newc222") || ur[0][2] != "oldhead000" {
 		t.Fatalf("update-ref must CAS new-over-old-HEAD: %v", g.calls)
 	}
 	// Shared working tree synced for the landed paths so trunk builders see the change.
@@ -1388,7 +1422,7 @@ func TestLandIsolatedCandidateVerificationRefusalRequiresReconciliation(t *testi
 	}
 
 	// CAS update must be refused and update-ref must never be called.
-	ur := g.callsWithPrefix("update-ref", "refs/heads/main")
+	ur := g.trunkCASCalls("refs/heads/main")
 	if len(ur) != 0 {
 		t.Fatalf("expected update-ref never to be called, got: %v", ur)
 	}
@@ -1429,7 +1463,7 @@ func TestLandIsolatedPostMergeVerificationSuccessProceedsWithCAS(t *testing.T) {
 	if !verifyCalled || verifiedPath == "/wt" || !strings.Contains(verifiedPath, "fak-cand-validate-") {
 		t.Fatalf("expected verify to be called on isolated candidate dir, called=%v path=%q", verifyCalled, verifiedPath)
 	}
-	ur := g.callsWithPrefix("update-ref", "refs/heads/main")
+	ur := g.trunkCASCalls("refs/heads/main")
 	if len(ur) != 1 {
 		t.Fatalf("expected update-ref to be called once, got: %v", ur)
 	}
@@ -1591,7 +1625,7 @@ func TestLandIsolatedRecoveryRemoteCandidateRefusalRequiresReconciliation(t *tes
 			if got.res.Path != worker {
 				t.Fatalf("refusal path = %q, want preserved worker %q", got.res.Path, worker)
 			}
-			if calls := got.git.callsWithPrefix("update-ref", "refs/heads/main"); len(calls) != 0 {
+			if calls := got.git.trunkCASCalls("refs/heads/main"); len(calls) != 0 {
 				t.Fatalf("pre-CAS refusal moved trunk: %v", calls)
 			}
 			tt.check(t, got.res)
@@ -1647,8 +1681,8 @@ func TestLandIsolatedLostCASRetriesReseedFromNewHEADAndLands(t *testing.T) {
 		t.Fatalf("retry commit-tree must parent the new HEAD: %v", g.envCalls)
 	}
 	// The second CAS pinned the NEW head as old-value — still compare-and-swap, never force.
-	ur := g.callsWithPrefix("update-ref", "refs/heads/main")
-	if len(ur) != 2 || len(ur[1]) != 4 || ur[1][3] != "newhead111" {
+	ur := g.trunkCASCalls("refs/heads/main")
+	if len(ur) != 2 || len(ur[1]) != 3 || ur[1][2] != "newhead111" {
 		t.Fatalf("retry must CAS against the re-resolved HEAD: %v", g.calls)
 	}
 	// Detail records attempts used so the land record shows the contention.
@@ -1674,7 +1708,7 @@ func TestLandIsolatedRetryReapplyConflictRequiresReconciliation(t *testing.T) {
 	if handled || res.OK || res.Code != "reconciliation-required" || !res.Preserved {
 		t.Fatalf("a conflicting re-apply must be a terminal preserved reconciliation result, handled=%v result=%+v", handled, res)
 	}
-	if len(g.envCallsWithPrefix("commit-tree")) != 1 || len(g.callsWithPrefix("update-ref", "refs/heads/main")) != 1 {
+	if len(g.envCallsWithPrefix("commit-tree")) != 1 || len(g.trunkCASCalls("refs/heads/main")) != 1 {
 		t.Fatalf("the conflicted retry must not build/CAS a second commit: env=%v calls=%v", g.envCalls, g.calls)
 	}
 	if len(g.callsWithPrefix("checkout")) != 0 {
