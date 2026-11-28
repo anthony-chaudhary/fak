@@ -174,9 +174,35 @@ func TestClassifyLiveScheduledTasks(t *testing.T) {
 			Execute:   `"C:\Program Files\Google\Chrome\Application\PlatformExperienceHelper\platform_experience_helper.exe"`,
 			Arguments: "--chrome-upload-metrics",
 		},
+		{
+			TaskPath: "\\", TaskName: "PwshHidden", State: "Ready", LogonType: "Interactive",
+			Execute:   `C:\Users\example\AppData\Local\Microsoft\WindowsApps\pwsh.exe`,
+			Arguments: `-NoProfile -NonInteractive -WindowStyle Hidden -Command "fak serve"`,
+		},
+		{
+			TaskPath: "\\", TaskName: "FakRunDirect", State: "Ready", LogonType: "Interactive",
+			Execute:   `C:\Users\example\go\bin\fak-run.exe`,
+			Arguments: `fak-sync agentctl recover`,
+		},
+		{
+			TaskPath: "\\", TaskName: "BatchScript", State: "Ready", LogonType: "Interactive",
+			Execute:   `C:\Users\example\AppData\Local\Temp\huskdel.cmd`,
+			Arguments: "",
+		},
+		{
+			TaskPath: "\\", TaskName: "SSHTunnel", State: "Ready", LogonType: "Interactive",
+			Execute:   `C:\Windows\System32\OpenSSH\ssh.exe`,
+			Arguments: `-N -L 127.0.0.1:18094:127.0.0.1:8080 strix3`,
+		},
 	})
-	if len(rep.Violations) != 2 || !strings.Contains(strings.Join(rep.Violations, "\n"), "VisibleFak") {
-		t.Fatalf("violations = %d %v, want visible interactive cmd and fak tasks", len(rep.Violations), rep.Violations)
+	joinedViolations := strings.Join(rep.Violations, "\n")
+	for _, want := range []string{"VisibleFak", "PwshHidden", "FakRunDirect", "BatchScript", "SSHTunnel"} {
+		if !strings.Contains(joinedViolations, want) {
+			t.Fatalf("violations missing %s: %v", want, rep.Violations)
+		}
+	}
+	if len(rep.Violations) != 6 {
+		t.Fatalf("violations = %d %v, want 6 visible interactive tasks", len(rep.Violations), rep.Violations)
 	}
 	if len(rep.Watchlist) != 3 {
 		t.Fatalf("watchlist = %d %v, want hidden/headless/pythonw/disabled rows", len(rep.Watchlist), rep.Watchlist)

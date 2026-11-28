@@ -737,15 +737,17 @@ func liveTaskWindowless(task LiveScheduledTask) bool {
 	text := strings.ToLower(task.Execute + " " + task.Arguments)
 	return strmatch.ContainsAny(text,
 		"conhost.exe --headless",
-		"-windowstyle hidden",
-		"-nonewwindow",
-		"pythonw.exe")
+		"pythonw.exe",
+		"wscript.exe")
 }
 
 func liveTaskConsoleProne(task LiveScheduledTask) bool {
 	exe := strings.ToLower(filepath.Base(strings.ReplaceAll(strings.Trim(task.Execute, `"`), "\\", "/")))
 	if candidateConsoleTools[exe] || exe == "bash.exe" || exe == "bash" || exe == "pythonw.exe" ||
-		exe == "conhost.exe" || exe == "powershell_ise.exe" || exe == "fak.exe" || exe == "fak-dev.exe" {
+		exe == "conhost.exe" || exe == "powershell_ise.exe" || exe == "fak.exe" || exe == "fak-dev.exe" ||
+		exe == "ssh.exe" || exe == "ssh" ||
+		strings.HasPrefix(exe, "fak-") ||
+		strings.HasSuffix(exe, ".cmd") || strings.HasSuffix(exe, ".bat") {
 		return true
 	}
 	return false
