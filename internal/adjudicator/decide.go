@@ -167,6 +167,12 @@ func (a *Adjudicator) IsNameDenied(tool string) bool {
 	return a.state.Load().policy.HasNameDeny(tool)
 }
 
+// HasNameDeny reports whether the installed policy carries an explicit name-level
+// Deny for tool under the same case folding Adjudicate applies (#14528).
+func (a *Adjudicator) HasNameDeny(tool string) bool {
+	return a.IsNameDenied(tool)
+}
+
 // indexArgPredicates groups arg predicates by their Tool, preserving slice order
 // within each tool (so first-violation-wins is unchanged). Returns nil for the
 // empty set (the common case), preserving Adjudicate's len()==0 fast path. Built
