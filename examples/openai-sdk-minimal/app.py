@@ -27,7 +27,7 @@ BASE = os.environ.get("FAK_BASE_URL", "http://127.0.0.1:8080/v1")
 # fak only requires a key if it was started with --require-key-env; otherwise any
 # value is ignored. So a placeholder is fine for the local, keyless demo.
 KEY = os.environ.get("FAK_GATEWAY_KEY", "local-demo-no-key-required")
-MODEL = os.environ.get("FAK_MODEL", "qwen2.5:1.5b")
+MODEL = os.environ.get("FAK_MODEL", "qwen3.8-3b-q4_k_m")
 
 # The gateway origin (drop the trailing /v1) so we can reach /healthz and /v1/fak/*.
 ORIGIN = BASE.rsplit("/v1", 1)[0]

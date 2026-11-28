@@ -13,7 +13,7 @@
 #   curl -s http://localhost:8080/healthz                     # {"ok":true,...}  (no auth)
 #   curl -s http://localhost:8080/v1/chat/completions \
 #     -H "Authorization: Bearer $FAK_GATEWAY_KEY" \
-#     -d '{"model":"qwen2.5:1.5b","messages":[{"role":"user","content":"Say OK."}]}'
+#     -d '{"model":"qwen3:4b","messages":[{"role":"user","content":"Say OK."}]}'
 
 services:
   ollama:
@@ -38,7 +38,7 @@ services:
         condition: service_healthy
     environment:
       - OLLAMA_HOST=ollama:11434
-    entrypoint: ["/bin/sh", "-c", "ollama pull qwen2.5:1.5b"]
+    entrypoint: ["/bin/sh", "-c", "ollama pull qwen3:4b"]
     restart: "no"
 
   fak:

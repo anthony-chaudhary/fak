@@ -458,7 +458,7 @@ func benchFleetRemoteCommand(req benchFleetRequest) string {
 			return benchFleetLabPrefix() + "CUDA_HOME=/usr/local/cuda FAK_CUDA_ARCH=sm_80 bash tools/run_485_acceptance_on_gpu.sh"
 		}
 		if req.Machine == "gcp-g2-l4-32" {
-			return "printf 'FAK_BENCH_NODE='; hostname; curl -fsS -o /tmp/fak-bench-response -w 'FAK_BENCH_HTTP=%{http_code} FAK_BENCH_SECONDS=%{time_total}' -H 'Content-Type: application/json' -d '{\"model\":\"qwen2.5-0.5b-gpu\",\"messages\":[{\"role\":\"user\",\"content\":\"Say benchmark ok\"}],\"max_tokens\":4}' http://127.0.0.1:8082/v1/chat/completions && echo && cat /tmp/fak-bench-response"
+			return "printf 'FAK_BENCH_NODE='; hostname; curl -fsS -o /tmp/fak-bench-response -w 'FAK_BENCH_HTTP=%{http_code} FAK_BENCH_SECONDS=%{time_total}' -H 'Content-Type: application/json' -d '{\"model\":\"qwen3.8-3b-q4_k_m\",\"messages\":[{\"role\":\"user\",\"content\":\"Say benchmark ok\"}],\"max_tokens\":4}' http://127.0.0.1:8082/v1/chat/completions && echo && cat /tmp/fak-bench-response"
 		}
 		arch := ""
 		switch req.Machine {
