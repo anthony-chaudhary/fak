@@ -117,6 +117,10 @@ func printUnknownVerb(w io.Writer, verb string) {
 
 func dispatchCoreVerbA(name string, args []string) bool {
 	switch name {
+	case "login":
+		cmdLogin(args)
+	case "talk":
+		cmdTalk(args)
 	case "redteam":
 		cmdRedTeam(args)
 	case "agent":
