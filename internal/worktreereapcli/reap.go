@@ -124,6 +124,9 @@ func RunSingle(stdout, stderr io.Writer, root, target, superseded string, maxWai
 		fmt.Fprintf(stderr, "WIP_LIFECYCLE_CAPTURE_ADVISORY phase=before kind=worker-reap operation=%s error=%q\n", receipt.OperationID, advisory)
 	}
 	if err := registeredTarget(root, target, git); err != nil {
+		if ctx.Err() != nil {
+			return refuse(workerworktree.ReapCodeTimeout, "single-worktree reap deadline exceeded", err.Error())
+		}
 		return refuse("REAP_PATH_REFUSED", "registration changed during lifecycle capture", err.Error())
 	}
 	result := workerworktree.ReapChecked(root, target, strings.TrimSpace(superseded), git)
