@@ -533,7 +533,7 @@ func TestResponsesLiveWriterFailureStopsSelectedTurn(t *testing.T) {
 					if failAt > 6 {
 						wantCalls = 2
 					}
-					if p.sinkError != want || p.contextError != nil || p.sinkCalls != wantCalls {
+					if p.sinkError != want || !errors.Is(p.contextError, context.Canceled) || p.sinkCalls != wantCalls {
 						t.Fatalf("sink cause/early abort lost: err=%v ctx=%v calls=%d", p.sinkError, p.contextError, p.sinkCalls)
 					}
 				} else if p.sinkError != nil {
