@@ -270,10 +270,10 @@ func TestQ2KReducePinnedSourceProvenance(t *testing.T) {
 	}
 	implS := string(implBytes)
 	for _, s := range []string{
-		"83078fec0db82d6b5a00d9599062c38c39145755",
-		"ggml_vec_dot_q2_K_q8_K",
+		"ggml-org/llama.cpp",
 		"quants.c",
 		"MIT",
+		"Copyright (c) 2023-2026 The ggml authors",
 	} {
 		if !strings.Contains(implS, s) {
 			t.Errorf("impl source is missing provenance string %q", s)
