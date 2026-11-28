@@ -228,3 +228,41 @@ func TestInkling2FitReservesActivationAndSpecHeadroom(t *testing.T) {
 		t.Fatalf("ResolveInkling2ServeEnvelope(SpecActive=true) MaxCtx=%d exceeds KV+prefill+DSpark budget: %v", envSpec.MaxCtx, err)
 	}
 }
+
+// TestInkling2AutoClimb16GWithSpecAndNVFP4 verifies that 16 GiB GPUs auto-climb
+// directly to the maximum resident context that fits live free VRAM (past 18.6k+)
+// without being artificially clamped at 16384.
+func TestInkling2AutoClimb16GWithSpecAndNVFP4(t *testing.T) {
+	hp := inkling2MiniKVShape()
+	hp.Hidden = 2304
+	hp.ExpertsUsed = 8
+	hp.ExpertWidth = 768
+	const free16G = int64(2611609600) // ~2.43 GiB free after weights
+
+	for _, tc := range []struct {
+		name    string
+		kvDtype ServeKVDType
+	}{
+		{"nvfp4", ServeKVNVFP4},
+		{"fp8", ServeKVFP8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kv := tc.kvDtype
+			env := ResolveInkling2ServeEnvelope(hp, free16G, Inkling2ServeCaps{
+				BackendName:   "cuda",
+				BatchEligible: true,
+				F16Ready:      true,
+				FP8Ready:      true,
+				NVFP4Ready:    true,
+				SpecActive:    true,
+			}, Inkling2ServeOverrides{KVDtype: &kv})
+			if env.MaxCtx <= 18604 {
+				t.Fatalf("%s 16G auto-climb MaxCtx=%d, want > 18604", tc.name, env.MaxCtx)
+			}
+			otherSpec := inkling2ResidentOtherBytes(hp, inkling2ArenaFloats, max(env.DefaultChunk, inkling2PrefillChunkBase), hp.ExpertWidth) + inkling2DSparkDraftReserveBytes
+			if _, err := inkling2KVFitFor(hp, env.MaxCtx, true, env.DefaultChunk, env.KVDtype, otherSpec, free16G); err != nil {
+				t.Fatalf("%s auto-climbed MaxCtx=%d exceeds KV+prefill+DSpark budget: %v", tc.name, env.MaxCtx, err)
+			}
+		})
+	}
+}

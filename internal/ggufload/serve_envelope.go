@@ -181,7 +181,7 @@ func resolveServeEnvelopeMaxCtx(budget ModelMemoryBudget, c ServeEnvelopeConstra
 		return c.DefaultCtx
 	}
 	ceiling := c.AutoCtxCeiling
-	if kvDtype != ServeKVF32 && freeBytes >= 8<<30 {
+	if kvDtype != ServeKVF32 {
 		ceiling = c.ResidentCtxFitMax
 	}
 	if c.HardMaxCtx > 0 && ceiling > c.HardMaxCtx {
