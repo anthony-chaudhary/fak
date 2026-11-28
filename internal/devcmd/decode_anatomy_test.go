@@ -315,13 +315,13 @@ func TestDecodeAnatomyLaunchSyncStormEstimates(t *testing.T) {
 	}
 }
 
-// TestDecodeAnatomyGreenBaseline passes the gate on an aegis-shaped committed
-// receipt: complete µs-witnessed kernel profile, ~2 syncs/tok, host_share
-// nested under native_timing (UNKNOWN to the hostshare reader, never a
-// fabricated zero). The second row is an ABBA control arm: a decode claim
+// TestDecodeAnatomyGreenBaseline verifies the gate on an aegis-shaped committed
+// receipt: complete µs-witnessed kernel profile, ~2 syncs/tok, with host_share
+// nested under native_timing now consumed (flagged as CPU-heavy host_share failure
+// instead of remaining falsely unknown). The second row is an ABBA control arm: a decode claim
 // with NO profile section at all — it must not be flagged as ESTIMATED,
 // which is what keeps committed rollups (whose -off arms carry no structured
-// profile) green. Mirrors the green run on real committed receipts.
+// profile) green.
 func TestDecodeAnatomyGreenBaseline(t *testing.T) {
 	// fak-test:runtime fast est=50ms lane=default
 	recDir, root := writeAnatomyFixture(t, map[string]string{
@@ -329,11 +329,11 @@ func TestDecodeAnatomyGreenBaseline(t *testing.T) {
 			`{"request_id":"r2","schema":"fak.gateway.perf-record.v1","unix_ms":1793703910452,"finish_reason":"stop","prompt_tokens":15,"completion_tokens":30,"decode_tps":105.0,"model":"Qwen2.5-Coder-3B-Instruct-Q4_K_M","backend":"cuda","native_timing":{"decode_ms":300.0,"decode_tokens":30,"decode_tps":105.0,"host_share":1.0}}` + "\n",
 	}, nil)
 	code, res, errOut := runDecodeAnatomyJSON(t, "--receipts", recDir, "--root", root)
-	if code != 0 {
-		t.Fatalf("exit = %d, want 0 (green baseline); stderr=%s", code, errOut)
+	if code != 1 {
+		t.Fatalf("exit = %d, want 1; stderr=%s", code, errOut)
 	}
-	if res.Verdict != "pass" || len(res.Failures) != 0 {
-		t.Fatalf("verdict/failures = %s/%v, want pass/[]", res.Verdict, res.Failures)
+	if res.Verdict != "fail" || len(res.Failures) != 1 || res.Failures[0] != SignalHostShare {
+		t.Fatalf("verdict/failures = %s/%v, want fail/[%s]", res.Verdict, res.Failures, SignalHostShare)
 	}
 	launches, _ := signalByID(res, SignalLaunchesPerToken)
 	// 74.25 + 37.125 + 92.8125 = 204.1875 kernel invocations/tok.
@@ -348,8 +348,8 @@ func TestDecodeAnatomyGreenBaseline(t *testing.T) {
 		t.Fatalf("syncs = value %v status %s, want 2.0625/pass", syncs.Value, syncs.Status)
 	}
 	hs, _ := signalByID(res, SignalHostShare)
-	if hs.Status != AnatomyUnknown || hs.Value != nil {
-		t.Fatalf("host_share = status %s value %v, want unknown/nil (nested host_share is not top-level evidence)", hs.Status, hs.Value)
+	if hs.Status != AnatomyFail || hs.Value == nil || *hs.Value != 1.0 {
+		t.Fatalf("host_share = status %s value %v, want fail/1.0", hs.Status, hs.Value)
 	}
 	prof, _ := signalByID(res, SignalProfileReceiptMissing)
 	if prof.Status != AnatomyPass || prof.Value == nil || *prof.Value != 0 {

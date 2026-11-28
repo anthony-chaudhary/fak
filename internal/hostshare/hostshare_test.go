@@ -315,3 +315,88 @@ func TestMalformedContentIsSkipped(t *testing.T) {
 		t.Errorf("malformed = %v", rep.MalformedFiles)
 	}
 }
+
+func TestNativeGatewayHostShare(t *testing.T) {
+	// 1. Valid native gateway record with host_share = 0.8 -> SourceGatewayHostShare, value 0.8
+	validRow := `{"schema":"fak.gateway.perf-record.v1","unix_ms":1793703910451,"decode_ms":100.0,"decode_steps":10,"native_timing":{"decode_ms":100.0,"host_share":0.8}}`
+	rep, err := ScanReport([]string{writeTemp(t, "valid-gw.json", validRow)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Readings) != 1 {
+		t.Fatalf("got %d readings, want 1", len(rep.Readings))
+	}
+	r := rep.Readings[0]
+	if r.HostShare == nil || *r.HostShare != 0.8 {
+		t.Fatalf("HostShare = %v, want 0.8", r.HostShare)
+	}
+	if r.Source != SourceGatewayHostShare {
+		t.Fatalf("Source = %q, want %q", r.Source, SourceGatewayHostShare)
+	}
+	if v := Verdict(r.HostShare, 0.30); v != "LAUNCH-BOUND" {
+		t.Fatalf("Verdict = %q, want LAUNCH-BOUND", v)
+	}
+
+	// 2. Value > 1 (multi-core process CPU / wall) is preserved, not clamped
+	overRow := `{"schema":"fak.gateway.perf-record.v1","unix_ms":1793703910452,"decode_ms":100.0,"decode_steps":10,"native_timing":{"decode_ms":100.0,"host_share":1.5}}`
+	repOver, err := ScanReport([]string{writeTemp(t, "over-gw.json", overRow)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repOver.Readings[0].HostShare == nil || *repOver.Readings[0].HostShare != 1.5 {
+		t.Fatalf("HostShare = %v, want 1.5", repOver.Readings[0].HostShare)
+	}
+
+	// 3. Negative or NaN/Inf stays unknown
+	negRow := `{"schema":"fak.gateway.perf-record.v1","unix_ms":1793703910453,"decode_ms":100.0,"decode_steps":10,"native_timing":{"decode_ms":100.0,"host_share":-0.1}}`
+	repNeg, err := ScanReport([]string{writeTemp(t, "neg-gw.json", negRow)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repNeg.Readings[0].HostShare != nil {
+		t.Fatalf("HostShare = %v, want nil for negative", repNeg.Readings[0].HostShare)
+	}
+
+	// 4. Missing positive decode_ms -> unknown
+	noDecodeMs := `{"schema":"fak.gateway.perf-record.v1","unix_ms":1793703910454,"decode_steps":10,"native_timing":{"decode_ms":0,"host_share":0.5}}`
+	repNoMs, err := ScanReport([]string{writeTemp(t, "no-ms-gw.json", noDecodeMs)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repNoMs.Readings[0].HostShare != nil {
+		t.Fatalf("HostShare = %v, want nil for zero decode_ms", repNoMs.Readings[0].HostShare)
+	}
+
+	// 5. Zero decode_steps -> unknown
+	noSteps := `{"schema":"fak.gateway.perf-record.v1","unix_ms":1793703910455,"decode_ms":100.0,"decode_steps":0,"native_timing":{"decode_ms":100.0,"host_share":0.5}}`
+	repNoSteps, err := ScanReport([]string{writeTemp(t, "no-steps-gw.json", noSteps)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repNoSteps.Readings[0].HostShare != nil {
+		t.Fatalf("HostShare = %v, want nil for zero decode_steps", repNoSteps.Readings[0].HostShare)
+	}
+
+	// 6. Unrelated schema -> unknown
+	otherSchema := `{"schema":"other.schema.v1","unix_ms":1793703910456,"decode_ms":100.0,"decode_steps":10,"native_timing":{"decode_ms":100.0,"host_share":0.5}}`
+	repOther, err := ScanReport([]string{writeTemp(t, "other-schema.json", otherSchema)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(repOther.Readings) > 0 && repOther.Readings[0].HostShare != nil {
+		t.Fatalf("HostShare = %v, want nil for other schema", repOther.Readings[0].HostShare)
+	}
+
+	// 7. Direct top-level host_share retains precedence
+	directPrecedence := `{"schema":"fak.gateway.perf-record.v1","unix_ms":1793703910457,"host_share":0.2,"decode_ms":100.0,"decode_steps":10,"native_timing":{"decode_ms":100.0,"host_share":0.8}}`
+	repDirect, err := ScanReport([]string{writeTemp(t, "direct-prec.json", directPrecedence)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repDirect.Readings[0].HostShare == nil || *repDirect.Readings[0].HostShare != 0.2 {
+		t.Fatalf("HostShare = %v, want 0.2 (direct precedence)", repDirect.Readings[0].HostShare)
+	}
+	if repDirect.Readings[0].Source != SourceHostShareRecorded {
+		t.Fatalf("Source = %q, want %q", repDirect.Readings[0].Source, SourceHostShareRecorded)
+	}
+}

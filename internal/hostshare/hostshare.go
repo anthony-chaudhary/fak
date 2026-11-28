@@ -14,6 +14,8 @@
 //   - the native v3 host-overhead decomposition on perf receipts:
 //     repetitions[].host_phase_us over repetitions[].decode_milliseconds,
 //     averaged over the repetitions that record both,
+//   - the native gateway perf-record timing (schema fak.gateway.perf-record.v1):
+//     native_timing.host_share with positive decode wall time and at least one decode step,
 //   - a recorded device-busy fraction (device_busy / device_busy_p50): host_share = 1 - device_busy,
 //   - a recorded GPU busy percent (gpu_busy_percent / gpu_busy_p50): host_share = 1 - pct/100,
 //   - a recorded ms/token split (gpu_ms_per_token over wall_ms_per_token): host_share = 1 - gpu/wall.
@@ -44,6 +46,7 @@ import (
 const (
 	SourceHostShareRecorded      = "host-share-recorded"
 	SourceHostPhaseDecomposition = "host-phase-decomposition"
+	SourceGatewayHostShare       = "gateway-host-share"
 	SourceDeviceBusyFraction     = "device-busy-fraction"
 	SourceGPUBusyPercent         = "gpu-busy-percent"
 	SourceMSPerTokenSplit        = "ms-per-token-split"
@@ -53,6 +56,10 @@ const (
 // (fak-native-performance-receipt/v1|v2) whose repetitions bound the decode
 // window even though the schema records no device-busy fraction.
 const nativeReceiptSchemaPrefix = "fak-native-performance-receipt/"
+
+// gatewayPerfRecordSchema matches the native gateway performance records
+// (fak.gateway.perf-record.v1) which record CPU/wall timing under native_timing.
+const gatewayPerfRecordSchema = "fak.gateway.perf-record.v1"
 
 // maxFileBytes bounds one scanned file; receipts and profile notes are KiB-scale.
 const maxFileBytes = 16 << 20
@@ -249,6 +256,9 @@ func deriveHostShare(rec map[string]any) (*float64, string) {
 	if v, ok := nativeHostPhaseShare(rec); ok {
 		return &v, SourceHostPhaseDecomposition
 	}
+	if v, ok := nativeGatewayHostShare(rec); ok {
+		return &v, SourceGatewayHostShare
+	}
 	if v, ok := finitePositiveInRange(rec, "device_busy", 0, 1); ok {
 		hs := clamp01(1 - v)
 		return &hs, SourceDeviceBusyFraction
@@ -309,6 +319,54 @@ func nativeHostPhaseShare(rec map[string]any) (float64, bool) {
 		return 0, false
 	}
 	return sum / n, true
+}
+
+// nativeGatewayHostShare reads the native gateway perf-record host share:
+// schema must exactly match fak.gateway.perf-record.v1, native_timing.host_share
+// must be finite and nonnegative, decode wall time must be positive, and at least
+// one decode step must be recorded. Values above 1 are preserved (process-CPU/wall
+// semantics).
+func nativeGatewayHostShare(rec map[string]any) (float64, bool) {
+	schema, _ := rec["schema"].(string)
+	if schema != gatewayPerfRecordSchema {
+		return 0, false
+	}
+	nt, ok := rec["native_timing"].(map[string]any)
+	if !ok {
+		return 0, false
+	}
+	v, ok := numField(nt, "host_share")
+	if !ok || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		return 0, false
+	}
+	decodeMs, ok := numField(nt, "decode_ms")
+	if !ok || decodeMs <= 0 {
+		decodeMs, ok = numField(rec, "decode_ms")
+	}
+	if !ok || decodeMs <= 0 {
+		return 0, false
+	}
+	steps := 0.0
+	if km, ok := nt["kernels"].(map[string]any); ok {
+		if s, ok := numField(km, "decode_steps"); ok && s > 0 {
+			steps = s
+		}
+	}
+	if steps == 0 {
+		if s, ok := numField(nt, "decode_steps"); ok && s > 0 {
+			steps = s
+		} else if s, ok := numField(rec, "decode_steps"); ok && s > 0 {
+			steps = s
+		} else if s, ok := numField(nt, "decode_tokens"); ok && s > 0 {
+			steps = s
+		} else if s, ok := numField(rec, "completion_tokens"); ok && s > 0 {
+			steps = s
+		}
+	}
+	if steps < 1 {
+		return 0, false
+	}
+	return v, true
 }
 
 // extractModel best-efforts the model identity from common record shapes.
