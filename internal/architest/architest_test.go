@@ -1492,6 +1492,7 @@ var chatEndpointRole = map[string]string{
 	"agentxbench":       "the off-path AgentX benchmark client against a declared OpenAI-compatible endpoint (not a live planner)",
 	"gym":               "the off-path sandbox evaluation gym scenario runner against an ephemeral gateway (not a live planner)",
 	"amdgpu":            "the off-path hardware-in-the-loop Strix Halo inference verification client (not a live planner)",
+	"localappcert":      "the off-path local-app six-gate certification probe client against a local OpenAI-compatible serving endpoint (not a live planner)",
 }
 
 // TestSingleOpenAIChatClient pins the T4 fix as an architecture invariant: the
