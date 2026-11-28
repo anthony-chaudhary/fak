@@ -293,3 +293,49 @@ func TestQ4KLoaderQwen38MTPDefaultStillDropsSidecar(t *testing.T) {
 		t.Fatal("target-only load retained MTP sidecar storage")
 	}
 }
+
+func TestQ4KLoaderRetainsQ80AndMixedKQuantMTPWeights(t *testing.T) {
+	overrides := map[string]TensorType{
+		"blk.1.attn_q.weight":      TensorQ6_K,
+		"blk.1.attn_k.weight":      TensorQ8_0,
+		"blk.1.attn_v.weight":      TensorQ8_0,
+		"blk.1.attn_output.weight": TensorQ6_K,
+		"blk.1.ffn_gate.weight":    TensorQ6_K,
+		"blk.1.ffn_up.weight":      TensorQ6_K,
+		"blk.1.ffn_down.weight":    TensorQ2_K,
+	}
+	ws := qwen38MTPFixture(t, "", overrides)
+	plan, err := ws.EstimateQ4KLoadMemoryPlan(WithMTPRetention(true))
+	if err != nil {
+		t.Fatalf("EstimateQ4KLoadMemoryPlan(Q8_0/Q6_K/Q2_K MTP): %v", err)
+	}
+	m, err := ws.QuantModelQ4KProfileOptions(nil, WithMTPRetention(true))
+	if err != nil {
+		t.Fatalf("QuantModelQ4KProfileOptions(Q8_0/Q6_K/Q2_K MTP): %v", err)
+	}
+	t.Cleanup(func() { _ = m.CloseWeights() })
+
+	if got, want := m.ResidentReport().TotalResidentBytes, plan.Total(); got != want {
+		t.Fatalf("TotalResidentBytes=%d (report=%+v), plan.Total()=%d (plan=%+v)", got, m.ResidentReport(), want, plan)
+	}
+	for _, name := range []string{
+		"mtp.fc.weight",
+		"mtp.layers.0.self_attn.k_proj.weight",
+		"mtp.layers.0.self_attn.v_proj.weight",
+	} {
+		if !m.HasQ8(name) {
+			t.Errorf("%s not retained in Q8 store", name)
+		}
+	}
+	for _, name := range []string{
+		"mtp.layers.0.self_attn.q_proj.weight",
+		"mtp.layers.0.self_attn.o_proj.weight",
+		"mtp.layers.0.mlp.gate_proj.weight",
+		"mtp.layers.0.mlp.up_proj.weight",
+		"mtp.layers.0.mlp.down_proj.weight",
+	} {
+		if !m.HasKQuant(name) {
+			t.Errorf("%s not retained in KQuant store", name)
+		}
+	}
+}

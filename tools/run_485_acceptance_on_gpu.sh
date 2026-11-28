@@ -99,7 +99,7 @@ case "$ARCH" in sm_*) ;; *) ARCH="sm_$ARCH";; esac
 # ---- compile the CUDA kernels into libfakcuda.a -----------------------------------
 echo "[485] nvcc compile kernels ($ARCH) ..."
 ( cd "$PKG_DIR"
-  "$NVCC" -O3 -std=c++14 -arch="$ARCH" -ccbin "${FAK_NVCC_CCBIN:-/usr/bin/g++}" $INC \
+  "$NVCC" -O3 -std=c++17 -arch="$ARCH" -ccbin "${FAK_NVCC_CCBIN:-/usr/bin/g++}" $INC \
       -Xcompiler -fPIC -c cuda_kernels.cu -o cuda_kernels.o
   ar rcs libfakcuda.a cuda_kernels.o
   echo "[485] built $(ls -la libfakcuda.a | awk '{print $5}') byte libfakcuda.a" )

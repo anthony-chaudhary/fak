@@ -1110,16 +1110,47 @@ var qwen35MTPResidentTypes = map[string]TensorType{
 	"mtp.layers.0.mlp.down_proj.weight":    TensorQ6_K,
 }
 
+func qwen35MTPAllowedType(canon string, got TensorType) (want TensorType, matrix bool, ok bool) {
+	want, matrix = qwen35MTPResidentTypes[canon]
+	if !matrix {
+		return 0, false, false
+	}
+	if got == want {
+		return want, true, true
+	}
+	// Additional Q8_0 / Q6_K / Q2_K MTP matrix types supported by QuantBuilder
+	// (e.g. UD-Q2_K_XL attention/MLP projections). mtp.fc.weight remains Q8_0-only
+	// here until internal/model's QuantBuilder exposes a Q6_K entry point for it.
+	switch canon {
+	case "mtp.layers.0.self_attn.q_proj.weight",
+		"mtp.layers.0.self_attn.o_proj.weight":
+		ok = got == TensorQ6_K
+	case "mtp.layers.0.self_attn.k_proj.weight",
+		"mtp.layers.0.self_attn.v_proj.weight":
+		ok = got == TensorQ8_0
+	case "mtp.layers.0.mlp.gate_proj.weight",
+		"mtp.layers.0.mlp.up_proj.weight":
+		ok = got == TensorQ6_K || got == TensorQ2_K
+	case "mtp.layers.0.mlp.down_proj.weight":
+		ok = got == TensorQ2_K
+	}
+	return want, true, ok
+}
+
 // reorderQwen35MTPQ4KRows performs the same rotary row permutation as the f32
 // normalization path, but copies whole independently-quantized Q4_K rows. The
 // operation is lossless: no block is decoded or requantized.
 func reorderQwen35MTPQ4KRows(name string, raw []byte, shape []int, cfg model.Config) ([]byte, error) {
+	return reorderQwen35MTPRows(name, raw, shape, cfg, blockQ4KBytes)
+}
+
+func reorderQwen35MTPRows(name string, raw []byte, shape []int, cfg model.Config, blockBytes int) ([]byte, error) {
 	if len(shape) != 2 || shape[1] <= 0 || shape[1]%qkK != 0 {
-		return nil, fmt.Errorf("gguf: Qwen MTP tensor %s cannot reorder Q4_K shape %v", name, shape)
+		return nil, fmt.Errorf("gguf: Qwen MTP tensor %s cannot reorder K-quant shape %v", name, shape)
 	}
-	rowBytes := shape[1] / qkK * blockQ4KBytes
+	rowBytes := shape[1] / qkK * blockBytes
 	if shape[0] > math.MaxInt/rowBytes || len(raw) != shape[0]*rowBytes {
-		return nil, fmt.Errorf("gguf: Qwen MTP tensor %s has %d Q4_K bytes for shape %v", name, len(raw), shape)
+		return nil, fmt.Errorf("gguf: Qwen MTP tensor %s has %d K-quant bytes for shape %v", name, len(raw), shape)
 	}
 	dst := make([]byte, len(raw))
 	copyRow := func(dstRow, srcRow int) {
@@ -1176,25 +1207,46 @@ func (s *WeightSource) computeQwen35MTPQ4KTensorWork(info TensorInfo, canon stri
 		tw.err = err
 		return tw
 	}
-	wantType, matrix := qwen35MTPResidentTypes[canon]
+	wantType, matrix, typeOK := qwen35MTPAllowedType(canon, info.Type)
 	if matrix {
-		if info.Type != wantType {
+		if !typeOK {
 			tw.err = fmt.Errorf("gguf: Qwen MTP tensor %s has type %s, want %s", canon, info.Type, wantType)
 			return tw
 		}
-		if strings.HasSuffix(canon, ".q_proj.weight") || strings.HasSuffix(canon, ".k_proj.weight") {
-			var err error
-			raw, err = reorderQwen35MTPQ4KRows(canon, raw, shape, cfg)
+		if info.Type == TensorQ8_0 && canon != "mtp.fc.weight" {
+			data, err := dequantF32Limited(info, raw, innerWorkers)
 			if err != nil {
 				tw.err = err
 				return tw
 			}
+			data, err = normalizeCanonicalTensorData(canon, data, cfg)
+			if err != nil {
+				tw.err = err
+				return tw
+			}
+			tw.pending = []pendingTensor{{name: canon, shape: shape, f32: data}}
+			tw.acctType, tw.acctBytes, tw.acctTensors = info.Type.String(), tensorOnDiskBytes(info), 1
+			return tw
+		}
+		reorderedQK := false
+		if strings.HasSuffix(canon, ".q_proj.weight") || strings.HasSuffix(canon, ".k_proj.weight") {
+			blockBytes := blockQ4KBytes
+			if info.Type == TensorQ6_K {
+				blockBytes = blockQ6KBytes
+			}
+			var err error
+			raw, err = reorderQwen35MTPRows(canon, raw, shape, cfg, blockBytes)
+			if err != nil {
+				tw.err = err
+				return tw
+			}
+			reorderedQK = true
 		}
 		tw.pending = []pendingTensor{{
 			resident:         true,
 			residentType:     info.Type,
-			canonicalMTPQ4K:  info.Type == TensorQ4_K && (strings.HasSuffix(canon, ".q_proj.weight") || strings.HasSuffix(canon, ".k_proj.weight")),
-			canonicalMTPFCQ8: canon == "mtp.fc.weight",
+			canonicalMTPQ4K:  reorderedQK && info.Type == TensorQ4_K,
+			canonicalMTPFCQ8: canon == "mtp.fc.weight" && info.Type == TensorQ8_0,
 			name:             canon,
 			shape:            shape,
 			raw:              raw,

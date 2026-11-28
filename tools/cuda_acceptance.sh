@@ -146,7 +146,7 @@ run_nvfp4_w4a4_family() {
   done
   echo "[nvfp4] nvcc compile kernels ($arch) ..."
   if ! ( cd "$pkg_dir"
-    "$nvcc" -O3 -std=c++14 -arch="$arch" -ccbin "${FAK_NVCC_CCBIN:-/usr/bin/g++}" $inc \
+    "$nvcc" -O3 -std=c++17 -arch="$arch" -ccbin "${FAK_NVCC_CCBIN:-/usr/bin/g++}" $inc \
       -Xcompiler -fPIC -c cuda_kernels.cu -o cuda_kernels.o
     ar rcs libfakcuda.a cuda_kernels.o ); then
     echo "[nvfp4] FAIL: kernel build failed for $arch."

@@ -295,11 +295,12 @@ func (s *WeightSource) walkQ4KLoadStorage(opts []Q4KLoadOption, visit func(q4kTe
 			if err := validateQwen35MTPShape(canon, shape, cfg); err != nil {
 				return fail(err)
 			}
-			wantType, matrix := qwen35MTPResidentTypes[canon]
+			wantType, matrix, typeOK := qwen35MTPAllowedType(canon, info.Type)
 			if !matrix {
 				wantType = TensorF32
+				typeOK = info.Type == TensorF32
 			}
-			if info.Type != wantType {
+			if !typeOK {
 				return fail(fmt.Errorf("gguf: Qwen MTP tensor %s has type %s, want %s", canon, info.Type, wantType))
 			}
 			qwenMTPSeen[canon] = true
@@ -329,8 +330,8 @@ func (s *WeightSource) walkQ4KLoadStorage(opts []Q4KLoadOption, visit func(q4kTe
 		// loader retains the packed tensor.
 		retainKQuant := denseKQuantRetained(loadOpts, info.Type)
 		packedKQuant := info.Type != TensorQ4_K && residentable &&
-			((qwenMTP && info.Type == TensorQ6_K) || nativeRows || tiledOut || (info.Type == TensorPQ2_0 && prismPQ2ResidentEligible(cfg, canon, loadOpts.prismGDNVGrouped)) ||
-				(retainKQuant && model.ResidentKQuantEligible(cfg, canon)))
+			((qwenMTP && (info.Type == TensorQ6_K || info.Type == TensorQ2_K)) || nativeRows || tiledOut || (info.Type == TensorPQ2_0 && prismPQ2ResidentEligible(cfg, canon, loadOpts.prismGDNVGrouped)) ||
+				(!qwenMTP && retainKQuant && model.ResidentKQuantEligible(cfg, canon)))
 		n, dtype := payload, ggufTensorDTypeLabel(info.Type)
 		var kind q4kStorageKind
 		switch {
