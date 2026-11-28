@@ -1,6 +1,7 @@
 package compute
 
 import (
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -881,6 +882,21 @@ func DiskInfo(path string) (total, free int64, known bool) {
 	return diskInfo(path)
 }
 
+const (
+	// DefaultDeviceHeadroomFraction is the canonical fraction of device memory reserved for
+	// unmodeled activations, GEMM scratch, and driver pool slack.
+	DefaultDeviceHeadroomFraction = 0.15
+	// DefaultDeviceHeadroomFloorBytes is the minimum absolute device reserve (1 GiB) so small
+	// GPUs do not see their safety margin vanish as a pure percentage.
+	DefaultDeviceHeadroomFloorBytes int64 = 1 << 30
+	// DefaultHostHeadroomFraction is the canonical fraction of host memory reserved for
+	// load-peak overshoot, OS page-cache jitter, and runtime allocations.
+	DefaultHostHeadroomFraction = 0.15
+	// DefaultHostHeadroomFloorBytes is the minimum absolute host reserve (16 GiB) so offload
+	// plans never push the host into critical memory pressure.
+	DefaultHostHeadroomFloorBytes int64 = 16 << 30
+)
+
 // BudgetAfterHeadroom applies a fit-check headroom fraction to a raw byte budget, reserving that
 // fraction for the demands NOT in the checked plan (KV, activations, per-op scratch). A headroom
 // outside (0,1) — or a non-positive budget — is returned unchanged. It is the one place the
@@ -891,6 +907,49 @@ func BudgetAfterHeadroom(budget int64, headroom float64) int64 {
 		return int64(float64(budget) * (1 - headroom))
 	}
 	return budget
+}
+
+// BudgetAfterHeadroomFloor applies headroom to budget while enforcing a minimum absolute reserve
+// of floorBytes. If budget <= 0 or the reserve consumes the entire budget, it returns 0 (never
+// negative).
+func BudgetAfterHeadroomFloor(budget int64, headroom float64, floorBytes int64) int64 {
+	if budget <= 0 {
+		return 0
+	}
+	var reserve int64
+	if headroom > 0 && headroom < 1 {
+		reserve = budget - BudgetAfterHeadroom(budget, headroom)
+	}
+	if floorBytes > reserve {
+		reserve = floorBytes
+	}
+	if reserve >= budget {
+		return 0
+	}
+	return budget - reserve
+}
+
+// LiveBudgetBase computes the raw budget base from a (total, free, ownResident, known) capacity
+// snapshot. When live free is known, ownResident is added back (because the driver/OS free reading
+// already excludes this process's resident bytes) and clamped to total so re-checks do not
+// double-subtract own residency. Unknown capacity returns 0 (fail-open callers treat <=0 as
+// unprobeable); FreeUnknown (<0) falls back conservatively to total.
+func LiveBudgetBase(total, free, ownResident int64, known bool) int64 {
+	if !known || total <= 0 {
+		return 0
+	}
+	if free < 0 {
+		return total
+	}
+	own := max(ownResident, 0)
+	if free > math.MaxInt64-own {
+		return total
+	}
+	base := free + own
+	if base > total {
+		return total
+	}
+	return base
 }
 
 func fitsWithinReportedMemory(total, free int64, known bool, wantBytes int64, headroom float64) (verdict FitVerdict, avail int64) {

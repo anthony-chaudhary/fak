@@ -32,7 +32,7 @@ func serveKVPrecision() compute.KVPrecision {
 	}
 }
 
-const serveGGUFDeviceHeadroom = 0.15
+const serveGGUFDeviceHeadroom = compute.DefaultDeviceHeadroomFraction
 
 // refuseEPPlanIfUnfit fails the serve closed when `--expert-parallel N>1` cannot fit the model
 // resident across N GPUs. It partitions the loaded model's resident weights into the replicated
@@ -77,7 +77,7 @@ func refuseEPPlanIfUnfit(m *fakmodel.Model, be compute.Backend, ranks, contextBu
 // GLM-5.2 UD-Q4_K_M, #974), gateway and KV init, and MemAvailable jitter as clean page cache is
 // evicted during the multi-minute load. Matched to serveGGUFDeviceHeadroom for parity with the
 // device fit plan, and comfortably above the observed ~6% resident overshoot.
-const serveGGUFHostHeadroom = 0.15
+const serveGGUFHostHeadroom = compute.DefaultHostHeadroomFraction
 
 // serveFitBudget is the memory ceiling the #1046 context auto-sizer derives the largest fitting
 // context against: the raw budget base (a backend's device free-or-total, or the host's

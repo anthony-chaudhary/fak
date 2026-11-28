@@ -5,7 +5,7 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/ggufload"
 )
 
-const serveGGUFExpertParallelDeviceHeadroom = 0.05
+const serveGGUFExpertParallelDeviceHeadroom = compute.DefaultDeviceHeadroomFraction
 
 func serveExpertParallelDeviceFitBudget(be compute.Backend) serveFitBudget {
 	fit := serveDeviceFitBudget(be)
