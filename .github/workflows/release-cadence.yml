@@ -87,7 +87,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/go-build
-          key: ${{ runner.os }}-release-cadence-gobuild-${{ github.sha }}
+          key: ${{ runner.os }}-release-cadence-gobuild-${{ hashFiles('go.mod', 'go.sum') }}
           restore-keys: |
             ${{ runner.os }}-release-cadence-gobuild-
 

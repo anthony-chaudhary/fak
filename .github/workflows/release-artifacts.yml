@@ -108,7 +108,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.os == 'macOS' && '~/Library/Caches/go-build' || '~/.cache/go-build' }}
-          key: ${{ runner.os }}-${{ matrix.goos }}-${{ matrix.goarch }}-release-gobuild-${{ github.sha }}
+          key: ${{ runner.os }}-${{ matrix.goos }}-${{ matrix.goarch }}-release-gobuild-${{ hashFiles('go.mod', 'go.sum') }}
           restore-keys: |
             ${{ runner.os }}-${{ matrix.goos }}-${{ matrix.goarch }}-release-gobuild-
 
@@ -217,7 +217,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/go-build
-          key: Linux-linux-amd64-vulkan-release-gobuild-${{ github.sha }}
+          key: Linux-linux-amd64-vulkan-release-gobuild-${{ hashFiles('go.mod', 'go.sum') }}
           restore-keys: |
             Linux-linux-amd64-vulkan-release-gobuild-
 
@@ -873,7 +873,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/go-build
-          key: Linux-linux-amd64-release-gobuild-${{ github.sha }}
+          key: Linux-linux-amd64-release-gobuild-${{ hashFiles('go.mod', 'go.sum') }}
           restore-keys: |
             Linux-linux-amd64-release-gobuild-
 

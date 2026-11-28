@@ -40,7 +40,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/Library/Caches/go-build
-          key: macos-release-gobuild-${{ github.sha }}
+          key: macos-release-gobuild-${{ hashFiles('go.mod', 'go.sum') }}
           restore-keys: |
             macos-release-gobuild-
 
