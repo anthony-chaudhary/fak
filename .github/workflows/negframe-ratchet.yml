@@ -22,13 +22,11 @@ on:
   push:
     branches: [main, master, fak-v0.1]
     paths:
-      - "**/*.go"
-      - "go.mod"
-      - "go.sum"
+      - "docs/**"
       - "AGENTS.md"
       - "CLAUDE.md"
       - ".claude/skills/**"
-      - "Makefile"
+      - ".agents/skills/**"
       - ".github/workflows/negframe-ratchet.yml"
   pull_request:
   schedule:
@@ -38,11 +36,11 @@ on:
 permissions:
   contents: read
 
-# Trunk pushes: the in-flight run finishes and only the newest pending run survives.
-# Pull requests: a re-push cancels the superseded run.
+# Coalesce rapid pushes and PR updates on the newest head so advisory runs do not
+# starve release-critical workflows.
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 jobs:
   negframe-ratchet:

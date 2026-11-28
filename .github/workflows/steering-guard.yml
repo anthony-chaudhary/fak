@@ -53,8 +53,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: steering-guard
-  cancel-in-progress: false
+  group: steering-guard-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   steering-guard:

@@ -150,9 +150,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.candidate.outputs.sha }}
-          # Full history + tags: the release-substrate tests read the release
-          # note AT the tag, which a default shallow checkout doesn't fetch.
-          fetch-depth: 0
 
       - name: verify tested candidate identity
         id: source
@@ -350,8 +347,23 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cifast-gobuild-
 
+      - name: cache pinned OpenAPI validator venv
+        id: openapi-venv-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/openapi-venv
+          key: ${{ runner.os }}-openapi-validator-PyYAML-6.0.2-openapi-spec-validator-0.7.2
+
       - name: install pinned OpenAPI validator
-        run: python -m pip install --quiet --disable-pip-version-check PyYAML==6.0.2 openapi-spec-validator==0.7.2
+        if: steps.openapi-venv-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          python -m venv "$HOME/.cache/openapi-venv"
+          "$HOME/.cache/openapi-venv/bin/pip" install --quiet --disable-pip-version-check PyYAML==6.0.2 openapi-spec-validator==0.7.2
+
+      - name: add OpenAPI validator venv to PATH
+        shell: bash
+        run: echo "$HOME/.cache/openapi-venv/bin" >> "$GITHUB_PATH"
 
       # The correctness gate: the same `go test ./...` package set as ci.yml,
       # WITHOUT `-race`. A shard runs its weighted share of `go list ./...` minus

@@ -45,7 +45,7 @@ permissions:
 # Pull requests: a re-push cancels the superseded run.
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
 
 jobs:
   swallowed-error-floor:
