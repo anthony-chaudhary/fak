@@ -1,0 +1,31 @@
+{
+  "schema": "fak.agent-guidance-snapshot/1",
+  "date": "2026-09-24",
+  "commit": "a56a3b14198a44b82d9217ce01d8155bb3a1dbba",
+  "files": [
+    {
+      "path": ".github/copilot-instructions.md",
+      "git_object": "cb9f37192e0758f24f8ad1afae40261dacd3d984",
+      "content_sha256": "f2cab372c11356edf76df40a82317c0dd7f6109caef8a052abe98c62dd342b3d",
+      "bytes": 2455
+    },
+    {
+      "path": "AGENTS.md",
+      "git_object": "b9ed3c475ebe9c63217e91b6de5365ab6658eb0f",
+      "content_sha256": "c2e30ce159261206d867de072c5ff2f8223caed2672f15826c8211451856f19a",
+      "bytes": 50877
+    },
+    {
+      "path": "CLAUDE.md",
+      "git_object": "1434952618e8444e8b1592acd82485af26d1f6cf",
+      "content_sha256": "70275767d0d8f5811e6468151f4df0478e534b23f04ecfc40f391295545f181a",
+      "bytes": 8303
+    },
+    {
+      "path": "GEMINI.md",
+      "git_object": "22072a9a74fc78205fb860e5bcb49e916f9dabfa",
+      "content_sha256": "09dd01980183a203d66052f678198c68b06ca21e8d9e40343950d5170bb4a3e7",
+      "bytes": 4786
+    }
+  ]
+}
