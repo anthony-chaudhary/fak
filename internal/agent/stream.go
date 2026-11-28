@@ -874,6 +874,9 @@ func (p *HTTPPlanner) streamConnect(ctx context.Context, call *upstreamCall) (*h
 		finishProvider(providerResponseStatus(r), err)
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(ctxErr, context.Canceled) {
+				if rs.lastStatusErr != nil {
+					return nil, nil, &RetryInterruptedError{Cause: rs.lastStatusErr, Err: ctxErr}
+				}
 				return nil, nil, ctxErr
 			}
 			if uerr := classifyDoError(err, &rs); uerr != nil {

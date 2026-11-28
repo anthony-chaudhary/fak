@@ -152,6 +152,9 @@ func (p *HTTPPlanner) StreamAnthropicRaw(ctx context.Context, rawBody []byte, ap
 		finishProvider(providerResponseStatus(r), derr)
 		if derr != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(ctxErr, context.Canceled) {
+				if rs.lastStatusErr != nil {
+					return &RetryInterruptedError{Cause: rs.lastStatusErr, Err: ctxErr}
+				}
 				return ctxErr
 			}
 			// A deterministic dial failure (refused/NXDOMAIN/TLS) cannot be retried away —

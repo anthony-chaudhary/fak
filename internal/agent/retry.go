@@ -74,6 +74,9 @@ func deterministicTransportError(err error) bool {
 // the call site rather than folding into this helper.
 func classifyDoError(err error, rs *retryState) error {
 	if errors.Is(err, context.Canceled) {
+		if rs != nil && rs.lastStatusErr != nil {
+			return &RetryInterruptedError{Cause: rs.lastStatusErr, Err: err}
+		}
 		return err
 	}
 	if deterministicTransportError(err) {

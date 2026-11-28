@@ -1160,6 +1160,9 @@ func (p *HTTPPlanner) completeOnce(ctx context.Context, messages []Message, tool
 		finishProvider(providerResponseStatus(resp), err)
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(ctxErr, context.Canceled) {
+				if rs.lastStatusErr != nil {
+					return nil, &RetryInterruptedError{Cause: rs.lastStatusErr, Err: ctxErr}
+				}
 				return nil, ctxErr
 			}
 			// A deterministic dial-time failure (refused / NXDOMAIN / TLS) will not
