@@ -56,6 +56,26 @@ type Inkling2LoopSnapshotter interface {
 	RestoreState(snap *model.Inkling2StateSnapshot) error
 }
 
+// Inkling2LoopVisitSnapshotter is implemented by scalar Inkling-2 sessions that
+// can capture their full KV, conv, and local-ring state into host RAM so an idle
+// slot can park off-device and later reload through a verified restore.
+// RestoreVisitStateSnapshot fails closed with a typed error so callers fall back
+// to cold prefill on mismatch or corruption.
+type Inkling2LoopVisitSnapshotter interface {
+	CaptureVisitStateSnapshot() (*model.Inkling2VisitStateSnapshot, error)
+	RestoreVisitStateSnapshot(snap *model.Inkling2VisitStateSnapshot) error
+}
+
+func inkling2ModelID(m *Inkling2LoopModel) string {
+	if m == nil {
+		return ""
+	}
+	if m.path != "" {
+		return m.Arch + ":" + m.path
+	}
+	return m.Arch
+}
+
 // Inkling2LoopSpecSession extends Inkling2LoopSession with batched speculative
 // verification and drafting for greedy decoding in fak serve.
 type Inkling2LoopSpecSession interface {
@@ -79,13 +99,14 @@ func NewInkling2LoopSession(m *Inkling2LoopModel, be compute.Backend) (Inkling2L
 		if err != nil {
 			return nil, err
 		}
-		return &inkling2ResidentSession{s: s}, nil
+		return &inkling2ResidentSession{s: s, modelID: inkling2ModelID(m)}, nil
 	}
 	return newInkling2HostSession(m, be)
 }
 
 type inkling2HostSession struct {
 	h          *model.Inkling2LoopHost
+	modelID    string
 	metal      bool
 	recycle    func()
 	ck         *model.Inkling2LoopHostState
@@ -98,7 +119,7 @@ func newInkling2HostSession(m *Inkling2LoopModel, be compute.Backend) (*inkling2
 		return nil, err
 	}
 	_, metal := m.Weights.Batcher.(*inkling2MetalBatch)
-	s := &inkling2HostSession{h: h, metal: metal, recycle: func() {}}
+	s := &inkling2HostSession{h: h, modelID: inkling2ModelID(m), metal: metal, recycle: func() {}}
 	if r, ok := be.(interface{ Recycle() }); ok {
 		s.recycle = r.Recycle
 	}
@@ -150,6 +171,36 @@ func (s *inkling2HostSession) LastLogits() ([]float32, error) {
 
 func (s *inkling2HostSession) Close() error { return nil }
 
+// CaptureVisitStateSnapshot copies the host session's full KV, local-ring, and
+// short-conv state into host RAM. Metal host sessions are refused.
+func (s *inkling2HostSession) CaptureVisitStateSnapshot() (*model.Inkling2VisitStateSnapshot, error) {
+	if s == nil || s.metal {
+		return nil, fmt.Errorf("%w: metal host sessions do not allow state snapshots", model.ErrInkling2SnapshotUnavailable)
+	}
+	if s.h == nil {
+		return nil, fmt.Errorf("%w: nil host session", model.ErrInkling2SnapshotInvalid)
+	}
+	return s.h.CaptureVisitStateSnapshot(s.modelID, 0, model.Inkling2DefaultSnapshotBoundary)
+}
+
+// RestoreVisitStateSnapshot verifies snap against this host session's model
+// identity and geometry, then installs its full state. On any error, the session
+// is left untouched so the caller can fall back to cold prefill.
+func (s *inkling2HostSession) RestoreVisitStateSnapshot(snap *model.Inkling2VisitStateSnapshot) error {
+	if s == nil || s.metal {
+		return fmt.Errorf("%w: metal host sessions do not allow state snapshots", model.ErrInkling2SnapshotUnavailable)
+	}
+	if s.h == nil {
+		return fmt.Errorf("%w: nil host session", model.ErrInkling2SnapshotInvalid)
+	}
+	if err := s.h.RestoreVisitStateSnapshot(snap, s.modelID); err != nil {
+		return err
+	}
+	s.ck = nil
+	s.lastLogits = nil
+	return nil
+}
+
 // inkling2Argmax keeps the lowest index on ties, matching the device argmax.
 func inkling2Argmax(logits []float32) int {
 	best := 0
@@ -163,6 +214,7 @@ func inkling2Argmax(logits []float32) int {
 
 type inkling2ResidentSession struct {
 	s           *inkling2Resident
+	modelID     string
 	ck          *ink2Rewind
 	devOwner    *Inkling2Device
 	specDepth   int
@@ -580,6 +632,162 @@ func (r *inkling2ResidentSession) Reset() error {
 	return nil
 }
 
+func (s *inkling2Resident) snapshotEligible() error {
+	if s == nil || s.be == nil || s.dev == nil {
+		return fmt.Errorf("%w: closed or unbound resident session", model.ErrInkling2SnapshotInvalid)
+	}
+	if s.be.Name() == "metal" {
+		return fmt.Errorf("%w: metal resident sessions do not allow state snapshots", model.ErrInkling2SnapshotUnavailable)
+	}
+	if err := s.checkpointable(); err != nil {
+		return fmt.Errorf("%w: %v", model.ErrInkling2SnapshotUnavailable, err)
+	}
+	if s.ctx <= 0 {
+		return fmt.Errorf("%w: resident session has no allocated KV cache", model.ErrInkling2SnapshotUnavailable)
+	}
+	return nil
+}
+
+// CaptureVisitStateSnapshot copies the resident session's full global KV rows,
+// local sliding-window ring rows, and short-conv histories from device memory into
+// an independently owned host-RAM Inkling2VisitStateSnapshot.
+func (r *inkling2ResidentSession) CaptureVisitStateSnapshot() (*model.Inkling2VisitStateSnapshot, error) {
+	if r == nil {
+		return nil, fmt.Errorf("%w: nil resident session", model.ErrInkling2SnapshotInvalid)
+	}
+	s := r.s
+	if err := s.snapshotEligible(); err != nil {
+		return nil, err
+	}
+	if s.pos < 0 || s.pos > s.ctx {
+		return nil, fmt.Errorf("%w: resident pos %d out of bounds [0, %d]", model.ErrInkling2SnapshotInvalid, s.pos, s.ctx)
+	}
+	if overflow, err := s.checkKVOverflow(); err != nil {
+		return nil, err
+	} else if overflow {
+		return nil, fmt.Errorf("%w: quantized global KV overflow flag set", model.ErrInkling2SnapshotInvalid)
+	}
+
+	hp := s.hp
+	if hp.LocalLayer != nil {
+		hp.LocalLayer = append([]bool(nil), hp.LocalLayer...)
+	}
+	kvDim := hp.KVHeads * hp.HeadDim
+	hf := s.histFloats()
+	slots := make([]model.Inkling2VisitSnapshot, len(s.hist))
+	for slot := range s.hist {
+		conv, err := s.dev.Ink2Read(s.hist[slot], hf)
+		if err != nil {
+			return nil, err
+		}
+		if s.localAt(slot) {
+			lo := max(0, s.pos-hp.SlidingWindow)
+			rows := s.pos - lo
+			if rows > s.caps[slot] {
+				return nil, fmt.Errorf("%w: local slot %d ring cap %d < %d rows", model.ErrInkling2SnapshotInvalid, slot, s.caps[slot], rows)
+			}
+			k := make([]float32, 0, rows*kvDim)
+			v := make([]float32, 0, rows*kvDim)
+			for _, sp := range inkling2RingSpans(lo, s.pos, s.caps[slot]) {
+				kr, err := s.dev.Ink2Read(at(s.kc[slot], sp.ring*kvDim), sp.n*kvDim)
+				if err != nil {
+					return nil, err
+				}
+				vr, err := s.dev.Ink2Read(at(s.vc[slot], sp.ring*kvDim), sp.n*kvDim)
+				if err != nil {
+					return nil, err
+				}
+				k = append(k, kr...)
+				v = append(v, vr...)
+			}
+			slots[slot] = model.Inkling2VisitSnapshot{
+				Local: true,
+				Lo:    lo,
+				Rows:  rows,
+				K:     k,
+				V:     v,
+				Conv:  conv,
+			}
+			continue
+		}
+
+		rows := s.pos
+		var k, v, ks, vs []float32
+		if rows > 0 {
+			switch s.kvDType() {
+			case Inkling2KVNVFP4:
+				cf := compute.Ink2NVFP4KVCodeFloats(rows, hp.KVHeads, hp.HeadDim)
+				sf := compute.Ink2NVFP4KVScaleFloats(rows, hp.KVHeads, hp.HeadDim)
+				if k, err = s.dev.Ink2Read(s.kc[slot], cf); err != nil {
+					return nil, err
+				}
+				if v, err = s.dev.Ink2Read(s.vc[slot], cf); err != nil {
+					return nil, err
+				}
+				if ks, err = s.dev.Ink2Read(s.ks[slot], sf); err != nil {
+					return nil, err
+				}
+				if vs, err = s.dev.Ink2Read(s.vs[slot], sf); err != nil {
+					return nil, err
+				}
+			case Inkling2KVFP8:
+				cf := compute.Ink2FP8KVCodeFloats(rows, hp.KVHeads, hp.HeadDim)
+				sf := compute.Ink2FP8KVScaleFloats(rows, hp.KVHeads)
+				if k, err = s.dev.Ink2Read(s.kc[slot], cf); err != nil {
+					return nil, err
+				}
+				if v, err = s.dev.Ink2Read(s.vc[slot], cf); err != nil {
+					return nil, err
+				}
+				if ks, err = s.dev.Ink2Read(s.ks[slot], sf); err != nil {
+					return nil, err
+				}
+				if vs, err = s.dev.Ink2Read(s.vs[slot], sf); err != nil {
+					return nil, err
+				}
+			default:
+				nf := inkling2BatchKVFloats(rows*kvDim, s.kvHalf)
+				if k, err = s.dev.Ink2Read(s.kc[slot], nf); err != nil {
+					return nil, err
+				}
+				if v, err = s.dev.Ink2Read(s.vc[slot], nf); err != nil {
+					return nil, err
+				}
+			}
+		}
+		slots[slot] = model.Inkling2VisitSnapshot{
+			Local:  false,
+			Lo:     0,
+			Rows:   rows,
+			K:      k,
+			V:      v,
+			KScale: ks,
+			VScale: vs,
+			Conv:   conv,
+		}
+	}
+
+	horizon := 0
+	if r.ck != nil && r.ck.valid {
+		horizon = r.ck.horizon
+	}
+	snap := &model.Inkling2VisitStateSnapshot{
+		HP:                hp,
+		ModelID:           r.modelID,
+		Backend:           s.be.Name(),
+		KVDType:           s.kvDType().String(),
+		Pos:               s.pos,
+		Horizon:           horizon,
+		BoundaryAlignment: model.Inkling2DefaultSnapshotBoundary,
+		VisitCaps:         append([]int(nil), s.caps...),
+		Slots:             slots,
+	}
+	if err := snap.Validate(); err != nil {
+		return nil, err
+	}
+	return snap, nil
+}
+
 func (s *inkling2HostSession) SnapshotState(boundary model.Inkling2SnapshotBoundary, horizon int, modelIdentity string) (*model.Inkling2StateSnapshot, error) {
 	return s.h.StateSnapshot(boundary, horizon, modelIdentity)
 }
@@ -685,6 +893,94 @@ func (r *inkling2ResidentSession) SnapshotState(boundary model.Inkling2SnapshotB
 		snap.LocalRingSlots = append(snap.LocalRingSlots, ls)
 	}
 	return snap, nil
+}
+
+// RestoreVisitStateSnapshot verifies snap against this resident session's model
+// identity, backend, KV dtype, and capacities, then uploads every slot's KV
+// rows and conv history onto the device. Validation fails closed before any
+// device buffer is modified so callers can fall back to cold prefill.
+func (r *inkling2ResidentSession) RestoreVisitStateSnapshot(snap *model.Inkling2VisitStateSnapshot) error {
+	if r == nil {
+		return fmt.Errorf("%w: nil resident session", model.ErrInkling2SnapshotInvalid)
+	}
+	s := r.s
+	if err := s.snapshotEligible(); err != nil {
+		return err
+	}
+	if err := snap.Validate(); err != nil {
+		return err
+	}
+	if err := snap.VerifyScope(s.hp, r.modelID, s.be.Name(), s.kvDType().String()); err != nil {
+		return err
+	}
+	if snap.SharedPassKV {
+		return fmt.Errorf("%w: resident sessions do not allow shared-pass KV snapshots", model.ErrInkling2SnapshotScope)
+	}
+	if snap.Pos > s.ctx {
+		return fmt.Errorf("%w: snapshot pos %d exceeds resident ctx %d", model.ErrInkling2SnapshotScope, snap.Pos, s.ctx)
+	}
+	for slot, sl := range snap.Slots {
+		if sl.Local && sl.Rows > s.caps[slot] {
+			return fmt.Errorf("%w: local slot %d rows %d exceed ring cap %d", model.ErrInkling2SnapshotScope, slot, sl.Rows, s.caps[slot])
+		}
+	}
+
+	r.own()
+	s.dropCaptures()
+	if r.ck != nil {
+		r.ck.valid = false
+	}
+
+	kvDim := s.hp.KVHeads * s.hp.HeadDim
+	for slot, sl := range snap.Slots {
+		if err := s.dev.Ink2Write(s.hist[slot], sl.Conv); err != nil {
+			s.fail(err)
+			return err
+		}
+		if sl.Rows == 0 {
+			continue
+		}
+		if sl.Local {
+			for _, sp := range inkling2RingSpans(sl.Lo, snap.Pos, s.caps[slot]) {
+				from, n := sp.off*kvDim, sp.n*kvDim
+				if err := s.dev.Ink2Write(at(s.kc[slot], sp.ring*kvDim), sl.K[from:from+n]); err != nil {
+					s.fail(err)
+					return err
+				}
+				if err := s.dev.Ink2Write(at(s.vc[slot], sp.ring*kvDim), sl.V[from:from+n]); err != nil {
+					s.fail(err)
+					return err
+				}
+			}
+			continue
+		}
+		if err := s.dev.Ink2Write(s.kc[slot], sl.K); err != nil {
+			s.fail(err)
+			return err
+		}
+		if err := s.dev.Ink2Write(s.vc[slot], sl.V); err != nil {
+			s.fail(err)
+			return err
+		}
+		if len(sl.KScale) > 0 {
+			if err := s.dev.Ink2Write(s.ks[slot], sl.KScale); err != nil {
+				s.fail(err)
+				return err
+			}
+			if err := s.dev.Ink2Write(s.vs[slot], sl.VScale); err != nil {
+				s.fail(err)
+				return err
+			}
+		}
+	}
+	if s.kvOverflow.T.Buf() != nil {
+		if err := s.dev.Ink2Write(s.kvOverflow, []float32{0}); err != nil {
+			s.fail(err)
+			return err
+		}
+	}
+	s.pos = snap.Pos
+	return nil
 }
 
 func (r *inkling2ResidentSession) RestoreState(snap *model.Inkling2StateSnapshot) error {
