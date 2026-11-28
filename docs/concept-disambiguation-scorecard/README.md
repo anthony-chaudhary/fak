@@ -15,20 +15,20 @@ The driver is the UNBOUNDED disambiguation-debt (drive it to 0) plus the positiv
 
 | Metric (primary = unbounded driver) | Value |
 |---|---|
-| **Disambiguation-debt (drive to 0)** | **171** (clarity 13 + coverage 158) |
+| **Disambiguation-debt (drive to 0)** | **179** (clarity 13 + coverage 166) |
 | **Crystal-clear concepts (and climbing)** | **1760** crystal of 4238 positioned |
-| **Confusable tokens positioned (covered / discovered)** | **4316 / 4474** (96.5% of the discovered confusable space) |
+| **Confusable tokens positioned (covered / discovered)** | **4317 / 4483** (96.3% of the discovered confusable space) |
 | **Undrawn twin-pairs (drive to 0)** | **3** of 322 confusable name-pairs |
 | **Ambiguous lookup names (drive to 0)** | **97** of 5593 indexed names |
 | As of | 2026-08-05 (fak 0.43.0) |
-| Legacy bounded score (saturates; not the driver) | 91.8/100 (grade A) |
+| Legacy bounded score (saturates; not the driver) | 91.6/100 (grade A) |
 
 > **Read this right.** The metric to optimize is the UNBOUNDED disambiguation-debt (drive it toward 0) and the counters that climb without a ceiling (crystal concepts, confusable tokens positioned). The bounded /100 score SATURATES - once the catalogued namespace is clean it sits near 100 and can no longer tell you how much confusable space is still un-disambiguated - so it is kept only as a labeled legacy line, not the driver.
 
 ## Standing at a glance
 
 ```text
-concept-disambiguation chart - 4238 concepts - score 91.8/100 (grade A) - disambiguation-debt 171
+concept-disambiguation chart - 4238 concepts - score 91.6/100 (grade A) - disambiguation-debt 179
 
 clarity ladder (count of concepts, best -> fog):
   * crystal       ####################........ 1760
@@ -62,11 +62,11 @@ clarity mix by family (each cell = one concept):
   witness-proof    *******************************************************************************************ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (220 concept(s); 91 crystal)
 
 coverage by family (positioned / discovered):
+  session-runtime  ##########################.. 393/421
   context-ctx      ##########################.. 350/377
-  session-runtime  ##########################.. 393/417
   plan             ###########################. 667/685
-  cache            ###########################. 474/486
-  pool             ##########################.. 117/128
+  pool             #########################... 117/131
+  cache            ###########################. 474/487
   gateway-engine   ###########################. 327/337
   loop             ##########################.. 155/165
   guard-gate       ############################ 583/592
@@ -78,13 +78,13 @@ coverage by family (positioned / discovered):
   render-materialize ############################ 257/260
   witness-proof    ############################ 208/211
   decision         ###########################. 69/71
-  score-debt       ############################ 142/143
+  score-debt       ############################ 143/144
   cross-cluster    ............................ 0/0
   dev-tier         ............................ 0/0
   trajectory-control ............................ 0/0
   vfs              ............................ 0/0
 
-namespace coverage  [###############################.] 96.5%  (4316/4474 confusable tokens positioned)
+namespace coverage  [###############################.] 96.3%  (4317/4483 confusable tokens positioned)
 
 pairwise separation (of the name-pairs a reader cannot keep apart):
   mutual       ############################ 319
@@ -4541,11 +4541,11 @@ abstraction overclaims (20) - head reads clearer than its subtree supports:
 
 | Family | Positioned | Discovered | Unpositioned |
 |---|---:|---:|---:|
+| session-runtime | 393 | 421 | 28 |
 | context-ctx | 350 | 377 | 27 |
-| session-runtime | 393 | 417 | 24 |
 | plan | 667 | 685 | 18 |
-| cache | 474 | 486 | 12 |
-| pool | 117 | 128 | 11 |
+| pool | 117 | 131 | 14 |
+| cache | 474 | 487 | 13 |
 | gateway-engine | 327 | 337 | 10 |
 | loop | 155 | 165 | 10 |
 | guard-gate | 583 | 592 | 9 |
@@ -4557,7 +4557,7 @@ abstraction overclaims (20) - head reads clearer than its subtree supports:
 | render-materialize | 257 | 260 | 3 |
 | witness-proof | 208 | 211 | 3 |
 | decision | 69 | 71 | 2 |
-| score-debt | 142 | 143 | 1 |
+| score-debt | 143 | 144 | 1 |
 | cross-cluster | 0 | 0 | 0 |
 | dev-tier | 0 | 0 | 0 |
 | trajectory-control | 0 | 0 | 0 |

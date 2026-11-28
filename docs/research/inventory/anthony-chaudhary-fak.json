@@ -4,7 +4,7 @@
   "authority": "committed_git_tree",
   "content_root": "sha256:53c6844fac962b3b59ab19804989086e16d245169b00b98c591e9f89d478a5bd",
   "tracked_files": 28600,
-  "tracked_bytes": 565317324,
+  "tracked_bytes": 565356651,
   "excluded_paths": [
     "docs/research/inventory/anthony-chaudhary-fak.json"
   ],
@@ -48916,8 +48916,8 @@
     },
     {
       "path": "docs/concept-disambiguation-scorecard/INDEX.md",
-      "content_sha256": "sha256:9b4d65dfd623bef56ff1ddd44a5abdb4f0bb481e2e10a002bb77f1ca21f87dff",
-      "bytes": 975618,
+      "content_sha256": "sha256:dc0809710a79fb4f6a290c2b86464c7fcdc78f213b99f2bb83f03a2ff04f13ba",
+      "bytes": 990971,
       "classification": "documentation",
       "source_classes": [
         "readme_docs"
@@ -48925,8 +48925,8 @@
     },
     {
       "path": "docs/concept-disambiguation-scorecard/README.md",
-      "content_sha256": "sha256:c1ea7e0399f37666a6aaa74ea844e12c2c8a92a7fb56d8a21e4f17048e02c0d6",
-      "bytes": 1214781,
+      "content_sha256": "sha256:3415ca3441ed45324166cf5291ada654156a0f8eafa8ed60573654bf594f29ea",
+      "bytes": 1238755,
       "classification": "documentation",
       "source_classes": [
         "readme_docs"
