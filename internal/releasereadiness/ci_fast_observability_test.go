@@ -42,10 +42,10 @@ func TestFastReleaseGateConvergesAndKeepsFullTestObservable(t *testing.T) {
 		"ref: ${{ needs.candidate.outputs.sha }}",
 		"EXPECTED_TREE: ${{ needs.candidate.outputs.tree }}",
 		`! "$REQUESTED_SHA" =~ ^[0-9a-f]{40}$`,
-		"go list ./...",
-		"go run ./cmd/cifastshard partition -weights .github/ci-fast-package-weights.json",
+		"go build -o \"$RUNNER_TEMP/cifastshard\" ./cmd/cifastshard",
+		`"$cifastshard" partition -weights .github/ci-fast-package-weights.json`,
 		`go test -list '.*' "$SPLIT"`,
-		"go run ./cmd/cifastshard buckets",
+		`"$cifastshard" buckets`,
 		"fail-fast: false",
 		// Automatic runs retain the pre-shard check name. Manual runs cannot
 		// masquerade as the release check, even with requested intent release.
@@ -141,6 +141,37 @@ func TestFastReleaseGateRequiresCompleteSourceBoundProvenance(t *testing.T) {
 			// A dispatch can test an immutable commit other than its event SHA.
 			f.bind("GITHUB_SHA", "represented_sha", strings.Repeat("c", 40))
 		}, verified: true},
+		{name: "scoped fast PR skips empty shards and buckets", mutate: func(f *fastProvenanceFixture) {
+			f.bind("GITHUB_EVENT_NAME", "event", "pull_request")
+			f.bind("GITHUB_REF", "ref", "refs/pull/17/merge")
+			f.env["SCOPE_MODE"] = "scoped"
+			allPkgs := []string{"example.invalid/project/a"}
+			for i := 1; i <= f.shards; i++ {
+				cov := f.receipts[i]["coverage"].(map[string]any)
+				cov["all_packages"] = allPkgs
+				cov["split_packages"] = []string{}
+				if i == 1 {
+					cov["packages"] = allPkgs
+					f.receipts[i]["commands"] = [][]string{fastShardCommand(allPkgs...)}
+				} else {
+					cov["packages"] = []string{}
+					f.receipts[i]["commands"] = [][]string{}
+				}
+			}
+			for i := f.shards + 1; i < len(f.receipts); i++ {
+				cov := f.receipts[i]["coverage"].(map[string]any)
+				cov["package"] = ""
+				cov["tests"] = []string{}
+				cov["all_tests"] = []string{}
+				f.receipts[i]["commands"] = [][]string{}
+			}
+		}, verified: true},
+		{name: "scoped mode rejected on workflow_dispatch", mutate: func(f *fastProvenanceFixture) {
+			f.bind("GITHUB_EVENT_NAME", "event", "workflow_dispatch")
+			f.bind("CI_CLASS", "ci_class", "diagnostic")
+			f.bind("REQUESTED_INTENT", "requested_intent", "release")
+			f.env["SCOPE_MODE"] = "scoped"
+		}},
 		{name: "missing shard", mutate: func(f *fastProvenanceFixture) { f.receipts = append(f.receipts[:4], f.receipts[5:]...) }},
 		{name: "missing bucket", mutate: func(f *fastProvenanceFixture) { f.receipts = f.receipts[:len(f.receipts)-1] }},
 		{name: "duplicate bucket replaces missing bucket", mutate: func(f *fastProvenanceFixture) {
@@ -642,13 +673,13 @@ func newFastProvenanceFixture(t *testing.T) fastProvenanceFixture {
 	bucketTotal := workflowEnvNumber(t, "CI_FAST_BUCKETS")
 	splitNames := workflowEnvList(t, "CI_FAST_SPLIT_PACKAGES")
 	splitBucketCounts := workflowSplitBucketCounts(t, splitNames)
-	if len(splitNames) < 2 || bucketTotal < len(splitNames) {
-		t.Fatalf("fixture needs at least two split packages and one bucket each; env lists %d packages and %d buckets", len(splitNames), bucketTotal)
+	if len(splitNames) < 1 || bucketTotal < len(splitNames) {
+		t.Fatalf("fixture needs at least one split package and one bucket each; env lists %d packages and %d buckets", len(splitNames), bucketTotal)
 	}
 	f := fastProvenanceFixture{shards: shards, env: map[string]string{
 		"EXPECTED_SHA": strings.Repeat("a", 40), "EXPECTED_TREE": strings.Repeat("b", 40), "GITHUB_SHA": strings.Repeat("a", 40),
 		"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main", "GITHUB_RUN_ID": "100", "GITHUB_RUN_ATTEMPT": "1",
-		"CI_CLASS": "fast", "REQUESTED_INTENT": "", "CANDIDATE_RESULT": "success", "BUILD_VET_RESULT": "success", "GO_TEST_SHARDS_RESULT": "success",
+		"CI_CLASS": "fast", "SCOPE_MODE": "full", "REQUESTED_INTENT": "", "CANDIDATE_RESULT": "success", "BUILD_VET_RESULT": "success", "GO_TEST_SHARDS_RESULT": "success",
 		"CI_FAST_ADVISORY_TESTS": fastAdvisorySkip, "CI_FAST_SHARDS": strconv.Itoa(shards), "CI_FAST_BUCKETS": strconv.Itoa(bucketTotal),
 	}}
 	// Each shard owns two packages, so the fixture's universe scales with the shard count.
@@ -656,8 +687,8 @@ func newFastProvenanceFixture(t *testing.T) fastProvenanceFixture {
 	for i := 0; i < 2*shards; i++ {
 		shardOwned = append(shardOwned, "example.invalid/project/"+string(rune('a'+i)))
 	}
-	split := []string{"example.invalid/project/big", "example.invalid/project/wide"}
-	for i := 2; i < len(splitNames); i++ {
+	split := []string{"example.invalid/project/big"}
+	for i := 1; i < len(splitNames); i++ {
 		split = append(split, fmt.Sprintf("example.invalid/project/split%02d", i))
 	}
 	all := append(append([]string{}, shardOwned...), split...)

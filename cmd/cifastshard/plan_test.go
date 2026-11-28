@@ -18,6 +18,7 @@ import (
 const (
 	ciFastParallel      = 2
 	ciFastMaxParallel   = 20
+	ciFastBucketSkew    = 1.1
 	raceParallel        = 1
 	raceMaxParallel     = 12
 	committedBucketSkew = 1.3
@@ -179,10 +180,9 @@ func TestParseSplitAcceptsRelativeAndFullNames(t *testing.T) {
 func TestCommittedCIFastPlanFitsBudget(t *testing.T) {
 	text := readWorkflow(t, "ci-fast.yml")
 	w := committedWeights(t)
-	m := CostModel{Weights: w, Parallel: ciFastParallel, UnitOverhead: envNumber(t, text, "CI_FAST_UNIT_OVERHEAD_S"), Skew: committedBucketSkew}
+	m := CostModel{Weights: w, Parallel: ciFastParallel, UnitOverhead: envNumber(t, text, "CI_FAST_UNIT_OVERHEAD_S"), Skew: ciFastBucketSkew}
 	shape := parseShape(t, jobBlock(t, text, "go-test-shard"))
-	forced := map[string]int{modulePath + "/internal/model": 3}
-	assertCommittedPlan(t, m, weightPackages(w), Budgets{Test: envNumber(t, text, "CI_FAST_TEST_BUDGET_S")}, ciFastMaxParallel, forced, shape)
+	assertCommittedPlan(t, m, weightPackages(w), Budgets{Test: envNumber(t, text, "CI_FAST_TEST_BUDGET_S")}, ciFastMaxParallel, nil, shape)
 	assertEnvMatchesShape(t, text, "CI_FAST_SHARDS", "CI_FAST_BUCKETS", "CI_FAST_SPLIT_PACKAGES", shape)
 }
 

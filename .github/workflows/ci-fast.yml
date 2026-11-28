@@ -39,7 +39,19 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.intent == 'rele
 on:
   push:
     branches: [main, master, fak-v0.1]
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - '.agents/**'
+      - '.claude/**'
+      - 'llms.txt'
   pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - '.agents/**'
+      - '.claude/**'
+      - 'llms.txt'
   workflow_dispatch:
     inputs:
       sha:
@@ -85,16 +97,16 @@ env:
   # Each package here alone outlasts a whole shard, so the package shards skip it
   # and the matrix `split` entries run it as buckets. The evidence check refuses
   # a run where this list and the bucket jobs disagree.
-  CI_FAST_SPLIT_PACKAGES: "./cmd/fak ./internal/agentbench/taskrun ./internal/model"
-  # Planner inputs for the matrix (cmd/cifastshard plan). The overhead is measured
-  # on the runner (setup, cache restore, compile and link residual). The test budget
-  # bounds a unit's test portion. CI_FAST_SHARDS and CI_FAST_BUCKETS are the matrix
-  # counts the verdict reads. TestCommittedCIFastPlanFitsBudget fails when these or
-  # the matrix drift from the planner.
-  CI_FAST_UNIT_OVERHEAD_S: "500"
-  CI_FAST_TEST_BUDGET_S: "400"
-  CI_FAST_SHARDS: "9"
-  CI_FAST_BUCKETS: "10"
+  CI_FAST_SPLIT_PACKAGES: "./cmd/fak"
+  # Planner inputs for the matrix (cmd/cifastshard plan). The overhead is reduced
+  # by tree-keyed GOCACHE, prebuilt cifastshard, and shallow checkouts. The test
+  # budget bounds a unit's test portion within the 15-minute unit-wall doctrine.
+  # CI_FAST_SHARDS and CI_FAST_BUCKETS are the matrix counts the verdict reads.
+  # TestCommittedCIFastPlanFitsBudget fails when these or the matrix drift.
+  CI_FAST_UNIT_OVERHEAD_S: "150"
+  CI_FAST_TEST_BUDGET_S: "740"
+  CI_FAST_SHARDS: "5"
+  CI_FAST_BUCKETS: "2"
 
 # These receipts bind checkout commits and reported job execution. They do not
 # seal generated/untracked files or external Go inputs, and grant no release
@@ -108,6 +120,7 @@ jobs:
       sha: ${{ steps.source.outputs.sha }}
       tree: ${{ steps.source.outputs.tree }}
       ci_class: ${{ steps.source.outputs.ci_class }}
+      scope_mode: ${{ steps.scope.outputs.scope_mode }}
     steps:
       - name: require an immutable requested revision
         shell: bash
@@ -122,6 +135,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.sha || github.sha }}
+          fetch-depth: 0
       - name: bind actual commit and tree to this run
         id: source
         shell: bash
@@ -139,6 +153,38 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$REQUESTED_INTENT" == release && -n "$REQUESTED_SHA" ]]; then ci_class=release; fi
           printf 'sha=%s\ntree=%s\nci_class=%s\n' "$sha" "$tree" "$ci_class" >> "$GITHUB_OUTPUT"
           printf 'Tested commit: %s\nTested tree: %s\nRepresented event SHA: %s\nCI class: %s\n' "$sha" "$tree" "$GITHUB_SHA" "$ci_class" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: build cifastshard and compute affected package scope
+        id: scope
+        shell: bash
+        env:
+          CI_CLASS: ${{ steps.source.outputs.ci_class }}
+          TESTED_SHA: ${{ steps.source.outputs.sha }}
+          SCOPE_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          go build -o "$RUNNER_TEMP/cifastshard" ./cmd/cifastshard
+          if [[ "$CI_CLASS" == fast ]]; then
+            "$RUNNER_TEMP/cifastshard" scope -base "$SCOPE_BASE" -head "$TESTED_SHA" -repo . -mode-file "$RUNNER_TEMP/ci-fast-scope-mode.txt" > "$RUNNER_TEMP/ci-fast-scoped-packages.txt"
+          else
+            go list ./... | LC_ALL=C sort -u > "$RUNNER_TEMP/ci-fast-scoped-packages.txt"
+            echo "full" > "$RUNNER_TEMP/ci-fast-scope-mode.txt"
+          fi
+          scope_mode=$(cat "$RUNNER_TEMP/ci-fast-scope-mode.txt")
+          printf 'scope_mode=%s\n' "$scope_mode" >> "$GITHUB_OUTPUT"
+          printf 'Scope mode: %s (%d packages)\n' "$scope_mode" "$(wc -l < "$RUNNER_TEMP/ci-fast-scoped-packages.txt")" >> "$GITHUB_STEP_SUMMARY"
+      - name: upload prebuilt cifastshard and scope
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-fast-prep-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/cifastshard
+            ${{ runner.temp }}/ci-fast-scope-mode.txt
+            ${{ runner.temp }}/ci-fast-scoped-packages.txt
+          if-no-files-found: error
 
   build-vet-fast:
     needs: candidate
@@ -150,6 +196,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.candidate.outputs.sha }}
+          fetch-depth: 1
 
       - name: verify tested candidate identity
         id: source
@@ -182,7 +229,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/go-build
-          key: ${{ runner.os }}-cifast-gobuild-${{ hashFiles('go.mod', 'go.sum') }}
+          key: ${{ runner.os }}-cifast-gobuild-${{ needs.candidate.outputs.tree }}
           restore-keys: |
             ${{ runner.os }}-cifast-gobuild-
 
@@ -236,7 +283,7 @@ jobs:
             done
             jq '. + {FAK_REQUIRE_OPENAPI_VALIDATOR:"1"}' "$RUNNER_TEMP/ci-fast-environment.json" > "$RUNNER_TEMP/ci-fast-environment-complete.json"
             mv "$RUNNER_TEMP/ci-fast-environment-complete.json" "$RUNNER_TEMP/ci-fast-environment.json"
-            jq -n --arg skip "$CI_FAST_ADVISORY_TESTS" --slurpfile args "$RUNNER_TEMP/ci-fast-go-test-args.json" '[["go","test","-timeout=12m","-skip",$skip] + $args[0]]' > "$commands_file"
+            jq -n --arg skip "$CI_FAST_ADVISORY_TESTS" --slurpfile args "$RUNNER_TEMP/ci-fast-go-test-args.json" 'if ($args[0] | length) == 0 then [] else [["go","test","-timeout=12m","-skip",$skip] + $args[0]] end' > "$commands_file"
             if [[ -n "$SPLIT" ]]; then
               jq -n --slurpfile packages "$RUNNER_TEMP/ci-fast-shard-packages.json" --slurpfile tests "$RUNNER_TEMP/ci-fast-bucket-tests.json" \
                 --slurpfile all_tests "$RUNNER_TEMP/ci-fast-all-tests.json" --argjson index "$((BUCKET - 1))" --argjson total "$BUCKETS" \
@@ -265,12 +312,11 @@ jobs:
           if-no-files-found: error
 
   go-test-shard:
-    needs: candidate
+    needs: [candidate, build-vet-fast]
     name: go test ./... (no -race) · ${{ matrix.split && format('{0} bucket {1}/{2}', matrix.split, matrix.bucket, matrix.buckets) || format('shard {0}/{1}', matrix.shard, matrix.shards) }}
     runs-on: ubuntu-latest
     # Outlasts the 18m step bound below, so the step (not the job) is what ends
     # a stuck shard and the failure keeps its step identity in the run log.
-    # INTERIM: above the 15m doctrine line; see the header note on the test bound.
     timeout-minutes: 20
     strategy:
       # Every shard runs to its own verdict: one red shard must not cancel the
@@ -279,38 +325,27 @@ jobs:
       matrix:
         # A shard entry runs its share of the weighted package partition; a
         # split entry runs one bucket of a CI_FAST_SPLIT_PACKAGES package. Generated:
-        #   go run ./cmd/cifastshard plan -weights .github/ci-fast-package-weights.json \
-        #     -unit-budget 0 -test-budget 400 -parallel 2 -overhead 500 -bucket-skew 1.3 \
-        #     -split ./internal/model=3 -auto-split -shards 9 -matrix
+        #   cifastshard plan -weights .github/ci-fast-package-weights.json \
+        #     -unit-budget 0 -test-budget 740 -parallel 2 -overhead 150 -bucket-skew 1.1 \
+        #     -auto-split -shards 5 -matrix
         # The verdict job proves the numbers here cover each package and each
         # split test exactly once, so a typo cannot drop work.
         include:
-          - { shard: 1, shards: 9 }
-          - { shard: 2, shards: 9 }
-          - { shard: 3, shards: 9 }
-          - { shard: 4, shards: 9 }
-          - { shard: 5, shards: 9 }
-          - { shard: 6, shards: 9 }
-          - { shard: 7, shards: 9 }
-          - { shard: 8, shards: 9 }
-          - { shard: 9, shards: 9 }
-          - { split: ./cmd/fak, bucket: 1, buckets: 5 }
-          - { split: ./cmd/fak, bucket: 2, buckets: 5 }
-          - { split: ./cmd/fak, bucket: 3, buckets: 5 }
-          - { split: ./cmd/fak, bucket: 4, buckets: 5 }
-          - { split: ./cmd/fak, bucket: 5, buckets: 5 }
-          - { split: ./internal/agentbench/taskrun, bucket: 1, buckets: 2 }
-          - { split: ./internal/agentbench/taskrun, bucket: 2, buckets: 2 }
-          - { split: ./internal/model, bucket: 1, buckets: 3 }
-          - { split: ./internal/model, bucket: 2, buckets: 3 }
-          - { split: ./internal/model, bucket: 3, buckets: 3 }
+          - { shard: 1, shards: 5 }
+          - { shard: 2, shards: 5 }
+          - { shard: 3, shards: 5 }
+          - { shard: 4, shards: 5 }
+          - { shard: 5, shards: 5 }
+          - { split: ./cmd/fak, bucket: 1, buckets: 2 }
+          - { split: ./cmd/fak, bucket: 2, buckets: 2 }
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.candidate.outputs.sha }}
-          # Full history + tags: the release-substrate tests read the release
-          # note AT the tag, which a default shallow checkout doesn't fetch.
-          fetch-depth: 0
+          # Shallow commit history + tags: the release-substrate tests read the
+          # release note AT the tag, while shallow commits keep checkout fast.
+          fetch-depth: 1
+          fetch-tags: true
 
       - name: verify tested candidate identity
         id: source
@@ -343,9 +378,15 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/go-build
-          key: ${{ runner.os }}-cifast-gobuild-${{ hashFiles('go.mod', 'go.sum') }}
+          key: ${{ runner.os }}-cifast-gobuild-${{ needs.candidate.outputs.tree }}
           restore-keys: |
             ${{ runner.os }}-cifast-gobuild-
+
+      - name: download prebuilt cifastshard and scope
+        uses: actions/download-artifact@v4
+        with:
+          name: ci-fast-prep-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-fast-prep
 
       - name: cache pinned OpenAPI validator venv
         id: openapi-venv-cache
@@ -380,6 +421,7 @@ jobs:
         shell: bash
         env:
           FAK_REQUIRE_OPENAPI_VALIDATOR: "1"
+          SCOPE_MODE: ${{ needs.candidate.outputs.scope_mode }}
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ matrix.shards }}
           SPLIT: ${{ matrix.split }}
@@ -387,18 +429,35 @@ jobs:
           BUCKETS: ${{ matrix.buckets }}
         run: |
           set -uo pipefail
+          cifastshard="$RUNNER_TEMP/ci-fast-prep/cifastshard"
+          chmod +x "$cifastshard"
           all_file="$RUNNER_TEMP/ci-fast-packages.txt"
           shard_file="$RUNNER_TEMP/ci-fast-shard-packages.txt"
           split_file="$RUNNER_TEMP/ci-fast-split-packages.txt"
           args_file="$RUNNER_TEMP/ci-fast-go-test-args.txt"
-          if ! go list ./... > "$all_file" || ! go list $CI_FAST_SPLIT_PACKAGES > "$split_file"; then
+          cp "$RUNNER_TEMP/ci-fast-prep/ci-fast-scoped-packages.txt" "$all_file"
+          if ! go list $CI_FAST_SPLIT_PACKAGES | LC_ALL=C sort -u > "$RUNNER_TEMP/ci-fast-configured-splits.txt"; then
             echo "::error::go list failed; cannot partition the package set"
             exit 1
           fi
+          LC_ALL=C comm -12 <(LC_ALL=C sort -u "$all_file") "$RUNNER_TEMP/ci-fast-configured-splits.txt" > "$split_file"
           if [ -n "$SPLIT" ]; then
             label="$SPLIT bucket $BUCKET/$BUCKETS"
             tests_file="$RUNNER_TEMP/ci-fast-all-tests.txt"
             bucket_file="$RUNNER_TEMP/ci-fast-bucket-tests.txt"
+            split_pkg=$(go list "$SPLIT")
+            if ! grep -Fxq "$split_pkg" "$split_file"; then
+              if [ "$SCOPE_MODE" != "scoped" ]; then
+                echo "::error::$label: $split_pkg missing from full package universe"
+                exit 1
+              fi
+              : > "$shard_file"
+              : > "$tests_file"
+              : > "$bucket_file"
+              : > "$args_file"
+              echo "$label: skipped (outside scoped closure)"
+              exit 0
+            fi
             if ! go list "$SPLIT" > "$shard_file" || ! go test -list '.*' "$SPLIT" > "$RUNNER_TEMP/ci-fast-test-list.txt"; then
               echo "::error::$label: cannot list the tests of $SPLIT"
               exit 1
@@ -414,7 +473,16 @@ jobs:
               echo "::error::$label: zero test names match the test pattern in go test -list"
               exit 1
             fi
-            if ! go run ./cmd/cifastshard buckets -buckets "$BUCKETS" -index "$((BUCKET - 1))" < "$tests_file" > "$bucket_file" || [ ! -s "$bucket_file" ]; then
+            if ! "$cifastshard" buckets -buckets "$BUCKETS" -index "$((BUCKET - 1))" -pkg "$SPLIT" < "$tests_file" > "$bucket_file"; then
+              echo "::error::$label failed to compute buckets"
+              exit 1
+            fi
+            if [ ! -s "$bucket_file" ]; then
+              if [ "$SCOPE_MODE" = "scoped" ]; then
+                : > "$args_file"
+                echo "$label: skipped (empty scoped bucket)"
+                exit 0
+              fi
               echo "::error::$label selected no tests from go test -list"
               exit 1
             fi
@@ -428,7 +496,20 @@ jobs:
             echo "$label: $(wc -l < "$bucket_file") of $(wc -l < "$tests_file") top-level tests at $(git rev-parse HEAD)"
           else
             label="shard $SHARD/$SHARDS"
-            if ! go run ./cmd/cifastshard partition -weights .github/ci-fast-package-weights.json -shards "$SHARDS" -index "$((SHARD - 1))" -exclude-file "$split_file" < "$all_file" > "$shard_file" || [ ! -s "$shard_file" ]; then
+            if [ -s "$all_file" ]; then
+              if ! "$cifastshard" partition -weights .github/ci-fast-package-weights.json -shards "$SHARDS" -index "$((SHARD - 1))" -exclude-file "$split_file" < "$all_file" > "$shard_file"; then
+                echo "::error::$label failed to partition packages"
+                exit 1
+              fi
+            else
+              : > "$shard_file"
+            fi
+            if [ ! -s "$shard_file" ]; then
+              if [ "$SCOPE_MODE" = "scoped" ]; then
+                : > "$args_file"
+                echo "$label: skipped (0 scoped packages)"
+                exit 0
+              fi
               echo "::error::$label selected no packages from go list ./..."
               exit 1
             fi
@@ -486,7 +567,7 @@ jobs:
             done
             jq '. + {FAK_REQUIRE_OPENAPI_VALIDATOR:"1"}' "$RUNNER_TEMP/ci-fast-environment.json" > "$RUNNER_TEMP/ci-fast-environment-complete.json"
             mv "$RUNNER_TEMP/ci-fast-environment-complete.json" "$RUNNER_TEMP/ci-fast-environment.json"
-            jq -n --arg skip "$CI_FAST_ADVISORY_TESTS" --slurpfile args "$RUNNER_TEMP/ci-fast-go-test-args.json" '[["go","test","-timeout=12m","-skip",$skip] + $args[0]]' > "$commands_file"
+            jq -n --arg skip "$CI_FAST_ADVISORY_TESTS" --slurpfile args "$RUNNER_TEMP/ci-fast-go-test-args.json" 'if ($args[0] | length) == 0 then [] else [["go","test","-timeout=12m","-skip",$skip] + $args[0]] end' > "$commands_file"
             if [[ -n "$SPLIT" ]]; then
               jq -n --slurpfile packages "$RUNNER_TEMP/ci-fast-shard-packages.json" --slurpfile tests "$RUNNER_TEMP/ci-fast-bucket-tests.json" \
                 --slurpfile all_tests "$RUNNER_TEMP/ci-fast-all-tests.json" --argjson index "$((BUCKET - 1))" --argjson total "$BUCKETS" \
@@ -556,6 +637,7 @@ jobs:
           EXPECTED_SHA: ${{ needs.candidate.outputs.sha }}
           EXPECTED_TREE: ${{ needs.candidate.outputs.tree }}
           CI_CLASS: ${{ needs.candidate.outputs.ci_class }}
+          SCOPE_MODE: ${{ needs.candidate.outputs.scope_mode }}
           REQUESTED_INTENT: ${{ inputs.intent }}
           CANDIDATE_RESULT: ${{ needs.candidate.result }}
           BUILD_VET_RESULT: ${{ needs.build-vet-fast.result }}
@@ -566,27 +648,29 @@ jobs:
           shopt -s nullglob
           files=("$RUNNER_TEMP/ci-fast-provenance/"*.json)
           njobs=$((CI_FAST_SHARDS + CI_FAST_BUCKETS))
+          scope_mode="${SCOPE_MODE:-full}"
           qualified=false
           if [[ "$CANDIDATE_RESULT" == success && "$BUILD_VET_RESULT" == success && "$GO_TEST_SHARDS_RESULT" == success && ${#files[@]} == $((1 + njobs)) ]]; then
             qualified=$(jq -se --argjson nshards "$CI_FAST_SHARDS" --argjson nbuckets "$CI_FAST_BUCKETS" --argjson njobs "$njobs" --arg sha "$EXPECTED_SHA" --arg tree "$EXPECTED_TREE" \
               --arg represented "$GITHUB_SHA" --arg event "$GITHUB_EVENT_NAME" --arg ref "$GITHUB_REF" \
               --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" --arg ci_class "$CI_CLASS" \
-              --arg intent "$REQUESTED_INTENT" --arg skip "$CI_FAST_ADVISORY_TESTS" '
+              --arg scope_mode "$scope_mode" --arg intent "$REQUESTED_INTENT" --arg skip "$CI_FAST_ADVISORY_TESTS" '
               ([.[] | select(.job == "build-vet-fast")][0].environment) as $environment |
               [.[] | select(.coverage.kind == "go-test-shard")] as $shards |
               [.[] | select(.coverage.kind == "go-test-bucket")] as $buckets |
               ($shards[0].coverage.all_packages) as $all |
               ($shards[0].coverage.split_packages) as $split |
+              ($scope_mode == "full" or ($scope_mode == "scoped" and $ci_class == "fast")) and
               ($sha | test("^[0-9a-f]{40}$")) and ($tree | test("^[0-9a-f]{40}$")) and
               ($run | test("^[1-9][0-9]*$")) and ($attempt | test("^[1-9][0-9]*$")) and
               (($event == "workflow_dispatch" and ($ci_class == "diagnostic" or ($ci_class == "release" and $intent == "release"))) or (($event == "push" or $event == "pull_request") and $ci_class == "fast" and $sha == $represented)) and
               (map(.job) | sort == (["build-vet-fast"] + [range($njobs) | "go-test-shard-\(.)"] | sort)) and
-              ($all | type == "array" and length >= 4 and length == (unique | length) and all(.[]; type == "string" and length > 0)) and
-              ($split | type == "array" and length >= 1 and length == (unique | length)) and
+              ($all | type == "array" and ($scope_mode == "scoped" or length >= 4) and length == (unique | length) and all(.[]; type == "string" and length > 0)) and
+              ($split | type == "array" and ($scope_mode == "scoped" or length >= 1) and length == (unique | length)) and
               ($shards | length == $nshards) and ([$shards[].coverage.shard_index] | sort == [range($nshards)]) and
               ($buckets | length == $nbuckets) and
               (([$shards[].coverage.packages[]] + $split | sort) == ($all | sort)) and
-              ([$buckets[].coverage.package] | unique == ($split | sort)) and
+              ([$buckets[] | select(.coverage.package != "") | .coverage.package] | unique == ($split | sort)) and
               all($split[]; . as $p | [$buckets[] | select(.coverage.package == $p)] as $b | ($b[0].coverage.all_tests) as $tests |
                 ($tests | type == "array" and length >= 1 and length == (unique | length) and all(.[]; type == "string" and test("^(Test|Benchmark|Example|Fuzz)[A-Za-z0-9_]*$"))) and
                 ([$b[].coverage.bucket_index] | sort == [range($b | length)]) and
@@ -609,14 +693,24 @@ jobs:
                   (.coverage as $c | .environment.FAK_REQUIRE_OPENAPI_VALIDATOR == "1" and $c.shard_total == $nshards and
                   ($c.shard_index | type == "number" and . >= 0 and . < $nshards and . == floor) and
                   .job == ("go-test-shard-" + ($c.shard_index|tostring)) and $c.all_packages == $all and $c.split_packages == $split and
-                  ($c.packages | type == "array" and length >= 1) and
-                  .commands == [["go","test","-timeout=12m","-skip",$skip] + $c.packages])
+                  ($c.packages | type == "array") and
+                  (if ($c.packages | length) == 0 then
+                    ($scope_mode == "scoped" and .commands == [])
+                  else
+                    .commands == [["go","test","-timeout=12m","-skip",$skip] + $c.packages]
+                  end))
                 elif .coverage.kind == "go-test-bucket" then
                   .steps.tests.outcome == "success" and .steps.tests.conclusion == "success" and
                   (.coverage as $c | .environment.FAK_REQUIRE_OPENAPI_VALIDATOR == "1" and
                   ($c.bucket_index | type == "number" and . >= 0 and . == floor) and
-                  ($c.tests | type == "array" and length >= 1) and
-                  .commands == [["go","test","-timeout=12m","-skip",$skip,"-run",("^(" + ($c.tests | join("|")) + ")$"),$c.package]])
+                  ($c.tests | type == "array") and
+                  (if $c.package == "" then
+                    ($scope_mode == "scoped" and ($c.tests | length) == 0 and ($c.all_tests | length) == 0 and .commands == [])
+                  elif ($c.tests | length) == 0 then
+                    ($scope_mode == "scoped" and .commands == [])
+                  else
+                    .commands == [["go","test","-timeout=12m","-skip",$skip,"-run",("^(" + ($c.tests | join("|")) + ")$"),$c.package]]
+                  end))
                 else false
                 end))' "${files[@]}" || echo false)
           fi
