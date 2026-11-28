@@ -490,7 +490,7 @@ static __device__ __forceinline__ float ink2_flash_qdot4(uint32_t qa, uint32_t q
   return fmaf(p1.y, x3, fmaf(p1.x, x2, fmaf(p0.y, x1, p0.x * x0)));
 }
 
-template <class T, bool NVFP4 = false, int GQA = 3>
+template <class T, bool NVFP4 = false, int GQA = 3, bool SingleSplit = false>
 __global__ void __launch_bounds__(INK2_FLASH_WARPS * 32, (NVFP4 || sizeof(T) == 4) ? 4 : 5)
     k_ink2_attend_flash_gqa_split(const float *q, const float *r, const float *sinks, const float *relBias,
                                   const T *kcache, const T *vcache, float *scratch, const float *meta, int heads,
@@ -503,7 +503,11 @@ __global__ void __launch_bounds__(INK2_FLASH_WARPS * 32, (NVFP4 || sizeof(T) == 
   sinks = ink2_row(sinks, sq.sinks, seq);
   kcache = ink2_row(kcache, sq.kc, seq);
   vcache = ink2_row(vcache, sq.vc, seq);
-  scratch = (float *)ink2_row((double *)scratch, sq.scores, seq);
+  if constexpr (SingleSplit) {
+    scratch = ink2_row(scratch, sq.out, seq);
+  } else {
+    scratch = (float *)ink2_row((double *)scratch, sq.scores, seq);
+  }
   meta = ink2_row(meta, sq.meta, seq);
 
   const size_t kvDim = (size_t)kvHeads * headDim;
@@ -871,25 +875,42 @@ __global__ void __launch_bounds__(INK2_FLASH_WARPS * 32, (NVFP4 || sizeof(T) == 
     for (int d = 0; d < 8; ++d) sacc[subwarp][d8 + d] = acc[g][d];
     __syncthreads();
 
-    float *dst = scratch + (size_t)(h0 + g) * (size_t)cap * 2 + (size_t)sp * 130;
-    float bm = -INFINITY;
-    for (int w = 0; w < SUBWARPS; ++w) bm = fmaxf(bm, sm[w]);
-    float bl = 0.f;
-    float ba = 0.f;
-    if (bm > -INFINITY) {
+    if constexpr (SingleSplit) {
+      float M = 0.f;
+      for (int w = 0; w < SUBWARPS; ++w) {
+        if (sm[w] > M) M = sm[w];
+      }
+      float L = expf(-M);
+      float ba = 0.f;
       for (int w = 0; w < SUBWARPS; ++w) {
         if (sm[w] > -INFINITY) {
-          const float fw = expf(sm[w] - bm);
-          bl += sl[w] * fw;
+          const float fw = expf(sm[w] - M);
+          L += sl[w] * fw;
           ba = fmaf(sacc[w][dd], fw, ba);
         }
       }
+      scratch[(size_t)(h0 + g) * headDim + dd] = ba / L;
+    } else {
+      float *dst = scratch + (size_t)(h0 + g) * (size_t)cap * 2 + (size_t)sp * 130;
+      float bm = -INFINITY;
+      for (int w = 0; w < SUBWARPS; ++w) bm = fmaxf(bm, sm[w]);
+      float bl = 0.f;
+      float ba = 0.f;
+      if (bm > -INFINITY) {
+        for (int w = 0; w < SUBWARPS; ++w) {
+          if (sm[w] > -INFINITY) {
+            const float fw = expf(sm[w] - bm);
+            bl += sl[w] * fw;
+            ba = fmaf(sacc[w][dd], fw, ba);
+          }
+        }
+      }
+      if (dd == 0) {
+        dst[0] = bm;
+        dst[1] = bl;
+      }
+      dst[2 + dd] = ba;
     }
-    if (dd == 0) {
-      dst[0] = bm;
-      dst[1] = bl;
-    }
-    dst[2 + dd] = ba;
     __syncthreads();
   }
 }
@@ -930,6 +951,15 @@ static bool ink2_ats_flash(void) {
     g_ink2_ats_flash = (v && v[0] == '0' && v[1] == 0) ? 0 : 1;
   }
   return g_ink2_ats_flash == 1;
+}
+
+static int g_ink2_ats_swa_flash = -1;
+static bool ink2_ats_swa_flash(void) {
+  if (g_ink2_ats_swa_flash < 0) {
+    const char *v = getenv("FAK_INKLING2_ATTEND_SWA_FLASH");
+    g_ink2_ats_swa_flash = (v && v[0] == '0' && v[1] == 0) ? 0 : 1;
+  }
+  return g_ink2_ats_swa_flash == 1;
 }
 
 static int g_ink2_ats_exact = -1;
@@ -1013,6 +1043,15 @@ static bool ink2_attend_split(const float *q, const float *r, const float *sinks
     }
   }
   if (!staged) osmem = 0;
+  if (!AsymK8V4 && ink2_ats_flash() && ink2_ats_swa_flash() && headDim == 128 && window > 0 && window <= 256 &&
+      heads == kvHeads * 3) {
+    const dim3 gf(kvHeads, 1, C);
+    FCUDA_TS("k_ink2_attend_flash_gqa_split", gf,
+             (k_ink2_attend_flash_gqa_split<T, NVFP4, 3, true><<<gf, INK2_FLASH_WARPS * 32, 0, g_stream>>>(
+                 q, r, sinks, relBias, kcache, vcache, out, meta, heads, kvHeads, headDim, relLen,
+                 extent, window, cap, scale, 1, sq, kscale, vscale)));
+    return true;
+  }
   if (!AsymK8V4 && ink2_ats_flash() && headDim == 128 && window == 0 && maxKeys >= 256 && heads == kvHeads * 3) {
     // NVFP4 uses 128 regs/thread (max 4 blocks/SM on 188-SM sm_120 -> 752 blocks = 94 splits);
     // FP8/FP16 use 95-96 regs/thread (5 blocks/SM -> 940 blocks -> 117 splits).
