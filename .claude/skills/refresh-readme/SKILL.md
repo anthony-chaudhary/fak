@@ -17,6 +17,7 @@ description: One repeatable pass over README.md — the front door — that keep
 
 The shape: **run the auditor → fix every FAIL → weigh every WARN → apply the
 three laws → re-stamp → commit ONLY the README lane.**
+Canonical policy: [`docs/readme-auto-update-doctrine.md`](../../../docs/readme-auto-update-doctrine.md).
 
 ---
 
