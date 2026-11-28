@@ -818,6 +818,8 @@ var tier = map[string]int{
 	"sessionref":        2, // session reference substrate over refid(1).
 	"skilldiscovery":    1, // remote skill catalog/staging adaptation; stdlib-only.
 	"v41kv":             2, // typed paged quantized V4.1 KV-cache byte layout over mathx(1).
+	"kvcache":           1, // KV cache precision, NVFP4 codec, and snapshot primitives; stdlib-only.
+	"launchvisual":      1, // deterministic SVG launch chart renderer and doc-check; stdlib-only, off the hot path.
 
 	// new-leaf:tier - `fak new-leaf <name> --tier <tier>` inserts the
 	// declaration for a generated leaf immediately ABOVE this line. Keep the marker last.
