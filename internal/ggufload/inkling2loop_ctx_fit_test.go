@@ -188,3 +188,43 @@ func TestInkling2ResolveServeCtxFitsRTX5080FreeVRAM(t *testing.T) {
 		t.Fatalf("Inkling2ResolveServeCtx %d exceeds KV+prefill budget on 2.61 GB free: %v", got, err)
 	}
 }
+
+type fakeInk2FP8ArenaBudget struct {
+	*fakeInk2HalfBudget
+}
+
+func (f *fakeInk2FP8ArenaBudget) Ink2PFP8ArenaReady() error { return nil }
+
+// TestInkling2FitReservesActivationAndSpecHeadroom verifies that auto-fit and
+// ResolveInkling2ServeEnvelope reserve F32 prefill activation arenas (including
+// ExpertWidth padding) and DSpark draft headroom when SpecActive is set, so
+// runtime prefill scratch (~419 MiB) never OOMs on 16 GiB GPUs.
+func TestInkling2FitReservesActivationAndSpecHeadroom(t *testing.T) {
+	hp := inkling2MiniKVShape()
+	hp.Hidden = 2304
+	hp.ExpertsUsed = 8
+	hp.ExpertWidth = 768
+	const free16G = int64(2611609600) // ~2.43 GiB free after weights
+
+	// 1. Auto-fit on an FP8-arena-capable backend must still fit F32 prefill arenas + ExpertWidth.
+	be := &fakeInk2FP8ArenaBudget{fakeInk2HalfBudget: &fakeInk2HalfBudget{fakeInk2Budget: newFakeInk2Budget(free16G)}}
+	m := &Inkling2LoopModel{HP: hp}
+	unset := func(string) (string, bool) { return "", false }
+	fitCtx := inkling2AutoFitCtxFor(m, be, free16G, unset, Inkling2KVF16)
+	other := inkling2ResidentOtherBytes(hp, inkling2ArenaFloats, inkling2PrefillChunkBase, hp.ExpertWidth)
+	if _, err := inkling2KVFitDtype(hp, fitCtx, true, inkling2PrefillChunkBase, true, other, free16G); err != nil {
+		t.Fatalf("inkling2AutoFitCtxFor(%d) exceeds F32 prefill + ExpertWidth budget: %v", fitCtx, err)
+	}
+
+	// 2. Envelope with SpecActive=true must leave room for both F32 prefill arenas and DSpark draft reserve.
+	envSpec := ResolveInkling2ServeEnvelope(hp, free16G, Inkling2ServeCaps{
+		BackendName:   "cuda",
+		BatchEligible: true,
+		F16Ready:      true,
+		SpecActive:    true,
+	}, Inkling2ServeOverrides{})
+	otherSpec := inkling2ResidentOtherBytes(hp, inkling2ArenaFloats, max(envSpec.DefaultChunk, inkling2PrefillChunkBase), hp.ExpertWidth) + inkling2DSparkDraftReserveBytes
+	if _, err := inkling2KVFitFor(hp, envSpec.MaxCtx, true, envSpec.DefaultChunk, envSpec.KVDtype, otherSpec, free16G); err != nil {
+		t.Fatalf("ResolveInkling2ServeEnvelope(SpecActive=true) MaxCtx=%d exceeds KV+prefill+DSpark budget: %v", envSpec.MaxCtx, err)
+	}
+}

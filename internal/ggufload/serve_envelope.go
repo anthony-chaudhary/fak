@@ -142,7 +142,7 @@ func resolveServeEnvelopeChunk(budget ModelMemoryBudget, c ServeEnvelopeConstrai
 			return c.PrefillChunkMetal, c.PrefillChunkBase
 		}
 		for _, chunk := range c.MetalPrefillChunkSteps {
-			if serveEnvelopeBatchFits(budget, c, 1, c.DefaultCtx, chunk, kvDtype, freeBytes) {
+			if serveEnvelopeBatchFits(budget, c, 1, c.DefaultCtx, chunk, kvDtype, freeBytes, caps.SpecActive) {
 				return chunk, c.PrefillChunkBase
 			}
 		}
@@ -160,7 +160,7 @@ func resolveServeEnvelopeChunk(budget ModelMemoryBudget, c ServeEnvelopeConstrai
 		ladder = c.BatchChunkLadder(want)
 	}
 	for _, chunk := range ladder {
-		if serveEnvelopeBatchFits(budget, c, 1, c.DefaultCtx, chunk, kvDtype, freeBytes) {
+		if serveEnvelopeBatchFits(budget, c, 1, c.DefaultCtx, chunk, kvDtype, freeBytes, caps.SpecActive) {
 			return chunk, serveEnvelopeMinChunk
 		}
 	}
@@ -194,6 +194,9 @@ func resolveServeEnvelopeMaxCtx(budget ModelMemoryBudget, c ServeEnvelopeConstra
 		prefillChunk = max(defaultChunk, c.PrefillChunkBase)
 	}
 	other := budget.ResidentOtherBytes(prefillChunk)
+	if caps.SpecActive {
+		other += c.DraftReserveBytes
+	}
 	avail := freeBytes - budget.DeviceHeadroom(freeBytes)
 	left := avail - other
 	var fit int
@@ -220,7 +223,7 @@ func resolveServeEnvelopeConcurrency(budget ModelMemoryBudget, c ServeEnvelopeCo
 	refCtx := min(maxCtx, c.AutoCtxCeiling)
 	best := 1
 	for conc := c.MaxBatch; conc >= 2; conc-- {
-		if serveEnvelopeBatchFits(budget, c, conc, refCtx, defaultChunk, kvDtype, freeBytes) {
+		if serveEnvelopeBatchFits(budget, c, conc, refCtx, defaultChunk, kvDtype, freeBytes, caps.SpecActive) {
 			best = conc
 			break
 		}
@@ -235,13 +238,13 @@ func resolveServeEnvelopeLongCtxC1Threshold(budget ModelMemoryBudget, c ServeEnv
 	if !knownFree {
 		return maxCtx
 	}
-	if serveEnvelopeBatchFits(budget, c, 2, maxCtx, minChunk, kvDtype, freeBytes) {
+	if serveEnvelopeBatchFits(budget, c, 2, maxCtx, minChunk, kvDtype, freeBytes, caps.SpecActive) {
 		return maxCtx
 	}
 	lo, hi := 0, maxCtx
 	for lo < hi {
 		mid := lo + (hi-lo+1)/2
-		if serveEnvelopeBatchFits(budget, c, 2, mid, minChunk, kvDtype, freeBytes) {
+		if serveEnvelopeBatchFits(budget, c, 2, mid, minChunk, kvDtype, freeBytes, caps.SpecActive) {
 			lo = mid
 		} else {
 			hi = mid - 1
@@ -253,10 +256,13 @@ func resolveServeEnvelopeLongCtxC1Threshold(budget ModelMemoryBudget, c ServeEnv
 	return lo
 }
 
-func serveEnvelopeBatchFits(budget ModelMemoryBudget, c ServeEnvelopeConstraints, concurrency, ctx, chunk int, kvDtype ServeKVDType, freeBytes int64) bool {
+func serveEnvelopeBatchFits(budget ModelMemoryBudget, c ServeEnvelopeConstraints, concurrency, ctx, chunk int, kvDtype ServeKVDType, freeBytes int64, specActive bool) bool {
 	if freeBytes <= 0 || freeBytes == compute.FreeUnknown {
 		return false
 	}
 	need := budget.BatchNeedBytes(concurrency, ctx, chunk, kvDtype)
+	if specActive {
+		need += c.DraftReserveBytes
+	}
 	return need+c.BatchHeadroom <= freeBytes
 }

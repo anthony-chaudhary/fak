@@ -241,6 +241,15 @@ func (s *inkling2Resident) prefill(ctx context.Context, prompt []int) (int, erro
 		return 0, fmt.Errorf("inkling2 prefill: %d tokens exceed the %d-token global cache", s.pos+len(prompt), s.ctx)
 	}
 	T := inkling2PrefillChunkFor(len(prompt), s.chunkMax)
+	if s.prefillKeep.T.Buf() == nil && T > serveEnvelopeMinChunk {
+		if _, free, known := compute.DeviceMemoryInfo(s.be); known && free > 0 && free != compute.FreeUnknown {
+			fp8Arena := inkling2PrefillArenaUseFP8(s.be, s.prefillFP8)
+			padK := s.maxPadK()
+			for T > serveEnvelopeMinChunk && inkling2PrefillArenaTotalBytes(hp, T, padK, fp8Arena) > free {
+				T = max(serveEnvelopeMinChunk, T/2)
+			}
+		}
+	}
 	startPos := s.pos
 	p := &ink2Prefill{s: s, pd: pd, grouped: inkling2GroupedExperts()}
 	if inkling2PrefillArenaUseFP8(s.be, s.prefillFP8) {

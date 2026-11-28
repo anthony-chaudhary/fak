@@ -54,7 +54,7 @@ func (b inkling2MemoryBudget) ResidentKVBytes(ctx int, batched bool, chunk int, 
 }
 
 func (b inkling2MemoryBudget) ResidentOtherBytes(chunk int) int64 {
-	return inkling2ResidentOtherBytes(b.hp, inkling2ArenaFloats, chunk, 0)
+	return inkling2ResidentOtherBytes(b.hp, inkling2ArenaFloats, chunk, b.hp.ExpertWidth)
 }
 
 func (b inkling2MemoryBudget) KVFit(ctx int, batched bool, chunk int, dtype ServeKVDType, other, freeBytes int64) (int64, error) {
@@ -100,7 +100,7 @@ func ResolveInkling2ServeEnvelope(hp model.Inkling2LoopHParams, freeBytes int64,
 // chunk fit within freeBytes including batch headroom.
 func inkling2EnvelopeBatchFits(hp model.Inkling2LoopHParams, C, ctx, chunk int, kvDtype Inkling2KVDType, freeBytes int64) bool {
 	b := inkling2MemoryBudget{hp: hp}
-	return serveEnvelopeBatchFits(b, b.EnvelopeConstraints(""), C, ctx, chunk, kvDtype, freeBytes)
+	return serveEnvelopeBatchFits(b, b.EnvelopeConstraints(""), C, ctx, chunk, kvDtype, freeBytes, false)
 }
 
 // inkling2EnvelopeBatchNeedBytes prices C concurrent sequences at ctx tokens and
