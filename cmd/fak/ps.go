@@ -255,7 +255,7 @@ func psActivityCounts(a gateway.ActionCounts) (string, string, string, string) {
 	if a.Coverage != nil {
 		c = *a.Coverage
 	}
-	return render(a.Tools, c.Tools), render(a.Execs, ""), render(a.Fail, c.Fail), render(a.Effects, "")
+	return render(a.Tools, c.Tools), render(a.Execs, c.Execs), render(a.Fail, c.Fail), render(a.Effects, c.Effects)
 }
 
 func psUsage(w io.Writer) {

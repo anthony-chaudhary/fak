@@ -310,8 +310,12 @@ func TestPSActivityCoverage(t *testing.T) {
 		{"unknown-schema", gateway.ActionCounts{Tools: 99, Coverage: &gateway.ActivityCoverage{Tools: "future-scope"}}, "? ? ? ?"},
 		{"wrong-axis", gateway.ActionCounts{Tools: 2, Execs: 9, Fail: 1, Effects: 8, Coverage: &gateway.ActivityCoverage{
 			Tools: gateway.ActivityCoverageNativeSyscallResults, Fail: gateway.ActivityCoverageNativeSyscallResults,
-			Execs: gateway.ActivityCoverageNativeSyscallResults, Effects: gateway.ActivityCoverageNativeSyscallResults,
+			Execs: gateway.ActivityCoverageUnavailable, Effects: gateway.ActivityCoverageUnavailable,
 		}}, "2 ? 1 ?"},
+		{"full-observed", gateway.ActionCounts{Tools: 2, Execs: 9, Fail: 1, Effects: 8, Coverage: &gateway.ActivityCoverage{
+			Tools: gateway.ActivityCoverageNativeSyscallResults, Fail: gateway.ActivityCoverageNativeSyscallResults,
+			Execs: gateway.ActivityCoverageNativeSyscallResults, Effects: gateway.ActivityCoverageNativeSyscallResults,
+		}}, "2 9 1 8"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

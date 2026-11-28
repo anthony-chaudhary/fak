@@ -1,8 +1,11 @@
 package gateway
 
 import (
+	"strconv"
 	"sync"
 	"time"
+
+	"github.com/anthony-chaudhary/fak/internal/session"
 )
 
 // session_activity.go — the activity axis of the agents pane (#2627), sibling of #2250's
@@ -33,8 +36,13 @@ type traceActivity struct {
 	inflightSinceUnix    int64
 	syscallTools         int
 	syscallFailures      int
+	syscallExecs         int
+	syscallEffects       int
+	hasExecCoverage      bool
+	hasEffectCoverage    bool
 	syscallSinceUnixNano int64
 	syscallLastUnix      int64
+	merger               *session.MultiSourceTokenMerger
 }
 
 func (a *sessionActivity) observeSyscallResult(trace, verdict string, result *ResultEnvelope, now time.Time) {
@@ -53,6 +61,41 @@ func (a *sessionActivity) observeSyscallResult(trace, verdict string, result *Re
 		r.syscallFailures++
 	}
 	r.syscallLastUnix = now.Unix()
+
+	isCached := false
+	if result.Meta != nil {
+		if result.Meta["served_by"] != "" || result.Meta["cached"] == "true" {
+			isCached = true
+		}
+	}
+	if !isCached && result.Meta != nil {
+		if exec, ok := result.Meta["execution"]; ok {
+			r.hasExecCoverage = true
+			if exec == "subprocess" || exec == "witnessed" || exec == "true" {
+				r.syscallExecs++
+			}
+		} else if result.Meta["subprocess"] == "true" || result.Meta["exec"] == "true" || result.Meta["executed"] == "true" {
+			r.hasExecCoverage = true
+			r.syscallExecs++
+		}
+
+		if eff, ok := result.Meta["effect"]; ok {
+			r.hasEffectCoverage = true
+			if eff == "file" || eff == "network" || eff == "true" {
+				r.syscallEffects++
+			}
+		} else if effs, ok := result.Meta["effects"]; ok {
+			r.hasEffectCoverage = true
+			if n, err := strconv.Atoi(effs); err == nil && n > 0 {
+				r.syscallEffects += n
+			} else if effs != "0" && effs != "none" && effs != "false" {
+				r.syscallEffects++
+			}
+		} else if result.Meta["file_effects"] != "" || result.Meta["network_effects"] != "" {
+			r.hasEffectCoverage = true
+			r.syscallEffects++
+		}
+	}
 }
 
 func (a *sessionActivity) actionCounts(trace string) ActionCounts {
@@ -69,8 +112,42 @@ func (a *sessionActivity) actionCounts(trace string) ActionCounts {
 		out.Tools, out.Fail = r.syscallTools, r.syscallFailures
 		out.Coverage.Tools, out.Coverage.Fail = ActivityCoverageNativeSyscallResults, ActivityCoverageNativeSyscallResults
 		out.Coverage.SinceUnixNano = r.syscallSinceUnixNano
+		if r.hasExecCoverage {
+			out.Execs = r.syscallExecs
+			out.Coverage.Execs = ActivityCoverageNativeSyscallResults
+		}
+		if r.hasEffectCoverage {
+			out.Effects = r.syscallEffects
+			out.Coverage.Effects = ActivityCoverageNativeSyscallResults
+		}
 	}
 	return out
+}
+
+func (a *sessionActivity) observeTokenUsage(r session.TokenRecord) {
+	if a == nil || r.SessionID == "" {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	rec := a.getOrMakeLocked(r.SessionID, time.Now())
+	if rec.merger == nil {
+		rec.merger = session.NewMultiSourceTokenMerger()
+	}
+	rec.merger.Ingest(r)
+}
+
+func (a *sessionActivity) tokenTotals(trace string) (prompt, output, total, cached, created int, ok bool) {
+	if a == nil {
+		return 0, 0, 0, 0, 0, false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if rec := a.rec[trace]; rec != nil && rec.merger != nil {
+		p, o, tot, c, cr := rec.merger.Totals()
+		return p, o, tot, c, cr, true
+	}
+	return 0, 0, 0, 0, 0, false
 }
 
 // traceActivityView is the read projection debugSessions folds onto a session row. Every

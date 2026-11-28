@@ -22,12 +22,24 @@ type sessionActivityResultEngine struct{}
 func (sessionActivityResultEngine) Caps() []abi.Capability { return nil }
 func (sessionActivityResultEngine) Complete(_ context.Context, call *abi.ToolCall) (*abi.Result, error) {
 	status := abi.StatusOK
-	if call.Tool == "allow-error" {
+	meta := map[string]string{}
+	switch call.Tool {
+	case "allow-error":
 		status = abi.StatusError
-	} else if call.Tool == "allow-pending" {
+	case "allow-pending":
 		status = abi.StatusPending
+	case "allow-exec":
+		meta["execution"] = "subprocess"
+	case "allow-file-effect":
+		meta["effect"] = "file"
+	case "allow-net-effect":
+		meta["effect"] = "network"
+	case "allow-cached":
+		meta["served_by"] = "vdso"
+		meta["execution"] = "subprocess"
+		meta["effect"] = "file"
 	}
-	return &abi.Result{Call: call, Status: status, Payload: call.Args}, nil
+	return &abi.Result{Call: call, Status: status, Payload: call.Args, Meta: meta}, nil
 }
 
 // fak-test:runtime fast est=30ms lane=default
@@ -227,5 +239,75 @@ func TestSessionSyscallActivityProviderPrecedence(t *testing.T) {
 	}
 	if !bytes.Equal(before, after) {
 		t.Fatal("projection mutated provider-owned rows")
+	}
+}
+
+// fak-test:runtime fast est=100ms lane=default
+func TestSessionActivityFull(t *testing.T) {
+	srv := newTestServer(t)
+	abi.RegisterEngine("test", sessionActivityResultEngine{})
+	srv.listSessions = func(context.Context) []SessionState {
+		return []SessionState{{TraceID: "s1"}, {TraceID: "s2"}}
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	post := func(trace, tool string) {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{"trace_id": trace, "tool": tool, "read_only": true, "arguments": map[string]string{"foo": "bar"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.Post(ts.URL+"/v1/fak/syscall", "application/json", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status = %d", resp.StatusCode)
+		}
+	}
+
+	post("s1", "allow-exec")
+	post("s1", "allow-file-effect")
+	post("s1", "allow-net-effect")
+	post("s1", "allow-cached")
+	post("s1", "allow-error")
+	post("s1", "deny-work")
+
+	post("s2", "allow-exec")
+
+	resp, err := http.Get(ts.URL + "/v1/fak/sessions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var got SessionListResponse
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Sessions) != 2 {
+		t.Fatalf("sessions = %d", len(got.Sessions))
+	}
+	for _, row := range got.Sessions {
+		if row.TraceID == "s1" {
+			if row.Activity.Tools != 5 || row.Activity.Execs != 1 || row.Activity.Fail != 1 || row.Activity.Effects != 2 {
+				t.Fatalf("s1 activity: tools=%d execs=%d fail=%d effects=%d; want 5/1/1/2",
+					row.Activity.Tools, row.Activity.Execs, row.Activity.Fail, row.Activity.Effects)
+			}
+			cov := row.Activity.Coverage
+			if cov == nil || cov.Tools != ActivityCoverageNativeSyscallResults || cov.Execs != ActivityCoverageNativeSyscallResults ||
+				cov.Fail != ActivityCoverageNativeSyscallResults || cov.Effects != ActivityCoverageNativeSyscallResults {
+				t.Fatalf("s1 coverage not fully populated: %+v", cov)
+			}
+		} else if row.TraceID == "s2" {
+			if row.Activity.Tools != 1 || row.Activity.Execs != 1 || row.Activity.Fail != 0 || row.Activity.Effects != 0 {
+				t.Fatalf("s2 activity: tools=%d execs=%d fail=%d effects=%d; want 1/1/0/0",
+					row.Activity.Tools, row.Activity.Execs, row.Activity.Fail, row.Activity.Effects)
+			}
+			if row.Activity.Coverage.Execs != ActivityCoverageNativeSyscallResults || row.Activity.Coverage.Effects != ActivityCoverageUnavailable {
+				t.Fatalf("s2 coverage mismatch: %+v", row.Activity.Coverage)
+			}
+		}
 	}
 }
