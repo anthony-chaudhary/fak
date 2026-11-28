@@ -220,6 +220,7 @@ static int g_qwen35_gdn_test_fault_stage = 0;
 // allocators, library handles, capture state, and counters. Preserve this dependency order.
 #include "cuda/kernel_profile.cuh"
 #include "cuda/v41_compressor_pending.cuh"
+#define FAK_CUDA_INKLING2_PREFILL_NVFP4 1
 #include "cuda/runtime_memory.cuh"
 #include "cuda/runtime_services.cuh"
 #include "cuda/sampling_candidates.cuh"

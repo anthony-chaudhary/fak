@@ -172,7 +172,7 @@ static bool ink2_expert_nvfp4_v2(const uint8_t *W, const uint8_t *scales, const 
 #define INK2_NV2_CASE(KB)                                                                                     \
   case KB:                                                                                                    \
     if (slab) {                                                                                               \
-      FCUDA_TS("k_ink2_expert_nvfp4_v2_slab", grid,                                                           \
+      FCUDA_TS("k_ink2_expert_nvfp4_v2", grid,                                                                \
                (k_ink2_expert_nvfp4_v2<KB, INK2_NV2_ROWS, true><<<grid, INK2_NV2_WARPS * 32, smem, g_stream>>>( \
                    W, scales, ids, X, xStride, Y, rows, in, escale, situW, beta, lb)));                       \
     } else {                                                                                                  \

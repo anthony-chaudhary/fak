@@ -244,8 +244,10 @@ extern "C" void *fcuda_malloc_managed(size_t bytes) {
   return fcuda_malloc_managed_tagged(bytes, FAK_ALLOC_OTHER, FAK_ALLOC_SITE("fcuda_malloc_managed"));
 }
 static void q4_coeff_cache_evict(const void *q);
+#ifdef FAK_CUDA_INKLING2_PREFILL_NVFP4
 static void ink2p_nvfp4_slab_evict(const void *p);
 static bool ink2p_nvfp4_is_slab(const void *p);
+#endif
 
 extern "C" void fcuda_free(void *d) {
 #ifdef FAK_CUDA_V41_CHECKED_STREAM
@@ -313,7 +315,9 @@ extern "C" void fcuda_free(void *d) {
   }
 #endif
   q4_coeff_cache_evict(d);
+#ifdef FAK_CUDA_INKLING2_PREFILL_NVFP4
   ink2p_nvfp4_slab_evict(d);
+#endif
   auto mit = g_managed_live.find(d);
   if (mit != g_managed_live.end()) {
     g_managed_live.erase(mit);

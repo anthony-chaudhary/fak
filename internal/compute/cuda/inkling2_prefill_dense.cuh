@@ -548,12 +548,12 @@ extern "C" int fcuda_ink2p_dense_mmq_q8_cached(const void *W, const float *S, co
   const int bm = tiles128 >= cached_nsm / 2 ? 128 : 64;
   if (bm == 128) {
     const dim3 grid((out + 127) / 128, Tpad / ink2d::kBN);
-    FCUDA_TS("k_ink2d_mmq_q8", grid,
+    FCUDA_TS("k_ink2d_mmq", grid,
              (ink2d::k_ink2d_mmq<ink2d::Q8_0, 128><<<grid, ink2d::kThreads, 0, g_stream>>>(
                  (const uint8_t *)W, S, qx, xs, Y, out, in, T)));
   } else {
     const dim3 grid((out + 63) / 64, Tpad / ink2d::kBN);
-    FCUDA_TS("k_ink2d_mmq_q8", grid,
+    FCUDA_TS("k_ink2d_mmq", grid,
              (ink2d::k_ink2d_mmq<ink2d::Q8_0, 64><<<grid, ink2d::kThreads, 0, g_stream>>>(
                  (const uint8_t *)W, S, qx, xs, Y, out, in, T)));
   }

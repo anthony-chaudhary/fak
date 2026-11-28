@@ -1250,6 +1250,8 @@ var cudaKernelOtherAllowlist = map[string]bool{
 	// Inkling-2 draft tap fusion, top-M shortlist selection and Markov state glue.
 	"k_ink2d_fuse": true, "k_ink2d_topm_slice": true, "k_ink2d_topm_merge": true,
 	"k_ink2d_markov_in": true, "k_ink2d_markov_gate": true,
+	// Inkling-2 NVFP4 slab-major weight/scale repack.
+	"k_ink2p_nvfp4_repack_packed_slab128": true, "k_ink2p_nvfp4_repack_scales_slab128": true,
 }
 
 // fak-test:runtime fast est=20ms lane=default

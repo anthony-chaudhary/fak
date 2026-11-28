@@ -79,6 +79,7 @@ static __device__ __forceinline__ int swz64(int r, int c) { return r * 64 + ((c 
 
 __device__ int g_ink2_w4a4_flag = 0;
 __global__ void k_ink2_w4a4_probe() {
+  ink2_pdl_enter();
   if (threadIdx.x == 0) g_ink2_w4a4_flag = INK2_W4A4_NATIVE;
 }
 
@@ -90,6 +91,7 @@ __global__ void __launch_bounds__(kQuantThreads) k_ink2_w4a4_quant(const float *
                                                                    uint8_t *__restrict__ QS,
                                                                    float *__restrict__ RS,
                                                                    int M, int in, int inPad) {
+  ink2_pdl_enter();
 #if INK2_W4A4_NATIVE
   __shared__ float wmax[kQuantThreads / 32];
   const int r = blockIdx.x;
@@ -162,6 +164,7 @@ __global__ void __launch_bounds__(kGemmThreads) k_ink2_w4a4_gemm(
     const uint8_t *__restrict__ W, const uint8_t *__restrict__ WScales, float wGlobal,
     const uint8_t *__restrict__ Q, const uint8_t *__restrict__ QS, const float *__restrict__ RS,
     float *__restrict__ Y, int M, int N, int in, int inPad) {
+  ink2_pdl_enter();
 #if INK2_W4A4_NATIVE
   constexpr int BM = 64, BN = 16, BK = 64, KB = BK / 16;
   __shared__ __align__(16) uint8_t smem_w[BM * (BK / 2)];

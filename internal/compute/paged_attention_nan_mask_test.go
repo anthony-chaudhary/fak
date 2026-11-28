@@ -91,7 +91,7 @@ func TestPagedAttentionVPaddingNaNMask(t *testing.T) {
 	if out, err := run(exe); err != nil {
 		t.Fatalf("production V padding: %v\n%s", err, out)
 	} else {
-		if string(out) != "PASS: production F32 V padding, all dispatched head sizes and partition tails\n" {
+		if strings.ReplaceAll(string(out), "\r\n", "\n") != "PASS: production F32 V padding, all dispatched head sizes and partition tails\n" {
 			t.Fatalf("missing exact production witness success marker: %q", out)
 		}
 		t.Logf("%s", out)

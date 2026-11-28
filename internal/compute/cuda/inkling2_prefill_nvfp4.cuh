@@ -150,9 +150,9 @@ extern "C" int fcuda_ink2p_nvfp4_ensure_slab128(uint8_t *W, uint8_t *scales, int
   const size_t pExpBytes = (size_t)rows * (size_t)(in >> 1);
   const size_t sExpBytes = (size_t)rows * (size_t)(in >> 4);
   uint8_t *tmpP = nullptr, *tmpS = nullptr;
-  cudaError_t ce = cudaMalloc(&tmpP, (size_t)batchCap * pExpBytes);
+  cudaError_t ce = fcuda_alloc_status(cudaMalloc(&tmpP, (size_t)batchCap * pExpBytes));
   if (ce != cudaSuccess) return (int)ce;
-  ce = cudaMalloc(&tmpS, (size_t)batchCap * sExpBytes);
+  ce = fcuda_alloc_status(cudaMalloc(&tmpS, (size_t)batchCap * sExpBytes));
   if (ce != cudaSuccess) {
     cudaFree(tmpP);
     return (int)ce;
@@ -163,15 +163,17 @@ extern "C" int fcuda_ink2p_nvfp4_ensure_slab128(uint8_t *W, uint8_t *scales, int
     uint8_t *sPtr = scales + (size_t)e0 * sExpBytes;
     const size_t pTotal = (size_t)be * rows * nk * 4u;
     const size_t sTotal = (size_t)be * rows * nk;
-    k_ink2p_nvfp4_repack_packed_slab128<<<(unsigned)((pTotal + 255) / 256), 256, 0, g_stream>>>(
-        (const uint4 *)wPtr, (uint4 *)tmpP, be, rows, nk);
-    k_ink2p_nvfp4_repack_scales_slab128<<<(unsigned)((sTotal + 255) / 256), 256, 0, g_stream>>>(
-        (const uint64_t *)sPtr, (uint64_t *)tmpS, be, rows, nk);
+    FCUDA_TS("k_ink2p_nvfp4_repack_packed_slab128", (unsigned)((pTotal + 255) / 256),
+             (k_ink2p_nvfp4_repack_packed_slab128<<<(unsigned)((pTotal + 255) / 256), 256, 0, g_stream>>>(
+                 (const uint4 *)wPtr, (uint4 *)tmpP, be, rows, nk)));
+    FCUDA_TS("k_ink2p_nvfp4_repack_scales_slab128", (unsigned)((sTotal + 255) / 256),
+             (k_ink2p_nvfp4_repack_scales_slab128<<<(unsigned)((sTotal + 255) / 256), 256, 0, g_stream>>>(
+                 (const uint64_t *)sPtr, (uint64_t *)tmpS, be, rows, nk)));
     ce = cudaGetLastError();
     if (ce != cudaSuccess) break;
-    ce = cudaMemcpyAsync(wPtr, tmpP, (size_t)be * pExpBytes, cudaMemcpyDeviceToDevice, g_stream);
+    FCUDA_TS("d2d_copy", dim3(0, 0), ce = cudaMemcpyAsync(wPtr, tmpP, (size_t)be * pExpBytes, cudaMemcpyDeviceToDevice, g_stream));
     if (ce != cudaSuccess) break;
-    ce = cudaMemcpyAsync(sPtr, tmpS, (size_t)be * sExpBytes, cudaMemcpyDeviceToDevice, g_stream);
+    FCUDA_TS("d2d_copy", dim3(0, 0), ce = cudaMemcpyAsync(sPtr, tmpS, (size_t)be * sExpBytes, cudaMemcpyDeviceToDevice, g_stream));
     if (ce != cudaSuccess) break;
   }
   if (ce == cudaSuccess) ce = cudaStreamSynchronize(g_stream);
@@ -369,7 +371,7 @@ static int ink2p_nv2_launch(const uint8_t *W, const uint8_t *scales, const int *
   FCUDA_TS("k_ink2p_nv2_quant", qgrid,
            k_ink2p_nv2_quant<16><<<qgrid, 256, 0, g_stream>>>(offsets, tiles, ntiles, X, xDiv, xStride, q, qs, in));
   const dim3 grid(rows / BM, maxTiles);
-  FCUDA_TS(SLAB ? "k_ink2p_expert_nvfp4_v2_slab128" : (BM == 128 && BK == 128 ? "k_ink2p_expert_nvfp4_v2_bm128" : "k_ink2p_expert_nvfp4_v2"), grid,
+  FCUDA_TS("k_ink2p_expert_nvfp4_v2", grid,
            (k_ink2p_expert_nvfp4_v2<MT, WARPS, STAGES, BK, NTILE, PF, SLAB><<<grid, WARPS * 32, SMEM, g_stream>>>(
                W, scales, offsets, order, tiles, ntiles, q, qs, xDiv, Y, rows, in, escale)));
   return (int)cudaGetLastError();
