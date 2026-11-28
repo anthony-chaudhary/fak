@@ -23,6 +23,8 @@ func (b fakeLowBitSpecBackend) Name() string {
 	return "cuda"
 }
 
+func (fakeLowBitSpecBackend) Tier() string { return "" }
+
 func (fakeLowBitSpecBackend) Ink2Alloc(n int) (compute.Tensor, error) {
 	return compute.Tensor{Dtype: compute.F32}, nil
 }
