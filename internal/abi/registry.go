@@ -65,7 +65,12 @@ func ResetForTest() {
 	reg.verdictKinds = map[VerdictKind]vkInfo{}
 	reg.reasons = map[ReasonCode]string{}
 	reg.caps = map[Capability]bool{}
-	reg.engines = map[string]EngineDriver{}
+	// Engine drivers and page-out codecs are the registries this reset RESTORES rather
+	// than empties: built-in drivers (notably internal/modelengine's "inkernel", wired
+	// at init()) are passive stateless drivers that tests never mean to strip.
+	// Emptying it left sibling tests calling abi.Engine("inkernel") or gateway tests without
+	// the default engine — a silent, order-dependent flake (#14248).
+	reg.engines = restoredBuiltinEngines()
 	reg.regionBackend = nil
 	reg.kvBackend = nil
 	// Page-out codecs are the one registry this reset RESTORES rather than empties:
@@ -78,6 +83,29 @@ func ResetForTest() {
 	reg.sinks = nil
 	reg.screens = nil
 	rebuildSnapshot()
+}
+
+// builtinEngines snapshots the engine drivers registered at init() the FIRST time
+// ResetForTest runs — before it clears them; every package init() has completed by
+// the first reset, so this baseline is exactly the process's built-in engine set.
+// Capturing it here keeps abi a leaf (drivers import abi, never the reverse);
+// touched only inside ResetForTest, under reg.mu.
+var builtinEngines map[string]EngineDriver
+
+// restoredBuiltinEngines returns a fresh copy of the built-in engine driver baseline
+// (captured from the live registry on first call); callers hold reg.mu.
+func restoredBuiltinEngines() map[string]EngineDriver {
+	if builtinEngines == nil {
+		builtinEngines = make(map[string]EngineDriver, len(reg.engines))
+		for id, d := range reg.engines {
+			builtinEngines[id] = d
+		}
+	}
+	out := make(map[string]EngineDriver, len(builtinEngines))
+	for id, d := range builtinEngines {
+		out[id] = d
+	}
+	return out
 }
 
 // builtinPageOut snapshots the page-out codecs registered at init() the FIRST time

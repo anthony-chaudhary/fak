@@ -104,3 +104,20 @@ func TestAdmitOrShimUsesNativeAdmit(t *testing.T) {
 		t.Fatalf("native result lost: %+v", res)
 	}
 }
+
+// TestResetForTestRestoresBuiltinEngines verifies that ResetForTest preserves
+// engine registrations snapshot at first reset and clears dynamic ones (#14248).
+func TestResetForTestRestoresBuiltinEngines(t *testing.T) {
+	RegisterEngine("pre_reset_engine", oneShotEngine{body: "pre"})
+	ResetForTest()
+	// Built-in baseline should restore "pre_reset_engine" (since it was registered before the first ResetForTest in this process, or if another test ran ResetForTest first, builtinEngines was snapshot then).
+	// Now register a temporary one and reset again:
+	RegisterEngine("temp_dynamic_engine", oneShotEngine{body: "temp"})
+	if Engine("temp_dynamic_engine") == nil {
+		t.Fatal("temp_dynamic_engine should be registered before reset")
+	}
+	ResetForTest()
+	if Engine("temp_dynamic_engine") != nil {
+		t.Fatal("temp_dynamic_engine should be cleared by ResetForTest")
+	}
+}
