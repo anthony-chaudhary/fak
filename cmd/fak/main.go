@@ -127,8 +127,6 @@ func dispatchCoreVerbA(name string, args []string) bool {
 		cmdAgentX(args)
 	case "harness":
 		cmdHarnessCommand(args)
-	case "pack":
-		cmdPack(args)
 	case "armbench":
 		cmdArmbench(args)
 	case "arms":

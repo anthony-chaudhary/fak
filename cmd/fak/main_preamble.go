@@ -60,10 +60,14 @@ func resolveEarlyDispatch(verb *string, argv *[]string, start time.Time) bool {
 		os.Exit(code)
 	}
 	if devhandoff.IsCommand(os.Args[1]) {
-		fmt.Fprintf(os.Stderr, "fak: %q moved to the separate fak-dev executable (DEV_COMMAND_MOVED)\n", os.Args[1])
-		fmt.Fprintf(os.Stderr, "  run: fak dev %s\n", strings.Join(os.Args[1:], " "))
-		recordUsage(*verb, *argv, 2, start)
-		os.Exit(2)
+		if os.Args[1] == "project" && !(len(os.Args) > 2 && os.Args[2] == "completion") {
+			// Allow runtime fak project report|post|selfcheck to fall through to main dispatch.
+		} else {
+			fmt.Fprintf(os.Stderr, "fak: %q moved to the separate fak-dev executable (DEV_COMMAND_MOVED)\n", os.Args[1])
+			fmt.Fprintf(os.Stderr, "  run: fak dev %s\n", strings.Join(os.Args[1:], " "))
+			recordUsage(*verb, *argv, 2, start)
+			os.Exit(2)
+		}
 	}
 	if os.Args[1] == "harness" && len(os.Args) > 2 && os.Args[2] == "model-set" {
 		code := runHarnessModelSet(os.Stdout, os.Stderr, os.Args[3:])

@@ -384,8 +384,8 @@ func TestBuild_LiveTree(t *testing.T) {
 	if fd <= 0 || dv <= 0 {
 		t.Errorf("live-tree meters must both be non-trivial, got frontdoor=%d dev=%d", fd, dv)
 	}
-	if prov := p.Corpus["verb_split_provenance"]; prov != "WITNESSED" {
-		t.Errorf("verb split provenance = %v, want WITNESSED", prov)
+	if prov := p.Corpus["verb_split_provenance"]; prov != "AUTHORED_MANIFEST" {
+		t.Errorf("verb split provenance = %v, want AUTHORED_MANIFEST", prov)
 	}
 	commonFlags, commonOK := p.Corpus["front_door_flags"].(int)
 	registeredFlags, registeredOK := p.Corpus["registered_guard_flags"].(int)
@@ -457,5 +457,79 @@ func TestBuildPublishesConfigSurfaceMeters(t *testing.T) {
 		if _, ok := p.Corpus[key]; !ok {
 			t.Errorf("corpus missing %s", key)
 		}
+	}
+}
+
+func TestParseVerbs_HandlesMultiVerbAndDispatchFunctions(t *testing.T) {
+	src := `package main
+
+func dispatchCoreVerbA(name string, args []string) bool {
+	switch name {
+	case "alpha":
+		cmdAlpha()
+	case "beta", "gamma":
+		cmdBeta()
+	default:
+		return false
+	}
+	return true
+}
+
+func dispatchExtendedVerbB(name string, args []string) bool {
+	if name == "delta" {
+		return true
+	}
+	switch name {
+	case "epsilon":
+		cmdEpsilon()
+	}
+	return true
+}
+
+func otherFunc() {
+	switch notVerb {
+	case "hidden":
+	}
+}
+`
+	got := ParseVerbs(src)
+	want := []string{"alpha", "beta", "delta", "epsilon", "gamma"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("ParseVerbs = %v, want %v", got, want)
+	}
+}
+
+func TestParseAllVerbs_CombinesRouters(t *testing.T) {
+	mainGo := `package main
+func dispatchPrimaryVerb(name string) bool {
+	switch name {
+	case "run":
+	case "commit":
+	}
+	return true
+}
+`
+	verbsGen := `package main
+var generatedVerbIndex = []generatedVerb{
+	{Name: "guard", Synopsis: "frontdoor", Tier: "frontdoor"},
+	{Name: "bench-loop", Synopsis: "dev", Aliases: []string{"benchloop"}, Tier: "dev"},
+}
+`
+	devHandoff := `package devhandoff
+var Commands = []Command{
+	{Name: "issue", Aliases: []string{"tickets"}},
+}
+`
+	got := ParseAllVerbs(mainGo, verbsGen, devHandoff, "", "")
+	want := []string{"bench-loop", "benchloop", "commit", "guard", "issue", "run", "tickets"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("ParseAllVerbs = %v, want %v", got, want)
+	}
+}
+
+func TestVerbSplitProvenanceIsAuthoredManifest(t *testing.T) {
+	p := Build(t.TempDir())
+	if prov, ok := p.Corpus["verb_split_provenance"].(string); !ok || prov != "AUTHORED_MANIFEST" {
+		t.Fatalf("verb_split_provenance = %v, want AUTHORED_MANIFEST", p.Corpus["verb_split_provenance"])
 	}
 }

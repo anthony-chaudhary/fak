@@ -63,17 +63,20 @@ const Schema = "fak-operator-heaviness-scorecard/1"
 const DebtKey = "heaviness_debt"
 
 // CleanFloor is the disciplined tree's expected HARD debt; the live-tree smoke pins it.
-const CleanFloor = 0
+// The unblinded real dispatch surface exceeds the 200-verb navigation wall (1 defect).
+const CleanFloor = 1
 
 // The operator-surface source files this card reads. The strings these render ARE the data.
 const (
-	mainGoRel    = "cmd/fak/main.go"       // the top-level dispatch table (appeal/fallback)
-	usageGoRel   = "cmd/fak/usage.go"      // the authored public help wall
-	cliDocRel    = "docs/cli-reference.md" // the public CLI catalog
-	guardGoRel   = "cmd/fak/guard.go"      // the front-door verb's registered flag set
-	guardHelpRel = "cmd/fak/guard_help.go" // the curated common-flag front door
-	dosTomlRel   = "dos.toml"              // the structured refusal vocabulary
-	docMapRel    = "llms.txt"              // the doc map an operator orients from
+	mainGoRel        = "cmd/fak/main.go"                     // the top-level dispatch table (appeal/fallback)
+	verbsGenGoRel    = "cmd/fak/verbs_gen.go"                // the generated runtime verb index router
+	devHandoffGenRel = "internal/devhandoff/commands_gen.go" // the generated dev-handoff router
+	usageGoRel       = "cmd/fak/usage.go"                    // the authored public help wall
+	cliDocRel        = "docs/cli-reference.md"               // the public CLI catalog
+	guardGoRel       = "cmd/fak/guard.go"                    // the front-door verb's registered flag set
+	guardHelpRel     = "cmd/fak/guard_help.go"               // the curated common-flag front door
+	dosTomlRel       = "dos.toml"                            // the structured refusal vocabulary
+	docMapRel        = "llms.txt"                            // the doc map an operator orients from
 )
 
 // Soft lines + ceilings for the magnitude KPIs. The soft line is the comfortable operator-surface
@@ -145,7 +148,12 @@ type Surface struct {
 func (s Surface) DevVerbs() int { return len(s.Verbs) - s.FrontdoorVerbs }
 
 var (
-	reCaseVerb = regexp.MustCompile(`case "([a-z][a-z0-9-]*)":`)
+	reCaseVerbClause = regexp.MustCompile(`case\s+([^:]+):`)
+	reIfNameVerb     = regexp.MustCompile(`name\s*==\s*"([a-z][a-z0-9-]*)"`)
+	reVerbIdent      = regexp.MustCompile(`"([a-z][a-z0-9-]*)"`)
+	reGenVerbName    = regexp.MustCompile(`\{Name:\s*"([a-z][a-z0-9-]*)"`)
+	reAliasesClause  = regexp.MustCompile(`Aliases:\s*\[\]string\{([^}]+)\}`)
+	reCaseVerb       = regexp.MustCompile(`case "([a-z][a-z0-9-]*)":`)
 	// reGuardFlag matches every stdlib flag-DEFINING call form, including the binder idiom
 	// fs.StringVar/BoolVar/IntVar/... (M1 of the self-audit: the bare-`(` form silently missed
 	// every *Var flag, a latent undercount + a cheap game). It deliberately does NOT match the
@@ -186,27 +194,43 @@ func ParseGuardCommonFlags(guardHelp string) []string {
 	return out
 }
 
-// dispatchSwitchHeader anchors the top-level verb switch in cmd/fak/main.go. Bounding the verb
-// scan to this block is what keeps `case "x":` lines in main.go's ~10 OTHER switches (session-
-// state transitions, a2a principals, sub-arg parsing) from being miscounted as CLI verbs (M2 of
-// the self-audit: the whole-file scan over-counted by ~9 and made the headline perturbable by
-// non-operator code).
+// dispatchSwitchHeader anchors the legacy top-level verb switch in cmd/fak/main.go.
 const dispatchSwitchHeader = "switch os.Args[1]"
 
-// dispatchBlock returns the text of the top-level `switch os.Args[1] { ... }` verb table, from the
-// switch header to its own `default:` clause (the dispatch's default closes the verb list; it is
-// the first 1-tab `default:` after the header, before any inner switch). A defensive fallback
-// returns the whole input if the header is absent.
+var dispatchFuncPrefixes = []string{
+	"func dispatchPrimaryVerb",
+	"func dispatchCoreVerbA",
+	"func dispatchCoreVerbB",
+	"func dispatchExtendedVerbA",
+	"func dispatchExtendedVerbB",
+}
+
+// dispatchBlock returns the text of all top-level dispatch tables in cmd/fak/main.go, or the
+// legacy `switch os.Args[1]` block.
 func dispatchBlock(s string) string {
-	i := strings.Index(s, dispatchSwitchHeader)
-	if i < 0 {
-		return s
+	if i := strings.Index(s, dispatchSwitchHeader); i >= 0 {
+		rest := s[i:]
+		if d := strings.Index(rest, "\n\tdefault:"); d >= 0 {
+			return rest[:d]
+		}
+		return rest
 	}
-	rest := s[i:]
-	if d := strings.Index(rest, "\n\tdefault:"); d >= 0 {
-		return rest[:d]
+	var b strings.Builder
+	for _, fn := range dispatchFuncPrefixes {
+		if idx := strings.Index(s, fn); idx >= 0 {
+			rest := s[idx:]
+			if d := strings.Index(rest, "\nfunc "); d >= 0 {
+				b.WriteString(rest[:d])
+			} else {
+				b.WriteString(rest)
+			}
+			b.WriteString("\n")
+		}
 	}
-	return rest
+	if b.Len() > 0 {
+		return b.String()
+	}
+	return s
 }
 
 // runtimeProductVerbs is a runtime-owned compact manifest for score accounting.
@@ -261,12 +285,82 @@ func isMetaVerb(v string) bool {
 }
 
 // ParseVerbs returns the distinct top-level dispatch verbs (sorted) from cmd/fak/main.go, scanning
-// ONLY the `switch os.Args[1]` block so inner-switch string cases are not counted as verbs.
+// dispatch tables and switches so inner-switch string cases are excluded while multi-verb clauses are captured.
 func ParseVerbs(mainGo string) []string {
 	block := dispatchBlock(mainGo)
 	seen := map[string]bool{}
-	for _, m := range reCaseVerb.FindAllStringSubmatch(block, -1) {
+	for _, m := range reCaseVerbClause.FindAllStringSubmatch(block, -1) {
+		for _, v := range reVerbIdent.FindAllStringSubmatch(m[1], -1) {
+			seen[v[1]] = true
+		}
+	}
+	for _, m := range reIfNameVerb.FindAllStringSubmatch(block, -1) {
 		seen[m[1]] = true
+	}
+	out := make([]string, 0, len(seen))
+	for v := range seen {
+		out = append(out, v)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ParseGeneratedVerbs extracts verbs and aliases declared in cmd/fak/verbs_gen.go.
+func ParseGeneratedVerbs(verbsGen string) []string {
+	seen := map[string]bool{}
+	for _, m := range reGenVerbName.FindAllStringSubmatch(verbsGen, -1) {
+		seen[m[1]] = true
+	}
+	for _, m := range reAliasesClause.FindAllStringSubmatch(verbsGen, -1) {
+		for _, v := range reVerbIdent.FindAllStringSubmatch(m[1], -1) {
+			seen[v[1]] = true
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for v := range seen {
+		out = append(out, v)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ParseDevHandoffCommands extracts commands and aliases from internal/devhandoff/commands_gen.go.
+func ParseDevHandoffCommands(devHandoff string) []string {
+	seen := map[string]bool{}
+	for _, m := range reGenVerbName.FindAllStringSubmatch(devHandoff, -1) {
+		seen[m[1]] = true
+	}
+	for _, m := range reAliasesClause.FindAllStringSubmatch(devHandoff, -1) {
+		for _, v := range reVerbIdent.FindAllStringSubmatch(m[1], -1) {
+			seen[v[1]] = true
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for v := range seen {
+		out = append(out, v)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ParseAllVerbs counts distinct top-level verbs across cmd/fak/main.go dispatch switches
+// and generated routers (cmd/fak/verbs_gen.go, internal/devhandoff/commands_gen.go), falling back
+// to authored surface (usageGo, cliDoc) only if no router sources are present.
+func ParseAllVerbs(mainGo, verbsGenGo, devHandoffGo, usageGo, cliDoc string) []string {
+	seen := map[string]bool{}
+	for _, v := range ParseVerbs(mainGo) {
+		seen[v] = true
+	}
+	for _, v := range ParseGeneratedVerbs(verbsGenGo) {
+		seen[v] = true
+	}
+	for _, v := range ParseDevHandoffCommands(devHandoffGo) {
+		seen[v] = true
+	}
+	if len(seen) == 0 {
+		for _, v := range ParsePublicVerbs(usageGo, cliDoc) {
+			seen[v] = true
+		}
 	}
 	out := make([]string, 0, len(seen))
 	for v := range seen {
@@ -295,9 +389,11 @@ func ParsePublicVerbs(texts ...string) []string {
 	return out
 }
 
-// ParseSurface reads the four operator-surface source files under root into a Surface.
+// ParseSurface reads the operator-surface source files under root into a Surface.
 func ParseSurface(root string) Surface {
 	mainGo := scorecard.SafeRead(filepath.Join(root, filepath.FromSlash(mainGoRel)))
+	verbsGenGo := scorecard.SafeRead(filepath.Join(root, filepath.FromSlash(verbsGenGoRel)))
+	devHandoffGo := scorecard.SafeRead(filepath.Join(root, filepath.FromSlash(devHandoffGenRel)))
 	usageGo := scorecard.SafeRead(filepath.Join(root, filepath.FromSlash(usageGoRel)))
 	cliDoc := scorecard.SafeRead(filepath.Join(root, filepath.FromSlash(cliDocRel)))
 	guardGo := scorecard.SafeRead(filepath.Join(root, filepath.FromSlash(guardGoRel)))
@@ -306,10 +402,7 @@ func ParseSurface(root string) Surface {
 	docMap := scorecard.SafeRead(filepath.Join(root, filepath.FromSlash(docMapRel)))
 
 	config := configsurface.Audit()
-	verbs := ParsePublicVerbs(usageGo, cliDoc)
-	if len(verbs) == 0 {
-		verbs = ParseVerbs(mainGo)
-	}
+	verbs := ParseAllVerbs(mainGo, verbsGenGo, devHandoffGo, usageGo, cliDoc)
 	var meta []string
 	for _, v := range verbs {
 		if isMetaVerb(v) {
@@ -600,8 +693,8 @@ func Build(root string) scorecard.Payload {
 	finding := fmt.Sprintf("operator surface clean of hard friction; heaviness pressure %d (watch the drift signals)", pressure)
 	next := "hold -- re-run after a verb, a front-door flag, or a refusal reason is added; drive pressure down by consolidating, not by deleting a real guard"
 	if debt > 0 {
-		finding = scorecard.CountNoun(debt, "operator-friction defect") + ": a steering surface is undiscoverable or the appeal channel is unwired"
-		next = "fix " + worstHardKPI(kpis) + ": index the steering surface in the doc map / wire the appeal channel"
+		finding = scorecard.CountNoun(debt, "operator-friction defect") + ": a steering surface is undiscoverable, the appeal channel is unwired, or the verb table exceeds the ceiling"
+		next = "fix " + worstHardKPI(kpis) + ": index the steering surface in the doc map / wire the appeal channel / consolidate verbs"
 	}
 
 	p := scorecard.Fold(Schema, kpis, DebtKey, nil, scorecard.Messages{
@@ -618,11 +711,11 @@ func Build(root string) scorecard.Payload {
 			// FACES (the headline heaviness input); dev_verbs is the `fak dev` tooling tier on
 			// its own line, still counted and still trended. They PARTITION the flat surface --
 			// frontdoor_verbs + dev_verbs == verbs -- so the sum is the old flat count (the
-			// continuity witness). The counts are WITNESSED: the per-verb tier is read from
-			// internal/devindex, coverage-gated against the dispatch switch.
+			// continuity witness). The counts are AUTHORED_MANIFEST: the per-verb tier is read
+			// from runtimeProductVerbs, coverage-gated against the dispatch table.
 			"frontdoor_verbs":        s.FrontdoorVerbs,
 			"dev_verbs":              s.DevVerbs(),
-			"verb_split_provenance":  "WITNESSED",
+			"verb_split_provenance":  "AUTHORED_MANIFEST",
 			"meta_verbs":             len(s.MetaVerbs),
 			"front_door_flags":       s.FrontDoorFlags,
 			"registered_guard_flags": s.RegisteredGuardFlags,

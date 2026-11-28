@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
 	"github.com/anthony-chaudhary/fak/internal/adjudicator"
@@ -499,5 +500,72 @@ func TestReloadPolicySerializesCompositeRuntimeSwap(t *testing.T) {
 	}
 	if v := ratelimit.Default.Adjudicate(context.Background(), call); v.Kind != abi.VerdictDeny {
 		t.Fatalf("rate limiter not from winning runtime: %+v", v)
+	}
+}
+
+func TestDispatchHygiene_NoDuplicateOrShadowedVerbs(t *testing.T) {
+	mainGoBytes, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatalf("could not read main.go: %v", err)
+	}
+	mainGo := string(mainGoBytes)
+
+	// 1. Verify zero duplicate verbs across all 5 dispatch functions.
+	funcNames := []string{
+		"dispatchPrimaryVerb",
+		"dispatchCoreVerbA",
+		"dispatchCoreVerbB",
+		"dispatchExtendedVerbA",
+		"dispatchExtendedVerbB",
+	}
+	seen := map[string]string{}
+	for _, fn := range funcNames {
+		idx := strings.Index(mainGo, "func "+fn)
+		if idx == -1 {
+			t.Fatalf("missing dispatch function %s", fn)
+		}
+		end := strings.Index(mainGo[idx:], "\nfunc ")
+		body := mainGo[idx:]
+		if end != -1 {
+			body = mainGo[idx : idx+end]
+		}
+		lines := strings.Split(body, "\n")
+		for _, line := range lines {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "case ") && strings.HasSuffix(trimmed, ":") {
+				inner := trimmed[5 : len(trimmed)-1]
+				parts := strings.Split(inner, ",")
+				for _, part := range parts {
+					verb := strings.Trim(strings.TrimSpace(part), `"`)
+					if prev, exists := seen[verb]; exists {
+						t.Errorf("duplicate dispatch case %q in %s (previously in %s)", verb, fn, prev)
+					}
+					seen[verb] = fn
+				}
+			}
+		}
+	}
+
+	// Specifically verify "pack" is only in dispatchPrimaryVerb and not duplicated.
+	if loc, ok := seen["pack"]; !ok || loc != "dispatchPrimaryVerb" {
+		t.Errorf("expected 'pack' in dispatchPrimaryVerb, got %v", loc)
+	}
+
+	// 2. Verify 'project' is reachable in main dispatch and not shadowed by resolveEarlyDispatch.
+	if loc, ok := seen["project"]; !ok || loc != "dispatchExtendedVerbA" {
+		t.Errorf("expected 'project' in dispatchExtendedVerbA, got %v", loc)
+	}
+
+	oldArgs := os.Args
+	defer func() { os.Args = oldArgs }()
+
+	for _, sub := range []string{"report", "post", "selfcheck"} {
+		os.Args = []string{"fak", "project", sub}
+		verb := "project"
+		argv := []string{sub}
+		handled := resolveEarlyDispatch(&verb, &argv, time.Now())
+		if handled {
+			t.Errorf("resolveEarlyDispatch handled 'fak project %s' early; expected fall-through to main dispatch", sub)
+		}
 	}
 }
