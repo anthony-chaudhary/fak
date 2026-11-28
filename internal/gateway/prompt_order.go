@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"regexp"
 	"sort"
 	"strings"
@@ -17,8 +18,13 @@ var (
 	// reCompactionSummary matches <summary>...</summary> or <compaction_summary>...</compaction_summary> blocks.
 	reCompactionSummary = regexp.MustCompile(`(?is)<(?:summary|compaction_summary)>.*?</(?:summary|compaction_summary)>`)
 
-	// reVolatileLine matches standalone lines carrying ephemeral or dynamic session metadata.
-	reVolatileLine = regexp.MustCompile(`(?im)^\s*(?:Today(?:'s date)?(?:\s+is)?|Current (?:date|time)(?:\s+is|:)?|Date:|Timestamp:|Turn(?: count)?:|Current turn:|Session(?: ID)?:\s*[0-9a-zA-Z_-]+|PID:|Process(?: ID)?:\s*\d+)[^\n]*$`)
+	// reVolatileLine matches standalone lines carrying ephemeral or dynamic session metadata,
+	// with optional leading markdown bullet prefixes (-, *, •).
+	reVolatileLine = regexp.MustCompile(`(?im)^\s*(?:[-*•]\s+)?(?:Today(?:'s date)?(?:\s+is|:)?|Current (?:date|time)(?:\s+is|:)?|Date:|Timestamp:|Working directory:|Current directory:|Workspace root:|CWD:|Git branch:|Current branch:|Git status:|Turn(?: count)?:|Current turn:|(?:Session(?: ID)?|Conversation ID|Run ID|Trace ID|Request ID):\s*[0-9a-zA-Z_.-]+|(?:PID|Process(?: ID)?):\s*\d+)[^\n]*$`)
+
+	// reVolatileTokenLine matches lines carrying ephemeral session tokens, RFC-4122 UUIDs,
+	// or ephemeral worktree/temp paths (.worktrees/<name>, /tmp/, /var/folders/).
+	reVolatileTokenLine = regexp.MustCompile(`(?:\bses_[0-9a-zA-Z]+\b|\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}\b|(?:^|[\s"'(=:/\\])\.worktrees[\\/][^\s"'` + "`" + `]+|(?:^|[\s"'(=:])(?:/tmp/|/var/folders/)[^\s"'` + "`" + `]*)`)
 
 	// reVolatileInline matches inline clauses or sentences carrying dynamic timestamps or session info.
 	reVolatileInline = regexp.MustCompile(`(?i)\b(?:Today(?:'s date)?(?:\s+is)?|Current (?:date|time)(?: is|:)|Date:|Timestamp:|Turn(?: count)?:|Current turn:|Session(?: ID)?:\s*[0-9a-zA-Z_-]+|PID:|Process(?: ID)?:\s*\d+)[^\n\.\;]+[\.\;]?`)
@@ -71,11 +77,46 @@ func CanonicalizeTools(tools []responsesTool) []responsesTool {
 	})
 }
 
-// CanonicalizeToolDefs sorts agent tool definitions deterministically (alphabetically by function name).
+// CanonicalizeToolDefs sorts agent tool definitions deterministically (alphabetically by function name)
+// and canonicalizes each tool's Parameters JSON object keys recursively.
 func CanonicalizeToolDefs(tools []agent.ToolDef) []agent.ToolDef {
-	return CanonicalizeToolDeclarations(tools, func(t agent.ToolDef) string {
+	if len(tools) == 0 {
+		return tools
+	}
+	out := make([]agent.ToolDef, len(tools))
+	copy(out, tools)
+	for i := range out {
+		out[i].Function.Parameters = canonicalizeJSONRaw(out[i].Function.Parameters)
+	}
+	return CanonicalizeToolDeclarations(out, func(t agent.ToolDef) string {
 		return t.Function.Name
 	})
+}
+
+// canonicalizeJSONRaw recursively sorts JSON object keys in raw while preserving
+// large integer precision via json.Decoder.UseNumber. Empty/nil inputs and non-JSON
+// payloads are returned unchanged.
+func canonicalizeJSONRaw(raw json.RawMessage) json.RawMessage {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return raw
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return raw
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return raw
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return raw
+	}
+	return json.RawMessage(bytes.TrimSuffix(buf.Bytes(), []byte("\n")))
 }
 
 // ExtractCompactionSummary finds and extracts any <summary> or <compaction_summary> block.
@@ -90,20 +131,64 @@ func ExtractCompactionSummary(s string) (string, string) {
 	return cleaned, summary
 }
 
-// ExtractVolatileMetadata extracts ephemeral session metadata (timestamps, turn counters, session IDs)
-// from standing instructions or system prompt text, returning the cleaned text and extracted items.
+// ExtractVolatileMetadata extracts ephemeral session metadata (timestamps, turn counters, session IDs,
+// working directories, git status blocks, and ephemeral paths/tokens) from standing instructions or
+// system prompt text, returning the cleaned text and extracted items.
+// Fenced code blocks (```) are preserved verbatim, and empty <env></env> shells are dropped.
 func ExtractVolatileMetadata(s string) (string, []string) {
 	var extracted []string
 
 	lines := strings.Split(s, "\n")
 	var remainingLines []string
-	for _, line := range lines {
+	inCodeFence := false
+	inGitStatus := false
+	var gitStatusLines []string
+
+	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") && !inGitStatus {
+			inCodeFence = !inCodeFence
+			remainingLines = append(remainingLines, line)
+			continue
+		}
+		if inCodeFence {
+			remainingLines = append(remainingLines, line)
+			continue
+		}
+
+		lowerTrimmed := strings.ToLower(trimmed)
+		if inGitStatus {
+			gitStatusLines = append(gitStatusLines, line)
+			if strings.Contains(lowerTrimmed, "</gitstatus>") {
+				inGitStatus = false
+				extracted = append(extracted, strings.TrimSpace(strings.Join(gitStatusLines, "\n")))
+				gitStatusLines = nil
+			}
+			continue
+		}
+
+		if startIdx := strings.Index(lowerTrimmed, "<gitstatus>"); startIdx >= 0 {
+			if endIdx := strings.Index(lowerTrimmed[startIdx:], "</gitstatus>"); endIdx >= 0 {
+				endPos := startIdx + endIdx + len("</gitstatus>")
+				extracted = append(extracted, strings.TrimSpace(trimmed[startIdx:endPos]))
+				rest := strings.TrimSpace(trimmed[:startIdx] + " " + trimmed[endPos:])
+				if rest != "" {
+					remainingLines = append(remainingLines, rest)
+				}
+				continue
+			}
+			if hasClosingGitStatus(lines[i+1:]) {
+				inGitStatus = true
+				gitStatusLines = []string{line}
+				continue
+			}
+		}
+
 		if trimmed == "" {
 			remainingLines = append(remainingLines, line)
 			continue
 		}
-		if reVolatileLine.MatchString(trimmed) || reIsoTimestampLine.MatchString(trimmed) {
+		if reVolatileLine.MatchString(trimmed) || reIsoTimestampLine.MatchString(trimmed) || reVolatileTokenLine.MatchString(trimmed) {
 			extracted = append(extracted, trimmed)
 			continue
 		}
@@ -128,8 +213,61 @@ func ExtractVolatileMetadata(s string) (string, []string) {
 		}
 	}
 
+	remainingLines = dropEmptyEnvShells(remainingLines)
 	cleaned := cleanWhitespace(strings.Join(remainingLines, "\n"))
 	return cleaned, extracted
+}
+
+func hasClosingGitStatus(rest []string) bool {
+	inFence := false
+	for _, line := range rest {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") {
+			inFence = !inFence
+			continue
+		}
+		if !inFence && strings.Contains(strings.ToLower(trimmed), "</gitstatus>") {
+			return true
+		}
+	}
+	return false
+}
+
+func dropEmptyEnvShells(lines []string) []string {
+	out := make([]string, 0, len(lines))
+	inFence := false
+	for i := 0; i < len(lines); i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if strings.HasPrefix(trimmed, "```") {
+			inFence = !inFence
+			out = append(out, lines[i])
+			continue
+		}
+		if !inFence && trimmed == "<env>" {
+			j := i + 1
+			empty := false
+			for j < len(lines) {
+				inner := strings.TrimSpace(lines[j])
+				if strings.HasPrefix(inner, "```") {
+					break
+				}
+				if inner == "</env>" {
+					empty = true
+					break
+				}
+				if inner != "" {
+					break
+				}
+				j++
+			}
+			if empty {
+				i = j
+				continue
+			}
+		}
+		out = append(out, lines[i])
+	}
+	return out
 }
 
 func cleanWhitespace(s string) string {

@@ -261,3 +261,291 @@ func TestNormalizeHarnessPrefixIdentityAndNoMutation(t *testing.T) {
 		t.Fatal("canonical transcript changed")
 	}
 }
+
+// fak-test:runtime slow est=1s
+func TestHarnessPrefixMultiHarnessOpenCode(t *testing.T) {
+	var got []forwardedChat
+	upstream := captureForwardedChats(t, &got)
+	defer upstream.Close()
+	ts := newPrefixProxyGateway(t, upstream.URL)
+
+	makeReq := func(cwd, date, branch, statusLine, sesID, user string, order bool) map[string]any {
+		var toolA, toolB map[string]any
+		if order {
+			toolA = map[string]any{
+				"type": "function",
+				"function": map[string]any{
+					"name":        "mcp_search",
+					"description": "Search repo",
+					"parameters":  json.RawMessage(`{"type":"object","required":["query"],"properties":{"query":{"type":"string","maxLength":9007199254740993},"limit":{"type":"integer"}}}`),
+				},
+			}
+			toolB = map[string]any{
+				"type": "function",
+				"function": map[string]any{
+					"name":        "bash",
+					"description": "Run shell",
+					"parameters":  json.RawMessage(`{"properties":{"cmd":{"type":"string"}},"type":"object"}`),
+				},
+			}
+		} else {
+			toolB = map[string]any{
+				"type": "function",
+				"function": map[string]any{
+					"name":        "bash",
+					"description": "Run shell",
+					"parameters":  json.RawMessage(`{"type":"object","properties":{"cmd":{"type":"string"}}}`),
+				},
+			}
+			toolA = map[string]any{
+				"type": "function",
+				"function": map[string]any{
+					"name":        "mcp_search",
+					"description": "Search repo",
+					"parameters":  json.RawMessage(`{"properties":{"limit":{"type":"integer"},"query":{"maxLength":9007199254740993,"type":"string"}},"required":["query"],"type":"object"}`),
+				},
+			}
+		}
+		var tools []map[string]any
+		if order {
+			tools = []map[string]any{toolA, toolB}
+		} else {
+			tools = []map[string]any{toolB, toolA}
+		}
+		sysPrompt := "You are OpenCode.\n" +
+			"<env>\n" +
+			"Working directory: " + cwd + "\n" +
+			"Is directory a git repo: yes\n" +
+			"Platform: linux\n" +
+			"Today's date: " + date + "\n" +
+			"</env>\n" +
+			"<gitStatus>\n" +
+			"Current branch: " + branch + "\n" +
+			"Status:\n" +
+			statusLine + "\n" +
+			"</gitStatus>\n" +
+			"Active session: " + sesID
+
+		return map[string]any{
+			"model": "test-model",
+			"messages": []map[string]any{
+				{"role": "system", "content": sysPrompt},
+				{"role": "user", "content": user},
+			},
+			"tools": tools,
+		}
+	}
+
+	postPrefixJSON(t, ts.URL+"/v1/chat/completions", makeReq(
+		"/home/dev/repo/.worktrees/wt-alpha", "2026-11-28", "feat/alpha", "M a.go", "ses_alpha111", "fix bug A", true,
+	))
+	postPrefixJSON(t, ts.URL+"/v1/chat/completions", makeReq(
+		"/home/dev/repo/.worktrees/wt-beta", "2026-11-29", "feat/beta", "M b.go", "ses_beta222", "fix bug B", false,
+	))
+
+	assertSharedHead(t, got, []string{"bash", "mcp_search"})
+
+	// Stable <env> lines must remain inside the system head.
+	sysHead := got[0].Messages[0].Content
+	if !strings.Contains(sysHead, "<env>") || !strings.Contains(sysHead, "Platform: linux") || !strings.Contains(sysHead, "Is directory a git repo: yes") {
+		t.Fatalf("system head lost stable <env> wrapper/lines: %q", sysHead)
+	}
+	if strings.Contains(sysHead, "<gitStatus>") || strings.Contains(sysHead, "ses_alpha111") {
+		t.Fatalf("system head retained volatile gitStatus or session token: %q", sysHead)
+	}
+	// Parameter keys inside forwarded tools must be canonically sorted.
+	if !strings.Contains(string(got[0].Tools), `"properties":{"limit":{"type":"integer"},"query":{"maxLength":`) {
+		t.Fatalf("forwarded tool parameters not canonically sorted: %s", got[0].Tools)
+	}
+	assertVolatileRelocated(t, got[0], "Working directory: /home/dev/repo/.worktrees/wt-alpha")
+	assertVolatileRelocated(t, got[0], "Today's date: 2026-11-28")
+	assertVolatileRelocated(t, got[0], "<gitStatus>")
+	assertVolatileRelocated(t, got[0], "Active session: ses_alpha111")
+}
+
+// fak-test:runtime slow est=1s
+func TestHarnessPrefixMultiHarnessClaudeCode(t *testing.T) {
+	var got []forwardedChat
+	upstream := captureForwardedChats(t, &got)
+	defer upstream.Close()
+	ts := newPrefixProxyGateway(t, upstream.URL)
+
+	makeReq := func(billing, date, cwd, user string, order bool) map[string]any {
+		tRead := map[string]any{
+			"name":         "Read",
+			"description":  "Read file",
+			"input_schema": json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"}}}`),
+		}
+		tEdit := map[string]any{
+			"name":         "Edit",
+			"description":  "Edit file",
+			"input_schema": json.RawMessage(`{"properties":{"new":{"type":"string"},"old":{"type":"string"}},"type":"object"}`),
+		}
+		if !order {
+			tRead["input_schema"] = json.RawMessage(`{"properties":{"offset":{"type":"integer"},"path":{"type":"string"}},"type":"object"}`)
+			tEdit["input_schema"] = json.RawMessage(`{"type":"object","properties":{"old":{"type":"string"},"new":{"type":"string"}}}`)
+		}
+		tools := []map[string]any{tRead, tEdit}
+		if !order {
+			tools = []map[string]any{tEdit, tRead}
+		}
+		return map[string]any{
+			"model":      "test-model",
+			"max_tokens": 64,
+			"system": []map[string]any{
+				{"type": "text", "text": billing},
+				{"type": "text", "text": "You are Claude Code.\nToday's date: " + date + "\nWorking directory: " + cwd},
+			},
+			"messages": []map[string]any{{"role": "user", "content": user}},
+			"tools":    tools,
+		}
+	}
+
+	postPrefixJSON(t, ts.URL+"/v1/messages", makeReq(
+		"x-anthropic-billing-header: cc_version=2.1.40.aaa; cch=1111;", "2026-11-28", "/tmp/cc-run-1", "task 1", true,
+	))
+	postPrefixJSON(t, ts.URL+"/v1/messages", makeReq(
+		"x-anthropic-billing-header: cc_version=2.1.40.bbb; cch=2222;", "2026-11-29", "/tmp/cc-run-2", "task 2", false,
+	))
+
+	assertSharedHead(t, got, []string{"Edit", "Read"})
+	assertVolatileRelocated(t, got[0], "Working directory: /tmp/cc-run-1")
+	assertVolatileRelocated(t, got[1], "Today's date: 2026-11-29")
+}
+
+// fak-test:runtime fast est=10ms lane=default
+func TestHarnessPrefixMultiHarnessCodexResponses(t *testing.T) {
+	tools1 := []responsesTool{
+		{Type: "function", Name: "shell", Parameters: json.RawMessage(`{"type":"object","properties":{"cmd":{"type":"string"}}}`)},
+		{Type: "function", Name: "apply_patch", Parameters: json.RawMessage(`{"type":"object","properties":{"patch":{"type":"string"}}}`)},
+	}
+	tools2 := []responsesTool{tools1[1], tools1[0]}
+
+	base := "You are Codex, a coding agent.\nFollow repository rules strictly."
+	inst1 := base + "\n- Working directory: /var/folders/xx/abc/T/codex-1\n- Current date: 2026-11-28\n- Session ID: 550e8400-e29b-41d4-a716-446655440000"
+	inst2 := base + "\n- Working directory: /var/folders/yy/def/T/codex-2\n- Current date: 2026-11-29\n- Session ID: 660e8400-e29b-41d4-a716-446655440001"
+
+	msgs1 := []agent.Message{{Role: agent.RoleUser, Content: "run tests"}}
+	msgs2 := []agent.Message{{Role: agent.RoleUser, Content: "check diff"}}
+
+	clean1, sorted1, outMsgs1, _ := CanonicalizeResponsesPrefix(inst1, tools1, msgs1)
+	clean2, sorted2, outMsgs2, _ := CanonicalizeResponsesPrefix(inst2, tools2, msgs2)
+
+	if !bytes.Equal(RenderInvariantPrefix(clean1, sorted1), RenderInvariantPrefix(clean2, sorted2)) {
+		t.Fatalf("Codex /v1/responses invariant prefix mismatch:\n1=%q\n2=%q", clean1, clean2)
+	}
+	if !strings.Contains(outMsgs1[len(outMsgs1)-1].Content, "550e8400-e29b-41d4-a716-446655440000") {
+		t.Fatalf("Codex volatile UUID lost: %q", outMsgs1[len(outMsgs1)-1].Content)
+	}
+	if !strings.Contains(outMsgs2[len(outMsgs2)-1].Content, "/var/folders/yy/def/T/codex-2") {
+		t.Fatalf("Codex volatile /var/folders path lost: %q", outMsgs2[len(outMsgs2)-1].Content)
+	}
+}
+
+// fak-test:runtime fast est=10ms lane=default
+func TestHarnessPrefixMultiHarnessPiCursorBulleted(t *testing.T) {
+	makeTranscript := func(bullet, uuid, wt, date string, order bool) ([]agent.Message, []agent.ToolDef) {
+		sys := "You are Pi.\n" +
+			bullet + "Workspace root: /repo/.worktrees/" + wt + "\n" +
+			bullet + "Conversation ID: " + uuid + "\n" +
+			bullet + "Git branch: feat/" + wt + "\n" +
+			bullet + "Timestamp: " + date + "\n" +
+			"Always write clean code."
+		msgs := []agent.Message{
+			{Role: "developer", Content: sys},
+			{Role: agent.RoleUser, Content: "inspect main.go"},
+		}
+		t1 := agent.ToolDef{
+			Type: "function",
+			Function: agent.ToolDefFunction{
+				Name:       "grep",
+				Parameters: json.RawMessage(`{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string"}}}`),
+			},
+		}
+		t2 := agent.ToolDef{
+			Type: "function",
+			Function: agent.ToolDefFunction{
+				Name:       "read",
+				Parameters: json.RawMessage(`{"properties":{"file":{"type":"string"}},"type":"object"}`),
+			},
+		}
+		if !order {
+			t1.Function.Parameters = json.RawMessage(`{"properties":{"path":{"type":"string"},"pattern":{"type":"string"}},"type":"object"}`)
+			t2.Function.Parameters = json.RawMessage(`{"type":"object","properties":{"file":{"type":"string"}}}`)
+			return msgs, []agent.ToolDef{t2, t1}
+		}
+		return msgs, []agent.ToolDef{t1, t2}
+	}
+
+	m1, t1 := makeTranscript("- ", "123e4567-e89b-12d3-a456-426614174000", "wt-1", "2026-11-28T10:00:00Z", true)
+	m2, t2 := makeTranscript("* ", "987fcdeb-51a2-43d7-9012-345678901234", "wt-2", "2026-11-29T11:00:00Z", false)
+
+	outM1, outT1 := normalizeHarnessPrefix(m1, t1)
+	outM2, outT2 := normalizeHarnessPrefix(m2, t2)
+
+	if outM1[0].Content != outM2[0].Content {
+		t.Fatalf("Pi/Cursor developer heads differ:\n1=%q\n2=%q", outM1[0].Content, outM2[0].Content)
+	}
+	if outM1[0].Content != "You are Pi.\nAlways write clean code." {
+		t.Fatalf("unexpected cleaned developer head: %q", outM1[0].Content)
+	}
+	for i := range outT1 {
+		if outT1[i].Function.Name != outT2[i].Function.Name ||
+			string(outT1[i].Function.Parameters) != string(outT2[i].Function.Parameters) {
+			t.Fatalf("canonicalized tool[%d] mismatch:\n1=%s (%s)\n2=%s (%s)",
+				i, outT1[i].Function.Name, outT1[i].Function.Parameters,
+				outT2[i].Function.Name, outT2[i].Function.Parameters)
+		}
+	}
+	if !strings.Contains(outM1[1].Content, "123e4567-e89b-12d3-a456-426614174000") ||
+		!strings.Contains(outM1[1].Content, "/repo/.worktrees/wt-1") {
+		t.Fatalf("volatile metadata missing on first user turn: %q", outM1[1].Content)
+	}
+}
+
+// fak-test:runtime fast est=10ms lane=default
+func TestVolatileExtractionSafetyInvariants(t *testing.T) {
+	// 1. Fenced code blocks must NOT have example timestamps/paths/tokens stripped.
+	fencedPrompt := "Standing instructions.\n" +
+		"```log\n" +
+		"2026-11-28T12:00:00Z INFO Working directory: /tmp/example-should-stay\n" +
+		"Session ID: ses_example123\n" +
+		"UUID: 550e8400-e29b-41d4-a716-446655440000\n" +
+		"```\n" +
+		"Today's date: 2026-11-28\n" +
+		"Follow the format above."
+
+	cleaned, extracted := ExtractVolatileMetadata(fencedPrompt)
+	if len(extracted) != 1 || extracted[0] != "Today's date: 2026-11-28" {
+		t.Fatalf("expected only outside-fence date extracted, got %v", extracted)
+	}
+	if !strings.Contains(cleaned, "/tmp/example-should-stay") || !strings.Contains(cleaned, "ses_example123") {
+		t.Fatalf("fenced code block was corrupted: %q", cleaned)
+	}
+
+	// 2. Empty <env></env> shell is dropped when all inner lines are volatile.
+	allVolatileEnv := "Rules.\n<env>\nWorking directory: /tmp/work\nToday's date: 2026-11-28\n</env>\nEnd."
+	cleanedEnv, extractedEnv := ExtractVolatileMetadata(allVolatileEnv)
+	if strings.Contains(cleanedEnv, "<env>") || strings.Contains(cleanedEnv, "</env>") {
+		t.Fatalf("empty <env> shell was not dropped: %q", cleanedEnv)
+	}
+	if len(extractedEnv) != 2 {
+		t.Fatalf("expected 2 extracted lines from <env>, got %v", extractedEnv)
+	}
+
+	// 3. canonicalizeJSONRaw: nil/empty preserved, non-JSON fallback, large ints preserved.
+	if got := canonicalizeJSONRaw(nil); got != nil {
+		t.Fatalf("nil raw changed to %q", got)
+	}
+	if got := canonicalizeJSONRaw(json.RawMessage("")); len(got) != 0 {
+		t.Fatalf("empty raw changed to %q", got)
+	}
+	nonJSON := json.RawMessage("{not valid json")
+	if got := canonicalizeJSONRaw(nonJSON); string(got) != string(nonJSON) {
+		t.Fatalf("non-JSON did not fall back gracefully: %q", got)
+	}
+	bigInt := json.RawMessage(`{"z":9007199254740993,"a":1}`)
+	if got := canonicalizeJSONRaw(bigInt); string(got) != `{"a":1,"z":9007199254740993}` {
+		t.Fatalf("canonicalizeJSONRaw = %s, want {\"a\":1,\"z\":9007199254740993}", got)
+	}
+}
