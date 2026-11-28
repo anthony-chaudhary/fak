@@ -14,17 +14,43 @@ import (
 )
 
 const (
-	inkling2ExpertLRUEnv       = "FAK_INKLING2_EXPERT_LRU"
-	inkling2ExpertLRUAdmitEnv  = "FAK_INKLING2_EXPERT_LRU_ADMIT"
-	inkling2ExpertLRUHeadroom  = "FAK_INKLING2_LRU_RESERVE_BYTES"
-	inkling2ExpertLRUFullEnv   = "FAK_INKLING2_LRU_FULL_LAYERS"
-	defaultLRUHeadroomReserve  = int64(6) << 30 // 6 GiB reserved for KV cache + CUDA graph
-	defaultLRUFullLayers       = 16
+	inkling2ExpertLRUEnv      = "FAK_INKLING2_EXPERT_LRU"
+	inkling2ExpertLRUAdmitEnv = "FAK_INKLING2_EXPERT_LRU_ADMIT"
+	inkling2ExpertLRUHeadroom = "FAK_INKLING2_LRU_RESERVE_BYTES"
+	inkling2ExpertLRUFullEnv  = "FAK_INKLING2_LRU_FULL_LAYERS"
+	defaultLRUHeadroomReserve = int64(6) << 30   // 6 GiB cap reserved for KV cache + CUDA graph
+	minLRUHeadroomReserve     = int64(512) << 20 // 512 MiB floor on small GPUs
+	defaultLRUFullLayers      = 16
 )
 
-func inkling2ExpertLRUEnabled(lookup func(string) (string, bool)) bool {
+type inkling2ExpertLRUMode int
+
+const (
+	inkling2ExpertLRUOff inkling2ExpertLRUMode = iota
+	inkling2ExpertLRUOn
+	inkling2ExpertLRUAuto
+)
+
+func inkling2ExpertLRUModeFor(lookup func(string) (string, bool)) inkling2ExpertLRUMode {
+	if lookup == nil {
+		return inkling2ExpertLRUOff
+	}
 	v, ok := lookup(inkling2ExpertLRUEnv)
-	return ok && strings.TrimSpace(v) == "1"
+	if !ok {
+		return inkling2ExpertLRUOff
+	}
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "on":
+		return inkling2ExpertLRUOn
+	case "auto":
+		return inkling2ExpertLRUAuto
+	default:
+		return inkling2ExpertLRUOff
+	}
+}
+
+func inkling2ExpertLRUEnabled(lookup func(string) (string, bool)) bool {
+	return inkling2ExpertLRUModeFor(lookup) != inkling2ExpertLRUOff
 }
 
 func inkling2ExpertLRUAdmitThreshold(lookup func(string) (string, bool)) int {
@@ -40,19 +66,44 @@ func inkling2ExpertLRUAdmitThreshold(lookup func(string) (string, bool)) int {
 }
 
 func inkling2LRUReserveBytes(lookup func(string) (string, bool)) int64 {
-	if v, ok := lookup(inkling2ExpertLRUHeadroom); ok && strings.TrimSpace(v) != "" {
-		if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil && n >= 0 {
-			return n
+	return inkling2LRUReserveBytesAuto(lookup, 0, 0)
+}
+
+func inkling2LRUReserveBytesAuto(lookup func(string) (string, bool), freeVRAM, budget int64) int64 {
+	if lookup != nil {
+		if v, ok := lookup(inkling2ExpertLRUHeadroom); ok && strings.TrimSpace(v) != "" {
+			if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil && n >= 0 {
+				return n
+			}
 		}
 	}
-	return defaultLRUHeadroomReserve
+	ref := freeVRAM
+	if ref <= 0 {
+		ref = budget
+	}
+	if ref <= 0 {
+		return defaultLRUHeadroomReserve
+	}
+	r := ref / 4
+	if r < minLRUHeadroomReserve {
+		r = minLRUHeadroomReserve
+	}
+	if r > defaultLRUHeadroomReserve {
+		r = defaultLRUHeadroomReserve
+	}
+	if r > ref/2 {
+		r = ref / 2
+	}
+	return r
 }
 
 func inkling2LRUFullLayers(lookup func(string) (string, bool), totalLayers int) int {
 	n := defaultLRUFullLayers
-	if v, ok := lookup(inkling2ExpertLRUFullEnv); ok && strings.TrimSpace(v) != "" {
-		if parsed, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && parsed >= 0 {
-			n = parsed
+	if lookup != nil {
+		if v, ok := lookup(inkling2ExpertLRUFullEnv); ok && strings.TrimSpace(v) != "" {
+			if parsed, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && parsed >= 0 {
+				n = parsed
+			}
 		}
 	}
 	if n > totalLayers {
@@ -61,16 +112,72 @@ func inkling2LRUFullLayers(lookup func(string) (string, bool), totalLayers int) 
 	return n
 }
 
+// inkling2LRUFullLayersAuto sizes fullLayers dynamically from availVRAM and
+// hostUsableRAM (negative when unknown) unless FAK_INKLING2_LRU_FULL_LAYERS is
+// explicitly set.
+func inkling2LRUFullLayersAuto(lookup func(string) (string, bool), totalLayers, numExperts, expertsUsed int, pairBytes, availVRAM, hostUsableRAM int64) int {
+	if lookup != nil {
+		if v, ok := lookup(inkling2ExpertLRUFullEnv); ok && strings.TrimSpace(v) != "" {
+			if parsed, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && parsed >= 0 {
+				if parsed > totalLayers {
+					return totalLayers
+				}
+				return parsed
+			}
+		}
+	}
+	if totalLayers <= 0 || numExperts <= 0 || pairBytes <= 0 || availVRAM <= 0 {
+		return 0
+	}
+	fullLayerBytes := int64(numExperts) * pairBytes
+
+	minFull := 0
+	if hostUsableRAM >= 0 {
+		maxLRULayers := int(hostUsableRAM / fullLayerBytes)
+		if maxLRULayers < totalLayers {
+			minFull = totalLayers - maxLRULayers
+		}
+	}
+
+	targetSlots := numExperts / 4
+	if expertsUsed*2 > targetSlots {
+		targetSlots = expertsUsed * 2
+	}
+	if targetSlots < 1 {
+		targetSlots = 1
+	}
+	if targetSlots > numExperts {
+		targetSlots = numExperts
+	}
+
+	for _, wantSlots := range []int{targetSlots, 1} {
+		for f := totalLayers; f >= minFull; f-- {
+			lruLayers := totalLayers - f
+			rem := availVRAM - int64(f)*fullLayerBytes
+			if rem < 0 {
+				continue
+			}
+			if lruLayers == 0 {
+				return f
+			}
+			if rem/int64(lruLayers)/pairBytes >= int64(wantSlots) {
+				return f
+			}
+		}
+	}
+	return minFull
+}
+
 // ink2ExpertLRU manages a fixed-capacity per-layer LRU slot pool in VRAM.
 // Slots 0..cap-1 live in a contiguous VRAM tensor; uncached experts fall back
 // to their pinned mapped-host pointer so CUDA graph replay never breaks.
 type ink2ExpertLRU struct {
 	numExperts     int
-	capSlots       int
+	expertLimit    int
 	admitThreshold int
 	order          *list.List
 	nodes          []*list.Element
-	slotOf         []int // expert id -> VRAM slot [0..capSlots-1], or -1 if uncached
+	expertIdx      []int // expert id -> VRAM slot [0..expertLimit-1], or -1 if uncached
 	slotOwner      []int // VRAM slot -> expert id
 	missSeen       []int
 
@@ -79,35 +186,35 @@ type ink2ExpertLRU struct {
 	refills atomic.Int64
 }
 
-func newInk2ExpertLRU(numExperts, capSlots int) *ink2ExpertLRU {
-	return newInk2ExpertLRUWithAdmit(numExperts, capSlots, 1)
+func newInk2ExpertLRU(numExperts, expertLimit int) *ink2ExpertLRU {
+	return newInk2ExpertLRUWithAdmit(numExperts, expertLimit, 1)
 }
 
-func newInk2ExpertLRUWithAdmit(numExperts, capSlots, admitThreshold int) *ink2ExpertLRU {
-	if capSlots > numExperts {
-		capSlots = numExperts
+func newInk2ExpertLRUWithAdmit(numExperts, expertLimit, admitThreshold int) *ink2ExpertLRU {
+	if expertLimit > numExperts {
+		expertLimit = numExperts
 	}
-	if capSlots < 0 {
-		capSlots = 0
+	if expertLimit < 0 {
+		expertLimit = 0
 	}
 	if admitThreshold < 1 {
 		admitThreshold = 1
 	}
 	l := &ink2ExpertLRU{
 		numExperts:     numExperts,
-		capSlots:       capSlots,
+		expertLimit:    expertLimit,
 		admitThreshold: admitThreshold,
 		order:          list.New(),
 		nodes:          make([]*list.Element, numExperts),
-		slotOf:         make([]int, numExperts),
-		slotOwner:      make([]int, capSlots),
+		expertIdx:      make([]int, numExperts),
+		slotOwner:      make([]int, expertLimit),
 		missSeen:       make([]int, numExperts),
 	}
-	for i := range l.slotOf {
-		l.slotOf[i] = -1
+	for i := range l.expertIdx {
+		l.expertIdx[i] = -1
 	}
-	for s := 0; s < capSlots; s++ {
-		l.slotOf[s] = s
+	for s := 0; s < expertLimit; s++ {
+		l.expertIdx[s] = s
 		l.slotOwner[s] = s
 		l.nodes[s] = l.order.PushFront(s)
 	}
@@ -123,7 +230,7 @@ type ink2SlotRefill struct {
 }
 
 func (l *ink2ExpertLRU) access(ids []int32) []ink2SlotRefill {
-	if l == nil || l.capSlots <= 0 {
+	if l == nil || l.expertLimit <= 0 {
 		return nil
 	}
 	var refills []ink2SlotRefill
@@ -132,7 +239,7 @@ func (l *ink2ExpertLRU) access(ids []int32) []ink2SlotRefill {
 		if eid < 0 || eid >= l.numExperts {
 			continue
 		}
-		if l.slotOf[eid] >= 0 {
+		if l.expertIdx[eid] >= 0 {
 			l.hits.Add(1)
 			l.order.MoveToFront(l.nodes[eid])
 			continue
@@ -145,12 +252,12 @@ func (l *ink2ExpertLRU) access(ids []int32) []ink2SlotRefill {
 		l.missSeen[eid] = 0
 		back := l.order.Back()
 		victim := back.Value.(int)
-		slot := l.slotOf[victim]
+		slot := l.expertIdx[victim]
 		l.order.Remove(back)
 		l.nodes[victim] = nil
-		l.slotOf[victim] = -1
+		l.expertIdx[victim] = -1
 
-		l.slotOf[eid] = slot
+		l.expertIdx[eid] = slot
 		l.slotOwner[slot] = eid
 		l.nodes[eid] = l.order.PushFront(eid)
 		l.refills.Add(1)
@@ -172,13 +279,13 @@ func (l *ink2ExpertLRU) stats() (hits, misses, refills int64) {
 
 // ink2LayerLRUPool binds one layer's gateUp + down VRAM slot pools and device pointer tables.
 type ink2LayerLRUPool struct {
-	lru          *ink2ExpertLRU
-	ptrDev       compute.Inkling2ExpertPtrDevice
-	gateUp       *ink2ExpertPoolStack
-	down         *ink2ExpertPoolStack
+	lru    *ink2ExpertLRU
+	ptrDev compute.Inkling2ExpertPtrDevice
+	gateUp *ink2ExpertBufStack
+	down   *ink2ExpertBufStack
 }
 
-type ink2ExpertPoolStack struct {
+type ink2ExpertBufStack struct {
 	devPtrs     unsafe.Pointer
 	hostPtrs    []unsafe.Pointer
 	mappedBase  unsafe.Pointer
@@ -186,11 +293,11 @@ type ink2ExpertPoolStack struct {
 	expertBytes int
 }
 
-func (p *ink2ExpertPoolStack) mappedPtr(eid int) unsafe.Pointer {
+func (p *ink2ExpertBufStack) mappedPtr(eid int) unsafe.Pointer {
 	return unsafe.Add(p.mappedBase, eid*p.expertBytes)
 }
 
-func (p *ink2ExpertPoolStack) vramPtr(slot int) unsafe.Pointer {
+func (p *ink2ExpertBufStack) vramPtr(slot int) unsafe.Pointer {
 	return unsafe.Add(p.vramBase, slot*p.expertBytes)
 }
 
@@ -200,7 +307,7 @@ func (p *ink2LayerLRUPool) apply(ids []int32) error {
 		return nil
 	}
 	for _, r := range refills {
-		for _, st := range []*ink2ExpertPoolStack{p.gateUp, p.down} {
+		for _, st := range []*ink2ExpertBufStack{p.gateUp, p.down} {
 			if st == nil {
 				continue
 			}
@@ -213,7 +320,7 @@ func (p *ink2LayerLRUPool) apply(ids []int32) error {
 			st.hostPtrs[r.expertID] = dst
 		}
 	}
-	for _, st := range []*ink2ExpertPoolStack{p.gateUp, p.down} {
+	for _, st := range []*ink2ExpertBufStack{p.gateUp, p.down} {
 		if st == nil {
 			continue
 		}
@@ -224,16 +331,69 @@ func (p *ink2LayerLRUPool) apply(ids []int32) error {
 	return nil
 }
 
-// bindInkling2ExpertLRUPool sets up a per-layer VRAM LRU expert slot pool across
-// all MoE layers when FAK_INKLING2_EXPERT_LRU=1 and the backend supports
+type inkling2LRULayout struct {
+	fullLayers     int
+	lruLayers      int
+	fullLayerBytes int64
+	fullTotalBytes int64
+	lruAvailVRAM   int64
+	slotsPerLayer  int
+}
+
+func inkling2PlanLRULayout(lookup func(string) (string, bool), layers, numExperts, expertsUsed int, pairBytes, availVRAM, hostUsableRAM int64) inkling2LRULayout {
+	fullLayers := inkling2LRUFullLayersAuto(lookup, layers, numExperts, expertsUsed, pairBytes, availVRAM, hostUsableRAM)
+	lruLayers := layers - fullLayers
+	fullLayerBytes := int64(numExperts) * pairBytes
+	fullTotalBytes := int64(fullLayers) * fullLayerBytes
+	lruAvailVRAM := availVRAM - fullTotalBytes
+	slotsPerLayer := 0
+	if lruLayers > 0 && lruAvailVRAM > 0 {
+		slotsPerLayer = int((lruAvailVRAM / int64(lruLayers)) / pairBytes)
+		if slotsPerLayer > numExperts {
+			slotsPerLayer = numExperts
+		}
+	}
+	return inkling2LRULayout{
+		fullLayers:     fullLayers,
+		lruLayers:      lruLayers,
+		fullLayerBytes: fullLayerBytes,
+		fullTotalBytes: fullTotalBytes,
+		lruAvailVRAM:   lruAvailVRAM,
+		slotsPerLayer:  slotsPerLayer,
+	}
+}
+
+func inkling2HostUsableRAM() int64 {
+	if inkling2HostMemoryProbe == nil {
+		return -1
+	}
+	total, avail, known := inkling2HostMemoryProbe()
+	if !known || avail < 0 || avail == compute.FreeUnknown {
+		return -1
+	}
+	return max(0, avail-inkling2RAMHeadroom(total))
+}
+
+// bindExpertLRUPool sets up a per-layer VRAM LRU expert slot pool across
+// all MoE layers when FAK_INKLING2_EXPERT_LRU is 1/true/on, or auto when
+// mapped-host experts are needed and the backend supports
 // MappedHostWeightUploader + Inkling2ExpertPtrDevice.
 func (s *inkling2DeviceSet) bindExpertLRUPool(m *Inkling2LoopModel, budget int64) (bool, error) {
-	if !inkling2ExpertLRUEnabled(os.LookupEnv) {
+	mode := inkling2ExpertLRUModeFor(os.LookupEnv)
+	if mode == inkling2ExpertLRUOff {
 		return false, nil
+	}
+	if mode == inkling2ExpertLRUAuto {
+		if s.placement.ColdLayers == 0 || BackendSharesHostRAM(s.be) {
+			return false, nil
+		}
 	}
 	uploader, okMap := s.be.(compute.MappedHostWeightUploader)
 	ptrDev, okPtr := s.be.(compute.Inkling2ExpertPtrDevice)
 	if !okMap || !okPtr {
+		if mode == inkling2ExpertLRUAuto {
+			return false, nil
+		}
 		return false, fmt.Errorf("inkling2: %s requires mapped-host + expert-ptr backend support", inkling2ExpertLRUEnv)
 	}
 	layers := len(m.Weights.Layers)
@@ -241,20 +401,8 @@ func (s *inkling2DeviceSet) bindExpertLRUPool(m *Inkling2LoopModel, budget int64
 		return false, nil
 	}
 
-	// Upload dense weights first so we know exact remaining VRAM for expert slots.
-	denseOnly := make([]bool, layers)
-	if err := s.uploadStreamed(m, denseOnly, inkling2UploadReadaheadOn(s.be), 0, nil); err != nil {
-		return false, err
-	}
-
-	denseBytes := s.placement.DenseBytes
-	reserve := inkling2LRUReserveBytes(os.LookupEnv)
-	availVRAM := budget - denseBytes - reserve
-	if availVRAM <= 0 {
-		return false, fmt.Errorf("inkling2: LRU pool has no VRAM after dense (%d) + reserve (%d) within budget (%d)", denseBytes, reserve, budget)
-	}
-
-	// Compute per-expert bytes for gateUp + down on layer 0 (uniform across layers).
+	// Compute per-expert bytes for gateUp + down on layer 0 (uniform across layers)
+	// before uploading dense weights so auto mode can decline cleanly without mutating s.
 	var pairBytes int64
 	for _, e := range []model.Inkling2LoopExperts{m.Weights.Layers[0].GateUp, m.Weights.Layers[0].Down} {
 		if q, ok := e.(*inkling2QuantExperts); ok {
@@ -268,24 +416,53 @@ func (s *inkling2DeviceSet) bindExpertLRUPool(m *Inkling2LoopModel, budget int64
 	if pairBytes <= 0 {
 		return false, nil
 	}
+
+	_, freeVRAM, vramKnown := compute.DeviceMemoryInfo(s.be)
+	if !vramKnown || freeVRAM == compute.FreeUnknown || freeVRAM <= 0 {
+		freeVRAM = 0
+	}
+	reserve := inkling2LRUReserveBytesAuto(os.LookupEnv, freeVRAM, budget)
+	hostUsableRAM := inkling2HostUsableRAM()
 	numExperts := m.HP.Experts
-	fullLayers := inkling2LRUFullLayers(os.LookupEnv, layers)
-	lruLayers := layers - fullLayers
-	fullLayerBytes := int64(numExperts) * pairBytes
-	fullTotalBytes := int64(fullLayers) * fullLayerBytes
-	lruAvailVRAM := availVRAM - fullTotalBytes
-	if lruLayers > 0 && lruAvailVRAM <= 0 {
+
+	if mode == inkling2ExpertLRUAuto {
+		availVRAM := budget - s.placement.DenseBytes - reserve
+		if availVRAM <= 0 {
+			return false, nil
+		}
+		layout := inkling2PlanLRULayout(os.LookupEnv, layers, numExperts, m.HP.ExpertsUsed, pairBytes, availVRAM, hostUsableRAM)
+		if layout.lruAvailVRAM < 0 || (layout.lruLayers > 0 && (layout.lruAvailVRAM == 0 || layout.slotsPerLayer < 1)) {
+			return false, nil
+		}
+		if layout.lruLayers > 0 && hostUsableRAM >= 0 && int64(layout.lruLayers)*layout.fullLayerBytes > hostUsableRAM {
+			return false, nil
+		}
+	}
+
+	// Upload dense weights first so we know exact remaining VRAM for expert slots.
+	denseOnly := make([]bool, layers)
+	if err := s.uploadStreamed(m, denseOnly, inkling2UploadReadaheadOn(s.be), 0, nil); err != nil {
+		return false, err
+	}
+
+	denseBytes := s.placement.DenseBytes
+	availVRAM := budget - denseBytes - reserve
+	if availVRAM <= 0 {
+		return false, fmt.Errorf("inkling2: LRU pool has no VRAM after dense (%d) + reserve (%d) within budget (%d)", denseBytes, reserve, budget)
+	}
+
+	layout := inkling2PlanLRULayout(os.LookupEnv, layers, numExperts, m.HP.ExpertsUsed, pairBytes, availVRAM, hostUsableRAM)
+	fullLayers := layout.fullLayers
+	lruLayers := layout.lruLayers
+	fullLayerBytes := layout.fullLayerBytes
+	fullTotalBytes := layout.fullTotalBytes
+	lruAvailVRAM := layout.lruAvailVRAM
+	slotsPerLayer := layout.slotsPerLayer
+	if lruAvailVRAM < 0 || (lruLayers > 0 && lruAvailVRAM == 0) {
 		return false, fmt.Errorf("inkling2: LRU pool has no VRAM for %d LRU layers after %d full layers (%d B) within %d B", lruLayers, fullLayers, fullTotalBytes, availVRAM)
 	}
-	slotsPerLayer := 0
-	if lruLayers > 0 {
-		slotsPerLayer = int((lruAvailVRAM / int64(lruLayers)) / pairBytes)
-		if slotsPerLayer > numExperts {
-			slotsPerLayer = numExperts
-		}
-		if slotsPerLayer < 1 {
-			return false, fmt.Errorf("inkling2: LRU pool slotsPerLayer=%d (<1); reduce %s or %s", slotsPerLayer, inkling2ExpertLRUFullEnv, inkling2ExpertLRUHeadroom)
-		}
+	if lruLayers > 0 && slotsPerLayer < 1 {
+		return false, fmt.Errorf("inkling2: LRU pool slotsPerLayer=%d (<1); reduce %s or %s", slotsPerLayer, inkling2ExpertLRUFullEnv, inkling2ExpertLRUHeadroom)
 	}
 
 	admitThreshold := inkling2ExpertLRUAdmitThreshold(os.LookupEnv)
@@ -347,7 +524,7 @@ func (s *inkling2DeviceSet) bindExpertLRUPool(m *Inkling2LoopModel, budget int64
 
 			mappedBase := ptrDev.Ink2TensorBasePtr(mappedRoot)
 			vramBase := ptrDev.Ink2TensorBasePtr(vramPool)
-			st := &ink2ExpertPoolStack{
+			st := &ink2ExpertBufStack{
 				devPtrs:     devPtrs,
 				hostPtrs:    make([]unsafe.Pointer, q.experts),
 				mappedBase:  mappedBase,
