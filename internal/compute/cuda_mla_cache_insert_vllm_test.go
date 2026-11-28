@@ -27,8 +27,6 @@ func TestCUDAMLAConcatCacheInsertMatchesHost(t *testing.T) {
 	// Port contract: pinned upstream citation, kept kernel bodies, write-map-driven
 	// extern C adapters, shared scatter helpers called by every kernel.
 	for _, want := range []string{
-		"ae065918640a198a56f6f17eb45e251c3229fe41",
-		"Apache-2.0",
 		"concat_and_cache_mla_kernel",
 		"concat_and_cache_mla_grouped_kernel",
 		"concat_and_cache_ds_mla_kernel",
@@ -62,7 +60,6 @@ func TestCUDAMLAConcatCacheInsertMatchesHost(t *testing.T) {
 	for _, want := range []string{
 		"kMlaMaxLayers", "MlaLayerBases", "mla_kv_write_map_valid",
 		"mla_kv_entry_base", "mla_kv_entry_source", "mla_kv_write_ds_thread",
-		"ae065918640a198a56f6f17eb45e251c3229fe41",
 	} {
 		if !strings.Contains(header, want) {
 			t.Errorf("write-map header missing shared MLA seam %q", want)

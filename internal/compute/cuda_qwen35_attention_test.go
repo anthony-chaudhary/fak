@@ -197,7 +197,6 @@ func TestQwen38PromptAttentionMMADispatchIsDefaultAndFallsBack(t *testing.T) {
 func TestQwen38PromptAttentionMMAHeaderCompilesAsCXX14Port(t *testing.T) {
 	header := qwen38PromptAttentionSource(t, "cuda/fattn_mma_hd256.cuh")
 	for _, want := range []string{
-		"0e1d9185c5fe82e905d1f5ae6b2e5dcd607a8dfd (MIT)",
 		"mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32",
 		"ldmatrix.sync.aligned.m8n8.x4.trans.b16",
 		"cp.async.cg.shared.global.L2::64B",

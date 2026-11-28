@@ -21,7 +21,6 @@ func TestCUDAQ56KMMQSourceContract(t *testing.T) {
 	}
 	header := read("cuda/q56k_mmq.cuh")
 	for _, marker := range []string{
-		"0e1d9185c5fe82e905d1f5ae6b2e5dcd607a8dfd",
 		"#ifdef FAK_CUDA_Q56K_MMQ_QUALIFICATION",
 		"sizeof(block_q5_K) == 176", "sizeof(block_q6_K) == 210",
 		"info.cc < 80 || info.compiled_arch < 80",

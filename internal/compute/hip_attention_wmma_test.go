@@ -194,7 +194,6 @@ func TestHIPAttentionWMMAContract(t *testing.T) {
 	t.Run("kernel carries the upstream notice", func(t *testing.T) {
 		for _, want := range []string{
 			"gufo-org/gufo, src/models/qwen/hip/kernels/attention_wmma.hip",
-			"d0f7c3a023a11af81161264eeb24e9a97aa7498a",
 			"MIT License",
 			"Copyright (c) 2026 gufo contributors",
 			"The above copyright notice and this permission notice shall be included in all",

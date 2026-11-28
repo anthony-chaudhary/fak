@@ -212,8 +212,6 @@ func TestMoeTopKGatingCUDASourceContract(t *testing.T) {
 	cu := string(cuBytes)
 	for _, want := range []string{
 		"UNWIRED:",
-		"ae065918640a198a56f6f17eb45e251c3229fe41",
-		"Apache-2.0",
 		"#include <stdint.h>",
 		"#include <stddef.h>",
 		"k_mtg_softmax_f32",

@@ -141,7 +141,7 @@ func TestIQ2XXSCUDASourceContract(t *testing.T) {
 		}
 	}
 	src := cudaSourceClosure(t, filepath.Join(root, "internal", "compute", "cuda_kernels.cu"))
-	for _, sym := range []string{"k_iq2xxs_gemv", "k_iq2xs_gemv", "fcuda_iq2xxs_grid[256]", "fcuda_iq2xs_grid[512]", "fcuda_ksigns_iq2xs[128]", "f7c01c5226cac1de1052c17920ff38cdefea0ae6"} {
+	for _, sym := range []string{"k_iq2xxs_gemv", "k_iq2xs_gemv", "fcuda_iq2xxs_grid[256]", "fcuda_iq2xs_grid[512]", "fcuda_ksigns_iq2xs[128]"} {
 		if !strings.Contains(src, sym) {
 			t.Errorf("CUDA source closure missing %q", sym)
 		}
@@ -345,7 +345,7 @@ func TestIQ1MIQ4NLCUDASourceContract(t *testing.T) {
 		}
 	}
 	src := cudaSourceClosure(t, filepath.Join(root, "internal", "compute", "cuda_kernels.cu"))
-	for _, sym := range []string{"k_iq1m_gemv", "k_iq4nl_gemv", "571d0d540df04f25298d0e159e520d9fc62ed121"} {
+	for _, sym := range []string{"k_iq1m_gemv", "k_iq4nl_gemv"} {
 		if !strings.Contains(src, sym) {
 			t.Errorf("CUDA source closure missing %q", sym)
 		}

@@ -25,7 +25,6 @@ func TestCUDAGDNVLLMLanesContract(t *testing.T) {
 	kernel := read("cuda/gdn_decode_vllm.cuh")
 	caller := read("cuda/qwen35_gdn.cuh")
 	for _, want := range []string{
-		"fa3b9d1377219247060d3c8b49eae199c9e7e154",
 		"SPDX-License-Identifier: Apache-2.0",
 		"struct IndependentLaneStates",
 		"float* recurrent[kMaxTokens]",

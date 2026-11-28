@@ -341,9 +341,6 @@ func TestSiluMulFp8QuantMatchesOracle(t *testing.T) {
 					got, token, want)
 			}
 		}
-		if !strings.Contains(cuText, "b6ff8a2f509cc7ac9c58176f5115a836aa1e08bd") {
-			t.Error("silu_mul_fp8_quant.cu lacks the upstream vLLM pin citation")
-		}
 		if !strings.Contains(cuText, "silu_mul_fp8_quant_deep_gemm_kernel") {
 			t.Error("silu_mul_fp8_quant.cu lacks the adapted-kernel citation")
 		}

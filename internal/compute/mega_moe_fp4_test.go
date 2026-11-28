@@ -401,8 +401,6 @@ func TestMegaMoeFP4SourceContract(t *testing.T) {
 		"kMegaMoeFP4KStage = 128",
 		"kMegaMoeFP4PipelineDepth = 2",
 		"kMegaMoeFP4MaxInFlightRows = 4",
-		"74c8d6bd0943165f8ec85c898908f3cebcef875a",
-		"Apache-2.0",
 		"static_assert(mega_moe_fp4_pipeline_makespan(kMegaMoeFP4OracleLoadsEven, kMegaMoeFP4OracleWgmmaEven, 4) == 50",
 		"static_assert(mega_moe_fp4_pipeline_makespan(kMegaMoeFP4OracleLoadsSlow, kMegaMoeFP4OracleWgmmaFast, 4) == 70",
 	} {

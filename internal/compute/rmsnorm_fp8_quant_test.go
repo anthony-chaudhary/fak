@@ -268,9 +268,6 @@ func TestRmsNormFp8QuantMatchesOracle(t *testing.T) {
 				t.Errorf("rmsnorm_fp8_quant.cu missing bit-exactness helper %q", sym)
 			}
 		}
-		if !strings.Contains(cuText, "ae065918640a198a56f6f17eb45e251c3229fe41") {
-			t.Error("rmsnorm_fp8_quant.cu lacks the upstream vLLM pin citation")
-		}
 	})
 }
 

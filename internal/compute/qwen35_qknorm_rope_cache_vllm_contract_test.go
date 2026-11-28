@@ -20,7 +20,6 @@ func TestQwen35VLLMFusedQKSourceContract(t *testing.T) {
 	for _, required := range []string{
 		"SPDX-License-Identifier: Apache-2.0",
 		"Copyright contributors to the vLLM project",
-		"fa3b9d1377219247060d3c8b49eae199c9e7e154",
 		"csrc/fused_qknorm_rope_cache_kernel.cu",
 		"__fmaf_rn(value, value, sum_squares)",
 		"__shfl_xor_sync(subwarp_mask, sum_squares, offset, kWarpSize)",

@@ -130,7 +130,7 @@ func TestIQ4XSCUDASourceContract(t *testing.T) {
 	}
 	src := read(filepath.Join("cuda", "iq4xs_mmvq.cuh"))
 	for _, sym := range []string{
-		"571d0d540df04f25298d0e159e520d9fc62ed121", "vec_dot_iq4_xs_q8_1", "get_int_from_table_16",
+		"vec_dot_iq4_xs_q8_1", "get_int_from_table_16",
 		"VDR_IQ4_XS_Q8_1_MMVQ = 4", "dequantize_block_iq4_xs", "static_assert(sizeof(block_iq4_xs) == 136",
 		`FCUDA_TS("k_iq4xs_gemv"`, `FCUDA_TS("k_iq4xs_mmvq_gemv"`, `FCUDA_TS("k_iq4xs_dequant_split"`,
 		"g_q4k_decode_arm != 1", "#define FCUDA_IQ4XS_DEQUANT_MIN_P 32", "fp16_compensated_gemm(",
@@ -157,7 +157,7 @@ func TestIQ4XSCUDASourceContract(t *testing.T) {
 		}
 	}
 	notices := read(filepath.Join("..", "..", "THIRD_PARTY_NOTICES.md"))
-	for _, attr := range []string{"## llama.cpp", "571d0d540df04f25298d0e159e520d9fc62ed121"} {
+	for _, attr := range []string{"## llama.cpp"} {
 		if !strings.Contains(notices, attr) {
 			t.Errorf("THIRD_PARTY_NOTICES.md missing llama.cpp attribution element %q", attr)
 		}

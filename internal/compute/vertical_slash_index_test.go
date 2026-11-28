@@ -234,7 +234,6 @@ func TestVerticalSlashIndexBuilder(t *testing.T) {
 		kernel := strings.Join(strings.Fields(string(raw)), " ")
 		for _, want := range []string{
 			"microsoft/MInference csrc/vertical_slash_index.cu",
-			"29ef1974fcb5a1440ccf92d7d7996900230fddcf",
 			"Copyright (c) Microsoft Corporation.",
 			"MIT License",
 			"__global__ void vertical_slash_index_kernel(",

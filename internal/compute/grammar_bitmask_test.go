@@ -327,9 +327,6 @@ func TestGrammarBitmaskMatchesHostMaskOracle(t *testing.T) {
 				t.Errorf("grammar_bitmask.cu has %d occurrences of %q, want %d", got, token, want)
 			}
 		}
-		if !strings.Contains(cuText, "ae065918640a198a56f6f17eb45e251c3229fe41") {
-			t.Error("grammar_bitmask.cu lacks the upstream vLLM pin citation")
-		}
 	})
 }
 

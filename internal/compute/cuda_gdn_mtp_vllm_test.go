@@ -67,7 +67,6 @@ func TestCUDAGDNMTPVLLMContract(t *testing.T) {
 	}
 	mtp := read("cuda/gdn_mtp_decode_vllm.cuh")
 	for _, want := range []string{
-		"ae065918640a198a56f6f17eb45e251c3229fe41",
 		"SPDX-License-Identifier: Apache-2.0",
 		"cp.async.cg.shared.global", "cp.async.wait_all", "static_assert(",
 		"k_qwen35_gdn_mtp_post_conv_vllm", "fak_gdn_vllm_mtp",

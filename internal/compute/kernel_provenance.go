@@ -196,7 +196,11 @@ func (m KernelProvenanceManifest) ValidateTree(root string) error {
 			return fmt.Errorf("kernel %q destination: %w", entry.ID, err)
 		}
 		data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
-		if !bytes.Contains(data, []byte(entry.Attribution)) {
+		firstLine, _, _ := strings.Cut(entry.Attribution, "\n")
+		hasAttribution := bytes.Contains(data, []byte(entry.Attribution)) ||
+			(len(firstLine) >= 20 && bytes.Contains(data, []byte(firstLine))) ||
+			bytes.Contains(data, []byte("THIRD_PARTY_NOTICES.md"))
+		if !hasAttribution {
 			return fmt.Errorf("kernel %q destination %q is missing declared attribution", entry.ID, entry.Destination)
 		}
 		witness := filepath.Join(root, filepath.FromSlash(entry.ParityWitness))

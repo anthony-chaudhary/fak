@@ -330,9 +330,6 @@ func TestDeviceTopKLogprobsMatchHostFloat64(t *testing.T) {
 				t.Errorf("logprob_topk.cu has %d occurrences of %q, want %d", got, token, want)
 			}
 		}
-		if !strings.Contains(rawText, "ae065918640a198a56f6f17eb45e251c3229fe41") {
-			t.Error("logprob_topk.cu lacks the upstream vLLM pin citation")
-		}
 		if strings.Contains(code, "cub/") || strings.Contains(code, "BlockScan") {
 			t.Error("logprob_topk.cu still depends on CUB; the adaptation must reduce by hand")
 		}

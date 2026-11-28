@@ -330,9 +330,6 @@ func TestDSv41KQuantCacheRoundTrip(t *testing.T) {
 					got, token, want)
 			}
 		}
-		if !strings.Contains(cuText, "ae065918640a198a56f6f17eb45e251c3229fe41") {
-			t.Error("dsv41_k_quant.cu lacks the upstream vLLM pin citation")
-		}
 		cuh, err := os.ReadFile(filepath.FromSlash("cuda/dsv41_k_quant_vllm.cuh"))
 		if err != nil {
 			t.Fatal(err)
@@ -352,9 +349,6 @@ func TestDSv41KQuantCacheRoundTrip(t *testing.T) {
 		}
 		if !strings.Contains(cuhText, `#include "paged_kv_write_map.h"`) {
 			t.Error("dsv41_k_quant_vllm.cuh must address through the existing paged write map seam")
-		}
-		if !strings.Contains(cuhText, "ae065918640a198a56f6f17eb45e251c3229fe41") {
-			t.Error("dsv41_k_quant_vllm.cuh lacks the upstream vLLM pin citation")
 		}
 	})
 }

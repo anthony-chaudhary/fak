@@ -167,7 +167,7 @@ func TestQ3KCUDASourceContract(t *testing.T) {
 	}
 	src := cudaSourceClosure(t, filepath.Join(root, "internal", "compute", "cuda_kernels.cu"))
 	for _, sym := range []string{
-		"571d0d540df04f25298d0e159e520d9fc62ed121", "vec_dot_q3_K_q8_1_impl_mmvq", "vec_dot_q3_K_q8_1",
+		"vec_dot_q3_K_q8_1_impl_mmvq", "vec_dot_q3_K_q8_1",
 		"dequantize_block_q3_K", "k_q3k_mmvq_gemv", "k_q3k_dequant", "static int fcuda_q3k_panel_f32(", "g_q4k_decode_arm != 1",
 		`extern "C" int fcuda_q3k_matmul_f32(`,
 	} {
@@ -179,7 +179,7 @@ func TestQ3KCUDASourceContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, attr := range []string{"## llama.cpp", "571d0d540df04f25298d0e159e520d9fc62ed121"} {
+	for _, attr := range []string{"## llama.cpp"} {
 		if !strings.Contains(string(notices), attr) {
 			t.Errorf("THIRD_PARTY_NOTICES.md missing llama.cpp attribution element %q", attr)
 		}

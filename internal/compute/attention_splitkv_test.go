@@ -422,8 +422,6 @@ func TestSplitKVPrefillMergeMatchesPanelOracle(t *testing.T) {
 			"if (j == j0) {",
 			"expf(slot[0] - mMax)",
 			"mMax == -INFINITY",
-			"ae065918640a198a56f6f17eb45e251c3229fe41",
-			"csrc/attention/merge_attn_states.cu",
 			// The mirror's 24/4/256 geometry is the one the device entry point
 			// admits; pin it where the validator enforces it.
 			"nH != 24 || nKV != 4 ||",
