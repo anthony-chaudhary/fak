@@ -92,8 +92,10 @@ On one RTX 5080 16 GB, `fak`’s own CUDA engine decodes Inkling-2-Mini at
 and 130.44 tok/s aggregate throughput. That leads the `realugbun/llama.cpp`
 fork (3,718.34 ms / 122.47 tok/s) and stock `llama.cpp` (4,683.83 ms / 115.69 tok/s).
 
-Single-stream served decode still trails `realugbun` (102.45 vs 118.63 tok/s
-at `C1_p512_d128`). Prefill uses 4-bit expert weights and activations (NVFP4 W4A4,
+Single-stream served decode trails `realugbun` on post-first rate (115.16 vs 119.50 tok/s
+at `C1_p512_d128`). On the same cell, `fak` leads on TTFT (132.93 vs 203.79 ms) and aggregate E2E (103.58 vs 101.06 tok/s).
+
+Prefill uses 4-bit expert weights and activations (NVFP4 W4A4,
 default on an `sm_120f` build from `main`) and reads a 512-token prompt at 5,861 tok/s
 against 3,012 for the fork. At 512K context on an RTX PRO 6000 (`sm_120`), `fak`
 decodes FP8 KV at 59.28 tok/s (`1.23×` vs `realugbun` 48.26, `1.72×` vs stock 34.39).

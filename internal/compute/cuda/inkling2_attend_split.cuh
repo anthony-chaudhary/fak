@@ -927,7 +927,7 @@ static int g_ink2_ats_flash = -1;
 static bool ink2_ats_flash(void) {
   if (g_ink2_ats_flash < 0) {
     const char *v = getenv("FAK_INKLING2_ATTEND_FLASH");
-    g_ink2_ats_flash = (v && v[0] == '1' && v[1] == 0) ? 1 : 0;
+    g_ink2_ats_flash = (v && v[0] == '0' && v[1] == 0) ? 0 : 1;
   }
   return g_ink2_ats_flash == 1;
 }
@@ -937,7 +937,7 @@ static int g_ink2_ats_exact = -1;
 static bool ink2_ats_exact(void) {
   if (g_ink2_ats_exact < 0) {
     const char *v = getenv("FAK_INKLING2_ATTEND_TREE");
-    g_ink2_ats_exact = (v && v[0] == '1' && v[1] == 0) ? 0 : 1;
+    g_ink2_ats_exact = (v && v[0] == '0' && v[1] == 0) ? 1 : 0;
   }
   return g_ink2_ats_exact == 1;
 }
@@ -1013,16 +1013,22 @@ static bool ink2_attend_split(const float *q, const float *r, const float *sinks
     }
   }
   if (!staged) osmem = 0;
-  if (!AsymK8V4 && ink2_ats_flash() && headDim == 128 && maxKeys > 8192 && heads == kvHeads * 3) {
+  if (!AsymK8V4 && ink2_ats_flash() && headDim == 128 && window == 0 && maxKeys >= 256 && heads == kvHeads * 3) {
     // NVFP4 uses 128 regs/thread (max 4 blocks/SM on 188-SM sm_120 -> 752 blocks = 94 splits);
     // FP8/FP16 use 95-96 regs/thread (5 blocks/SM -> 940 blocks -> 117 splits).
-    int splits = maxKeys >= 131072 ? (NVFP4 ? 94 : 117) : (maxKeys >= 32768 ? 64 : 32);
+    int splits = maxKeys >= 131072 ? (NVFP4 ? 94 : 117)
+               : maxKeys >= 32768  ? 64
+               : maxKeys >= 8192   ? 32
+               : maxKeys >= 2048   ? 16
+               : 8;
     if (const char *spEnv = getenv("FAK_INK2_FLASH_SPLITS")) {
       const int sv = atoi(spEnv);
-      if (sv >= 16) splits = sv;
+      if (sv >= 4) splits = sv;
     }
     if (splits > INK2_FLASH_MAX_SPLITS) splits = INK2_FLASH_MAX_SPLITS;
-    if ((size_t)cap * 2 >= (size_t)splits * 130) {
+    const int maxFit = (int)((size_t)cap * 2 / 130);
+    if (splits > maxFit) splits = maxFit;
+    if (splits >= 4) {
       const dim3 gf(kvHeads, splits, C), gc(heads, 1, C);
       FCUDA_TS("k_ink2_attend_flash_gqa_split", gf,
                (k_ink2_attend_flash_gqa_split<T, NVFP4, 3><<<gf, INK2_FLASH_WARPS * 32, 0, g_stream>>>(
