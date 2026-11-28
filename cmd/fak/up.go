@@ -260,18 +260,22 @@ func runAllInOneUp(argv []string) {
 // the KV bytes-per-token, context bucket, and headroom are recomputed for the
 // new geometry so no stale auto-selected-tier accounting survives. When the
 // override is not a known tier (e.g. "smollm2", a raw .gguf path, or an hf://
-// URI), the ModelID/Name labels change and the discarded auto-selected tier's
-// QuantTier and WeightBytes are cleared so validateTurnkeyArtifact does not
-// reject a valid operator-chosen alias against the old tier's budget. An
-// explicit --context override is applied by the caller afterwards, so it still
-// wins over the recomputed bucket.
+// URI), only the ModelID/Name labels change, preserving the auto-selected
+// tier's geometry passthrough. An explicit --context override is applied by the
+// caller afterwards, so it still wins over the recomputed bucket.
+func turnkeyPlanIsNonTierOverride(plan macfit.TurnkeyProfile) bool {
+	if plan.Tier.Name == "" {
+		return false
+	}
+	_, ok := macfit.LookupModelTier(plan.Tier.Name)
+	return !ok
+}
+
 func applyTurnkeyModelOverride(plan *macfit.TurnkeyProfile, memoryBytes uint64, modelOverride string) error {
 	tier, ok := macfit.LookupModelTier(modelOverride)
 	if !ok {
 		plan.Tier.ModelID = modelOverride
 		plan.Tier.Name = modelOverride
-		plan.Tier.QuantTier = ""
-		plan.Tier.WeightBytes = 0
 		return nil
 	}
 
@@ -466,7 +470,7 @@ func runTurnkeyUp(in io.Reader, stdout, stderr io.Writer, argv []string) {
 			modelRef = modelreg.DefaultAlias
 		}
 		ref := resolveTurnkeyModelRef(modelRef)
-		explicit := turnkeyRefIsExplicit(modelRef)
+		explicit := turnkeyRefIsExplicit(modelRef) || turnkeyPlanIsNonTierOverride(plan)
 		resolvedURI, _ := modelreg.Resolve(ref)
 		if err := validateTurnkeyArtifact(plan.Tier, describeTurnkeyArtifact(resolvedURI, explicit)); err != nil {
 			fmt.Fprintf(stderr, "fak up: %v\n", err)
@@ -922,7 +926,7 @@ func startTurnkeyServerWithTopology(ctx context.Context, plan macfit.TurnkeyProf
 				modelRef = modelreg.DefaultAlias
 			}
 			ref := resolveTurnkeyModelRef(modelRef)
-			explicit := turnkeyRefIsExplicit(modelRef)
+			explicit := turnkeyRefIsExplicit(modelRef) || turnkeyPlanIsNonTierOverride(plan)
 			ref, _ = modelreg.Resolve(ref)
 			if err := validateTurnkeyArtifact(plan.Tier, describeTurnkeyArtifact(ref, explicit)); err != nil {
 				return nil, err
