@@ -473,10 +473,25 @@ __global__ void __launch_bounds__(INK2_ATS_TREE_GROUPS * 32)
 //   updates all GQA Q-heads (heads/kvHeads = 3) in registers -> 3x less KV DRAM traffic.
 // - FP16 K/V loads use 64-bit uint2 (4 halfs/lane, 100% coalesced 256B/warp).
 #define INK2_FLASH_WARPS 4
-#define INK2_FLASH_MAX_SPLITS 96
+#define INK2_FLASH_MAX_SPLITS 512
+
+static __device__ __forceinline__ void ink2_flash_fp8x4(uint32_t raw, float &x0, float &x1, float &x2, float &x3) {
+  uint32_t h0, h1;
+  asm("cvt.rn.f16x2.e4m3x2 %0, %1;" : "=r"(h0) : "h"((uint16_t)(raw & 0xffffu)));
+  asm("cvt.rn.f16x2.e4m3x2 %0, %1;" : "=r"(h1) : "h"((uint16_t)(raw >> 16)));
+  const float2 a = __half22float2(*reinterpret_cast<const __half2 *>(&h0));
+  const float2 b = __half22float2(*reinterpret_cast<const __half2 *>(&h1));
+  x0 = a.x; x1 = a.y; x2 = b.x; x3 = b.y;
+}
+
+static __device__ __forceinline__ float ink2_flash_qdot4(uint32_t qa, uint32_t qb, float x0, float x1, float x2, float x3) {
+  const float2 p0 = __half22float2(*reinterpret_cast<const __half2 *>(&qa));
+  const float2 p1 = __half22float2(*reinterpret_cast<const __half2 *>(&qb));
+  return fmaf(p1.y, x3, fmaf(p1.x, x2, fmaf(p0.y, x1, p0.x * x0)));
+}
 
 template <class T, bool NVFP4 = false, int GQA = 3>
-__global__ void __launch_bounds__(INK2_FLASH_WARPS * 32)
+__global__ void __launch_bounds__(INK2_FLASH_WARPS * 32, (NVFP4 || sizeof(T) == 4) ? 4 : 5)
     k_ink2_attend_flash_gqa_split(const float *q, const float *r, const float *sinks, const float *relBias,
                                   const T *kcache, const T *vcache, float *scratch, const float *meta, int heads,
                                   int kvHeads, int headDim, int relLen, int extent, int window, int cap, float scale,
@@ -491,7 +506,7 @@ __global__ void __launch_bounds__(INK2_FLASH_WARPS * 32)
   scratch = (float *)ink2_row((double *)scratch, sq.scores, seq);
   meta = ink2_row(meta, sq.meta, seq);
 
-  const int kvDim = kvHeads * headDim;
+  const size_t kvDim = (size_t)kvHeads * headDim;
   int first;
   const int n = ink2_ats_keys(meta, window, cap, &first);
   const int pos = first + n - 1;
@@ -499,159 +514,370 @@ __global__ void __launch_bounds__(INK2_FLASH_WARPS * 32)
   const int j0 = sp * per;
   const int j1 = min(n, j0 + per);
 
-  const int lane = threadIdx.x & 31;
-  const int warp = threadIdx.x >> 5;
+  const int sublane = threadIdx.x & 15;
+  const int subwarp = threadIdx.x >> 4;
+  const uint32_t hwMask = (subwarp & 1) ? 0xffff0000u : 0x0000ffffu;
+  constexpr int SUBWARPS = INK2_FLASH_WARPS * 2;
   const int h0 = kvh * GQA;
+  const int d8 = sublane << 3;
+  const size_t kBase = (size_t)kvh * headDim + d8;
 
-  // Each lane handles 4 contiguous dims: d0 = lane*4 .. lane*4+3 (128 dims total).
-  const int d0 = lane << 2;
-  float q0[GQA], q1[GQA], q2[GQA], q3[GQA];
-  float acc0[GQA], acc1[GQA], acc2[GQA], acc3[GQA];
-  float m[GQA], l[GQA], sinkVal[GQA];
+  uint32_t qh[GQA][4];
+  float acc[GQA][8];
+  float m[GQA], l[GQA];
 #pragma unroll
   for (int g = 0; g < GQA; ++g) {
-    const float4 qv = *(const float4 *)(q + (size_t)(h0 + g) * headDim + d0);
-    q0[g] = qv.x; q1[g] = qv.y; q2[g] = qv.z; q3[g] = qv.w;
-    acc0[g] = 0.f; acc1[g] = 0.f; acc2[g] = 0.f; acc3[g] = 0.f;
+    const float4 qa = *(const float4 *)(q + (size_t)(h0 + g) * headDim + d8);
+    const float4 qb = *(const float4 *)(q + (size_t)(h0 + g) * headDim + d8 + 4);
+    const __half2 h0_ = __floats2half2_rn(qa.x * scale, qa.y * scale);
+    const __half2 h1_ = __floats2half2_rn(qa.z * scale, qa.w * scale);
+    const __half2 h2_ = __floats2half2_rn(qb.x * scale, qb.y * scale);
+    const __half2 h3_ = __floats2half2_rn(qb.z * scale, qb.w * scale);
+    qh[g][0] = *reinterpret_cast<const uint32_t *>(&h0_);
+    qh[g][1] = *reinterpret_cast<const uint32_t *>(&h1_);
+    qh[g][2] = *reinterpret_cast<const uint32_t *>(&h2_);
+    qh[g][3] = *reinterpret_cast<const uint32_t *>(&h3_);
+#pragma unroll
+    for (int d = 0; d < 8; ++d) acc[g][d] = 0.f;
     m[g] = -INFINITY;
     l[g] = 0.f;
-    sinkVal[g] = -sinks[h0 + g];
   }
 
-  int slot = (j0 + warp < j1) ? ((first + j0 + warp) % cap) : 0;
-  for (int j = j0 + warp; j < j1; j += INK2_FLASH_WARPS) {
+  int j = j0 + subwarp;
+  int slot = (j < j1) ? ((first + j) % cap) : 0;
+  const int jFastEnd = min(j1, max(0, n - extent));
+
+  if constexpr (!NVFP4 && (sizeof(T) == 1 || sizeof(T) == 2)) {
+    for (; j + SUBWARPS < jFastEnd; j += 2 * SUBWARPS) {
+      const size_t s0 = (size_t)slot;
+      int next1 = slot + SUBWARPS; if (next1 >= cap) next1 -= cap;
+      const size_t s1 = (size_t)next1;
+      slot = next1 + SUBWARPS; if (slot >= cap) slot -= cap;
+
+      float dot[2][GQA];
+      float ksc0 = 1.f, ksc1 = 1.f;
+      if constexpr (sizeof(T) == 1) {
+        const uint2 kr0 = __ldg((const uint2 *)(kcache + s0 * kvDim + kBase));
+        const uint2 kr1 = __ldg((const uint2 *)(kcache + s1 * kvDim + kBase));
+        ksc0 = __ldg((const float *)kscale + s0 * (size_t)kvHeads + (size_t)kvh);
+        ksc1 = __ldg((const float *)kscale + s1 * (size_t)kvHeads + (size_t)kvh);
+        {
+          float x0, x1, x2, x3;
+          ink2_flash_fp8x4(kr0.x, x0, x1, x2, x3);
+#pragma unroll
+          for (int g = 0; g < GQA; ++g) dot[0][g] = ink2_flash_qdot4(qh[g][0], qh[g][1], x0, x1, x2, x3);
+          ink2_flash_fp8x4(kr0.y, x0, x1, x2, x3);
+#pragma unroll
+          for (int g = 0; g < GQA; ++g) dot[0][g] += ink2_flash_qdot4(qh[g][2], qh[g][3], x0, x1, x2, x3);
+        }
+        {
+          float x0, x1, x2, x3;
+          ink2_flash_fp8x4(kr1.x, x0, x1, x2, x3);
+#pragma unroll
+          for (int g = 0; g < GQA; ++g) dot[1][g] = ink2_flash_qdot4(qh[g][0], qh[g][1], x0, x1, x2, x3);
+          ink2_flash_fp8x4(kr1.y, x0, x1, x2, x3);
+#pragma unroll
+          for (int g = 0; g < GQA; ++g) dot[1][g] += ink2_flash_qdot4(qh[g][2], qh[g][3], x0, x1, x2, x3);
+        }
+      } else {
+        const uint4 kr0 = __ldg((const uint4 *)(kcache + s0 * kvDim + kBase));
+        const uint4 kr1 = __ldg((const uint4 *)(kcache + s1 * kvDim + kBase));
+        auto dot16 = [&](const uint4 &r16, int u) {
+          const float2 f0 = __half22float2(*reinterpret_cast<const __half2 *>(&r16.x));
+          const float2 f1 = __half22float2(*reinterpret_cast<const __half2 *>(&r16.y));
+#pragma unroll
+          for (int g = 0; g < GQA; ++g) dot[u][g] = ink2_flash_qdot4(qh[g][0], qh[g][1], f0.x, f0.y, f1.x, f1.y);
+          const float2 f2 = __half22float2(*reinterpret_cast<const __half2 *>(&r16.z));
+          const float2 f3 = __half22float2(*reinterpret_cast<const __half2 *>(&r16.w));
+#pragma unroll
+          for (int g = 0; g < GQA; ++g) dot[u][g] += ink2_flash_qdot4(qh[g][2], qh[g][3], f2.x, f2.y, f3.x, f3.y);
+        };
+        dot16(kr0, 0);
+        dot16(kr1, 1);
+      }
+
+      uint2 vr8_0 = {}, vr8_1 = {};
+      uint4 vr16_0 = {}, vr16_1 = {};
+      float vsc0 = 1.f, vsc1 = 1.f;
+      if constexpr (sizeof(T) == 1) {
+        vr8_0 = __ldg((const uint2 *)(vcache + s0 * kvDim + kBase));
+        vr8_1 = __ldg((const uint2 *)(vcache + s1 * kvDim + kBase));
+        vsc0 = __ldg((const float *)vscale + s0 * (size_t)kvHeads + (size_t)kvh);
+        vsc1 = __ldg((const float *)vscale + s1 * (size_t)kvHeads + (size_t)kvh);
+      } else {
+        vr16_0 = __ldg((const uint4 *)(vcache + s0 * kvDim + kBase));
+        vr16_1 = __ldg((const uint4 *)(vcache + s1 * kvDim + kBase));
+      }
+
+#pragma unroll
+      for (int o = 8; o > 0; o >>= 1) {
+#pragma unroll
+        for (int u = 0; u < 2; ++u) {
+#pragma unroll
+          for (int g = 0; g < GQA; ++g) dot[u][g] += __shfl_xor_sync(hwMask, dot[u][g], o, 16);
+        }
+      }
+
+      float w[2][GQA];
+#pragma unroll
+      for (int g = 0; g < GQA; ++g) {
+        const float sc0 = sizeof(T) == 1 ? dot[0][g] * ksc0 : dot[0][g];
+        const float sc1 = sizeof(T) == 1 ? dot[1][g] * ksc1 : dot[1][g];
+        const float m2 = fmaxf(sc0, sc1);
+        const bool raise = (m2 > m[g]);
+        const float mNew = raise ? m2 : m[g];
+        const float alpha = raise ? ((m[g] == -INFINITY) ? 0.f : __expf(m[g] - mNew)) : 1.f;
+        w[0][g] = __expf(sc0 - mNew);
+        w[1][g] = __expf(sc1 - mNew);
+        if (raise) {
+          l[g] = l[g] * alpha + (w[0][g] + w[1][g]);
+          m[g] = mNew;
+#pragma unroll
+          for (int d = 0; d < 8; ++d) acc[g][d] *= alpha;
+        } else {
+          l[g] += (w[0][g] + w[1][g]);
+        }
+        if constexpr (sizeof(T) == 1) {
+          w[0][g] *= vsc0;
+          w[1][g] *= vsc1;
+        }
+      }
+
+      if constexpr (sizeof(T) == 1) {
+        auto acc8 = [&](const uint2 &vr, int u) {
+          float x0, x1, x2, x3;
+          ink2_flash_fp8x4(vr.x, x0, x1, x2, x3);
+#pragma unroll
+          for (int g = 0; g < GQA; ++g) {
+            const float wu = w[u][g];
+            acc[g][0] = fmaf(wu, x0, acc[g][0]); acc[g][1] = fmaf(wu, x1, acc[g][1]);
+            acc[g][2] = fmaf(wu, x2, acc[g][2]); acc[g][3] = fmaf(wu, x3, acc[g][3]);
+          }
+          ink2_flash_fp8x4(vr.y, x0, x1, x2, x3);
+#pragma unroll
+          for (int g = 0; g < GQA; ++g) {
+            const float wu = w[u][g];
+            acc[g][4] = fmaf(wu, x0, acc[g][4]); acc[g][5] = fmaf(wu, x1, acc[g][5]);
+            acc[g][6] = fmaf(wu, x2, acc[g][6]); acc[g][7] = fmaf(wu, x3, acc[g][7]);
+          }
+        };
+        acc8(vr8_0, 0);
+        acc8(vr8_1, 1);
+      } else {
+        auto acc16 = [&](const uint4 &r16, int u) {
+          const float2 f0 = __half22float2(*reinterpret_cast<const __half2 *>(&r16.x));
+          const float2 f1 = __half22float2(*reinterpret_cast<const __half2 *>(&r16.y));
+#pragma unroll
+          for (int g = 0; g < GQA; ++g) {
+            const float wu = w[u][g];
+            acc[g][0] = fmaf(wu, f0.x, acc[g][0]); acc[g][1] = fmaf(wu, f0.y, acc[g][1]);
+            acc[g][2] = fmaf(wu, f1.x, acc[g][2]); acc[g][3] = fmaf(wu, f1.y, acc[g][3]);
+          }
+          const float2 f2 = __half22float2(*reinterpret_cast<const __half2 *>(&r16.z));
+          const float2 f3 = __half22float2(*reinterpret_cast<const __half2 *>(&r16.w));
+#pragma unroll
+          for (int g = 0; g < GQA; ++g) {
+            const float wu = w[u][g];
+            acc[g][4] = fmaf(wu, f2.x, acc[g][4]); acc[g][5] = fmaf(wu, f2.y, acc[g][5]);
+            acc[g][6] = fmaf(wu, f3.x, acc[g][6]); acc[g][7] = fmaf(wu, f3.y, acc[g][7]);
+          }
+        };
+        acc16(vr16_0, 0);
+        acc16(vr16_1, 1);
+      }
+    }
+    for (; j < jFastEnd; j += SUBWARPS) {
+      const size_t su = (size_t)slot;
+      slot += SUBWARPS; if (slot >= cap) slot -= cap;
+      float k[8], ksc = 1.f, vsc = 1.f;
+      uint2 vr8 = {};
+      uint4 vr16 = {};
+      if constexpr (sizeof(T) == 1) {
+        const uint2 kr = __ldg((const uint2 *)(kcache + su * kvDim + kBase));
+        vr8 = __ldg((const uint2 *)(vcache + su * kvDim + kBase));
+        ksc = __ldg((const float *)kscale + su * (size_t)kvHeads + (size_t)kvh);
+        vsc = __ldg((const float *)vscale + su * (size_t)kvHeads + (size_t)kvh);
+        ink2_flash_fp8x4(kr.x, k[0], k[1], k[2], k[3]);
+        ink2_flash_fp8x4(kr.y, k[4], k[5], k[6], k[7]);
+      } else {
+        const uint4 kr = __ldg((const uint4 *)(kcache + su * kvDim + kBase));
+        vr16 = __ldg((const uint4 *)(vcache + su * kvDim + kBase));
+        const float2 f0 = __half22float2(*reinterpret_cast<const __half2 *>(&kr.x));
+        const float2 f1 = __half22float2(*reinterpret_cast<const __half2 *>(&kr.y));
+        const float2 f2 = __half22float2(*reinterpret_cast<const __half2 *>(&kr.z));
+        const float2 f3 = __half22float2(*reinterpret_cast<const __half2 *>(&kr.w));
+        k[0] = f0.x; k[1] = f0.y; k[2] = f1.x; k[3] = f1.y;
+        k[4] = f2.x; k[5] = f2.y; k[6] = f3.x; k[7] = f3.y;
+      }
+      float dot[GQA];
+#pragma unroll
+      for (int g = 0; g < GQA; ++g)
+        dot[g] = ink2_flash_qdot4(qh[g][0], qh[g][1], k[0], k[1], k[2], k[3]) +
+                 ink2_flash_qdot4(qh[g][2], qh[g][3], k[4], k[5], k[6], k[7]);
+#pragma unroll
+      for (int o = 8; o > 0; o >>= 1)
+#pragma unroll
+        for (int g = 0; g < GQA; ++g) dot[g] += __shfl_xor_sync(hwMask, dot[g], o, 16);
+      float v[8];
+      if constexpr (sizeof(T) == 1) {
+        ink2_flash_fp8x4(vr8.x, v[0], v[1], v[2], v[3]);
+        ink2_flash_fp8x4(vr8.y, v[4], v[5], v[6], v[7]);
+      } else {
+        const float2 f0 = __half22float2(*reinterpret_cast<const __half2 *>(&vr16.x));
+        const float2 f1 = __half22float2(*reinterpret_cast<const __half2 *>(&vr16.y));
+        const float2 f2 = __half22float2(*reinterpret_cast<const __half2 *>(&vr16.z));
+        const float2 f3 = __half22float2(*reinterpret_cast<const __half2 *>(&vr16.w));
+        v[0] = f0.x; v[1] = f0.y; v[2] = f1.x; v[3] = f1.y;
+        v[4] = f2.x; v[5] = f2.y; v[6] = f3.x; v[7] = f3.y;
+      }
+#pragma unroll
+      for (int g = 0; g < GQA; ++g) {
+        const float sc = sizeof(T) == 1 ? dot[g] * ksc : dot[g];
+        const float mNew = fmaxf(m[g], sc);
+        const float alpha = (m[g] == -INFINITY) ? 0.f : __expf(m[g] - mNew);
+        const float wv = __expf(sc - mNew);
+        l[g] = l[g] * alpha + wv;
+        m[g] = mNew;
+        const float ws = sizeof(T) == 1 ? wv * vsc : wv;
+#pragma unroll
+        for (int d = 0; d < 8; ++d) acc[g][d] = fmaf(ws, v[d], acc[g][d] * alpha);
+      }
+    }
+#pragma unroll
+    for (int g = 0; g < GQA; ++g) {
+      if (m[g] > -INFINITY) m[g] -= sinks[h0 + g];
+    }
+  }
+
+  for (; j < j1; j += SUBWARPS) {
     const int dist = pos - (first + j);
     const size_t slotIdx = (size_t)slot;
-    slot += INK2_FLASH_WARPS; if (slot >= cap) slot -= cap;
+    slot += SUBWARPS; if (slot >= cap) slot -= cap;
 
-    // Load K ONCE for all GQA heads in this group.
-    float k0, k1, k2, k3;
+    float k[8], ksc = 1.f;
     if constexpr (NVFP4) {
       const int hBytes = headDim >> 1, hBlks = headDim >> 4;
       const uint8_t *kr = (const uint8_t *)kcache + slotIdx * (size_t)(kvHeads * hBytes) + (size_t)kvh * hBytes;
       const uint8_t *ks = (const uint8_t *)kscale + slotIdx * (size_t)(kvHeads * hBlks) + (size_t)kvh * hBlks;
-      const float bsc = ink2_e4m3fn_decode(ks[d0 >> 4]);
-      const float2 p0 = ink2_e2m1x2_decode_f2(kr[d0 >> 1]);
-      const float2 p1 = ink2_e2m1x2_decode_f2(kr[(d0 >> 1) + 1]);
-      k0 = __fmul_rn(p0.x, bsc); k1 = __fmul_rn(p0.y, bsc);
-      k2 = __fmul_rn(p1.x, bsc); k3 = __fmul_rn(p1.y, bsc);
+      const float bsc = ink2_e4m3fn_decode(ks[d8 >> 4]);
+      for (int b = 0; b < 4; ++b) {
+        const float2 pf = ink2_e2m1x2_decode_f2(kr[(d8 >> 1) + b]);
+        k[2 * b] = __fmul_rn(pf.x, bsc);
+        k[2 * b + 1] = __fmul_rn(pf.y, bsc);
+      }
     } else if constexpr (sizeof(T) == 2) {
-      const uint2 raw = *(const uint2 *)(kcache + slotIdx * kvDim + (size_t)kvh * headDim + d0);
-      const __half2 h2a = *reinterpret_cast<const __half2 *>(&raw.x);
-      const __half2 h2b = *reinterpret_cast<const __half2 *>(&raw.y);
-      const float2 fa = __half22float2(h2a);
-      const float2 fb = __half22float2(h2b);
-      k0 = fa.x; k1 = fa.y; k2 = fb.x; k3 = fb.y;
+      const uint4 raw = __ldg((const uint4 *)(kcache + slotIdx * kvDim + kBase));
+      const float2 f0 = __half22float2(*reinterpret_cast<const __half2 *>(&raw.x));
+      const float2 f1 = __half22float2(*reinterpret_cast<const __half2 *>(&raw.y));
+      const float2 f2 = __half22float2(*reinterpret_cast<const __half2 *>(&raw.z));
+      const float2 f3 = __half22float2(*reinterpret_cast<const __half2 *>(&raw.w));
+      k[0] = f0.x; k[1] = f0.y; k[2] = f1.x; k[3] = f1.y;
+      k[4] = f2.x; k[5] = f2.y; k[6] = f3.x; k[7] = f3.y;
     } else if constexpr (sizeof(T) == 1) {
-      const uint32_t raw = *(const uint32_t *)(kcache + slotIdx * kvDim + (size_t)kvh * headDim + d0);
-      const float ksc = ((const float *)kscale)[slotIdx * (size_t)kvHeads + (size_t)kvh];
-      k0 = ink2_kv_f((T)(raw & 0xff)) * ksc;
-      k1 = ink2_kv_f((T)((raw >> 8) & 0xff)) * ksc;
-      k2 = ink2_kv_f((T)((raw >> 16) & 0xff)) * ksc;
-      k3 = ink2_kv_f((T)((raw >> 24) & 0xff)) * ksc;
+      const uint2 raw = __ldg((const uint2 *)(kcache + slotIdx * kvDim + kBase));
+      ksc = __ldg((const float *)kscale + slotIdx * (size_t)kvHeads + (size_t)kvh);
+      ink2_flash_fp8x4(raw.x, k[0], k[1], k[2], k[3]);
+      ink2_flash_fp8x4(raw.y, k[4], k[5], k[6], k[7]);
     } else {
-      const float4 fv = *(const float4 *)(kcache + slotIdx * kvDim + (size_t)kvh * headDim + d0);
-      k0 = fv.x; k1 = fv.y; k2 = fv.z; k3 = fv.w;
+      const float4 fa = *(const float4 *)(kcache + slotIdx * kvDim + kBase);
+      const float4 fb = *(const float4 *)(kcache + slotIdx * kvDim + kBase + 4);
+      k[0] = fa.x; k[1] = fa.y; k[2] = fa.z; k[3] = fa.w;
+      k[4] = fb.x; k[5] = fb.y; k[6] = fb.z; k[7] = fb.w;
     }
 
-    float dot[GQA];
+    float dot[GQA], rd[GQA];
 #pragma unroll
     for (int g = 0; g < GQA; ++g) {
-      dot[g] = fmaf(q0[g], k0, fmaf(q1[g], k1, fmaf(q2[g], k2, q3[g] * k3)));
+      dot[g] = ink2_flash_qdot4(qh[g][0], qh[g][1], k[0], k[1], k[2], k[3]) +
+               ink2_flash_qdot4(qh[g][2], qh[g][3], k[4], k[5], k[6], k[7]);
+      rd[g] = 0.f;
     }
-    float rd[GQA];
-#pragma unroll
-    for (int g = 0; g < GQA; ++g) rd[g] = 0.f;
     if (dist < extent) {
       const float *rb = relBias + (size_t)dist * relLen;
-      for (int i = lane; i < relLen; i += 32) {
+      for (int i = sublane; i < relLen; i += 16) {
         const float rbv = rb[i];
 #pragma unroll
-        for (int g = 0; g < GQA; ++g) {
-          rd[g] = fmaf(rbv, r[(size_t)(h0 + g) * relLen + i], rd[g]);
-        }
+        for (int g = 0; g < GQA; ++g) rd[g] = fmaf(rbv, r[(size_t)(h0 + g) * relLen + i], rd[g]);
       }
     }
 #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) {
+    for (int o = 8; o > 0; o >>= 1) {
 #pragma unroll
       for (int g = 0; g < GQA; ++g) {
-        dot[g] += __shfl_xor_sync(0xffffffff, dot[g], o);
-        if (dist < extent) rd[g] += __shfl_xor_sync(0xffffffff, rd[g], o);
+        dot[g] += __shfl_xor_sync(hwMask, dot[g], o, 16);
+        if (dist < extent) rd[g] += __shfl_xor_sync(hwMask, rd[g], o, 16);
       }
     }
 
-    // Load V ONCE for all GQA heads in this group.
-    float v0, v1, v2, v3;
+    float v[8], vsc = 1.f;
     if constexpr (NVFP4) {
       const int hBytes = headDim >> 1, hBlks = headDim >> 4;
       const uint8_t *vr = (const uint8_t *)vcache + slotIdx * (size_t)(kvHeads * hBytes) + (size_t)kvh * hBytes;
       const uint8_t *vs = (const uint8_t *)vscale + slotIdx * (size_t)(kvHeads * hBlks) + (size_t)kvh * hBlks;
-      const float bsc = ink2_e4m3fn_decode(vs[d0 >> 4]);
-      const float2 p0 = ink2_e2m1x2_decode_f2(vr[d0 >> 1]);
-      const float2 p1 = ink2_e2m1x2_decode_f2(vr[(d0 >> 1) + 1]);
-      v0 = __fmul_rn(p0.x, bsc); v1 = __fmul_rn(p0.y, bsc);
-      v2 = __fmul_rn(p1.x, bsc); v3 = __fmul_rn(p1.y, bsc);
+      const float bsc = ink2_e4m3fn_decode(vs[d8 >> 4]);
+      for (int b = 0; b < 4; ++b) {
+        const float2 pf = ink2_e2m1x2_decode_f2(vr[(d8 >> 1) + b]);
+        v[2 * b] = __fmul_rn(pf.x, bsc);
+        v[2 * b + 1] = __fmul_rn(pf.y, bsc);
+      }
     } else if constexpr (sizeof(T) == 2) {
-      const uint2 raw = *(const uint2 *)(vcache + slotIdx * kvDim + (size_t)kvh * headDim + d0);
-      const __half2 h2a = *reinterpret_cast<const __half2 *>(&raw.x);
-      const __half2 h2b = *reinterpret_cast<const __half2 *>(&raw.y);
-      const float2 fa = __half22float2(h2a);
-      const float2 fb = __half22float2(h2b);
-      v0 = fa.x; v1 = fa.y; v2 = fb.x; v3 = fb.y;
+      const uint4 raw = __ldg((const uint4 *)(vcache + slotIdx * kvDim + kBase));
+      const float2 f0 = __half22float2(*reinterpret_cast<const __half2 *>(&raw.x));
+      const float2 f1 = __half22float2(*reinterpret_cast<const __half2 *>(&raw.y));
+      const float2 f2 = __half22float2(*reinterpret_cast<const __half2 *>(&raw.z));
+      const float2 f3 = __half22float2(*reinterpret_cast<const __half2 *>(&raw.w));
+      v[0] = f0.x; v[1] = f0.y; v[2] = f1.x; v[3] = f1.y;
+      v[4] = f2.x; v[5] = f2.y; v[6] = f3.x; v[7] = f3.y;
     } else if constexpr (sizeof(T) == 1) {
-      const uint32_t raw = *(const uint32_t *)(vcache + slotIdx * kvDim + (size_t)kvh * headDim + d0);
-      const float vsc = ((const float *)vscale)[slotIdx * (size_t)kvHeads + (size_t)kvh];
-      v0 = ink2_kv_f((T)(raw & 0xff)) * vsc;
-      v1 = ink2_kv_f((T)((raw >> 8) & 0xff)) * vsc;
-      v2 = ink2_kv_f((T)((raw >> 16) & 0xff)) * vsc;
-      v3 = ink2_kv_f((T)((raw >> 24) & 0xff)) * vsc;
+      const uint2 raw = __ldg((const uint2 *)(vcache + slotIdx * kvDim + kBase));
+      vsc = __ldg((const float *)vscale + slotIdx * (size_t)kvHeads + (size_t)kvh);
+      ink2_flash_fp8x4(raw.x, v[0], v[1], v[2], v[3]);
+      ink2_flash_fp8x4(raw.y, v[4], v[5], v[6], v[7]);
     } else {
-      const float4 fv = *(const float4 *)(vcache + slotIdx * kvDim + (size_t)kvh * headDim + d0);
-      v0 = fv.x; v1 = fv.y; v2 = fv.z; v3 = fv.w;
+      const float4 fa = *(const float4 *)(vcache + slotIdx * kvDim + kBase);
+      const float4 fb = *(const float4 *)(vcache + slotIdx * kvDim + kBase + 4);
+      v[0] = fa.x; v[1] = fa.y; v[2] = fa.z; v[3] = fa.w;
+      v[4] = fb.x; v[5] = fb.y; v[6] = fb.z; v[7] = fb.w;
     }
 
 #pragma unroll
     for (int g = 0; g < GQA; ++g) {
-      float bias = sinkVal[g];
+      float bias = -sinks[h0 + g];
       if (dist < extent) bias += rd[g];
-      const float sc = dot[g] * scale + bias;
+      const float sc = (sizeof(T) == 1 && !NVFP4 ? dot[g] * ksc : dot[g]) + bias;
       const float mNew = fmaxf(m[g], sc);
       const float alpha = (m[g] == -INFINITY) ? 0.f : __expf(m[g] - mNew);
-      const float w = __expf(sc - mNew);
-      l[g] = l[g] * alpha + w;
+      const float wv = __expf(sc - mNew);
+      l[g] = l[g] * alpha + wv;
       m[g] = mNew;
-      acc0[g] = fmaf(w, v0, acc0[g] * alpha);
-      acc1[g] = fmaf(w, v1, acc1[g] * alpha);
-      acc2[g] = fmaf(w, v2, acc2[g] * alpha);
-      acc3[g] = fmaf(w, v3, acc3[g] * alpha);
+      const float ws = (sizeof(T) == 1 && !NVFP4) ? wv * vsc : wv;
+#pragma unroll
+      for (int d = 0; d < 8; ++d) acc[g][d] = fmaf(ws, v[d], acc[g][d] * alpha);
     }
   }
 
-  __shared__ float sm[INK2_FLASH_WARPS];
-  __shared__ float sl[INK2_FLASH_WARPS];
-  __shared__ float sacc[INK2_FLASH_WARPS][128];
-  const int dd = threadIdx.x; // 0..127
+  __shared__ float sm[SUBWARPS];
+  __shared__ float sl[SUBWARPS];
+  __shared__ float sacc[SUBWARPS][128];
+  const int dd = threadIdx.x;
 
 #pragma unroll
   for (int g = 0; g < GQA; ++g) {
-    if (lane == 0) {
-      sm[warp] = m[g];
-      sl[warp] = l[g];
+    if (sublane == 0) {
+      sm[subwarp] = m[g];
+      sl[subwarp] = l[g];
     }
-    sacc[warp][d0] = acc0[g];
-    sacc[warp][d0 + 1] = acc1[g];
-    sacc[warp][d0 + 2] = acc2[g];
-    sacc[warp][d0 + 3] = acc3[g];
+#pragma unroll
+    for (int d = 0; d < 8; ++d) sacc[subwarp][d8 + d] = acc[g][d];
     __syncthreads();
 
     float *dst = scratch + (size_t)(h0 + g) * (size_t)cap * 2 + (size_t)sp * 130;
     float bm = -INFINITY;
-    for (int w = 0; w < INK2_FLASH_WARPS; ++w) bm = fmaxf(bm, sm[w]);
+    for (int w = 0; w < SUBWARPS; ++w) bm = fmaxf(bm, sm[w]);
     float bl = 0.f;
     float ba = 0.f;
     if (bm > -INFINITY) {
-      for (int w = 0; w < INK2_FLASH_WARPS; ++w) {
+      for (int w = 0; w < SUBWARPS; ++w) {
         if (sm[w] > -INFINITY) {
           const float fw = expf(sm[w] - bm);
           bl += sl[w] * fw;
@@ -787,19 +1013,24 @@ static bool ink2_attend_split(const float *q, const float *r, const float *sinks
     }
   }
   if (!staged) osmem = 0;
-  if (ink2_ats_flash() && headDim == 128 && maxKeys > 8192 && heads == kvHeads * 3 &&
-      (size_t)cap * 2 >= (size_t)INK2_FLASH_MAX_SPLITS * 130) {
-    int splits = maxKeys >= 131072 ? 96 : (maxKeys >= 32768 ? 64 : 32);
+  if (!AsymK8V4 && ink2_ats_flash() && headDim == 128 && maxKeys > 8192 && heads == kvHeads * 3) {
+    int splits = maxKeys >= 131072 ? 117 : (maxKeys >= 32768 ? 64 : 32);
+    if (const char *spEnv = getenv("FAK_INK2_FLASH_SPLITS")) {
+      const int sv = atoi(spEnv);
+      if (sv >= 16) splits = sv;
+    }
     if (splits > INK2_FLASH_MAX_SPLITS) splits = INK2_FLASH_MAX_SPLITS;
-    const dim3 gf(kvHeads, splits, C), gc(heads, 1, C);
-    FCUDA_TS("k_ink2_attend_flash_gqa_split", gf,
-             (k_ink2_attend_flash_gqa_split<T, NVFP4, 3><<<gf, INK2_FLASH_WARPS * 32, 0, g_stream>>>(
-                 q, r, sinks, relBias, kcache, vcache, (float *)scores, meta, heads, kvHeads, headDim, relLen,
-                 extent, window, cap, scale, splits, sq, kscale, vscale)));
-    FCUDA_TS("k_ink2_attend_flash_combine", gc,
-             (k_ink2_attend_flash_combine<<<gc, 128, 0, g_stream>>>((const float *)scores, out, heads, headDim, cap,
-                                                                    splits, sq)));
-    return true;
+    if ((size_t)cap * 2 >= (size_t)splits * 130) {
+      const dim3 gf(kvHeads, splits, C), gc(heads, 1, C);
+      FCUDA_TS("k_ink2_attend_flash_gqa_split", gf,
+               (k_ink2_attend_flash_gqa_split<T, NVFP4, 3><<<gf, INK2_FLASH_WARPS * 32, 0, g_stream>>>(
+                   q, r, sinks, relBias, kcache, vcache, (float *)scores, meta, heads, kvHeads, headDim, relLen,
+                   extent, window, cap, scale, splits, sq, kscale, vscale)));
+      FCUDA_TS("k_ink2_attend_flash_combine", gc,
+               (k_ink2_attend_flash_combine<<<gc, 128, 0, g_stream>>>((const float *)scores, out, heads, headDim, cap,
+                                                                      splits, sq)));
+      return true;
+    }
   }
   const dim3 g1(heads, chunks, C), g3(heads, headDim / 32, C);
   FCUDA_TS("k_ink2_attend_scores", g1, (k_ink2_attend_scores<T, NVFP4, AsymK8V4><<<g1, INK2_ATS_WARPS * 32, 0, g_stream>>>(

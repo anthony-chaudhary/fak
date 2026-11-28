@@ -56,7 +56,8 @@ internal/compute/cuda/inkling2_dspark_markov.cuh	k_ink2d_topm_merge	256	256	lite
 internal/compute/cuda/inkling2_dspark_markov.cuh	k_ink2d_topm_slice	256	256	literal	g1	0
 internal/compute/cuda/inkling2_expert_gemv.cuh	k_ink2_expert_iq4nl_v3<INK2_IQ3_ROWS>	256	256	literal	grid	(size_t)in * 4
 internal/compute/cuda/inkling2_expert_gemv.cuh	k_ink2_expert_iq_v3<F, INK2_IQ3_ROWS>	256	256	literal	grid	smem
-internal/compute/cuda/inkling2_expert_gemv.cuh	k_ink2_expert_nvfp4_v2<KB, INK2_NV2_ROWS>	INK2_NV2_WARPS * 32	256	resolved-chain	grid	smem
+internal/compute/cuda/inkling2_expert_gemv.cuh	k_ink2_expert_nvfp4_v2<KB, INK2_NV2_ROWS, false>	INK2_NV2_WARPS * 32	256	resolved-chain	grid	smem
+internal/compute/cuda/inkling2_expert_gemv.cuh	k_ink2_expert_nvfp4_v2<KB, INK2_NV2_ROWS, true>	INK2_NV2_WARPS * 32	256	resolved-chain	grid	smem
 internal/compute/cuda/inkling2_loop.cuh	k_ink2_add	256	256	literal	(n + 255) / 256	0
 internal/compute/cuda/inkling2_loop.cuh	k_ink2_argkey_index	1	1	literal	1	0
 internal/compute/cuda/inkling2_loop.cuh	k_ink2_argkey_index	C	0	runtime	1	0
@@ -144,13 +145,15 @@ internal/compute/cuda/inkling2_prefill_misc.cuh	k_ink2m_mix<4>	INK2M_MIX_THREADS
 internal/compute/cuda/inkling2_prefill_misc.cuh	k_ink2m_rms	INK2M_RMS_THREADS	256	resolved-chain	rows	0
 internal/compute/cuda/inkling2_prefill_misc.cuh	k_ink2m_situ1	256	256	literal	grid	0
 internal/compute/cuda/inkling2_prefill_misc.cuh	k_ink2m_situ4	128	128	literal	grid	0
-internal/compute/cuda/inkling2_prefill_nvfp4.cuh	k_ink2p_expert_nvfp4_v2<MT, WARPS, STAGES, BK, NTILE, PF>	WARPS * 32	0	template	grid	SMEM
+internal/compute/cuda/inkling2_prefill_nvfp4.cuh	k_ink2p_expert_nvfp4_v2<MT, WARPS, STAGES, BK, NTILE, PF, SLAB>	WARPS * 32	0	template	grid	SMEM
 internal/compute/cuda/inkling2_prefill_nvfp4.cuh	k_ink2p_expert_nvfp4_v3<MT, WARPS, STAGES, BK, NTILE, MINB, PF>	WARPS * 32	0	template	grid	SMEM
 internal/compute/cuda/inkling2_prefill_nvfp4.cuh	k_ink2p_expert_nvfp4_w4a4<MT, WARPS, STAGES, PF>	WARPS * 32	0	template	grid	SMEM
 internal/compute/cuda/inkling2_prefill_nvfp4.cuh	k_ink2p_nv2_quant<16>	256	256	literal	qgrid	0
 internal/compute/cuda/inkling2_prefill_nvfp4.cuh	k_ink2p_nv2_quant<32>	256	256	literal	qgrid	0
 internal/compute/cuda/inkling2_prefill_nvfp4.cuh	k_ink2p_nvf4_probe	1	1	literal	1	0
 internal/compute/cuda/inkling2_prefill_nvfp4.cuh	k_ink2p_nvf4_quant<QT>	QT	128	resolved-chain	qgrid	0
+internal/compute/cuda/inkling2_prefill_nvfp4.cuh	k_ink2p_nvfp4_repack_packed_slab128	256	256	literal	(unsigned)((pTotal + 255) / 256)	0
+internal/compute/cuda/inkling2_prefill_nvfp4.cuh	k_ink2p_nvfp4_repack_scales_slab128	256	256	literal	(unsigned)((sTotal + 255) / 256)	0
 internal/compute/cuda/inkling2_verify_rows.cuh	k_ink2_q8_quant_gated	32	32	literal	rows * nblk	0
 internal/compute/cuda/inkling2_verify_rows.cuh	k_ink2v_q5k_rows<R, false>	threads	0	template	blocks	smem
 internal/compute/cuda/inkling2_verify_rows.cuh	k_ink2v_q5k_rows<R, true>	threads	0	template	blocks	smem
