@@ -160,6 +160,9 @@ func applyRequestObservation(o *requestObservation, rec *perfledger.Record) {
 	defer o.mu.Unlock()
 	rec.RequestID, rec.TraceID, rec.InboundRequestID = o.requestID, o.traceID, o.inboundRequestID
 	rec.PartialNativePhases = requestPartialNativePhases(o.phaseContext)
+	if o.hostOverhead != nil && o.hostOverhead.HasHostOverhead() {
+		rec.HostOverhead = hostOverheadFromRepetition(o.hostOverhead)
+	}
 	if rec.NativeTiming != nil {
 		if totals, ok := nativeperf.RequestDecodeHostWork(o.phaseContext).Totals(); ok {
 			cpu, cpuOK := totals.CPUMSPerToken()
@@ -249,4 +252,23 @@ func printableToken(s string) bool {
 		}
 	}
 	return true
+}
+
+func hostOverheadFromRepetition(rep *nativeperf.Repetition) *perfledger.HostOverhead {
+	if rep == nil || !rep.HasHostOverhead() {
+		return nil
+	}
+	h := &perfledger.HostOverhead{
+		HostPhaseUs:               rep.HostPhaseUs,
+		KernelLaunchCount:         rep.KernelLaunchCount,
+		InterKernelGapSumUs:       rep.InterKernelGapSumUs,
+		H2DCopyBytes:              rep.H2DCopyBytes,
+		SyncRoundtrips:            rep.SyncRoundtrips,
+		GraphReplayEngagedTokens:  rep.GraphReplayEngagedTokens,
+		GraphReplayDegradedTokens: rep.GraphReplayDegradedTokens,
+	}
+	if len(rep.HostOverheadGaps) > 0 {
+		h.HostOverheadGaps = append([]string(nil), rep.HostOverheadGaps...)
+	}
+	return h
 }

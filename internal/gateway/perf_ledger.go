@@ -321,8 +321,8 @@ func (m *gatewayMetrics) recordPerf(loc servingLocality, promptTok, complTok, ca
 	if rec.Error == "" {
 		rec.BenchEvidence = completionBenchEvidence(detail.completion)
 	}
-	detail.src.apply(&rec)
 	decode, decodeOK := m.observeDecodeWindowReceipt(detail.src)
+	detail.src.apply(&rec)
 	committed := m.commitPerf(rec)
 	m.recordRequestPhases(committed, decode, decodeOK, requestPhaseMarksFrom(detail.src))
 }
@@ -331,8 +331,7 @@ func (m *gatewayMetrics) recordPerf(loc servingLocality, promptTok, complTok, ca
 // split, once per request, books it into the native phase counters, and returns
 // it for the request's full phase receipt. It also claims the request's v3
 // host-overhead decomposition from the same accumulator, once per request, and
-// retains it on the observation as a seam for the row's repetition fields
-// (consumer follow-up: no ledger row emits the decomposition yet).
+// retains it on the observation as a seam for the row's repetition fields.
 func (m *gatewayMetrics) observeDecodeWindowReceipt(src perfSource) (nativeperf.PhaseReceipt, bool) {
 	o := src.observation
 	if o == nil {
@@ -363,6 +362,7 @@ func (m *gatewayMetrics) recordPerfFailure(src perfSource, loc servingLocality, 
 	if m == nil {
 		return
 	}
+	m.observeDecodeWindowReceipt(src)
 	rec := perfledger.NewFailureRecord(time.Now(), loc.perfLabel(), errClass, status, src.elapsed(dur), ttft)
 	if len(completions) > 0 {
 		detail := perfDetailFromCompletion(completions[0])
