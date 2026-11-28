@@ -1013,17 +1013,11 @@ var admittedPostFreeze = []string{
 	"FAK_INKLING2_PREFILL_GROUPED",
 
 	// internal/ggufload/inkling2loop_spec.go + inkling2dspark.go — speculative greedy
-	// decode: FAK_INKLING2_SPEC is the draft depth (0 keeps plain decode; unset is plain
-	// except on the resident Metal target of fak run, which defaults to lookup drafting
-	// and FAK_INKLING2_SPEC=0 opts out of), FAK_INKLING2_MTP_DIR is the snapshot directory holding the draft head
+	// decode: FAK_INKLING2_MTP_DIR is the snapshot directory holding the draft head
 	// weights, FAK_INKLING2_VERIFY_GROUPED=1 selects the grouped expert GEMM for verify
-	// chunks, FAK_INKLING2_DSPARK_SHORTLIST sizes the draft head's logit shortlist, and
-	// FAK_INKLING2_SPEC_DRAFT picks the draft source (lookup, dspark, dflash2 or auto;
-	// unset is the target's default draft, else auto).
-	// A depth, a local path, a draft selector and two kernel toggles, not credentials.
+	// chunks, and FAK_INKLING2_DSPARK_SHORTLIST sizes the draft head's logit shortlist.
+	// A local path, a kernel toggle, and a shortlist size, not credentials.
 	// Relocates to: a typed Inkling-2 speculative-decode config.
-	"FAK_INKLING2_SPEC",
-	"FAK_INKLING2_SPEC_DRAFT",
 	"FAK_INKLING2_MTP_DIR",
 	"FAK_INKLING2_VERIFY_GROUPED",
 	"FAK_INKLING2_DSPARK_SHORTLIST",
@@ -1119,6 +1113,52 @@ var admittedPostFreeze = []string{
 	// credential.
 	// Relocates to: a typed Inkling-2 serve observability config.
 	"FAK_INKLING2_TRACE",
+
+	// SEVENTEENTH OCCURRENCE (ci-repair): nine non-secret behavioral/tuning reads that landed
+	// on trunk while the ratchet was red and unwatched (oldest: FAK_NATIVE_CHUNK_POLICY 250
+	// trunk advances ago). Admitted by name rather than absorbed into baseline.go; the #2862
+	// relocation debt stands.
+
+	// cmd/fak/agent_memory.go — caps default memory digest injection in bytes. A size limit,
+	// not a credential.
+	// Relocates to: a typed agent-memory digest-cap config field / CLI flag.
+	"FAK_AGENT_MEMORY_MAX_BYTES",
+
+	// cmd/fak/up_auto_accel.go — FAK_CUDA_MMQ=0 disables CUDA MMQ prefill auto-selection, and
+	// FAK_UP_FIT_SHRINK=0 disables adaptive context/allocation retry on fit commit. Two
+	// serve/up auto-acceleration toggles, not credentials.
+	// Relocates to: typed `fak up` auto-acceleration config options.
+	"FAK_CUDA_MMQ",
+	"FAK_UP_FIT_SHRINK",
+
+	// cmd/fak/guard_toolproc_reuse.go — overrides content-digest tool-call reuse mode
+	// (off|reads|all) when `--toolproc-reuse` is at its default "reads". A guard behavior
+	// mode, not a credential.
+	// Relocates to: the existing `--toolproc-reuse` flag without env fallback.
+	"FAK_TOOLPROC_REUSE",
+
+	// internal/ggufload/inkling2loop_prefill.go — FAK_INKLING2_PREFILL_ARENA=f32|fp8 selects
+	// the Inkling-2 prefill arena precision over the session base setting. A precision toggle,
+	// not a credential.
+	// Relocates to: a typed Inkling-2 prefill config.
+	"FAK_INKLING2_PREFILL_ARENA",
+
+	// internal/ggufload/inkling2loop_batch.go + inkling2loop_prefill.go — opt-in Q8 MMQ
+	// kernel selection for ordinary C=8 and verify chunks. Two kernel-selection toggles, not
+	// credentials.
+	// Relocates to: a typed Inkling-2 batch/verify kernel config.
+	"FAK_MATCHED_ORDINARY_Q8_MMQ",
+	"FAK_MATCHED_VERIFY_Q8_MMQ",
+
+	// internal/kvbudget/preflight.go — opt-in KV-budget preflight gating toggle. A load-path
+	// feature flag, not a credential.
+	// Relocates to: a typed kvbudget preflight option on the load config.
+	"FAK_KVBUDGET_PREFLIGHT",
+
+	// internal/modelengine/nativesched_prefill.go — selects native scheduler chunking policy
+	// (e.g. force_chunk vs FCFS default). A scheduler policy setting, not a credential.
+	// Relocates to: a typed native-scheduler prefill config field.
+	"FAK_NATIVE_CHUNK_POLICY",
 }
 
 // helperReadCorroboration declares that an admitted name is still read at runtime through
