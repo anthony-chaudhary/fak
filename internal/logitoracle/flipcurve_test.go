@@ -3,8 +3,6 @@ package logitoracle
 import (
 	"math"
 	"testing"
-
-	"github.com/anthony-chaudhary/fak/internal/quality"
 )
 
 // fak-test:runtime fast est=5ms lane=default
@@ -124,44 +122,5 @@ func TestFlipCurvePoissonCeilingAndMultiplicityBridge(t *testing.T) {
 	// Large mu stability check (would underflow naive exp(-mu) walk).
 	if got := PoissonCeiling(1000.0, 0.001); got <= 1000 || got > 1200 {
 		t.Fatalf("PoissonCeiling(1000, 0.001) = %d, out of expected range", got)
-	}
-
-	flips := []PositionFlip{
-		{Position: 0, ServedToken: 1, RefArgmaxToken: 1, LogPRefArgmax: -0.1, LogPServed: -0.1},
-		{Position: 1, ServedToken: 2, RefArgmaxToken: 1, LogPRefArgmax: -0.1, LogPServed: -0.8},
-	}
-	cfg := FlipGateConfig{
-		Rungs:      []float64{0.5, 1.0},
-		LambdaUp:   []float64{0.5, 0.5},
-		QMax:       0.6,
-		Multiplier: 1.0,
-		Delta:      0.05,
-	}
-	rep, err := EvaluateFlipCurve(flips, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ev := quality.Evidence{
-		CaseID: "flipcurve-test",
-		Provenance: quality.EvidenceProvenance{
-			Model:     "Qwen3.8-4B",
-			Tokenizer: "qwen3.8",
-			Engine:    "fak-native",
-			Oracle:    "flipcurve",
-			Revision:  "rev1",
-			Baseline:  "ref",
-		},
-	}
-	comps := rep.ToMetricComparisons("Qwen3.8-4B", "default", quality.TierPR, 0.1, ev)
-	dec, err := quality.ControlMultiplicity(quality.MultiplicityPolicy{
-		Alpha:      0.05,
-		Correction: quality.CorrectionHolm,
-		Primary:    []string{"flip_rung_0.50", "flip_rung_1.00"},
-	}, comps)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !dec.Pass {
-		t.Fatalf("expected multiplicity pass, got blocks=%v refusals=%v", dec.Blocks, dec.Refusals)
 	}
 }

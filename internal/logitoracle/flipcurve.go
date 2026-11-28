@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"math"
 	"sort"
-
-	"github.com/anthony-chaudhary/fak/internal/quality"
 )
 
 var (
@@ -212,35 +210,6 @@ func EvaluateFlipCurve(flips []PositionFlip, cfg FlipGateConfig) (FlipCurveRepor
 		Pass:           pass,
 		FailureReason:  failureReason,
 	}, nil
-}
-
-// ToMetricComparisons converts per-rung Poisson tail p-values into quality.MetricComparison
-// entries so callers can adjudicate the severity curve through quality.ControlMultiplicity.
-func (r FlipCurveReport) ToMetricComparisons(model, slice string, tier quality.Tier, costSeconds float64, ev quality.Evidence) []quality.MetricComparison {
-	out := make([]quality.MetricComparison, len(r.Rungs))
-	for i, rr := range r.Rungs {
-		e := ev
-		if e.CaseID == "" {
-			e.CaseID = fmt.Sprintf("flip-rung-%.2f", rr.RungNats)
-		}
-		if e.State == "" {
-			if rr.Exceeded {
-				e.State = quality.StateFail
-			} else {
-				e.State = quality.StatePass
-			}
-		}
-		out[i] = quality.MetricComparison{
-			Model:       model,
-			Slice:       slice,
-			Metric:      fmt.Sprintf("flip_rung_%.2f", rr.RungNats),
-			P:           rr.TailPValue,
-			Tier:        tier,
-			CostSeconds: costSeconds,
-			Evidence:    e,
-		}
-	}
-	return out
 }
 
 // PoissonCeiling returns min{k >= 0 : P(Poisson(mu) > k) <= delta} using a
