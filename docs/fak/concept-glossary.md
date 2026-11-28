@@ -2795,3 +2795,73 @@ MaxResidentCtx is the hard upper-bound resident global KV context on ModelMemory
 The skill-effectiveness scorecard defect integer counting broken, stale, or redundant agent instructions across SKILL.md bundles.
 
 **Distinct from:** Agent skill-bundle effectiveness defects ONLY - NOT py_debt (Python tooling hygiene), NOT skill_slop_scorecard (SKILL.md structural slop gate), and NOT control-pane (the fold).
+
+
+### ExpertSlotPool
+
+Per-layer bounded LRU cache of VRAM expert slots that tracks active expert residencies, selects LRU victims on miss, and records slot refills and eviction-blocked counts.
+
+**Distinct from:** Owns per-layer MoE expert VRAM slot residency and LRU eviction; distinct from Pool (session), which manages HTTP/inference session state.
+
+
+### ExpertPoolSizingConfig
+
+Configuration struct specifying free VRAM budget, per-expert byte size, and safety headroom used to compute dynamic expert slot capacity per layer.
+
+**Distinct from:** Sizes MoE expert VRAM slot pools from device memory headroom; distinct from Pool (session) and KV cache pool sizing.
+
+
+### MultiLayerExpertSlotPool
+
+Coordinator holding one ExpertSlotPool per MoE layer, aggregating hit/miss/refill/eviction-blocked statistics and batching cross-layer slot lookups.
+
+**Distinct from:** Aggregates per-layer ExpertSlotPool instances across a model; distinct from Pool (session).
+
+
+### NewExpertSlotPoolWithAdmit
+
+Constructor for ExpertSlotPool that attaches an admission predicate controlling which expert misses may occupy a VRAM slot.
+
+**Distinct from:** Constructs an admission-gated ExpertSlotPool; distinct from Pool (session).
+
+
+### NewMultiLayerExpertSlotPool
+
+Constructor allocating a MultiLayerExpertSlotPool across all MoE layers with uniform per-layer slot capacity.
+
+**Distinct from:** Constructs a MultiLayerExpertSlotPool for MoE layers; distinct from Pool (session).
+
+
+### CopyExpertSlotAsync
+
+HAL method issuing an asynchronous host-to-device bulk DMA transfer of an MoE expert weight tensor into a target VRAM slot.
+
+**Distinct from:** Performs async H2D expert weight DMA into a compute VRAM slot; distinct from Slot (the session-runtime scheduling event).
+
+
+### ExpertSlotAddr
+
+Method returning the device or host-mapped address of a cached MoE expert VRAM slot.
+
+**Distinct from:** Resolves a compute VRAM slot pointer for an MoE expert; distinct from Slot (the session-runtime scheduling event).
+
+
+### SlotOf
+
+Lookup method returning the VRAM slot index currently holding a given expert or item ID, or -1 if uncached.
+
+**Distinct from:** Queries MoE/cache VRAM slot residency index; distinct from Slot (the session-runtime scheduling event).
+
+
+### EvictedExpertID
+
+Field on ExpertSlotRefill identifying the MoE expert ID evicted from a VRAM slot to make room for a promoted expert, or -1 if the slot was free.
+
+**Distinct from:** Identifies the MoE expert displaced from a VRAM slot; distinct from kvmmu/radixkv KV cache eviction.
+
+
+### EvictionBlocked
+
+Counter recording how many MoE expert/page/adapter promotions were skipped because all candidate VRAM slots were pinned or active.
+
+**Distinct from:** Counts pinned-slot admission refusals in ExpertSlotPool and Tier3 managers; distinct from KV cache budget eviction.
