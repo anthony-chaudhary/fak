@@ -33,6 +33,7 @@ const (
 	AuditSourceOpencode    = "opencode"
 	AuditSourcePi          = "pi"
 	AuditSourceAntigravity = "antigravity"
+	AuditSourceDSH         = "dsh"
 )
 
 // AuditSource is one supported harness transcript root. RootLabel is safe to
@@ -353,10 +354,19 @@ func DefaultAuditSources() []AuditSource {
 			opencodeHome = filepath.Join(home, ".local", "share", "opencode")
 		}
 	}
+	dshRoot := strings.TrimSpace(os.Getenv("DSH_SESSION_ROOT"))
+	if dshRoot == "" {
+		dshHome := strings.TrimSpace(os.Getenv("DSH_HOME"))
+		if dshHome == "" {
+			dshHome = filepath.Join(home, ".dsh")
+		}
+		dshRoot = filepath.Join(dshHome, "sessions")
+	}
 	return []AuditSource{
 		{Name: AuditSourceClaude, Root: filepath.Join(claudeHome, "projects"), RootLabel: "claude/projects"},
 		{Name: AuditSourceCodex, Root: filepath.Join(codexHome, "sessions"), RootLabel: "codex/sessions"},
 		{Name: AuditSourceOpencode, Root: opencodeHome, RootLabel: "opencode/storage"},
+		{Name: AuditSourceDSH, Root: dshRoot, RootLabel: "dsh/sessions"},
 	}
 }
 
@@ -752,6 +762,8 @@ func doAuditSource(ctx context.Context, source AuditSource, opts AuditOptions, f
 		res.denominator.TokenSemantics = "per-assistant-turn usage buckets are disjoint (input excludes cacheRead/cacheWrite); duplicate message ids are counted once"
 	case AuditSourceAntigravity:
 		res.denominator.TokenSemantics = "antigravity_per_step_disjoint_input_cache_read_output"
+	case AuditSourceDSH:
+		res.denominator.TokenSemantics = "per-step assistant usage buckets are disjoint; unknown DSH format versions or shapes refuse with TRAJECTORY_SCHEMA_REFUSED"
 	default:
 		return res, fmt.Errorf("trajectory audit: source %q has no parser", source.Name)
 	}
@@ -872,7 +884,18 @@ func doAuditSource(ctx context.Context, source AuditSource, opts AuditOptions, f
 			res.denominator.FixtureFilesExcluded++
 			continue
 		}
-		row, fileRefusals, fileHooks, fileToolErrors, parseErr := parseAuditFile(source.Name, path, rel, &res.denominator)
+		var (
+			row            AuditTranscriptRow
+			fileRefusals   []AuditRefusalRow
+			fileHooks      []int64
+			fileToolErrors []QwenToolErrorEvent
+			parseErr       error
+		)
+		if source.Name == AuditSourceDSH {
+			row, fileRefusals, fileHooks, fileToolErrors, parseErr = parseDSHAuditFile(path, rel, &res.denominator)
+		} else {
+			row, fileRefusals, fileHooks, fileToolErrors, parseErr = parseAuditFile(source.Name, path, rel, &res.denominator)
+		}
 		if parseErr != nil {
 			return res, parseErr
 		}
