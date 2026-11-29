@@ -1009,3 +1009,97 @@ func RequireSanitizerClean(verdicts ...SanitizerVerdict) error {
 	}
 	return nil
 }
+
+const (
+	// ColdCacheMultiple is the minimum multiple of last-level cache bytes touched
+	// across argument copies so weight-streaming GEMV tiles are timed cold.
+	ColdCacheMultiple = 4
+	// MaxColdPassSets caps the number of rotating argument sets per cold pass.
+	MaxColdPassSets = 64
+)
+
+// ColdPassSets computes the number of rotating argument copies needed so total
+// bytes touched reach at least 4x LLC, capped at 64 sets.
+func ColdPassSets(bytesPerSet, llcBytes int64) int {
+	if bytesPerSet <= 0 || llcBytes <= 0 {
+		return 1
+	}
+	target := int64(ColdCacheMultiple) * llcBytes
+	sets := int((target + bytesPerSet - 1) / bytesPerSet)
+	if sets < 1 {
+		return 1
+	}
+	if sets > MaxColdPassSets {
+		return MaxColdPassSets
+	}
+	return sets
+}
+
+// WorkloadPoint represents one demand-weighted evaluation point in the
+// multi-point tuning objective (prefill or per-verify-width decode at context).
+type WorkloadPoint struct {
+	Kind        string  `json:"kind"`
+	Context     int     `json:"context"`
+	VerifyWidth int     `json:"verify_width,omitempty"`
+	Weight      float64 `json:"weight"`
+}
+
+// DefaultWorkloadPoints returns prefill and decode points at 4k and 64k contexts
+// (capped at maxContext), split per verify width for decode.
+func DefaultWorkloadPoints(maxContext int, verifyWidths []int) []WorkloadPoint {
+	contexts := []int{4096, 65536}
+	var active []int
+	for _, ctxLen := range contexts {
+		if maxContext > 0 && ctxLen > maxContext {
+			continue
+		}
+		active = append(active, ctxLen)
+	}
+	if len(active) == 0 && maxContext > 0 {
+		active = []int{maxContext}
+	}
+	if len(verifyWidths) == 0 {
+		verifyWidths = []int{1}
+	}
+	var pts []WorkloadPoint
+	for _, ctxLen := range active {
+		pts = append(pts, WorkloadPoint{Kind: "prefill", Context: ctxLen, Weight: 1})
+		for _, w := range verifyWidths {
+			pts = append(pts, WorkloadPoint{Kind: "decode", Context: ctxLen, VerifyWidth: w, Weight: 1})
+		}
+	}
+	return pts
+}
+
+// WorkloadVote records one point's candidate comparison for the demand-weighted
+// multi-point objective. Points where ConfigA == ConfigB are ignored.
+type WorkloadVote struct {
+	Point   WorkloadPoint
+	ConfigA string
+	ConfigB string
+	CostA   time.Duration
+	CostB   time.Duration
+}
+
+// CompareDemandWeighted returns -1 if ConfigA wins the demand-weighted vote,
+// +1 if ConfigB wins, or 0 if tied, voting only on points where the two configs differ.
+func CompareDemandWeighted(votes []WorkloadVote) int {
+	var scoreA, scoreB float64
+	for _, v := range votes {
+		if v.ConfigA == v.ConfigB || v.Point.Weight <= 0 {
+			continue
+		}
+		if v.CostA < v.CostB {
+			scoreA += v.Point.Weight
+		} else if v.CostB < v.CostA {
+			scoreB += v.Point.Weight
+		}
+	}
+	if scoreA > scoreB {
+		return -1
+	}
+	if scoreB > scoreA {
+		return 1
+	}
+	return 0
+}

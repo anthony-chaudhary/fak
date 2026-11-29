@@ -958,3 +958,38 @@ func TestSanitizerGate(t *testing.T) {
 		}
 	}
 }
+
+// fak-test:runtime fast est=5ms lane=default
+func TestColdPassSetsAndDemandWeightedObjective(t *testing.T) {
+	// 4 * 64 MiB = 256 MiB; 16 MiB per set -> 16 sets.
+	if got := ColdPassSets(16<<20, 64<<20); got != 16 {
+		t.Fatalf("ColdPassSets(16MiB, 64MiB) = %d, want 16", got)
+	}
+	// Tiny arguments cap at 64 sets.
+	if got := ColdPassSets(1<<20, 64<<20); got != 64 {
+		t.Fatalf("ColdPassSets(1MiB, 64MiB) = %d, want 64", got)
+	}
+	// Large arguments need only 1 set.
+	if got := ColdPassSets(512<<20, 64<<20); got != 1 {
+		t.Fatalf("ColdPassSets(512MiB, 64MiB) = %d, want 1", got)
+	}
+
+	pts := DefaultWorkloadPoints(65536, []int{1, 4})
+	if len(pts) != 6 {
+		t.Fatalf("DefaultWorkloadPoints(65536, [1,4]) len = %d, want 6", len(pts))
+	}
+	capped := DefaultWorkloadPoints(8192, []int{2})
+	if len(capped) != 2 || capped[0].Context != 4096 || capped[1].Context != 4096 {
+		t.Fatalf("DefaultWorkloadPoints(8192, [2]) = %+v", capped)
+	}
+
+	// Only points where ConfigA != ConfigB vote.
+	votes := []WorkloadVote{
+		{Point: WorkloadPoint{Kind: "prefill", Context: 4096, Weight: 10}, ConfigA: "same", ConfigB: "same", CostA: 100, CostB: 10},
+		{Point: WorkloadPoint{Kind: "decode", Context: 4096, VerifyWidth: 1, Weight: 3}, ConfigA: "cfgA", ConfigB: "cfgB", CostA: 10, CostB: 20},
+		{Point: WorkloadPoint{Kind: "decode", Context: 65536, VerifyWidth: 1, Weight: 1}, ConfigA: "cfgA", ConfigB: "cfgB", CostA: 30, CostB: 25},
+	}
+	if got := CompareDemandWeighted(votes); got != -1 {
+		t.Fatalf("CompareDemandWeighted = %d, want -1 (ConfigA)", got)
+	}
+}
