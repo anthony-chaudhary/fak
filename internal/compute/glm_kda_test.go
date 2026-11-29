@@ -89,3 +89,26 @@ func TestGLMKDAVariantValuesMatchCABI(t *testing.T) {
 		t.Fatalf("variant values=(%d,%d), want C ABI values (0,1)", VulkanGLMKDAReread, VulkanGLMKDAWave32Retain)
 	}
 }
+
+func TestGLMKDABuildKernelFullSubgroupsContract(t *testing.T) {
+	raw, err := os.ReadFile("vulkan_shim.cpp")
+	if err != nil {
+		t.Fatalf("read vulkan_shim.cpp: %v", err)
+	}
+	src := string(raw)
+	for _, token := range []string{
+		"bool buildKernel(Kernel& k, const std::string& spvPath, int nbuf, uint32_t pcsize, uint32_t subgroupSize = 0, bool requireFullSubgroups = false)",
+		"VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT_EXT",
+		"if (subgroupSize == 0 || !g_have_compute_full_subgroups)",
+		"subgroupFeatures.computeFullSubgroups == VK_TRUE",
+		"esubgroup.computeFullSubgroups = g_have_compute_full_subgroups ? VK_TRUE : VK_FALSE;",
+		"computeFullSubgroupsAllowed && haveSubgroupBasic",
+		"buildKernel(g_kern[K_V41_SHARED_ATTENTION_FAST], P(\"v41_shared_attention_fast.spv\"), 5, 24, 32, true)",
+		"buildKernel(g_kern[K_V41_SHARED_ATTENTION_SPLIT], P(\"v41_shared_attention_split.spv\"), 6, 28, 32, true)",
+		"buildKernel(g_kern[K_Q8_MATMUL], P(\"q8_matmul.spv\"), 4, 3 * sizeof(int), 32)",
+	} {
+		if !strings.Contains(src, token) {
+			t.Errorf("Vulkan shim missing full-subgroups contract token %q", token)
+		}
+	}
+}

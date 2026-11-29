@@ -618,6 +618,7 @@ int g_have_v41_shared_attention = 0;
 // Class 0 keeps the serial bit-exact kernel; class 1 selects the fast module.
 int g_have_v41_shared_attention_fast = 0;
 bool g_v41SharedAttentionFastSubgroups = false;
+bool g_have_compute_full_subgroups = false;
 int g_v41SharedAttentionClass = 0;
 // Class 2 (split-k) is the optional two-pass module; its partials live in a
 // shim-owned scratch buffer that grows on demand and is never aliased.
@@ -2461,7 +2462,7 @@ static bool coopMatF16Shape16Supported() {
     return false;
 }
 
-bool buildKernel(Kernel& k, const std::string& spvPath, int nbuf, uint32_t pcsize, uint32_t subgroupSize = 0) {
+bool buildKernel(Kernel& k, const std::string& spvPath, int nbuf, uint32_t pcsize, uint32_t subgroupSize = 0, bool requireFullSubgroups = false) {
     const bool fixedV41 = &k == &g_kern[K_V41_F32_FINITE] || &k == &g_kern[K_V41_Q2K_TOKEN_PAIR] || &k == &g_kern[K_V41_ROUTED_SWIGLU_PANEL_CHUNK] || &k == &g_kern[K_V41_INDEX_SCALE_BF16] || &k == &g_kern[K_V41_TAIL_ROPE_QK] || &k == &g_kern[K_V41_TAIL_ROPE_EXACT] || &k == &g_kern[K_V41_SHARED_ATTENTION] || &k == &g_kern[K_V41_SHARED_ATTENTION_FAST] || &k == &g_kern[K_V41_INDEXER_SCORE] || &k == &g_kern[K_V41_BF16_BOUNDARY] || &k == &g_kern[K_V41_LOGIT_SCALE] || &k == &g_kern[K_V41_BF16_CHECKED] || &k == &g_kern[K_V41_SCALE_EXACT] || &k == &g_kern[K_V41_ROUTED_GATE_UP_SWIGLU_ID] || &k == &g_kern[K_V41_ROUTED_DOWN_SUM];
     std::vector<char> code = fixedV41 ? readV41TailRoPEModule(spvPath) : readFile(spvPath);
     if (&k == &g_kern[K_V41_Q3K_TOKEN_PANEL]) g_v41Q3TokenGridModule = false;
@@ -2571,6 +2572,21 @@ bool buildKernel(Kernel& k, const std::string& spvPath, int nbuf, uint32_t pcsiz
     stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
     stage.module = k.shader;
     stage.pName = "main";
+    if (requireFullSubgroups) {
+#ifdef VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT_EXT
+        if (subgroupSize == 0 || !g_have_compute_full_subgroups) {
+            return false;
+        }
+        stage.flags |= VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT_EXT;
+#elif defined(VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT)
+        if (subgroupSize == 0 || !g_have_compute_full_subgroups) {
+            return false;
+        }
+        stage.flags |= VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT;
+#else
+        return false;
+#endif
+    }
     VkPipelineShaderStageRequiredSubgroupSizeCreateInfoEXT requiredSubgroup{
         VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO_EXT};
     if (subgroupSize != 0) {
@@ -3507,12 +3523,17 @@ int fvk_init(char* name, int namelen, int* is_discrete, const char* spirv_dir) {
         haveSubgroupSizeControlExt && subgroupFeatures.subgroupSizeControl &&
         subgroupProps.minSubgroupSize <= 32 && subgroupProps.maxSubgroupSize >= 32 &&
         (subgroupProps.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0;
+    bool computeFullSubgroupsAllowed =
+        subgroupSizeControlAllowed && (subgroupFeatures.computeFullSubgroups == VK_TRUE);
+    g_have_compute_full_subgroups = computeFullSubgroupsAllowed;
     g_have_glm_kda_wave32 = subgroupSizeControlAllowed ? 1 : 0;
     if (g_have_coopmat && !subgroupSizeControlAllowed) {
         g_have_coopmat = 0;
     }
 #else
     bool subgroupSizeControlAllowed = false;
+    bool computeFullSubgroupsAllowed = false;
+    g_have_compute_full_subgroups = false;
     g_have_glm_kda_wave32 = 0;
     g_have_coopmat = 0;
 #endif
@@ -3542,7 +3563,7 @@ int fvk_init(char* name, int namelen, int* is_discrete, const char* spirv_dir) {
         (subgroupBasicProps.supportedOperations & VK_SUBGROUP_FEATURE_SHUFFLE_BIT) != 0;
     const auto& limits = props2.properties.limits;
     g_v41SharedAttentionFastSubgroups =
-        g_have_glm_kda_wave32 && haveSubgroupBasic && haveSubgroupArithmetic && haveSubgroupShuffle &&
+        computeFullSubgroupsAllowed && haveSubgroupBasic && haveSubgroupArithmetic && haveSubgroupShuffle &&
         (subgroupBasicProps.supportedOperations & VK_SUBGROUP_FEATURE_BALLOT_BIT) != 0 &&
         limits.maxComputeSharedMemorySize >= 8192 * 4 + 64;
     g_v41RouterGateSubgroups = haveSubgroupBasic && haveSubgroupArithmetic;
@@ -3599,6 +3620,7 @@ int fvk_init(char* name, int namelen, int* is_discrete, const char* spirv_dir) {
     }
     if (needSubgroupControl) {
         esubgroup.subgroupSizeControl = VK_TRUE;
+        esubgroup.computeFullSubgroups = g_have_compute_full_subgroups ? VK_TRUE : VK_FALSE;
         if (g_have_q8) {
             ei8.pNext = &esubgroup;
         } else {
@@ -3677,12 +3699,12 @@ int fvk_init(char* name, int namelen, int* is_discrete, const char* spirv_dir) {
     // Never silently substitute legacy59/60 when this required module fails.
     ok &= buildKernel(g_kern[K_V41_SHARED_ATTENTION], P("v41_shared_attention.spv"), 5, 24);
     const bool v41SharedAttentionFastBuilt = g_v41SharedAttentionFastSubgroups &&
-        buildKernel(g_kern[K_V41_SHARED_ATTENTION_FAST], P("v41_shared_attention_fast.spv"), 5, 24, 32);
+        buildKernel(g_kern[K_V41_SHARED_ATTENTION_FAST], P("v41_shared_attention_fast.spv"), 5, 24, 32, true);
     // Optional split-k class: the same Wave32 pin plus a partials binding and a pass word.
     FILE* v41SplitProbe = fopen(P("v41_shared_attention_split.spv").c_str(), "rb");
     if (v41SplitProbe) fclose(v41SplitProbe);
     const bool v41SharedAttentionSplitBuilt = v41SharedAttentionFastBuilt && v41SplitProbe != nullptr &&
-        buildKernel(g_kern[K_V41_SHARED_ATTENTION_SPLIT], P("v41_shared_attention_split.spv"), 6, 28, 32);
+        buildKernel(g_kern[K_V41_SHARED_ATTENTION_SPLIT], P("v41_shared_attention_split.spv"), 6, 28, 32, true);
     // Trusted since registry V7/complete66, but still optional at init: an
     // absent module leaves the capability false and device-only V4.1 refuses.
     const std::string v41RouterModule = P("v41_router_topk.spv");
