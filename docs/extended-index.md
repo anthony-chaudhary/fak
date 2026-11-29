@@ -140,25 +140,19 @@ These reader-facing references complement the curated paths above. They are grou
 ### docs / research
 
 - [agent customization index](research/agent-customization-index.md)
-- [Codex UserPromptSubmit live dogfood 2026 08 26](notes/CODEX-USERPROMPTSUBMIT-DOGFOOD-2026-08-26.md)
 - [agent skill portability 2026 08 14](notes/agent-skill-portability-2026-08-14.md)
 - [agent zero study 2026 08 18](notes/agent-zero-study-2026-08-18.md)
-- [managed context cognitive load baseline 2026 08 13](notes/managed-context-cognitive-load-baseline-2026-08-13.md)
 - [micro context s5 controlled kernel](research/micro-context-s5-controlled-kernel.md)
-- [microcontext natural traffic 2026 08 16](notes/microcontext-natural-traffic-2026-08-16.md)
 - [mirage study 2026 08 17](notes/mirage-study-2026-08-17.md)
 - [monitored repositories](research/monitored-repositories.md)
 - [llama.cpp exhaustive inventory](research/inventory/ggml-org-llama-cpp.json) -- pinned 3,871-entry tree, 2,226-record open issue/PR corpus, and deduplicated FAK priority join at `925e1179947ea0c0ebfb0032df18af3a729822be`.
 - [mini-sglang exhaustive inventory](research/inventory/sgl-project-mini-sglang.json) -- pinned 121-file denominator and non-tree source audit at `9a91cfafe754aa85daee49998176275667eb58f2`.
-- [native harness dependency management 2026 08 15](notes/native-harness-dependency-management-2026-08-15.md)
 - [openrouter study 2026 08 18](notes/openrouter-study-2026-08-18.md)
 - [attention vq](research/quantization/attention-vq.md)
 - [codebookmeta](research/quantization/codebookmeta.md)
 
-- [`docs/notes/PROVIDER-CACHE-HINT-LIVE-WITNESS-2026-08-25.md`](notes/PROVIDER-CACHE-HINT-LIVE-WITNESS-2026-08-25.md) — live provider cache-hint negotiation witness.
 - [`docs/notes/QWEN4EXP-SUPPORT-ROLLBACK-WATCH-2026-08-26.md`](notes/QWEN4EXP-SUPPORT-ROLLBACK-WATCH-2026-08-26.md) — Qwen4 experimental support rollback watch and cutover evidence.
 
-- [Actionable CI base-red dogfood 2026-08-27](notes/ACTIONABLE-CI-BASE-RED-DOGFOOD-9466-2026-08-27.md) — live #9466 release-status evidence.
 
 ### docs / standards
 
