@@ -2,6 +2,7 @@
 title: "Dynamic instructions in a fak-native harness"
 description: "The public pkg/harnesskit instruction plane lets a harness adjust application instructions at a declared run, thread,"
 ---
+{% raw %}
 # Dynamic instructions in a fak-native harness
 
 The public [`pkg/harnesskit`](../../pkg/harnesskit) instruction plane lets a harness adjust application instructions at a declared run, thread, or turn boundary without replacing fak's kernel-owned policy prefix.
@@ -64,3 +65,4 @@ The demo resolves two turns with different operator focus. It passes only when t
 The same selfcheck also drives one real stable-prefix refusal and exposes the resulting outcome tally. Captured counter readout: [`docs/_witnesses/native-harness-instruction-outcomes-2026-08-22.json`](https://github.com/anthony-chaudhary/fak/blob/main/docs/_witnesses/native-harness-instruction-outcomes-2026-08-22.json).
 
 The witness proves deterministic composition and cache-prefix preservation. It does not claim that one prompt improves model quality or reduces net tokens; those require a workload experiment.
+{% endraw %}

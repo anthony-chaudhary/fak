@@ -13,6 +13,7 @@ keywords:
   - benchmark methodology
 date: 2026-11-18
 ---
+{% raw %}
 
 # Why the instruction set is not the whole story
 
@@ -358,3 +359,4 @@ about, and a prediction you cannot be wrong about teaches you nothing.
 ---
 
 *[Full ladder (README)](README.md) · prev → [Rung 4 — How the ISA reaches silicon](level-4-how-the-isa-reaches-silicon.md)*
+{% endraw %}

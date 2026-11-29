@@ -14,6 +14,7 @@ keywords:
   - sm_89 sm_120 compute capability
 date: 2026-11-18
 ---
+{% raw %}
 
 # The GPU instruction set
 
@@ -472,3 +473,4 @@ above its level.
 ---
 
 *[Full ladder (README)](README.md) · prev → [Rung 2 — One instruction, many numbers](level-2-simd-one-instruction-many-numbers.md) · next → [Rung 4 — How the ISA reaches silicon](level-4-how-the-isa-reaches-silicon.md)*
+{% endraw %}
