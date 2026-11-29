@@ -28,6 +28,7 @@ import (
 type GeminiGenerateContentRequest struct {
 	Model         string
 	System        string
+	CachedContent string
 	Messages      []Message
 	Tools         []ToolDef
 	MaxTokens     int
@@ -52,7 +53,10 @@ func DecodeGeminiGenerateContentRequest(raw []byte, model string) (*GeminiGenera
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return nil, err
 	}
-	out := &GeminiGenerateContentRequest{Model: model}
+	out := &GeminiGenerateContentRequest{
+		Model:         model,
+		CachedContent: in.CachedContent,
+	}
 	if in.GenerationConfig != nil {
 		out.MaxTokens = in.GenerationConfig.MaxTokens
 		out.TopP = in.GenerationConfig.TopP
@@ -96,10 +100,16 @@ func DecodeGeminiGenerateContentRequest(raw []byte, model string) (*GeminiGenera
 func decodeGeminiContent(c geminiContent) []Message {
 	if strings.EqualFold(c.Role, "model") {
 		var text strings.Builder
+		var reasoning strings.Builder
+		var thinkingSig string
 		var calls []ToolCall
 		for _, p := range c.Parts {
 			if p.Text != "" {
-				appendText(&text, p.Text)
+				if p.Thought {
+					appendText(&reasoning, p.Text)
+				} else {
+					appendText(&text, p.Text)
+				}
 			}
 			if p.FunctionCall != nil {
 				calls = append(calls, ToolCall{
@@ -111,9 +121,20 @@ func decodeGeminiContent(c geminiContent) []Message {
 						Arguments: geminiArgsToString(p.FunctionCall.Args),
 					},
 				})
+			} else if p.ThoughtSignature != "" && thinkingSig == "" {
+				thinkingSig = p.ThoughtSignature
 			}
 		}
-		return assistantMessages(text.String(), calls)
+		if text.Len() == 0 && reasoning.Len() == 0 && thinkingSig == "" && len(calls) == 0 {
+			return nil
+		}
+		return []Message{{
+			Role:              RoleAssistant,
+			Content:           text.String(),
+			ReasoningContent:  reasoning.String(),
+			ThinkingSignature: thinkingSig,
+			ToolCalls:         calls,
+		}}
 	}
 	// user (and any other role): functionResponse fan-out + trailing text.
 	var msgs []Message
@@ -140,6 +161,7 @@ func decodeGeminiContent(c geminiContent) []Message {
 // serializes these into a candidate's content.parts, either as a buffered
 // generateContent response or as the synthesized streamGenerateContent SSE frames.
 type GeminiPartOut struct {
+	Thought          bool                `json:"thought,omitempty"`
 	Text             string              `json:"text,omitempty"`
 	FunctionCall     *GeminiFunctionCall `json:"functionCall,omitempty"`
 	ThoughtSignature string              `json:"thoughtSignature,omitempty"`
@@ -160,9 +182,27 @@ type GeminiFunctionCall struct {
 // part per surviving tool call (id preserved for the result round-trip). It is the
 // inverse of the inbound functionCall decode.
 func GeminiResponseParts(m Message) []GeminiPartOut {
-	parts := make([]GeminiPartOut, 0, 1+len(m.ToolCalls))
-	if strings.TrimSpace(m.Content) != "" {
-		parts = append(parts, GeminiPartOut{Text: m.Content})
+	parts := make([]GeminiPartOut, 0, 2+len(m.ToolCalls))
+	sig := m.ThinkingSignature
+	hasContent := strings.TrimSpace(m.Content) != ""
+	if m.ReasoningContent != "" {
+		p := GeminiPartOut{Thought: true, Text: m.ReasoningContent}
+		if !hasContent && sig != "" {
+			p.ThoughtSignature = sig
+			sig = ""
+		}
+		parts = append(parts, p)
+	}
+	if hasContent {
+		p := GeminiPartOut{Text: m.Content}
+		if sig != "" {
+			p.ThoughtSignature = sig
+			sig = ""
+		}
+		parts = append(parts, p)
+	}
+	if sig != "" {
+		parts = append(parts, GeminiPartOut{ThoughtSignature: sig})
 	}
 	for _, tc := range m.ToolCalls {
 		parts = append(parts, GeminiPartOut{
@@ -199,7 +239,7 @@ func GeminiFinishReason(finishReason string) string {
 func geminiPartsText(parts []geminiPart) string {
 	var b strings.Builder
 	for _, p := range parts {
-		if p.Text != "" {
+		if p.Text != "" && !p.Thought {
 			appendText(&b, p.Text)
 		}
 	}

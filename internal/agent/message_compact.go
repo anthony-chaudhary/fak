@@ -127,7 +127,7 @@ func CompactMessagesWithOptions(messages []Message, opts CompactOptions) ([]Mess
 
 	// 4. Do not orphan tool calls / tool results:
 	// If keepStart lands on a tool response, pull in the preceding assistant message.
-	for keepStart > compactStart && (messages[keepStart].Role == RoleTool || messages[keepStart].Role == "tool" || messages[keepStart].ToolCallID != "") {
+	for keepStart > compactStart && isMessageToolResult(messages[keepStart]) {
 		keepStart--
 	}
 	if keepStart <= compactStart || keepStart >= len(messages) {
@@ -138,17 +138,85 @@ func CompactMessagesWithOptions(messages []Message, opts CompactOptions) ([]Mess
 		}
 	}
 
-	// 5. Inspect the dropped range [compactStart, keepStart).
-	goalIdx := -1
-	for i := compactStart; i < keepStart; i++ {
-		if isCompactGoalText(messages[i].Content) {
-			goalIdx = i
+	// 5. Resolve goal pin, role alternation, and interior tool-orphan safety.
+	goalIdx := lastMessageGoalInRange(messages, compactStart, keepStart)
+	stubRole := RoleUser
+	goalBeforeStub := false
+	if goalIdx >= 0 {
+		for {
+			goalIdx = lastMessageGoalInRange(messages, compactStart, keepStart)
+			if goalIdx < 0 {
+				return messages, CompactOutcome{
+					Reason:                CompactReasonWindowNoDrop,
+					ProtectedPrefixTokens: prefixTokens,
+					SuffixTokens:          suffixTokens,
+				}
+			}
+			goalRole := messages[goalIdx].Role
+			if goalRole != RoleUser && goalRole != "user" && goalRole != RoleAssistant && goalRole != "assistant" {
+				return messages, CompactOutcome{
+					Reason:                CompactReasonWindowNoDrop,
+					ProtectedPrefixTokens: prefixTokens,
+					SuffixTokens:          suffixTokens,
+				}
+			}
+			isUserGoal := goalRole == RoleUser || goalRole == "user"
+			if isUserGoal {
+				stubRole = RoleAssistant
+				goalBeforeStub = true
+			} else {
+				stubRole = RoleUser
+				goalBeforeStub = false
+			}
+			// Pair leads non-system messages as [user, assistant], so the kept window must start on user.
+			if keepStart < len(messages) && (messages[keepStart].Role == RoleUser || messages[keepStart].Role == "user") && !isMessageToolResult(messages[keepStart]) && !keptMessagesOrphanToolCall(messages, compactStart, keepStart) {
+				break
+			}
+			keepStart++
+			if keepStart >= len(messages) {
+				return messages, CompactOutcome{
+					Reason:                CompactReasonWindowNoDrop,
+					ProtectedPrefixTokens: prefixTokens,
+					SuffixTokens:          suffixTokens,
+				}
+			}
+		}
+	} else {
+		// Stub leads non-system messages as RoleUser, so kept window should start on RoleAssistant.
+		if messages[keepStart].Role == RoleUser || messages[keepStart].Role == "user" {
+			if keepStart+1 < len(messages) && !isMessageToolResult(messages[keepStart+1]) && messages[keepStart+1].Role != RoleUser && messages[keepStart+1].Role != "user" && !keptMessagesOrphanToolCall(messages, compactStart, keepStart+1) {
+				keepStart++
+			} else if keepStart-1 > compactStart && (messages[keepStart-1].Role == RoleAssistant || messages[keepStart-1].Role == "assistant") && !keptMessagesOrphanToolCall(messages, compactStart, keepStart-1) {
+				keepStart--
+			}
+		}
+		// Re-check goal pin if advancing keepStart swept a goal into the drop range.
+		if g := lastMessageGoalInRange(messages, compactStart, keepStart); g >= 0 {
+			goalIdx = g
+			isUserGoal := messages[goalIdx].Role == RoleUser || messages[goalIdx].Role == "user"
+			if isUserGoal {
+				stubRole = RoleAssistant
+				goalBeforeStub = true
+			} else {
+				stubRole = RoleUser
+				goalBeforeStub = false
+			}
+		}
+	}
+	if keepStart <= compactStart || keepStart >= len(messages) || isMessageToolResult(messages[keepStart]) || keptMessagesOrphanToolCall(messages, compactStart, keepStart) {
+		return messages, CompactOutcome{
+			Reason:                CompactReasonWindowNoDrop,
+			ProtectedPrefixTokens: prefixTokens,
+			SuffixTokens:          suffixTokens,
 		}
 	}
 
 	var restoreID, restoreExcerpt string
 	var restoreBytes []byte
-	if (messages[compactStart].Role == RoleUser || messages[compactStart].Role == "user") && goalIdx != compactStart {
+	if priorExcerpt, priorID, ok := existingMessageTombstone(messages, compactStart, keepStart); ok {
+		// Re-compaction carries the original restore handle forward without re-hashing or stashing the synthetic stub.
+		restoreExcerpt, restoreID, restoreBytes = priorExcerpt, priorID, nil
+	} else if (messages[compactStart].Role == RoleUser || messages[compactStart].Role == "user") && goalIdx != compactStart && !strings.Contains(messages[compactStart].Content, compactStubPrefix) {
 		content := strings.TrimSpace(messages[compactStart].Content)
 		excerpt := content
 		runes := []rune(excerpt)
@@ -173,15 +241,17 @@ func CompactMessagesWithOptions(messages []Message, opts CompactOptions) ([]Mess
 		droppedCount++
 		droppedTokens += EstimateMessageTokens(messages[i])
 	}
+	if droppedCount == 0 {
+		return messages, CompactOutcome{
+			Reason:                CompactReasonWindowNoDrop,
+			ProtectedPrefixTokens: prefixTokens,
+			SuffixTokens:          suffixTokens,
+		}
+	}
 
 	stubContent := fmt.Sprintf("%s%d earlier turn(s) (%d estimated tokens) to stay within the resident budget; detail is omitted.", compactStubPrefix, droppedCount, droppedTokens)
 	if restoreID != "" {
 		stubContent += fmt.Sprintf("\n%s%s [restore_id=%s]", compactTombstonePrefix, restoreExcerpt, restoreID)
-	}
-
-	stubRole := RoleUser
-	if keepStart < len(messages) && (messages[keepStart].Role == RoleUser || messages[keepStart].Role == "user") {
-		stubRole = RoleAssistant
 	}
 
 	stubMsg := Message{
@@ -189,26 +259,116 @@ func CompactMessagesWithOptions(messages []Message, opts CompactOptions) ([]Mess
 		Content: stubContent,
 	}
 
+	shedTokens := droppedTokens - EstimateMessageTokens(stubMsg)
+	if shedTokens < 0 {
+		shedTokens = 0
+	}
+
 	out := make([]Message, 0, compactStart+2+len(messages)-keepStart)
 	if compactStart > 0 {
 		out = append(out, messages[:compactStart]...)
 	}
 	if goalIdx >= 0 {
-		out = append(out, messages[goalIdx])
+		if goalBeforeStub {
+			out = append(out, messages[goalIdx], stubMsg)
+		} else {
+			out = append(out, stubMsg, messages[goalIdx])
+		}
+	} else {
+		out = append(out, stubMsg)
 	}
-	out = append(out, stubMsg)
 	out = append(out, messages[keepStart:]...)
 
 	return out, CompactOutcome{
 		Reason:                CompactReasonNone,
 		Dropped:               droppedCount,
-		ShedTokens:            droppedTokens,
+		ShedTokens:            shedTokens,
 		ProtectedPrefixTokens: prefixTokens,
 		SuffixTokens:          suffixTokens,
 		RestoreID:             restoreID,
 		RestoreExcerpt:        restoreExcerpt,
 		RestoreBytes:          restoreBytes,
 	}
+}
+
+func isMessageToolResult(m Message) bool {
+	return m.Role == RoleTool || m.Role == "tool" || m.ToolCallID != ""
+}
+
+func lastMessageGoalInRange(messages []Message, start, end int) int {
+	g := -1
+	for i := start; i < end && i < len(messages); i++ {
+		if isCompactGoalText(messages[i].Content) && len(messages[i].ToolCalls) == 0 && messages[i].FunctionCall == nil && !isMessageToolResult(messages[i]) {
+			g = i
+		}
+	}
+	return g
+}
+
+// keptMessagesOrphanToolCall reports whether any RoleTool message inside messages[keepStart:]
+// references a ToolCallID defined in the dropped span messages[compactStart:keepStart] and not
+// re-defined inside the kept window.
+func keptMessagesOrphanToolCall(messages []Message, compactStart, keepStart int) bool {
+	if keepStart < 0 || keepStart >= len(messages) {
+		return false
+	}
+	want := make(map[string]bool)
+	for i := keepStart; i < len(messages); i++ {
+		if isMessageToolResult(messages[i]) && messages[i].ToolCallID != "" {
+			want[messages[i].ToolCallID] = true
+		}
+	}
+	if len(want) == 0 {
+		return false
+	}
+	for i := keepStart; i < len(messages); i++ {
+		for _, tc := range messages[i].ToolCalls {
+			delete(want, tc.ID)
+		}
+	}
+	if len(want) == 0 {
+		return false
+	}
+	for i := compactStart; i < keepStart && i < len(messages); i++ {
+		for _, tc := range messages[i].ToolCalls {
+			if want[tc.ID] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// existingMessageTombstone extracts an existing originating-task excerpt and restore_id from a
+// prior synthetic compaction stub in messages[start:end].
+func existingMessageTombstone(messages []Message, start, end int) (excerpt, id string, ok bool) {
+	for i := start; i < end && i < len(messages); i++ {
+		content := messages[i].Content
+		if !strings.Contains(content, compactStubPrefix) {
+			continue
+		}
+		at := strings.Index(content, compactTombstonePrefix)
+		if at < 0 {
+			continue
+		}
+		rest := content[at+len(compactTombstonePrefix):]
+		const tag = " [restore_id="
+		tagAt := strings.LastIndex(rest, tag)
+		if tagAt < 0 {
+			continue
+		}
+		after := rest[tagAt+len(tag):]
+		closeAt := strings.IndexByte(after, ']')
+		if closeAt != 64 {
+			continue
+		}
+		candID := after[:closeAt]
+		if strings.Trim(candID, "0123456789abcdef") != "" {
+			continue
+		}
+		return rest[:tagAt], candID, true
+	}
+	return "", "", false
 }
 
 // ElideStaleReadMessages elides Read tool results that have been superseded by subsequent
@@ -223,22 +383,16 @@ func ElideStaleReadMessages(messages []Message, stash func(id, excerpt string, b
 	lastEdit := make(map[string]int)
 	for i, msg := range messages {
 		for _, call := range msg.ToolCalls {
-			path := decodedToolPath(call.Function.Arguments)
-			if path == "" {
+			if !isStaleEditTool(call.Function.Name) {
 				continue
 			}
-			switch strings.ToLower(call.Function.Name) {
-			case "edit", "write", "multiedit", "notebookedit":
+			for _, path := range decodedToolPaths(call.Function.Arguments) {
 				lastEdit[strings.ToLower(filepath.Clean(path))] = i
 			}
 		}
-		if msg.FunctionCall != nil {
-			path := decodedToolPath(msg.FunctionCall.Arguments)
-			if path != "" {
-				switch strings.ToLower(msg.FunctionCall.Name) {
-				case "edit", "write", "multiedit", "notebookedit":
-					lastEdit[strings.ToLower(filepath.Clean(path))] = i
-				}
+		if msg.FunctionCall != nil && isStaleEditTool(msg.FunctionCall.Name) {
+			for _, path := range decodedToolPaths(msg.FunctionCall.Arguments) {
+				lastEdit[strings.ToLower(filepath.Clean(path))] = i
 			}
 		}
 	}
@@ -253,7 +407,7 @@ func ElideStaleReadMessages(messages []Message, stash func(id, excerpt string, b
 				if call.ID == "" {
 					continue
 				}
-				if strings.EqualFold(call.Function.Name, "read") {
+				if isStaleReadTool(call.Function.Name) {
 					if path := decodedToolPath(call.Function.Arguments); path != "" {
 						readPath[call.ID] = path
 						continue
@@ -262,7 +416,7 @@ func ElideStaleReadMessages(messages []Message, stash func(id, excerpt string, b
 				delete(readPath, call.ID)
 			}
 			if msg.FunctionCall != nil && msg.ToolCallID != "" {
-				if strings.EqualFold(msg.FunctionCall.Name, "read") {
+				if isStaleReadTool(msg.FunctionCall.Name) {
 					if path := decodedToolPath(msg.FunctionCall.Arguments); path != "" {
 						readPath[msg.ToolCallID] = path
 					} else {
@@ -293,6 +447,52 @@ func ElideStaleReadMessages(messages []Message, stash func(id, excerpt string, b
 		out[i].Content = fmt.Sprintf("...[fak: this Read of %s was superseded by a later in-session edit and its body was elided to stay within the context budget; recover via fak_context_restore restore_id=%s]...", path, id)
 	}
 	return out
+}
+
+func isStaleEditTool(name string) bool {
+	switch strings.ToLower(name) {
+	case "edit", "write", "multiedit", "notebookedit", "write_file", "edit_file", "apply_patch", "replace":
+		return true
+	default:
+		return false
+	}
+}
+
+func isStaleReadTool(name string) bool {
+	switch strings.ToLower(name) {
+	case "read", "read_file":
+		return true
+	default:
+		return false
+	}
+}
+
+func decodedToolPaths(arguments string) []string {
+	if p := decodedToolPath(arguments); p != "" {
+		return []string{p}
+	}
+	var args map[string]json.RawMessage
+	if json.Unmarshal([]byte(arguments), &args) != nil {
+		return nil
+	}
+	var paths []string
+	for _, key := range []string{"patch", "input"} {
+		var text string
+		if json.Unmarshal(args[key], &text) != nil || text == "" {
+			continue
+		}
+		for _, line := range strings.Split(text, "\n") {
+			line = strings.TrimSpace(line)
+			for _, pfx := range []string{"*** Update File: ", "*** Delete File: ", "*** Add File: "} {
+				if strings.HasPrefix(line, pfx) {
+					if p := strings.TrimSpace(strings.TrimPrefix(line, pfx)); p != "" {
+						paths = append(paths, p)
+					}
+				}
+			}
+		}
+	}
+	return paths
 }
 
 func decodedToolPath(arguments string) string {

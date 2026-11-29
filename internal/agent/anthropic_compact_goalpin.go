@@ -128,7 +128,7 @@ func compactWithGoalPin(raw []byte, elems []json.RawMessage, spans []elementSpan
 		if goalBeforeStub {
 			wantKeptRole = goalRole
 		}
-		if keepStart < n && messageRole(elems[keepStart]) == wantKeptRole && !messageHasToolResult(elems[keepStart]) {
+		if keepStart < n && messageRole(elems[keepStart]) == wantKeptRole && !messageHasToolResult(elems[keepStart]) && !keptWindowOrphansToolUse(elems, pfxEnd+1, keepStart) {
 			break
 		}
 		keepStart++
@@ -160,14 +160,15 @@ func compactWithGoalPin(raw []byte, elems []json.RawMessage, spans []elementSpan
 		shedTokens = 0
 	}
 	// Head-anchored economics gate — the same headBurstGate CompactAnthropicHistoryWithOptions runs,
-	// with this path's two differences passed in rather than re-coded. excludeIdx=goalIdx because
-	// the hoisted goal is re-inserted verbatim and re-read every future turn, so it is NOT part of
-	// the per-turn cached-read saving (mirroring the shedTokens loop above); invalidatedSuffixTokens
-	// is unaffected, as the goal sits before keepStart. allowSolvencyOverride=false because this
-	// path has never granted the solvency-floor escape the main compactor grants — it refuses an
-	// unprofitable burst outright, and that behaviour is preserved verbatim here.
-	if headBurstGate(opts, elems, pfxEnd, keepStart, goalIdx, false) == headBurstRefuse {
+	// with excludeIdx=goalIdx because the hoisted goal is re-inserted verbatim and re-read every
+	// future turn (so it is NOT part of the per-turn cached-read saving), and allowSolvencyOverride=true
+	// matching anthropic_compact.go so goal-pinned traces still get the solvency-floor escape.
+	solvencyForced := false
+	switch headBurstGate(opts, elems, pfxEnd, keepStart, goalIdx, true) {
+	case headBurstRefuse:
 		return raw, CompactOutcome{Reason: CompactReasonBurstUnprofitable, SuffixTokens: suffixTokens}
+	case headBurstForced:
+		solvencyForced = true
 	}
 	out, refusal, good := spliceProven(raw, spans, pfxEnd, func() ([]byte, bool) {
 		return spliceCompactedWithGoal(raw, spans, pfxEnd, keepStart, goalIdx, n, dropped, stubRole, goalBeforeStub)
@@ -175,7 +176,7 @@ func compactWithGoalPin(raw []byte, elems []json.RawMessage, spans []elementSpan
 	if !good {
 		return raw, refusal
 	}
-	return out, CompactOutcome{Reason: CompactReasonNone, Dropped: dropped, ShedTokens: shedTokens}
+	return out, CompactOutcome{Reason: CompactReasonNone, Dropped: dropped, ShedTokens: shedTokens, SolvencyForced: solvencyForced}
 }
 
 // spliceCompactedWithGoal assembles the goal-preserving rewrite from original byte spans: the

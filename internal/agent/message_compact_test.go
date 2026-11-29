@@ -467,3 +467,214 @@ func TestElideStaleReadMessagesNearestPrecedingLookup(t *testing.T) {
 		t.Fatalf("turn 3 Bash(ls) reusing dup_1 should NOT have been elided, got: %q", out[5].Content)
 	}
 }
+
+// fak-test:runtime fast est=5ms lane=default
+func TestCompactMessagesRecompactionPreservesRestoreID(t *testing.T) {
+	t.Parallel()
+	originating := "OrigTask: ship the full compaction parity fix."
+	messages := []Message{
+		{Role: RoleSystem, Content: "System prompt."},
+		{Role: RoleUser, Content: originating},
+		{Role: RoleAssistant, Content: strings.Repeat("Step 1 analysis. ", 25)},
+		{Role: RoleUser, Content: strings.Repeat("Step 2 prompt. ", 25)},
+		{Role: RoleAssistant, Content: strings.Repeat("Step 2 analysis. ", 25)},
+		{Role: RoleUser, Content: "Final turn 1."},
+	}
+	stashed := map[string]string{}
+	opts := CompactOptions{
+		Budget: 80,
+		RestoreStash: func(id, excerpt string, body []byte) {
+			stashed[id] = string(body)
+		},
+	}
+	out1, oc1 := CompactMessagesWithOptions(messages, opts)
+	if oc1.Reason != CompactReasonNone || oc1.RestoreID == "" {
+		t.Fatalf("first compaction failed: %+v", oc1)
+	}
+	// Append more turns and compact a second time.
+	out1 = append(out1,
+		Message{Role: RoleAssistant, Content: strings.Repeat("Step 3 analysis. ", 25)},
+		Message{Role: RoleUser, Content: strings.Repeat("Step 4 prompt. ", 25)},
+		Message{Role: RoleAssistant, Content: strings.Repeat("Step 4 analysis. ", 25)},
+		Message{Role: RoleUser, Content: "Final turn 2."},
+	)
+	out2, oc2 := CompactMessagesWithOptions(out1, opts)
+	if oc2.Reason != CompactReasonNone {
+		t.Fatalf("second compaction failed: %+v", oc2)
+	}
+	if oc2.RestoreID != oc1.RestoreID {
+		t.Fatalf("re-compaction overwrote original restore_id: got %q, want %q", oc2.RestoreID, oc1.RestoreID)
+	}
+	if len(stashed) != 1 {
+		t.Fatalf("re-compaction stashed synthetic stub: stashed count=%d", len(stashed))
+	}
+	foundOriginal := false
+	for _, m := range out2 {
+		if strings.Contains(m.Content, "[restore_id="+oc1.RestoreID+"]") {
+			foundOriginal = true
+		}
+	}
+	if !foundOriginal {
+		t.Fatalf("second compaction output lost original restore_id %s: %+v", oc1.RestoreID, out2)
+	}
+}
+
+// fak-test:runtime fast est=5ms lane=default
+func TestCompactMessagesPreservesRoleAlternation(t *testing.T) {
+	t.Parallel()
+	checkAlternation := func(t *testing.T, msgs []Message) {
+		t.Helper()
+		firstNonSys := true
+		prevRole := ""
+		for i, m := range msgs {
+			if m.Role == RoleSystem || m.Role == "system" {
+				continue
+			}
+			if firstNonSys {
+				if m.Role != RoleUser {
+					t.Fatalf("first non-system message[%d] has role %q, want %q: %+v", i, m.Role, RoleUser, msgs)
+				}
+				firstNonSys = false
+			} else if (m.Role == RoleUser && prevRole == RoleUser) || (m.Role == RoleAssistant && prevRole == RoleAssistant) {
+				t.Fatalf("consecutive %q roles at index %d: %+v", m.Role, i, msgs)
+			}
+			prevRole = m.Role
+		}
+	}
+
+	t.Run("with_hoisted_goal", func(t *testing.T) {
+		messages := []Message{
+			{Role: RoleSystem, Content: "System."},
+			{Role: RoleUser, Content: "Initial prompt."},
+			{Role: RoleAssistant, Content: strings.Repeat("Work A. ", 25)},
+			{Role: RoleUser, Content: "[fak:goal] keep alternation valid"},
+			{Role: RoleAssistant, Content: strings.Repeat("Work B. ", 25)},
+			{Role: RoleUser, Content: strings.Repeat("Work C. ", 25)},
+			{Role: RoleAssistant, Content: strings.Repeat("Work D. ", 25)},
+			{Role: RoleUser, Content: "Latest user."},
+		}
+		out, oc := CompactMessages(messages, 80)
+		if oc.Reason != CompactReasonNone {
+			t.Fatalf("compaction failed: %+v", oc)
+		}
+		checkAlternation(t, out)
+	})
+
+	t.Run("without_goal_keepStart_on_user", func(t *testing.T) {
+		messages := []Message{
+			{Role: RoleSystem, Content: "System."},
+			{Role: RoleUser, Content: strings.Repeat("Turn 1. ", 30)},
+			{Role: RoleAssistant, Content: strings.Repeat("Reply 1. ", 30)},
+			{Role: RoleUser, Content: strings.Repeat("Turn 2. ", 30)},
+			{Role: RoleAssistant, Content: strings.Repeat("Reply 2. ", 30)},
+			{Role: RoleUser, Content: "Short latest user."},
+		}
+		out, oc := CompactMessages(messages, 20)
+		if oc.Reason != CompactReasonNone {
+			t.Fatalf("compaction failed: %+v", oc)
+		}
+		checkAlternation(t, out)
+	})
+}
+
+// fak-test:runtime fast est=5ms lane=default
+func TestCompactMessagesInteriorToolOrphanGuard(t *testing.T) {
+	t.Parallel()
+	// keepStart will land on a non-tool user message, while a deeper RoleTool
+	// in the kept window references call_interior defined in the dropped middle.
+	messages := []Message{
+		{Role: RoleSystem, Content: "System."},
+		{Role: RoleUser, Content: strings.Repeat("Long initial prompt. ", 40)},
+		{Role: RoleAssistant, ToolCalls: []ToolCall{
+			{ID: "call_interior", Type: "function", Function: Func{Name: "Read", Arguments: `{"file_path":"x.go"}`}},
+		}},
+		{Role: RoleUser, Content: "Intervening user note."},
+		{Role: RoleTool, ToolCallID: "call_interior", Content: "tool output"},
+		{Role: RoleAssistant, Content: "Done."},
+		{Role: RoleUser, Content: "Next?"},
+	}
+	out, oc := CompactMessages(messages, 40)
+	if oc.Reason == CompactReasonNone {
+		// If compaction fired, call_interior MUST NOT be orphaned.
+		hasCall := false
+		hasResult := false
+		for _, m := range out {
+			for _, tc := range m.ToolCalls {
+				if tc.ID == "call_interior" {
+					hasCall = true
+				}
+			}
+			if m.Role == RoleTool && m.ToolCallID == "call_interior" {
+				hasResult = true
+			}
+		}
+		if hasResult && !hasCall {
+			t.Fatalf("interior tool result call_interior was orphaned: %+v", out)
+		}
+	}
+}
+
+// fak-test:runtime fast est=5ms lane=default
+func TestCompactMessagesShedTokensSubtractsStubCost(t *testing.T) {
+	t.Parallel()
+	messages := []Message{
+		{Role: RoleSystem, Content: "System."},
+		{Role: RoleUser, Content: strings.Repeat("Old turn 1. ", 40)},
+		{Role: RoleAssistant, Content: strings.Repeat("Old reply 1. ", 40)},
+		{Role: RoleUser, Content: strings.Repeat("Old turn 2. ", 40)},
+		{Role: RoleAssistant, Content: strings.Repeat("Old reply 2. ", 40)},
+		{Role: RoleUser, Content: "Latest user."},
+	}
+	origTokens := EstimateMessagesTokens(messages)
+	out, oc := CompactMessages(messages, 120)
+	if oc.Reason != CompactReasonNone {
+		t.Fatalf("compaction failed: %+v", oc)
+	}
+	actualShed := origTokens - EstimateMessagesTokens(out)
+	if actualShed < 0 {
+		actualShed = 0
+	}
+	if oc.ShedTokens != actualShed {
+		t.Fatalf("ShedTokens=%d, want actual net shed %d (stub cost was not subtracted)", oc.ShedTokens, actualShed)
+	}
+}
+
+// fak-test:runtime fast est=5ms lane=default
+func TestElideStaleReadMessagesNonClaudeToolNames(t *testing.T) {
+	t.Parallel()
+	for _, editTool := range []struct {
+		name string
+		args string
+	}{
+		{name: "write_file", args: `{"path":"internal/app.go","content":"new"}`},
+		{name: "edit_file", args: `{"path":"internal/app.go","old":"a","new":"b"}`},
+		{name: "apply_patch", args: `{"file_path":"internal/app.go","patch":"*** Begin Patch\n*** Update File: internal/app.go\n*** End Patch"}`},
+		{name: "replace", args: `{"file_path":"internal/app.go","old":"a","new":"b"}`},
+	} {
+		t.Run(editTool.name, func(t *testing.T) {
+			bigContent := strings.Repeat("stale read_file line\n", 20)
+			messages := []Message{
+				{Role: RoleUser, Content: "Inspect file"},
+				{
+					Role:      RoleAssistant,
+					ToolCalls: []ToolCall{{ID: "r1", Type: "function", Function: Func{Name: "read_file", Arguments: `{"path":"internal/app.go"}`}}},
+				},
+				{Role: RoleTool, ToolCallID: "r1", Content: bigContent},
+				{
+					Role:      RoleAssistant,
+					ToolCalls: []ToolCall{{ID: "e1", Type: "function", Function: Func{Name: editTool.name, Arguments: editTool.args}}},
+				},
+				{Role: RoleTool, ToolCallID: "e1", Content: "ok"},
+				{Role: RoleAssistant, Content: "Done editing"},
+				{Role: RoleUser, Content: "Tail 1"},
+				{Role: RoleAssistant, Content: "Tail 2"},
+				{Role: RoleUser, Content: "Tail 3"},
+				{Role: RoleAssistant, Content: "Tail 4"},
+			}
+			out := ElideStaleReadMessages(messages, nil)
+			if out[2].Content == bigContent || !strings.Contains(out[2].Content, "superseded by a later in-session edit") {
+				t.Fatalf("read_file superseded by %s was not elided: %q", editTool.name, out[2].Content)
+			}
+		})
+	}
+}

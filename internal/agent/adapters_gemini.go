@@ -34,6 +34,7 @@ type geminiRequest struct {
 	SystemInstruction *geminiContent  `json:"systemInstruction,omitempty"`
 	Tools             []geminiTool    `json:"tools,omitempty"`
 	GenerationConfig  *geminiConfig   `json:"generationConfig,omitempty"`
+	CachedContent     string          `json:"cachedContent,omitempty"`
 }
 
 type geminiThinkingConfig struct {
@@ -56,6 +57,7 @@ type geminiContent struct {
 }
 
 type geminiPart struct {
+	Thought          bool                    `json:"thought,omitempty"`
 	Text             string                  `json:"text,omitempty"`
 	ThoughtSignature string                  `json:"thoughtSignature,omitempty"`
 	FunctionCall     *geminiFunctionCall     `json:"functionCall,omitempty"`
@@ -130,6 +132,14 @@ func (geminiAdapter) MarshalRequest(r adapterRequest) ([]byte, error) {
 			TopK:          positiveTopK(r.TopK),
 			StopSequences: r.Stop,
 		},
+	}
+	if len(r.ExtraBody) > 0 {
+		var extra struct {
+			CachedContent string `json:"cachedContent"`
+		}
+		if json.Unmarshal(r.ExtraBody, &extra) == nil && extra.CachedContent != "" {
+			req.CachedContent = extra.CachedContent
+		}
 	}
 	if r.ThinkingBudget != nil {
 		if *r.ThinkingBudget > 0 {
@@ -221,9 +231,26 @@ func geminiFunctionResponseOnly(c geminiContent) bool {
 }
 
 func geminiAssistantParts(m Message) []geminiPart {
-	parts := make([]geminiPart, 0, 1+len(m.ToolCalls))
+	parts := make([]geminiPart, 0, 2+len(m.ToolCalls))
+	sig := m.ThinkingSignature
+	if m.ReasoningContent != "" {
+		p := geminiPart{Thought: true, Text: m.ReasoningContent}
+		if m.Content == "" && sig != "" {
+			p.ThoughtSignature = sig
+			sig = ""
+		}
+		parts = append(parts, p)
+	}
 	if m.Content != "" {
-		parts = append(parts, geminiPart{Text: m.Content})
+		p := geminiPart{Text: m.Content}
+		if sig != "" {
+			p.ThoughtSignature = sig
+			sig = ""
+		}
+		parts = append(parts, p)
+	}
+	if sig != "" {
+		parts = append(parts, geminiPart{ThoughtSignature: sig})
 	}
 	for _, tc := range m.ToolCalls {
 		parts = append(parts, geminiPart{
@@ -454,6 +481,7 @@ func (a geminiAdapter) parseResponseFields(raw []byte) (*Completion, error) {
 	c := gr.Candidates[0]
 	var content []string
 	var reasoning []string
+	var thinkingSig string
 	var calls []ToolCall
 	for _, p := range c.Content.Parts {
 		if p.Text != "" && p.Thought {
@@ -482,6 +510,8 @@ func (a geminiAdapter) parseResponseFields(raw []byte) (*Completion, error) {
 					Arguments: args,
 				},
 			})
+		} else if p.ThoughtSignature != "" && thinkingSig == "" {
+			thinkingSig = p.ThoughtSignature
 		}
 	}
 	finish := strings.ToLower(c.FinishReason)
@@ -496,10 +526,11 @@ func (a geminiAdapter) parseResponseFields(raw []byte) (*Completion, error) {
 		details = &UsageTokenDetails{CachedTokens: gr.UsageMetadata.CachedContentTokenCount}
 	}
 	msg := Message{
-		Role:             RoleAssistant,
-		Content:          strings.Join(content, "\n"),
-		ReasoningContent: strings.Join(reasoning, "\n"),
-		ToolCalls:        calls,
+		Role:              RoleAssistant,
+		Content:           strings.Join(content, "\n"),
+		ReasoningContent:  strings.Join(reasoning, "\n"),
+		ThinkingSignature: thinkingSig,
+		ToolCalls:         calls,
 	}
 	separateMessageReasoning(&msg)
 	return &Completion{

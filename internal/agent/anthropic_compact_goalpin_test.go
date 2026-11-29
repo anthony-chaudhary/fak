@@ -451,3 +451,82 @@ func TestGoalMarkerDetection(t *testing.T) {
 		t.Errorf("a plain-text user turn leading with the marker must be a pinnable goal")
 	}
 }
+
+// fak-test:runtime fast est=5ms lane=default
+func TestCompactGoalPinInteriorToolOrphanGuard(t *testing.T) {
+	t.Parallel()
+	type block map[string]any
+	// Construct a goal-marked body where an assistant tool_use sits at msg[3] (dropped middle),
+	// msg[4] is plain user text (so !messageHasToolResult(elems[4]) is true),
+	// msg[5] is plain assistant text, and msg[6] is the matching tool_result inside the kept window.
+	msgs := []map[string]any{
+		{"role": "user", "content": []block{{"type": "text", "text": "cached head", "cache_control": map[string]any{"type": "ephemeral"}}}},
+		{"role": "assistant", "content": []block{{"type": "text", "text": strings.Repeat("middle turn 1 ", 30)}}},
+		{"role": "user", "content": []block{{"type": "text", "text": compactGoalMarker + " keep interior tool pairs intact"}}},
+		{"role": "assistant", "content": []block{{"type": "tool_use", "id": "tu_interior", "name": "Read", "input": map[string]any{"path": "a.go"}}}},
+		{"role": "user", "content": []block{{"type": "text", "text": "intervening plain user text"}}},
+		{"role": "assistant", "content": []block{{"type": "text", "text": "intervening assistant text"}}},
+		{"role": "user", "content": []block{{"type": "tool_result", "tool_use_id": "tu_interior", "content": "file body"}}},
+		{"role": "assistant", "content": []block{{"type": "text", "text": "recent reply"}}},
+		{"role": "user", "content": []block{{"type": "text", "text": "recent user"}}},
+	}
+	raw, err := json.Marshal(map[string]any{
+		"model":      "claude-sonnet-4-6",
+		"max_tokens": 1024,
+		"system":     []block{{"type": "text", "text": "sys", "cache_control": map[string]any{"type": "ephemeral"}}},
+		"messages":   msgs,
+	})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	for _, budget := range []int{60, 80, 100, 120, 160} {
+		out, _ := CompactAnthropicHistoryWithOutcome(raw, budget)
+		assertNoOrphanToolResult(t, out, budget)
+	}
+}
+
+// fak-test:runtime fast est=5ms lane=default
+func TestCompactGoalPinSolvencyOverrideFires(t *testing.T) {
+	t.Parallel()
+	type block map[string]any
+	cc := map[string]any{"type": "ephemeral"}
+	// Head-anchored body with a goal in the middle and a late breakpoint in the tail so the burst
+	// is unprofitable over remaining horizon, but ResidentTokens >= SolvencyFloorTokens must force it.
+	msgs := []map[string]any{
+		{"role": "user", "content": []block{{"type": "text", "text": strings.Repeat("old user 0 ", 30)}}},
+		{"role": "assistant", "content": []block{{"type": "text", "text": strings.Repeat("old asst 1 ", 30)}}},
+		{"role": "user", "content": []block{{"type": "text", "text": compactGoalMarker + " stay solvent under context pressure"}}},
+		{"role": "assistant", "content": []block{{"type": "text", "text": strings.Repeat("old asst 3 ", 30)}}},
+		{"role": "user", "content": []block{{"type": "text", "text": strings.Repeat("old user 4 ", 30)}}},
+		{"role": "assistant", "content": []block{{"type": "text", "text": strings.Repeat("old asst 5 ", 30)}}},
+		{"role": "user", "content": []block{{"type": "text", "text": strings.Repeat("recent cached suffix ", 60), "cache_control": cc}}},
+		{"role": "assistant", "content": []block{{"type": "text", "text": "recent asst 7"}}},
+		{"role": "user", "content": []block{{"type": "text", "text": "recent user 8"}}},
+	}
+	raw, err := json.Marshal(map[string]any{
+		"model":      "claude-sonnet-4-6",
+		"max_tokens": 1024,
+		"system":     []block{{"type": "text", "text": "sys", "cache_control": cc}},
+		"messages":   msgs,
+	})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	out, oc := CompactAnthropicHistoryWithOptions(raw, CompactOptions{
+		Budget:              400,
+		Anchor:              CompactAnchorHead,
+		TotalTurns:          10,
+		CurrentTurn:         10, // 0 remaining turns -> burst is unprofitable
+		ResidentTokens:      160000,
+		SolvencyFloorTokens: 150000,
+	})
+	if oc.Reason != CompactReasonNone {
+		t.Fatalf("expected solvency override to fire on goal-pin path, got reason=%q", oc.Reason)
+	}
+	if !oc.SolvencyForced {
+		t.Fatalf("expected SolvencyForced=true, got false")
+	}
+	if !bytes.Contains(out, []byte("stay solvent under context pressure")) {
+		t.Fatalf("pinned goal lost during solvency-forced compaction")
+	}
+}

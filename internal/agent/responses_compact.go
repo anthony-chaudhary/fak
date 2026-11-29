@@ -77,32 +77,74 @@ func CompactResponsesMessages(messages []Message, tokenBudget int, casPut func([
 		}, nil
 	}
 
-	compacted := append([]Message(nil), messages...)
+	compacted := make([]Message, 0, len(messages))
+	compacted = append(compacted, messages[:anchorEnd+1]...)
 	currentTokens := origTokens
 	shedTurns := 0
 	restoreStubsCreated := 0
 
 	// Middle-turn shedding: drop older intermediate conversation turns from the middle until total tokens <= tokenBudget.
-	for i := anchorEnd + 1; i < suffixStart; i++ {
+	for i := anchorEnd + 1; i < suffixStart; {
 		if currentTokens <= tokenBudget {
-			break
+			compacted = append(compacted, messages[i])
+			i++
+			continue
 		}
-		m := compacted[i]
-		// Content-only restore stubs cannot reconstruct tool protocol metadata.
+		m := messages[i]
+		// Safely compact a complete paired assistant tool-call / tool-result span atomically
+		// so tool-heavy /v1/responses sessions stay under tokenBudget without orphaning results.
+		if spanEnd, ok := pairedResponsesToolSpanEnd(messages, i, suffixStart); ok {
+			span := messages[i:spanEnd]
+			body, err := json.Marshal(span)
+			if err == nil {
+				ref := ""
+				if casPut != nil {
+					ref = casPut(body)
+				}
+				if ref == "" {
+					h := sha256.Sum256(body)
+					ref = hex.EncodeToString(h[:])
+				}
+				stub := Message{
+					Role:    RoleAssistant,
+					Content: fmt.Sprintf("[fak:compacted id=%s size=%d turns=%d hint=\"fak_context_restore\"]", ref, len(body), len(span)),
+				}
+				origSpanTokens := EstimateResponsesMessagesTokens(span)
+				stubTokens := EstimateResponsesMessageTokens(stub)
+				if stubTokens < origSpanTokens {
+					compacted = append(compacted, stub)
+					currentTokens = currentTokens - origSpanTokens + stubTokens
+					shedTurns += len(span)
+					restoreStubsCreated++
+					i = spanEnd
+					continue
+				}
+			}
+			compacted = append(compacted, span...)
+			i = spanEnd
+			continue
+		}
+		// Unpaired, legacy, or goal-bearing tool protocol messages are kept intact.
 		if len(m.ToolCalls) > 0 || m.FunctionCall != nil || m.ToolCallID != "" || m.Role == RoleTool || m.Role == "function" {
+			compacted = append(compacted, m)
+			i++
 			continue
 		}
 		// A restore stub is already a compacted decision. Rewriting it would
 		// change its cached prefix bytes and replace the original restore ref.
 		if _, _, _, ok := ParseResponsesCompactStub(m.Content); ok {
+			compacted = append(compacted, m)
+			i++
 			continue
 		}
 		if isResponsesGoalMessage(m) {
 			// Invariant 3: Goal Invariant — messages containing goal markers must NEVER be dropped.
+			compacted = append(compacted, m)
+			i++
 			continue
 		}
 
-		content := compacted[i].Content
+		content := m.Content
 		body := []byte(content)
 		ref := ""
 		if casPut != nil {
@@ -113,24 +155,32 @@ func CompactResponsesMessages(messages []Message, tokenBudget int, casPut func([
 			ref = hex.EncodeToString(h[:])
 		}
 
+		stubRole := m.Role
+		if stubRole == "" {
+			stubRole = RoleAssistant
+		}
 		stub := Message{
-			Role:    RoleAssistant,
+			Role:    stubRole,
 			Content: fmt.Sprintf("[fak:compacted id=%s size=%d turns=%d hint=\"fak_context_restore\"]", ref, len(content), 1),
 		}
 
-		origTurnTokens := EstimateResponsesMessageTokens(compacted[i])
+		origTurnTokens := EstimateResponsesMessageTokens(m)
 		stubTokens := EstimateResponsesMessageTokens(stub)
 		// Protected context may keep the request over budget. Do not make it
 		// larger (or rewrite it for zero savings) merely to report a shed turn.
 		if stubTokens >= origTurnTokens {
+			compacted = append(compacted, m)
+			i++
 			continue
 		}
 
-		compacted[i] = stub
+		compacted = append(compacted, stub)
 		currentTokens = currentTokens - origTurnTokens + stubTokens
 		shedTurns++
 		restoreStubsCreated++
+		i++
 	}
+	compacted = append(compacted, messages[suffixStart:]...)
 
 	compactedTokens := EstimateResponsesMessagesTokens(compacted)
 	shedTokens := origTokens - compactedTokens
@@ -149,6 +199,49 @@ func CompactResponsesMessages(messages []Message, tokenBudget int, casPut func([
 	}
 
 	return compacted, outcome, nil
+}
+
+// pairedResponsesToolSpanEnd checks whether messages[start] is an assistant tool-call turn
+// followed immediately within [start+1, limit) by matching RoleTool results for every call ID,
+// with no goal markers and no dangling references to those call IDs after the span.
+func pairedResponsesToolSpanEnd(messages []Message, start, limit int) (int, bool) {
+	m := messages[start]
+	if (m.Role != RoleAssistant && m.Role != "assistant") || len(m.ToolCalls) == 0 || m.FunctionCall != nil || m.ToolCallID != "" {
+		return 0, false
+	}
+	if isResponsesGoalMessage(m) {
+		return 0, false
+	}
+	need := make(map[string]bool, len(m.ToolCalls))
+	for _, tc := range m.ToolCalls {
+		if tc.ID == "" {
+			return 0, false
+		}
+		need[tc.ID] = true
+	}
+	matched := make(map[string]bool, len(need))
+	j := start + 1
+	for j < limit {
+		rm := messages[j]
+		if (rm.Role == RoleTool || rm.Role == "tool") && rm.ToolCallID != "" && need[rm.ToolCallID] {
+			if isResponsesGoalMessage(rm) {
+				return 0, false
+			}
+			matched[rm.ToolCallID] = true
+			j++
+			continue
+		}
+		break
+	}
+	if len(matched) != len(need) {
+		return 0, false
+	}
+	for k := j; k < len(messages); k++ {
+		if messages[k].ToolCallID != "" && need[messages[k].ToolCallID] {
+			return 0, false
+		}
+	}
+	return j, true
 }
 
 // EstimateResponsesMessageTokens estimates the token count of a single message (~4 chars/token heuristic).

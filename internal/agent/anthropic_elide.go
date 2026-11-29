@@ -240,11 +240,8 @@ func anchorElidableMessages(raw []byte, reasons elideAnchorReasons) (elems []jso
 		return nil, nil, -1, reasons.tooFewMsgs
 	}
 	pfxEnd = firstBreakpointForElide(elems)
-	if pfxEnd < 0 {
-		sysRaw, ok := obj["system"]
-		if !ok || !rawHasCacheControl(sysRaw) || bytes.Index(raw, sysRaw) >= spans[0].start {
-			return nil, nil, -1, reasons.noBreakpoint
-		}
+	if pfxEnd < 0 && !stableHeadMarked(obj) {
+		return nil, nil, -1, reasons.noBreakpoint
 	}
 	return elems, spans, pfxEnd, ""
 }

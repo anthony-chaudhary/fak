@@ -82,6 +82,30 @@ func TestResponsesCompactPreservesMiddleToolProtocol(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if test.budgetAtSplit {
+				// Paired tool-call + tool-result span compacts atomically into a single turns=2 stub
+				// (never splitting the call from its result) and brings the request within budget.
+				if len(compacted) != len(messages)-1 {
+					t.Fatalf("paired tool span compaction len=%d, want %d", len(compacted), len(messages)-1)
+				}
+				ref, _, turns, ok := ParseResponsesCompactStub(compacted[1].Content)
+				if !ok || ref == "" || turns != 2 {
+					t.Fatalf("expected atomic turns=2 stub at index 1, got %q (turns=%d ok=%v)", compacted[1].Content, turns, ok)
+				}
+				for _, m := range compacted {
+					if m.Role == RoleTool && m.ToolCallID == "call_middle" {
+						t.Fatal("tool result was orphaned instead of compacted with its call")
+					}
+				}
+				actualTokens := EstimateResponsesMessagesTokens(compacted)
+				if actualTokens > budget {
+					t.Errorf("actualTokens=%d exceeded budget=%d", actualTokens, budget)
+				}
+				if outcome.OriginalTokens != EstimateResponsesMessagesTokens(messages) || outcome.CompactedTokens != actualTokens || outcome.ShedTokens != outcome.OriginalTokens-actualTokens {
+					t.Error("reported token accounting differs from retained messages")
+				}
+				return
+			}
 			if len(compacted) != len(messages) {
 				t.Fatalf("compaction changed message count: got %d want %d", len(compacted), len(messages))
 			}
@@ -307,11 +331,11 @@ func TestResponsesCompact_CASRestoreStubsCreated(t *testing.T) {
 
 	// Check stubs in compacted messages
 	stubsChecked := 0
-	for _, m := range compacted {
+	for i, m := range compacted {
 		if strings.HasPrefix(m.Content, "[fak:compacted") {
 			stubsChecked++
-			if m.Role != RoleAssistant {
-				t.Errorf("stub message role = %q, want %q", m.Role, RoleAssistant)
+			if m.Role != messages[i].Role {
+				t.Errorf("stub message %d role = %q, want original role %q", i, m.Role, messages[i].Role)
 			}
 			ref, size, turns, ok := ParseResponsesCompactStub(m.Content)
 			if !ok {
@@ -404,5 +428,83 @@ func TestResponsesCompact_GoalPrefixVariants(t *testing.T) {
 				t.Errorf("isResponsesGoalMessage(%q) = %v, want %v", tt.content, got, tt.isGoal)
 			}
 		})
+	}
+}
+
+// fak-test:runtime fast est=1s
+func TestResponsesCompact_PairedToolSpanCompactedUnderBudget(t *testing.T) {
+	t.Parallel()
+	cas := map[string][]byte{}
+	casPut := func(b []byte) string {
+		h := sha256.Sum256(b)
+		ref := hex.EncodeToString(h[:])
+		cas[ref] = append([]byte(nil), b...)
+		return ref
+	}
+	messages := []Message{
+		{Role: RoleSystem, Content: "System prompt."},
+		{Role: RoleUser, Content: "Inspect the codebase."},
+		{Role: RoleAssistant, ToolCalls: []ToolCall{
+			{ID: "call_1", Type: "function", Function: Func{Name: "read_file", Arguments: `{"path":"a.go"}`}},
+		}},
+		{Role: RoleTool, ToolCallID: "call_1", Name: "read_file", Content: strings.Repeat("file a line\n", 200)},
+		{Role: RoleAssistant, ToolCalls: []ToolCall{
+			{ID: "call_2", Type: "function", Function: Func{Name: "read_file", Arguments: `{"path":"b.go"}`}},
+		}},
+		{Role: RoleTool, ToolCallID: "call_2", Name: "read_file", Content: strings.Repeat("file b line\n", 200)},
+		{Role: RoleAssistant, Content: "Recent assistant turn."},
+		{Role: RoleUser, Content: "Recent user turn."},
+	}
+	origTokens := EstimateResponsesMessagesTokens(messages)
+	budget := origTokens / 3
+
+	compacted, outcome, err := CompactResponsesMessages(messages, budget, casPut)
+	if err != nil {
+		t.Fatalf("CompactResponsesMessages: %v", err)
+	}
+	if outcome.CompactedTokens > budget {
+		t.Fatalf("CompactedTokens=%d exceeded budget=%d (tool-heavy middle spans were not compacted)", outcome.CompactedTokens, budget)
+	}
+	if outcome.ShedTurns < 2 || outcome.RestoreStubsCreated == 0 {
+		t.Fatalf("expected paired tool span to be shed, got outcome=%+v", outcome)
+	}
+	// Verify no orphaned tool_call or tool_result remains.
+	seenCalls := map[string]bool{}
+	for _, m := range compacted {
+		for _, tc := range m.ToolCalls {
+			seenCalls[tc.ID] = true
+		}
+		if m.Role == RoleTool && !seenCalls[m.ToolCallID] {
+			t.Fatalf("orphaned tool result %q after compaction", m.ToolCallID)
+		}
+	}
+	if len(cas) == 0 {
+		t.Fatal("expected CAS to store compacted tool span")
+	}
+}
+
+// fak-test:runtime fast est=1s
+func TestResponsesCompact_PreservesOriginalRoleOnStubs(t *testing.T) {
+	t.Parallel()
+	messages := []Message{
+		{Role: RoleSystem, Content: "System prompt."},
+		{Role: RoleUser, Content: "First user turn."},
+		{Role: RoleAssistant, Content: strings.Repeat("Long assistant turn. ", 80)},
+		{Role: RoleUser, Content: strings.Repeat("Long user turn that must keep RoleUser. ", 80)},
+		{Role: RoleAssistant, Content: "Recent assistant."},
+		{Role: RoleUser, Content: "Recent user."},
+	}
+	compacted, outcome, err := CompactResponsesMessages(messages, 1, nil)
+	if err != nil {
+		t.Fatalf("CompactResponsesMessages: %v", err)
+	}
+	if outcome.ShedTurns < 2 {
+		t.Fatalf("expected both middle turns shed, got %d", outcome.ShedTurns)
+	}
+	if compacted[2].Role != RoleAssistant {
+		t.Errorf("compacted[2].Role = %q, want %q", compacted[2].Role, RoleAssistant)
+	}
+	if compacted[3].Role != RoleUser {
+		t.Errorf("compacted[3].Role = %q, want %q (must preserve RoleUser)", compacted[3].Role, RoleUser)
 	}
 }

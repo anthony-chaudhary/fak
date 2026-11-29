@@ -208,3 +208,59 @@ func TestGeminiDecodeMarshalRoundTrip(t *testing.T) {
 		t.Errorf("assistant tool calls round-tripped = %d, want 1", calls)
 	}
 }
+
+// fak-test:runtime fast est=5ms lane=default
+func TestDecodeGeminiThoughtPartNotLeakedToContent(t *testing.T) {
+	t.Parallel()
+	body := `{
+		"cachedContent": "cachedContents/abc123",
+		"contents": [
+			{"role":"user","parts":[{"text":"solve x"}]},
+			{"role":"model","parts":[
+				{"thought":true,"text":"secret chain of thought"},
+				{"text":"public answer","thoughtSignature":"sig_text_1"}
+			]}
+		]
+	}`
+	req, err := DecodeGeminiGenerateContentRequest([]byte(body), "gemini-2.5-flash")
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if req.CachedContent != "cachedContents/abc123" {
+		t.Fatalf("CachedContent = %q, want %q", req.CachedContent, "cachedContents/abc123")
+	}
+	if len(req.Messages) != 2 {
+		t.Fatalf("messages len = %d, want 2: %+v", len(req.Messages), req.Messages)
+	}
+	asst := req.Messages[1]
+	if asst.Content != "public answer" {
+		t.Errorf("assistant Content = %q, want %q (thought text leaked into Content)", asst.Content, "public answer")
+	}
+	if asst.ReasoningContent != "secret chain of thought" {
+		t.Errorf("assistant ReasoningContent = %q, want %q", asst.ReasoningContent, "secret chain of thought")
+	}
+	if asst.ThinkingSignature != "sig_text_1" {
+		t.Errorf("assistant ThinkingSignature = %q, want %q", asst.ThinkingSignature, "sig_text_1")
+	}
+}
+
+// fak-test:runtime fast est=5ms lane=default
+func TestGeminiResponsePartsPreservesThoughtAndNonCallSignature(t *testing.T) {
+	t.Parallel()
+	msg := Message{
+		Role:              RoleAssistant,
+		Content:           "public answer",
+		ReasoningContent:  "secret chain of thought",
+		ThinkingSignature: "sig_text_1",
+	}
+	parts := GeminiResponseParts(msg)
+	if len(parts) != 2 {
+		t.Fatalf("parts len = %d, want 2: %+v", len(parts), parts)
+	}
+	if !parts[0].Thought || parts[0].Text != "secret chain of thought" {
+		t.Errorf("parts[0] = %+v, want thought part", parts[0])
+	}
+	if parts[1].Thought || parts[1].Text != "public answer" || parts[1].ThoughtSignature != "sig_text_1" {
+		t.Errorf("parts[1] = %+v, want text part with thoughtSignature", parts[1])
+	}
+}

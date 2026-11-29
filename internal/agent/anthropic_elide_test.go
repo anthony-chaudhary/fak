@@ -453,3 +453,42 @@ func TestElideIdentityCases(t *testing.T) {
 		t.Errorf("non-JSON must be identity/non_json, got reason=%q", oc.Reason)
 	}
 }
+
+// fak-test:runtime fast est=5ms lane=default
+func TestElideSystemAfterMessagesAndToolsBreakpoint(t *testing.T) {
+	t.Parallel()
+	const threshold = 1024
+	big := strings.Repeat("Q", 4000)
+	msgsJSON := fmt.Sprintf(`[`+
+		`{"role":"user","content":[{"type":"text","text":"u0"}]},`+
+		`{"role":"assistant","content":[{"type":"text","text":"a1"}]},`+
+		`{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","content":[{"type":"text","text":%q}]}]},`+
+		`{"role":"assistant","content":[{"type":"text","text":"a3"}]},`+
+		`{"role":"user","content":[{"type":"text","text":"u4"}]},`+
+		`{"role":"assistant","content":[{"type":"text","text":"a5"}]},`+
+		`{"role":"user","content":[{"type":"text","text":"u6"}]}`+
+		`]`, big)
+
+	t.Run("system_after_messages", func(t *testing.T) {
+		// Real Claude Code key order: "messages" appears BEFORE "system".
+		raw := []byte(`{"model":"claude-sonnet-4-6","max_tokens":1024,"messages":` + msgsJSON + `,"system":[{"type":"text","text":"policy","cache_control":{"type":"ephemeral"}}]}`)
+		out, oc := ElideAnthropicResultsWithOutcome(raw, threshold)
+		if oc.Reason != ElideReasonNone || oc.Elided != 1 {
+			t.Fatalf("expected elision to fire when system follows messages, got reason=%q elided=%d", oc.Reason, oc.Elided)
+		}
+		if bytes.Contains(out, []byte(big)) {
+			t.Fatal("oversized tool_result was not shrunk")
+		}
+	})
+
+	t.Run("tools_breakpoint_only", func(t *testing.T) {
+		raw := []byte(`{"model":"claude-sonnet-4-6","max_tokens":1024,"messages":` + msgsJSON + `,"tools":[{"name":"Read","description":"read","input_schema":{"type":"object"},"cache_control":{"type":"ephemeral"}}]}`)
+		out, oc := ElideAnthropicResultsWithOutcome(raw, threshold)
+		if oc.Reason != ElideReasonNone || oc.Elided != 1 {
+			t.Fatalf("expected elision to fire when tools carries cache_control, got reason=%q elided=%d", oc.Reason, oc.Elided)
+		}
+		if bytes.Contains(out, []byte(big)) {
+			t.Fatal("oversized tool_result was not shrunk")
+		}
+	})
+}
