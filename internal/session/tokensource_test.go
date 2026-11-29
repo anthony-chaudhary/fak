@@ -3,6 +3,8 @@ package session
 import (
 	"sync"
 	"testing"
+
+	"github.com/anthony-chaudhary/fak/internal/leakcheck"
 )
 
 func TestTokenSource_String(t *testing.T) {
@@ -418,4 +420,25 @@ func TestTokenSource_MergeHelper(t *testing.T) {
 	if merged[1].TurnIndex != 2 || merged[1].Source != TokenSourceStdout || merged[1].PromptTokens != 20 {
 		t.Errorf("merged[1] mismatch: %+v", merged[1])
 	}
+}
+
+// fak-test:runtime fast est=10ms lane=default
+func TestTokenMerger_BoundedSize(t *testing.T) {
+	merger := NewMultiSourceTokenMerger()
+	leakcheck.BoundedSize(t, DefaultTokenMergerMaxRecords+512, DefaultTokenMergerMaxRecords,
+		func(i int) {
+			merger.Ingest(TokenRecord{
+				Source:       TokenSourceNetwork,
+				SessionID:    "s1",
+				TurnIndex:    i,
+				PromptTokens: 10,
+				OutputTokens: 5,
+			})
+		},
+		func() int {
+			merger.mu.RLock()
+			defer merger.mu.RUnlock()
+			return len(merger.records)
+		},
+	)
 }

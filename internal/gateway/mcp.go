@@ -95,6 +95,24 @@ func (s *Server) ServeStdio(ctx context.Context, in io.Reader, out io.Writer) er
 
 	// The MCP-over-stdio loop is ready to serve frames; close the boot timeline.
 	s.MarkReady()
+
+	// Single persistent reader goroutine per ServeStdio call so we never spawn
+	// a goroutine per JSON-RPC frame while still unblocking select on ctx.Done().
+	frames := make(chan readFrameResult, 1)
+	go func() {
+		for {
+			l, tl, e := readFrame(br, maxBody)
+			select {
+			case frames <- readFrameResult{l, tl, e}:
+			case <-ctx.Done():
+				return
+			}
+			if e != nil {
+				return
+			}
+		}
+	}()
+
 	for {
 		// Fast path: a ctx already canceled before we block returns immediately.
 		select {
@@ -102,23 +120,13 @@ func (s *Server) ServeStdio(ctx context.Context, in io.Reader, out io.Writer) er
 			return ctx.Err()
 		default:
 		}
-		// The read runs in a goroutine so a blocked ReadByte (stdin held open
-		// with no data -- the orphan condition) cannot swallow cancellation. The
-		// channel is buffered so the reader never blocks on send after we return;
-		// the read goroutine may stay parked on ReadByte, which is acceptable for
-		// a process that is about to exit.
-		ch := make(chan readFrameResult, 1)
-		go func() {
-			l, tl, e := readFrame(br, maxBody)
-			ch <- readFrameResult{l, tl, e}
-		}()
 		var line []byte
 		var tooLong bool
 		var err error
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case r := <-ch:
+		case r := <-frames:
 			line, tooLong, err = r.line, r.tooLong, r.err
 		}
 		if err != nil {
@@ -163,21 +171,33 @@ func readFrame(br *bufio.Reader, max int) (line []byte, tooLong bool, err error)
 	var buf []byte
 	over := false
 	for {
-		b, e := br.ReadByte()
-		if e != nil {
-			if len(buf) > 0 && e == io.EOF {
-				return buf, over, nil // final line with no trailing newline
-			}
-			return nil, false, e
+		chunk, e := br.ReadSlice('\n')
+		hasNewline := e == nil
+		if hasNewline && len(chunk) > 0 && chunk[len(chunk)-1] == '\n' {
+			chunk = chunk[:len(chunk)-1]
 		}
-		if b == '\n' {
+		if len(chunk) > 0 {
+			if rem := max - len(buf); rem > 0 {
+				if len(chunk) <= rem {
+					buf = append(buf, chunk...)
+				} else {
+					buf = append(buf, chunk[:rem]...)
+					over = true
+				}
+			} else {
+				over = true // stop growing; keep draining to the newline
+			}
+		}
+		if hasNewline {
 			return buf, over, nil
 		}
-		if len(buf) < max {
-			buf = append(buf, b)
-		} else {
-			over = true // stop growing; keep draining to the newline
+		if e == bufio.ErrBufferFull {
+			continue
 		}
+		if len(buf) > 0 && e == io.EOF {
+			return buf, over, nil // final line with no trailing newline
+		}
+		return nil, false, e
 	}
 }
 

@@ -60,16 +60,22 @@ func (r TokenRecord) Key() TokenMergeKey {
 	}
 }
 
+// DefaultTokenMergerMaxRecords bounds the number of deduplicated turn-call
+// records retained by a MultiSourceTokenMerger.
+const DefaultTokenMergerMaxRecords = 8192
+
 // MultiSourceTokenMerger stores deduplicated token records merged across multiple sources.
 type MultiSourceTokenMerger struct {
-	mu      sync.RWMutex
-	records map[TokenMergeKey]TokenRecord
+	mu         sync.RWMutex
+	records    map[TokenMergeKey]TokenRecord
+	maxRecords int
 }
 
 // NewMultiSourceTokenMerger creates an empty token merger.
 func NewMultiSourceTokenMerger() *MultiSourceTokenMerger {
 	return &MultiSourceTokenMerger{
-		records: make(map[TokenMergeKey]TokenRecord),
+		records:    make(map[TokenMergeKey]TokenRecord),
+		maxRecords: DefaultTokenMergerMaxRecords,
 	}
 }
 
@@ -85,6 +91,16 @@ func (m *MultiSourceTokenMerger) Ingest(r TokenRecord) {
 
 	existing, exists := m.records[key]
 	if !exists {
+		limit := m.maxRecords
+		if limit <= 0 {
+			limit = DefaultTokenMergerMaxRecords
+		}
+		if len(m.records) >= limit {
+			for k := range m.records {
+				delete(m.records, k)
+				break
+			}
+		}
 		m.records[key] = r
 		return
 	}

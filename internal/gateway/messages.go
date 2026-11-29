@@ -1273,16 +1273,21 @@ func (s *Server) streamAnthropicPending(w http.ResponseWriter, r *http.Request, 
 // void sender below retains its existing contract for the other stream owners.
 func anthropicSSECheckedSender(w http.ResponseWriter, flusher http.Flusher) func(string, any) error {
 	return func(event string, data any) error {
-		b, err := json.Marshal(data)
-		if err != nil {
-			return err
-		}
-		var buf bytes.Buffer
+		buf := sseDataBufPool.Get().(*bytes.Buffer)
+		buf.Reset()
+		defer func() {
+			if buf.Cap() <= 64*1024 {
+				sseDataBufPool.Put(buf)
+			}
+		}()
 		buf.WriteString("event: ")
 		buf.WriteString(event)
 		buf.WriteString("\ndata: ")
-		buf.Write(b)
-		buf.WriteString("\n\n")
+		if err := json.NewEncoder(buf).Encode(data); err != nil {
+			return err
+		}
+		// json.NewEncoder.Encode appends a single '\n'; SSE frames end with "\n\n".
+		buf.WriteByte('\n')
 		n, err := w.Write(buf.Bytes())
 		if err != nil {
 			return err
@@ -1299,13 +1304,21 @@ func anthropicSSECheckedSender(w http.ResponseWriter, flusher http.Flusher) func
 
 func anthropicSSESender(w http.ResponseWriter, flusher http.Flusher) func(event string, data any) {
 	return func(event string, data any) {
-		b, _ := json.Marshal(data)
-		var buf bytes.Buffer
+		buf := sseDataBufPool.Get().(*bytes.Buffer)
+		buf.Reset()
+		defer func() {
+			if buf.Cap() <= 64*1024 {
+				sseDataBufPool.Put(buf)
+			}
+		}()
 		buf.WriteString("event: ")
 		buf.WriteString(event)
 		buf.WriteString("\ndata: ")
-		buf.Write(b)
-		buf.WriteString("\n\n")
+		if err := json.NewEncoder(buf).Encode(data); err != nil {
+			return
+		}
+		// json.NewEncoder.Encode appends a single '\n'; SSE frames end with "\n\n".
+		buf.WriteByte('\n')
 		_, _ = w.Write(buf.Bytes())
 		if flusher != nil {
 			flusher.Flush()
