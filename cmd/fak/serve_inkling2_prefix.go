@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/agent"
+	"github.com/anthony-chaudhary/fak/internal/cohortbatch"
 	"github.com/anthony-chaudhary/fak/internal/ggufload"
 	"github.com/anthony-chaudhary/fak/internal/model"
 	"github.com/anthony-chaudhary/fak/internal/tokenizer"
@@ -187,141 +188,35 @@ type inkling2HeldBytes interface{ HeldBytes() int64 }
 type inkling2PrefillArenaBytes interface{ PrefillArenaBytes() int64 }
 
 // inkling2LedgerKind classifies every entry tracked by inkling2ByteLedger.
-type inkling2LedgerKind string
+type inkling2LedgerKind = cohortbatch.LedgerKind
 
 const (
-	inkling2LedgerSlot        inkling2LedgerKind = "slot"
-	inkling2LedgerLazyPrefill inkling2LedgerKind = "lazy_prefill"
-	inkling2LedgerCohortArena inkling2LedgerKind = "cohort_arena"
-	inkling2LedgerPrefixStore inkling2LedgerKind = "prefix_store"
+	inkling2LedgerSlot        = cohortbatch.KindSlot
+	inkling2LedgerLazyPrefill = cohortbatch.KindLazyPrefill
+	inkling2LedgerCohortArena = cohortbatch.KindCohortArena
+	inkling2LedgerPrefixStore = cohortbatch.KindPrefixStore
 )
 
-type inkling2LedgerEntry struct {
-	kind  inkling2LedgerKind
-	bytes int64
-}
-
 // inkling2LedgerSnapshot is a point-in-time breakdown of inkling2ByteLedger.
-type inkling2LedgerSnapshot struct {
-	Total            int64
-	Cap              int64
-	SlotBytes        int64
-	LazyPrefillBytes int64
-	CohortArenaBytes int64
-	PrefixStoreBytes int64
-	Entries          int
-}
+type inkling2LedgerSnapshot = cohortbatch.LedgerSnapshot
 
 // inkling2ByteLedger is the single in-process memory watermark for Inkling-2
 // serving: scalar slots, lazy prefill arenas, cohort arenas, and the cohort
 // prefix store all register their held bytes here under one cap.
 //
-// Design note (TICKET-02): we use an in-process mutex ledger with the same
-// typed-entry semantics as internal/localadmission.ReservationStore rather than
-// calling ReservationStore per request/chunk/trim, because ReservationStore
-// acquires a host file lock and rewrites JSON on disk on every mutation, which
-// is too costly for the per-request serving hot path while all four classes
-// live inside this single serve process.
-type inkling2ByteLedger struct {
-	mu       sync.Mutex
-	capBytes int64
-	entries  map[string]inkling2LedgerEntry
-	total    int64
-}
+// Design note (TICKET-02): backed by cohortbatch.ByteLedger rather than calling
+// ReservationStore per request/chunk/trim, avoiding host file locks and JSON
+// rewrites on the per-request serving hot path.
+type inkling2ByteLedger = cohortbatch.ByteLedger
 
 func newInkling2ByteLedger(capBytes int64) *inkling2ByteLedger {
-	return &inkling2ByteLedger{
-		capBytes: capBytes,
-		entries:  make(map[string]inkling2LedgerEntry),
-	}
-}
-
-// Set registers or updates key with kind and bytes. A non-positive byte count
-// deletes the entry so zero-sized entries never linger.
-func (l *inkling2ByteLedger) Set(key string, kind inkling2LedgerKind, bytes int64) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if prev, ok := l.entries[key]; ok {
-		l.total -= prev.bytes
-		delete(l.entries, key)
-	}
-	if bytes <= 0 {
-		return
-	}
-	if l.entries == nil {
-		l.entries = make(map[string]inkling2LedgerEntry)
-	}
-	l.entries[key] = inkling2LedgerEntry{kind: kind, bytes: bytes}
-	l.total += bytes
-}
-
-// Delete removes key from the ledger if present.
-func (l *inkling2ByteLedger) Delete(key string) {
-	l.Set(key, "", 0)
-}
-
-// Total returns the exact sum of all registered entries.
-func (l *inkling2ByteLedger) Total() int64 {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.total
-}
-
-// Cap returns the configured watermark in bytes.
-func (l *inkling2ByteLedger) Cap() int64 {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.capBytes
-}
-
-// SetCap updates the watermark in bytes.
-func (l *inkling2ByteLedger) SetCap(capBytes int64) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.capBytes = capBytes
-}
-
-// Fits reports whether adding delta bytes stays within the ledger watermark.
-func (l *inkling2ByteLedger) Fits(delta int64) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.total+delta <= l.capBytes
-}
-
-// Snapshot returns a consistent breakdown of all registered entries.
-func (l *inkling2ByteLedger) Snapshot() inkling2LedgerSnapshot {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	snap := inkling2LedgerSnapshot{
-		Total:   l.total,
-		Cap:     l.capBytes,
-		Entries: len(l.entries),
-	}
-	for _, e := range l.entries {
-		switch e.kind {
-		case inkling2LedgerSlot:
-			snap.SlotBytes += e.bytes
-		case inkling2LedgerLazyPrefill:
-			snap.LazyPrefillBytes += e.bytes
-		case inkling2LedgerCohortArena:
-			snap.CohortArenaBytes += e.bytes
-		case inkling2LedgerPrefixStore:
-			snap.PrefixStoreBytes += e.bytes
-		}
-	}
-	return snap
+	return cohortbatch.NewByteLedger(capBytes)
 }
 
 // Inkling2SlotMemoryStatus is the unified memory-decider status payload
 // reported for Inkling-2 serving: resident slot counts, ledger-backed held
 // bytes, sheddable idle bytes, pinned slot count, and last prefix hit time.
-type Inkling2SlotMemoryStatus struct {
-	Slots       int       `json:"slots"`
-	HeldBytes   int64     `json:"held_bytes"`
-	IdleBytes   int64     `json:"idle_bytes"`
-	PinnedCount int       `json:"pinned_count"`
-	LastHitTime time.Time `json:"last_hit_time,omitempty"`
-}
+type Inkling2SlotMemoryStatus = cohortbatch.SlotMemoryStatus
 
 // inkling2PrefixState holds per-engine ledger and trace state outside the
 // inkling2LoopEngine struct definition in serve_inkling2.go.

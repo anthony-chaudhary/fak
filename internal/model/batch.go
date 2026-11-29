@@ -97,6 +97,12 @@ func batchDecodeFastPathOK(cfg Config, quant bool) bool {
 	return batchPreNormFastPathOK(cfg, quant)
 }
 
+// BatchDecodeFastPathOK reports whether the shared-weight panel GEMM batched
+// decode lane covers cfg at quant precision.
+func BatchDecodeFastPathOK(cfg Config, quant bool) bool {
+	return batchDecodeFastPathOK(cfg, quant)
+}
+
 // batchPreNormFastPathOK reports whether the shared-weight panel GEMM lane (rect
 // prefill + decode) covers this config, or whether it must fall back to the per-user
 // serial Session path. The fast lane hardcodes the standard PreNorm q/k/v attention +

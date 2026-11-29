@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/anthony-chaudhary/fak/internal/cohortbatch"
 	"github.com/anthony-chaudhary/fak/internal/compute"
 	"github.com/anthony-chaudhary/fak/internal/enginestep"
 	"github.com/anthony-chaudhary/fak/internal/model"
@@ -186,6 +187,19 @@ func (p *InKernelPlanner) coalescesQwenDecode() bool {
 	return batch.Qwen35IndependentDecodeBatchPath() == compute.Qwen35IndependentDecodeBatchPath
 }
 
+// coalescesGenericDenseDecode opts any host PreNorm dense model covered by
+// model.BatchDecodeFastPathOK into the decode cohort coalescer when both
+// BatchDecode and CoalesceGenericDense are enabled.
+func (p *InKernelPlanner) coalescesGenericDenseDecode() bool {
+	if p == nil || !p.batchDecode || !p.coalesceGenericDense || p.m == nil || p.backend != nil {
+		return false
+	}
+	if p.denseGPULayers > 0 && p.denseGPULayers < p.m.Cfg.NumLayers {
+		return false
+	}
+	return model.BatchDecodeFastPathOK(p.m.Cfg, p.quant)
+}
+
 func (p *InKernelPlanner) runCoalescedGenerate(ctx context.Context, run func(context.Context) (inKernelGenerateResult, error)) (inKernelGenerateResult, error) {
 	return p.runCoalescedGenerateKind(ctx, run, inKernelCoalesceQwen)
 }
@@ -210,6 +224,19 @@ func (p *InKernelPlanner) runCoalescedGenerateKind(ctx context.Context, run func
 	if leader {
 		p.coalesceRunning = true
 	}
+	var notify chan struct{}
+	if p.coalesceGap > 0 {
+		if p.coalesceNotify == nil {
+			p.coalesceNotify = make(chan struct{}, 1)
+		}
+		notify = p.coalesceNotify
+		if !leader {
+			select {
+			case notify <- struct{}{}:
+			default:
+			}
+		}
+	}
 	hook := p.coalesceReadyHook
 	p.coalesceMu.Unlock()
 
@@ -219,6 +246,29 @@ func (p *InKernelPlanner) runCoalescedGenerateKind(ctx context.Context, run func
 			defer func() { hookPanic = recover() }()
 			if hook != nil {
 				hook()
+			} else if p.coalesceGap > 0 {
+				maxWait := p.coalesceMaxWait
+				if maxWait <= 0 {
+					maxWait = max(cohortbatch.DefaultMaxWait, p.coalesceGap)
+				}
+				limit := inKernelDecodeCohortMax
+				if kind == inKernelCoalesceV41 {
+					limit = 4
+				}
+				cohortbatch.WaitBurst(
+					cohortbatch.AdmissionConfig{
+						Gap:      p.coalesceGap,
+						MaxWait:  maxWait,
+						MaxWidth: limit,
+						Clock:    p.coalesceClock,
+					},
+					notify,
+					func() int {
+						p.coalesceMu.Lock()
+						defer p.coalesceMu.Unlock()
+						return len(p.coalesceReady)
+					},
+				)
 			} else {
 				runtime.Gosched()
 			}

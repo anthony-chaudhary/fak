@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"weak"
 
 	"github.com/anthony-chaudhary/fak/internal/compute"
@@ -122,6 +123,17 @@ type InKernelPlannerConfig struct {
 	// KVSpanEvict enables the model-side KV-MMU span quarantine/elision bridge (#579)
 	// on CPU planners (backend == nil) alongside FAK_INKERNEL_KVMMU=on.
 	KVSpanEvict bool
+	// CoalesceGap enables adaptive burst coalescing in the decode cohort
+	// coordinator: arrivals within CoalesceGap of each other share one cohort up
+	// to CoalesceMaxWait. Zero preserves the historical runtime.Gosched() yield.
+	CoalesceGap time.Duration
+	// CoalesceMaxWait bounds the maximum wait from cohort leader election when
+	// CoalesceGap > 0. Zero defaults to max(cohortbatch.DefaultMaxWait, CoalesceGap).
+	CoalesceMaxWait time.Duration
+	// CoalesceGenericDense opts any PreNorm dense model covered by
+	// model.BatchDecodeFastPathOK into the continuous-batch decode coalescer
+	// alongside BatchDecode=true. False preserves Qwen/V4.1-only coalescing.
+	CoalesceGenericDense bool
 }
 
 // NewInKernelPlannerWithConfig is the explicit configuration constructor for native planning.
@@ -156,6 +168,9 @@ func NewInKernelPlannerWithConfig(m *model.Model, tok *tokenizer.Tokenizer, mode
 		elideStaleReads:              cfg.ElideStaleReads,
 		deferColdTools:               cfg.DeferColdTools,
 		batchDecode:                  cfg.BatchDecode,
+		coalesceGap:                  cfg.CoalesceGap,
+		coalesceMaxWait:              cfg.CoalesceMaxWait,
+		coalesceGenericDense:         cfg.CoalesceGenericDense,
 		v41EngramLookAhead:           cfg.V41EngramLookAhead,
 		warmDiskModelIdentity:        strings.TrimSpace(cfg.WarmDiskModelIdentity),
 		deepSeekV41ChatProfile:       cfg.DeepSeekV41ChatProfile,

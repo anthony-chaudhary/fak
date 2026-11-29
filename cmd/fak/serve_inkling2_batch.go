@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/agent"
+	"github.com/anthony-chaudhary/fak/internal/cohortbatch"
 	"github.com/anthony-chaudhary/fak/internal/compute"
 	"github.com/anthony-chaudhary/fak/internal/ggufload"
 )
@@ -23,9 +24,9 @@ import (
 // concurrent HTTP clients finish parsing, tokenizing and templating, splitting one
 // burst into several narrow cohorts.
 const (
-	inkling2BatchGapDefault     = 4 * time.Millisecond
-	inkling2BatchMaxWaitDefault = 25 * time.Millisecond
-	inkling2BatchDurationMax    = 100 * time.Millisecond
+	inkling2BatchGapDefault     = cohortbatch.DefaultGap
+	inkling2BatchMaxWaitDefault = cohortbatch.DefaultMaxWait
+	inkling2BatchDurationMax    = cohortbatch.MaxDuration
 )
 
 // inkling2ServeBatchEnabled reads the explicit or backend-selected serving mode.
@@ -124,30 +125,16 @@ func inkling2CUDAPrefillDefaults(lookup func(string) (string, bool)) func(string
 
 func inkling2BatchDurationEnv(lookup func(string) (string, bool), name string, def time.Duration) (time.Duration, error) {
 	v, ok := lookup(name)
-	if !ok || v == "" {
+	if !ok {
 		return def, nil
 	}
-	d, err := time.ParseDuration(v)
-	if err != nil || d <= 0 || d > inkling2BatchDurationMax {
-		return 0, fmt.Errorf("%s=%q must be a duration in (0, %s]", name, v, inkling2BatchDurationMax)
-	}
-	return d, nil
+	return cohortbatch.ParseDurationBounded(name, v, def, inkling2BatchDurationMax)
 }
 
 // inkling2Clock is injected so admission timing is testable without real sleeps.
-type inkling2Clock interface {
-	Now() time.Time
-	// After arms a one-shot timer; stop releases it early.
-	After(d time.Duration) (c <-chan time.Time, stop func())
-}
+type inkling2Clock = cohortbatch.Clock
 
-type inkling2RealClock struct{}
-
-func (inkling2RealClock) Now() time.Time { return time.Now() }
-func (inkling2RealClock) After(d time.Duration) (<-chan time.Time, func()) {
-	t := time.NewTimer(d)
-	return t.C, func() { t.Stop() }
-}
+type inkling2RealClock = cohortbatch.RealClock
 
 type inkling2Admission struct {
 	gap, maxWait time.Duration
@@ -196,42 +183,12 @@ func inkling2ServeBatchRows(lookup func(string) (string, bool)) (int, error) {
 // caller has already gone is answered here and never takes a slot, so it is never
 // prefilled; a nil result means no live row was collected.
 func (a inkling2Admission) collect(first *inkling2QueuedRequest, queue <-chan *inkling2QueuedRequest) []*inkling2QueuedRequest {
-	if !inkling2RowLive(first) {
-		return nil
-	}
-	group := []*inkling2QueuedRequest{first}
-	deadline := a.clock.Now().Add(a.maxWait)
-	for len(group) < a.max {
-		select {
-		case r, ok := <-queue:
-			if !ok {
-				return group
-			}
-			if inkling2RowLive(r) {
-				group = append(group, r)
-			}
-			continue
-		default:
-		}
-		wait := min(a.gap, deadline.Sub(a.clock.Now()))
-		if wait <= 0 {
-			break
-		}
-		fire, stop := a.clock.After(wait)
-		select {
-		case r, ok := <-queue:
-			stop()
-			if !ok {
-				return group
-			}
-			if inkling2RowLive(r) {
-				group = append(group, r)
-			}
-		case <-fire:
-			return group
-		}
-	}
-	return group
+	return cohortbatch.Collect(
+		cohortbatch.AdmissionConfig{Gap: a.gap, MaxWait: a.maxWait, MaxWidth: a.max, Clock: a.clock},
+		first,
+		queue,
+		inkling2RowLive,
+	)
 }
 
 // inkling2RowLive reports whether the row's caller still waits. A row whose caller
@@ -264,22 +221,21 @@ type inkling2QueuedRequest struct {
 // before returning early, and close waits out an emit in flight, so the worker can
 // never call emit after its caller has returned.
 type inkling2RowSink struct {
-	mu     sync.Mutex
-	closed bool
-	emit   func(int) bool
+	once  sync.Once
+	inner *cohortbatch.RowSink[int]
+	emit  func(int) bool
 }
 
-func (s *inkling2RowSink) send(id int) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return !s.closed && s.emit(id)
+func (s *inkling2RowSink) sink() *cohortbatch.RowSink[int] {
+	s.once.Do(func() {
+		s.inner = cohortbatch.NewRowSink(s.emit)
+	})
+	return s.inner
 }
 
-func (s *inkling2RowSink) close() {
-	s.mu.Lock()
-	s.closed = true
-	s.mu.Unlock()
-}
+func (s *inkling2RowSink) send(id int) bool { return s.sink().Send(id) }
+
+func (s *inkling2RowSink) close() { s.sink().Close() }
 
 type inkling2QueuedResult struct {
 	gen agent.Inkling2LoopGeneration
@@ -379,12 +335,7 @@ type inkling2LoopBatchEngine struct {
 
 // Inkling2AutotuneStats captures live cohort/autotune counters from an
 // inkling2LoopBatchEngine.
-type Inkling2AutotuneStats struct {
-	ChunkStepdownsTotal     uint64
-	C1LongCtxFallbacksTotal uint64
-	LastCohortWidth         int64
-	LastChunkSize           int64
-}
+type Inkling2AutotuneStats = cohortbatch.AutotuneStats
 
 // AutotuneStats returns a snapshot of the batch engine's autotune counters.
 func (e *inkling2LoopBatchEngine) AutotuneStats() Inkling2AutotuneStats {
@@ -435,32 +386,21 @@ func inkling2ConfigSanityWarnings(lookup func(string) (string, bool), batchEnabl
 }
 
 type inkling2PrefixHitWatch struct {
-	mu     sync.Mutex
-	streak int
+	inner cohortbatch.PrefixHitWatch
 }
 
 // observe tracks consecutive large prompts (>=4096 tokens) with zero cached
 // prefix tokens and emits a rate-limited red-flag alert on the 2nd miss and
 // every 10th miss thereafter.
 func (w *inkling2PrefixHitWatch) observe(promptTokens, cachedTokens int, cacheEnabled bool) string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if cachedTokens > 0 {
-		w.streak = 0
-		return ""
+	if w.inner.Hint == "" {
+		w.inner.Hint = "default multi-turn usage is re-prefilling every turn from scratch; check FAK_INKLING2_BATCH_PREFIX_CACHE_MIB, FAK_INKLING2_PREFIX_REUSE, or dynamic prompt/tool jitter"
 	}
-	if promptTokens < 4096 {
-		return ""
-	}
-	w.streak++
-	if w.streak == 2 || (w.streak > 2 && (w.streak-2)%10 == 0) {
-		return fmt.Sprintf("RED FLAG: kv_prefix_zero_hit_streak turns=%d last_prompt_tokens=%d batch_prefix_cache=%t — default multi-turn usage is re-prefilling every turn from scratch; check FAK_INKLING2_BATCH_PREFIX_CACHE_MIB, FAK_INKLING2_PREFIX_REUSE, or dynamic prompt/tool jitter", w.streak, promptTokens, cacheEnabled)
-	}
-	return ""
+	return w.inner.Observe(promptTokens, cachedTokens, cacheEnabled)
 }
 
 const (
-	inkling2HoLBackfillMaxDefault = 2
+	inkling2HoLBackfillMaxDefault = cohortbatch.DefaultHoLBackfillMax
 	inkling2HoLBackfillMaxEnv     = "FAK_INKLING2_HOL_BACKFILL_MAX"
 )
 
@@ -798,43 +738,17 @@ func (e *inkling2LoopBatchEngine) ShedIdleSlots(needBytes int64) int64 {
 // 1) evict unpinned scalar slots in LRU order, 2) release cached arenas if
 // the watermark is still tight, 3) let the cohort allocate and run.
 func (e *inkling2LoopBatchEngine) admitCohortMemory(needBytes int64) {
-	if e.shedIdleSlots != nil {
-		shedNeed := needBytes
-		if e.ledger != nil {
-			snap := e.ledger.Snapshot()
-			if snap.Cap > 0 {
-				shedNeed = max(snap.Total+needBytes-snap.Cap, 0)
-			}
-		}
-		if shedNeed > 0 {
-			e.shedIdleSlots(shedNeed)
-		}
-	} else if e.evictIdleSlots != nil {
-		e.evictIdleSlots(needBytes)
-	}
-	if e.arenasCached && e.releaseArenas != nil && e.ledger != nil && !e.ledger.Fits(needBytes) {
-		e.releaseArenas()
-		e.arenasCached = false
-		e.ledger.Delete("cohort_arena")
-	}
+	cohortbatch.AdmitCohortMemory(e.ledger, needBytes, &e.arenasCached, e.shedIdleSlots, e.evictIdleSlots, e.releaseArenas)
 }
 
 // syncCohortLedger updates the unified byte ledger with the current cohort
 // arena and cross-request prefix store footprints.
 func (e *inkling2LoopBatchEngine) syncCohortLedger() {
-	if e.ledger == nil {
-		return
-	}
-	if e.cohortArenaBytes != nil {
-		b := e.cohortArenaBytes()
-		e.ledger.Set("cohort_arena", inkling2LedgerCohortArena, b)
-		if b > 0 {
-			e.lastArenaBytes = b
-		}
-	}
+	var prefixBytes func() int64
 	if e.prefixStats != nil {
-		e.ledger.Set("prefix_store", inkling2LedgerPrefixStore, e.prefixStats().HeldBytes)
+		prefixBytes = func() int64 { return e.prefixStats().HeldBytes }
 	}
+	cohortbatch.SyncCohortLedger(e.ledger, e.cohortArenaBytes, prefixBytes, &e.lastArenaBytes)
 }
 
 // splitGroup partitions a collected cohort into the sub-cohorts split plans, in plan
@@ -972,7 +886,7 @@ func (e *inkling2LoopBatchEngine) admitQueued(c *inkling2Cohort, maxPositions in
 		if !inkling2RowLive(r) {
 			continue
 		}
-		if r.sample != nil || ggufload.Inkling2InitialReservePositions(len(r.prompt), r.maxNew, e.initialDecodeHeadroom)-1 > maxPositions {
+		if r.sample != nil || r.draft != nil || ggufload.Inkling2InitialReservePositions(len(r.prompt), r.maxNew, e.initialDecodeHeadroom)-1 > maxPositions {
 			if e.pending == nil {
 				e.pending = r
 				if c.holBackfills >= e.holBackfillMax {

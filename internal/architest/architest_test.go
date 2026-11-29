@@ -69,6 +69,7 @@ var tier = map[string]int{
 	"power":           1, // cross-platform OS power assertion and wake-lock management; stdlib-only, off the hot path.
 	"telemetry":       1, // live runtime telemetry aggregation and Prometheus exposition; stdlib-only, off the hot path.
 	"enginestep":      1, // bounded native serving-loop step recorder (phase/decode-step/cohort histograms + recent-step ring) rendered as fak_engine_*; stdlib-only, O(buckets) per observe.
+	"cohortbatch":     1, // model-agnostic continuous-batching cohort scheduler, adaptive burst admission, closeable row sinks, unified byte ledger, and prefix hit watchdog; stdlib-only, imports nothing internal.
 	"issuesolved":     3, // issue resolution and proof verification helper.
 	"rawdecode":       3, // standalone raw decode executor for Qwen models.
 

@@ -29,6 +29,7 @@ import (
 
 	"github.com/anthony-chaudhary/fak/internal/cachemeta"
 	"github.com/anthony-chaudhary/fak/internal/cacheobs"
+	"github.com/anthony-chaudhary/fak/internal/cohortbatch"
 	"github.com/anthony-chaudhary/fak/internal/compute"
 	"github.com/anthony-chaudhary/fak/internal/enginestep"
 	"github.com/anthony-chaudhary/fak/internal/model"
@@ -186,13 +187,18 @@ type InKernelPlanner struct {
 	// a guessed mechanism.
 	concurrencyProfile *concurrencyProfiler
 
-	coalesceMu         sync.Mutex
-	coalesceReady      []*inKernelCoalesceRequest
-	coalesceRunning    bool
-	coalesceReadyHook  func()
-	coalesceBatchHook  func(int)
-	coalesceSharedHook func(panels int, macs int64)
-	coalesceCohortID   atomic.Uint64
+	coalesceMu           sync.Mutex
+	coalesceReady        []*inKernelCoalesceRequest
+	coalesceRunning      bool
+	coalesceReadyHook    func()
+	coalesceBatchHook    func(int)
+	coalesceSharedHook   func(panels int, macs int64)
+	coalesceCohortID     atomic.Uint64
+	coalesceGap          time.Duration
+	coalesceMaxWait      time.Duration
+	coalesceClock        cohortbatch.Clock
+	coalesceNotify       chan struct{}
+	coalesceGenericDense bool
 
 	reqMemMu      sync.Mutex
 	lastReqMemory RequestMemoryStats
@@ -779,7 +785,7 @@ func (p *InKernelPlanner) completeResolvedNative(ctx context.Context, messages [
 		// Flash is target-only and opt-in; unsupported exact layouts retain the
 		// lease through ordinary fallback, and never silently suppress speculation.
 		complete := false
-		coalesced := prepared.multimodal == nil && p.dflash2 == nil && p.coalescesQwenDecode()
+		coalesced := prepared.multimodal == nil && p.dflash2 == nil && (p.coalescesQwenDecode() || p.coalescesGenericDenseDecode())
 		coalesceKind := inKernelCoalesceQwen
 		if !coalesced && p.batchDecode && p.backend != nil && p.m.Cfg.IsDeepSeekV41() &&
 			p.speculativeEngine == nil && !p.vulkanMTP && p.vulkanMTPDraftFactory == nil && p.MetalMTPCoordinator() == nil {

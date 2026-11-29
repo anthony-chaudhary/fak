@@ -1,0 +1,36 @@
+{
+  "rows": [
+    {
+      "id": "cohortbatch-arenas-cached",
+      "canonical": "arenasCached (cohortbatch retained arena flag)",
+      "family": "cache",
+      "kind": "symbol",
+      "definition": "internal/cohortbatch/engine.go & cmd/fak/serve_inkling2_batch.go: boolean flag tracking whether cohort scratchpad arenas are currently retained between cohorts for reuse rather than released back to the unified byte ledger.",
+      "distinction": "Tracks whether cohort SCRATCHPAD ARENAS are retained across cohorts - NOT EvictIdleSlots (which sheds unpinned scalar slots to reclaim byte budget) and NOT the KV cache (tensor store).",
+      "distinct_from": ["cohortbatch-evict-idle-slots", "kv-cache"],
+      "aliases": [],
+      "grounding": "arenasCached",
+      "grounding_kind": "symbol",
+      "glossary_anchor": "",
+      "parent": "",
+      "verdict": "defined",
+      "gaps": []
+    },
+    {
+      "id": "cohortbatch-evict-idle-slots",
+      "canonical": "EvictIdleSlots (cohortbatch idle-slot eviction hook)",
+      "family": "evict",
+      "kind": "symbol",
+      "definition": "internal/cohortbatch/engine.go, internal/cohortbatch/ledger.go & cmd/fak/serve_inkling2_batch.go: callback hook invoked by AdmitCohortMemory to evict unpinned scalar slots in LRU order so a pending cohort fits within the unified byte ledger.",
+      "distinction": "Callback that RECLAIMS idle scalar slots before cohort admission - NOT arenasCached (which tracks retained cohort scratchpad arenas) and NOT the KV cache (tensor store).",
+      "distinct_from": ["cohortbatch-arenas-cached", "kv-cache"],
+      "aliases": ["evictIdleSlots"],
+      "grounding": "EvictIdleSlots",
+      "grounding_kind": "symbol",
+      "glossary_anchor": "",
+      "parent": "",
+      "verdict": "defined",
+      "gaps": []
+    }
+  ]
+}
