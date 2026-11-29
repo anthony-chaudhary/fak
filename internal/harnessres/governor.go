@@ -547,3 +547,44 @@ func DefaultGovernor() *DensityGovernor {
 func ResolveConcurrency(concurrencyArg string) int {
 	return DefaultGovernor().ResolveConcurrency(concurrencyArg)
 }
+
+// ShortageStage identifies the first trigger in the ordered memory-shortage chain.
+type ShortageStage string
+
+const (
+	ShortageNone         ShortageStage = "none"
+	ShortageFloor        ShortageStage = "floor"
+	ShortageRise         ShortageStage = "rise"
+	ShortageHarmToOthers ShortageStage = "harm_to_others"
+	ShortageOSPressure   ShortageStage = "os_pressure"
+)
+
+// ShortageInput supplies the signals evaluated in order:
+// floor -> rise -> harm-to-others -> OS pressure (e.g. Windows memory resource
+// notifications or Linux PSI critical events).
+type ShortageInput struct {
+	AvailBytes            uint64
+	FloorBytes            uint64
+	RiseBytes             uint64
+	RiseThreshold         uint64
+	HarmToOthers          bool
+	OSMemoryPressureEvent bool
+}
+
+// EvaluateMemoryShortage evaluates memory shortage in strict priority order:
+// floor -> rise -> harm-to-others -> OS pressure.
+func EvaluateMemoryShortage(in ShortageInput) (bool, ShortageStage) {
+	if in.FloorBytes > 0 && in.AvailBytes <= in.FloorBytes {
+		return true, ShortageFloor
+	}
+	if in.RiseThreshold > 0 && in.RiseBytes >= in.RiseThreshold {
+		return true, ShortageRise
+	}
+	if in.HarmToOthers {
+		return true, ShortageHarmToOthers
+	}
+	if in.OSMemoryPressureEvent {
+		return true, ShortageOSPressure
+	}
+	return false, ShortageNone
+}

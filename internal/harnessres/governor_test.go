@@ -493,3 +493,21 @@ func TestGovernorUpdateHost(t *testing.T) {
 		t.Fatalf("expected concurrency >= 2, got %d", c)
 	}
 }
+
+func TestEvaluateMemoryShortageOrderedStages(t *testing.T) {
+	if s, stage := EvaluateMemoryShortage(ShortageInput{AvailBytes: 100, FloorBytes: 200, RiseBytes: 50, RiseThreshold: 10, HarmToOthers: true, OSMemoryPressureEvent: true}); !s || stage != ShortageFloor {
+		t.Fatalf("got (%v, %s), want (true, floor)", s, stage)
+	}
+	if s, stage := EvaluateMemoryShortage(ShortageInput{AvailBytes: 500, FloorBytes: 200, RiseBytes: 50, RiseThreshold: 10, HarmToOthers: true, OSMemoryPressureEvent: true}); !s || stage != ShortageRise {
+		t.Fatalf("got (%v, %s), want (true, rise)", s, stage)
+	}
+	if s, stage := EvaluateMemoryShortage(ShortageInput{AvailBytes: 500, FloorBytes: 200, RiseBytes: 5, RiseThreshold: 10, HarmToOthers: true, OSMemoryPressureEvent: true}); !s || stage != ShortageHarmToOthers {
+		t.Fatalf("got (%v, %s), want (true, harm_to_others)", s, stage)
+	}
+	if s, stage := EvaluateMemoryShortage(ShortageInput{AvailBytes: 500, FloorBytes: 200, RiseBytes: 5, RiseThreshold: 10, HarmToOthers: false, OSMemoryPressureEvent: true}); !s || stage != ShortageOSPressure {
+		t.Fatalf("got (%v, %s), want (true, os_pressure)", s, stage)
+	}
+	if s, stage := EvaluateMemoryShortage(ShortageInput{AvailBytes: 500, FloorBytes: 200}); s || stage != ShortageNone {
+		t.Fatalf("got (%v, %s), want (false, none)", s, stage)
+	}
+}
