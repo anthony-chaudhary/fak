@@ -148,7 +148,7 @@ class ReleaseArtifactsWorkflowTest(unittest.TestCase):
         self.assertIn("ldd /usr/local/bin/fak | grep -q libcudart", self.text)
         self.assertIn("CUDA image version mismatch", self.text)
         self.assertIn('cuda_digest=${cuda_digest}', self.text)
-        self.assertIn("fold_max=120", self.text)
+        self.assertIn("fold_max=210", self.text)
         self.assertIn('if [ "$fold_ok" -ne 1 ]', self.text)
         self.assertIn("refusing to publish incomplete SHA256SUMS", self.text)
 
@@ -295,7 +295,7 @@ class ReleaseArtifactsWorkflowTest(unittest.TestCase):
 
     def test_announces_release_after_assets_land(self) -> None:
         self.assertIn("announce:", self.text)
-        self.assertIn("needs: [checksums, module-installable]", self.text)
+        self.assertIn("needs: [checksums, module-installable, verify-archives]", self.text)
         self.assertIn("needs: verify-release", self.text)
         self.assertIn("announce release to #releases", self.text)
         self.assertIn("FAK_SCOREBOARD_TOKEN: ${{ secrets.FAK_SCOREBOARD_TOKEN }}", self.text)

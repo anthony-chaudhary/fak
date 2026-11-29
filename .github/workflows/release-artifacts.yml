@@ -457,7 +457,7 @@ jobs:
           # take 30+ minutes, so poll for up to one hour before folding. Missing GPU
           # assets fail closed: checksums are not uploaded and Latest cannot advance.
           fold_attempt=1
-          fold_max=120
+          fold_max=210
           fold_ok=0
           while [ "$fold_attempt" -le "$fold_max" ]; do
             gh release download "$TAG" --dir "$tmp" --pattern '*.sha256' --clobber
@@ -905,6 +905,7 @@ jobs:
         run: go test ./internal/dependencyquarantine
 
       - name: Promote verified release to Latest
+        if: ${{ success() }}
         # Symmetric with the quarantine step below: verification demotes a bad
         # release, so it must PROMOTE a good one. Without this the front door
         # (github.com/.../releases) can lag HEAD — the release page created by

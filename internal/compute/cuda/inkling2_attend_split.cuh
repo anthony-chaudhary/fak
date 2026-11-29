@@ -476,12 +476,19 @@ __global__ void __launch_bounds__(INK2_ATS_TREE_GROUPS * 32)
 #define INK2_FLASH_MAX_SPLITS 512
 
 static __device__ __forceinline__ void ink2_flash_fp8x4(uint32_t raw, float &x0, float &x1, float &x2, float &x3) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
   uint32_t h0, h1;
   asm("cvt.rn.f16x2.e4m3x2 %0, %1;" : "=r"(h0) : "h"((uint16_t)(raw & 0xffffu)));
   asm("cvt.rn.f16x2.e4m3x2 %0, %1;" : "=r"(h1) : "h"((uint16_t)(raw >> 16)));
   const float2 a = __half22float2(*reinterpret_cast<const __half2 *>(&h0));
   const float2 b = __half22float2(*reinterpret_cast<const __half2 *>(&h1));
   x0 = a.x; x1 = a.y; x2 = b.x; x3 = b.y;
+#else
+  x0 = ink2_e4m3fn_decode((uint8_t)(raw & 0xffu));
+  x1 = ink2_e4m3fn_decode((uint8_t)((raw >> 8) & 0xffu));
+  x2 = ink2_e4m3fn_decode((uint8_t)((raw >> 16) & 0xffu));
+  x3 = ink2_e4m3fn_decode((uint8_t)((raw >> 24) & 0xffu));
+#endif
 }
 
 static __device__ __forceinline__ float ink2_flash_qdot4(uint32_t qa, uint32_t qb, float x0, float x1, float x2, float x3) {
