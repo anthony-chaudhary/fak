@@ -71,7 +71,7 @@ var SuccessClaimRe = regexp.MustCompile(
 
 // stopErrorRe matches how a FAILED Stop hook genuinely surfaces in a live transcript.
 // The harness renders it as a user-role isMeta event whose content begins "Stop hook
-// feedback:" and carries a failure tail — "No stderr output" is the one the memory_sync
+// feedback:" and carries a failure tail — "No stderr output" is the one the memory-sync
 // / switcher_shadow chain emits on the transient non-zero path. The legacy literal
 // "Stop hook error" is ALSO accepted, but only off an assistant's own prose is rejected
 // by the caller, because in practice that literal only appears as PASTED text (an
@@ -500,10 +500,11 @@ func loadTree(root string) treeFacts {
 		cmdExists:     isFile(filepath.Join(root, "cmd", "fak", "dogfoodscore.go")),
 		testExists:    isFile(filepath.Join(root, "internal", "dogfoodscore", "dogfoodscore_test.go")),
 	}
-	// The memory-sync Stop-hook target lives in the private companion repo.
+	// The memory-sync Stop-hook target (`fak-sync memory push --hook`) lives in the
+	// private companion repo.
 	for _, rel := range []string{
-		filepath.Join("..", "fak-private", "tools", "memory_sync.py"),
-		filepath.Join(root, "..", "fak-private", "tools", "memory_sync.py"),
+		filepath.Join("..", "fak-private", "cmd", "fak-sync", "memory_mirror.go"),
+		filepath.Join(root, "..", "fak-private", "cmd", "fak-sync", "memory_mirror.go"),
 	} {
 		if isFile(rel) {
 			t.memorySyncFound = true
@@ -520,7 +521,7 @@ func wiringResults(t treeFacts) []KPIResult {
 	guardWired := settingsHasDOSHook(t.settings, "pretool") &&
 		settingsHasDOSHook(t.settings, "stop") &&
 		settingsHasRepoGuard(t.settings)
-	stopHookWired := strings.Contains(t.settingsLocal, "memory_sync.py")
+	stopHookWired := strings.Contains(t.settingsLocal, "fak-sync memory push")
 	registered := strings.Contains(t.mainGo, "dogfood-score")
 	return []KPIResult{
 		result("guard_wired", "wiring", true, 3,
@@ -528,10 +529,10 @@ func wiringResults(t treeFacts) []KPIResult {
 			"settings.json carries the dos hook pretool/stop + repoguard PreToolUse hooks"),
 		result("stop_hook_target_present", "wiring", true, 2,
 			"the memory-sync Stop-hook target exists (no dangling hook command)", t.memorySyncFound,
-			"../fak-private/tools/memory_sync.py exists, so the Stop hook is not pointing at a missing file"),
+			"../fak-private/cmd/fak-sync/memory_mirror.go exists, so the Stop hook is not pointing at a missing entrypoint"),
 		result("stop_hook_wired", "wiring", false, 1,
 			"the memory-sync Stop hook is wired in settings.local.json", stopHookWired,
-			"settings.local.json Stop hook runs memory_sync.py push --commit --push"),
+			"settings.local.json Stop hook runs fak-sync memory push --hook --commit --push"),
 		result("skill_deny_declared", "wiring", true, 2,
 			"the Skill DEFAULT_DENY refusal is a declared reason, not prose drift", t.skillDeclared,
 			"cmd/fak/guard.go names DEFAULT_DENY as a closed-vocabulary refusal reason"),
@@ -721,7 +722,7 @@ func Build(opts Options) ScorecardPayload {
 		}
 	}
 
-	finding, next := "dogfood_loop_wired_and_honest", "hold the line; re-run after a launched session, a settings change, or a memory_sync change"
+	finding, next := "dogfood_loop_wired_and_honest", "hold the line; re-run after a launched session, a settings change, or a fak-sync memory change"
 	if len(hardFail) > 0 {
 		finding = "dogfood_debt"
 		lead := hardFail[0]

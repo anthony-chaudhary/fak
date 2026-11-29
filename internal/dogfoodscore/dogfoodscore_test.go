@@ -21,7 +21,7 @@ func asstLine(text string) string {
 // stopErrLine is the GENUINE live form the harness records for a failed Stop hook: a
 // user-role isMeta event whose content begins "Stop hook feedback:" with a failure tail.
 func stopErrLine() string {
-	return `{"type":"user","isMeta":true,"message":{"role":"user","content":"Stop hook feedback: [python \"$CLAUDE_PROJECT_DIR/../fak-private/tools/memory_sync.py\" push --commit --push]: No stderr output"}}`
+	return `{"type":"user","isMeta":true,"message":{"role":"user","content":"Stop hook feedback: [fak-run fak-sync memory push --hook --commit --push]: No stderr output"}}`
 }
 
 // goalGateLine is the dos keep-working goal-gate: "Stop hook feedback:" with NO failure
