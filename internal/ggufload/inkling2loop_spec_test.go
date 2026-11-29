@@ -645,3 +645,82 @@ func TestInkling2Spec128kNVFP4DSparkVRAMBudget(t *testing.T) {
 			float64(totalPostWeights)/(1<<30))
 	}
 }
+
+type fakeFallbackDrafter struct {
+	draftCalls   int
+	observeCalls int
+	reply        []int
+}
+
+func (f *fakeFallbackDrafter) Draft([]int, int) []int {
+	f.draftCalls++
+	return append([]int(nil), f.reply...)
+}
+
+func (f *fakeFallbackDrafter) Observe(*inkling2Resident, []int, int) error {
+	f.observeCalls++
+	return nil
+}
+
+func TestInkling2HybridPromptLookupDrafter(t *testing.T) {
+	// 1. Match of 15 tokens (< 16) must fall back to DSpark.
+	prompt15 := make([]int, 0, 40)
+	for i := 1; i <= 15; i++ {
+		prompt15 = append(prompt15, 100+i)
+	}
+	prompt15 = append(prompt15, 901, 902, 903, 904, 905, 906, 907, 908)
+	fb := &fakeFallbackDrafter{reply: []int{777, 778}}
+	d := newInkling2HybridDrafter(prompt15, fb)
+
+	shortHist := make([]int, 15)
+	for i := 1; i <= 15; i++ {
+		shortHist[i-1] = 100 + i
+	}
+	got := d.Draft(shortHist, 8)
+	if fb.draftCalls != 1 || len(got) != 2 || got[0] != 777 {
+		t.Fatalf("15-token match: draftCalls=%d got=%v, want fallback [777 778]", fb.draftCalls, got)
+	}
+
+	// 2. Match of >= 16 tokens proposes up to 7 tokens and skips fallback.
+	prompt16 := make([]int, 0, 30)
+	for i := 1; i <= 16; i++ {
+		prompt16 = append(prompt16, 200+i)
+	}
+	prompt16 = append(prompt16, 501, 502, 503, 504, 505, 506, 507, 508, 509)
+	fb2 := &fakeFallbackDrafter{reply: []int{888}}
+	d2 := newInkling2HybridDrafter(prompt16, fb2)
+
+	matchHist := make([]int, 16)
+	for i := 1; i <= 16; i++ {
+		matchHist[i-1] = 200 + i
+	}
+	got2 := d2.Draft(matchHist, 8)
+	if fb2.draftCalls != 0 {
+		t.Fatalf("16-token match called fallback %d times, want 0", fb2.draftCalls)
+	}
+	want2 := []int{501, 502, 503, 504, 505, 506, 507}
+	if len(got2) != len(want2) {
+		t.Fatalf("16-token match len=%d got=%v, want %v", len(got2), got2, want2)
+	}
+	for i := range want2 {
+		if got2[i] != want2[i] {
+			t.Fatalf("16-token match got[%d]=%d, want %d", i, got2[i], want2[i])
+		}
+	}
+	if err := d2.Observe(nil, got2, len(got2)); err != nil || fb2.observeCalls != 1 {
+		t.Fatalf("Observe err=%v observeCalls=%d, want nil and 1", err, fb2.observeCalls)
+	}
+
+	// 3. Eviction past 8192-token ring falls back instead of reading overwritten slots.
+	fb3 := &fakeFallbackDrafter{reply: []int{999}}
+	d3 := newInkling2HybridDrafter(prompt16, fb3)
+	filler := make([]int, inkling2HybridRingSize+32+16)
+	for i := 0; i < inkling2HybridRingSize+32; i++ {
+		filler[i] = 10000 + i
+	}
+	copy(filler[inkling2HybridRingSize+32:], matchHist)
+	got3 := d3.Draft(filler, 8)
+	if fb3.draftCalls != 1 || len(got3) != 1 || got3[0] != 999 {
+		t.Fatalf("evicted >8192-token match: draftCalls=%d got=%v, want fallback [999]", fb3.draftCalls, got3)
+	}
+}

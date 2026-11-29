@@ -573,10 +573,11 @@ func inkling2SpecGreedyUntilContext(ctx context.Context, m *Inkling2LoopModel, b
 		depth = min(depth, dm.HP.Block-1)
 		out, st, err = inkling2ResidentSpecGreedyUntilContext(ctx, m, be, prompt, n, depth, eos, func(s *inkling2Resident) (inkling2Drafter, error) {
 			d, err := s.attachDraft(dm)
-			if err == nil {
-				d.steps = depth
+			if err != nil {
+				return nil, err
 			}
-			return inkling2DSparkDrafter{d}, err
+			d.steps = depth
+			return newInkling2HybridDrafter(prompt, inkling2DSparkDrafter{d}), nil
 		})
 	case inkling2DraftDFlash:
 		if dflashDir == "" {
@@ -757,4 +758,138 @@ func (s *Inkling2ServeSpec) OpenSession() (Inkling2LoopSession, error) {
 		return NewInkling2LoopSession(s.m, s.be)
 	}
 	return newInkling2LoopSpecResidentSession(s.m, s.be, s.depth, s.kind, s.dspark, s.dflash2)
+}
+
+const (
+	inkling2HybridRingSize    = 8192
+	inkling2HybridHashBuckets = 4096
+	inkling2HybridMinMatch    = 16
+	inkling2HybridMaxDraft    = 7
+)
+
+// inkling2HybridDrafter pairs an 8192-token prompt-lookup ring with a two-entry
+// hash index in front of a neural fallback drafter (such as DSpark). A suffix
+// match of at least 16 tokens proposes up to 7 tokens and skips the fallback;
+// misses delegate to the fallback while keeping its state synchronized.
+type inkling2HybridDrafter struct {
+	prompt   []int
+	fallback inkling2Drafter
+
+	ring    [inkling2HybridRingSize]int
+	buckets [inkling2HybridHashBuckets][2]int // stores absolute end position + 1 (0 = empty)
+	total   int                               // total tokens ingested (prompt + seen history)
+	seen    int                               // emitted history tokens ingested
+}
+
+func newInkling2HybridDrafter(prompt []int, fallback inkling2Drafter) *inkling2HybridDrafter {
+	d := &inkling2HybridDrafter{
+		prompt:   append([]int(nil), prompt...),
+		fallback: fallback,
+	}
+	for _, tok := range prompt {
+		d.push(tok)
+	}
+	return d
+}
+
+func (d *inkling2HybridDrafter) push(tok int) {
+	pos := d.total
+	d.ring[pos%inkling2HybridRingSize] = tok
+	d.total++
+	if d.total >= inkling2HybridMinMatch {
+		b := d.suffixHash(pos) & (inkling2HybridHashBuckets - 1)
+		// Two-entry shift: keep the two most recent positions for this suffix hash.
+		d.buckets[b][1] = d.buckets[b][0]
+		d.buckets[b][0] = pos + 1
+	}
+}
+
+func (d *inkling2HybridDrafter) suffixHash(endPos int) uint32 {
+	var h uint32 = 2166136261
+	start := endPos - inkling2HybridMinMatch + 1
+	for i := start; i <= endPos; i++ {
+		h ^= uint32(d.ring[i%inkling2HybridRingSize])
+		h *= 16777619
+	}
+	return h
+}
+
+func (d *inkling2HybridDrafter) sync(history []int) {
+	if len(history) < d.seen || (d.seen > 0 && d.ring[(d.total-1)%inkling2HybridRingSize] != history[d.seen-1]) {
+		d.total = 0
+		d.seen = 0
+		clear(d.buckets[:])
+		for _, tok := range d.prompt {
+			d.push(tok)
+		}
+	}
+	for _, tok := range history[d.seen:] {
+		d.push(tok)
+	}
+	d.seen = len(history)
+}
+
+func (d *inkling2HybridDrafter) lookup(k int) []int {
+	if k <= 0 || d.total < inkling2HybridMinMatch {
+		return nil
+	}
+	endPos := d.total - 1
+	minValid := 0
+	if d.total > inkling2HybridRingSize {
+		minValid = d.total - inkling2HybridRingSize
+	}
+	b := d.suffixHash(endPos) & (inkling2HybridHashBuckets - 1)
+	for _, slot := range d.buckets[b] {
+		if slot == 0 {
+			continue
+		}
+		candEnd := slot - 1
+		if candEnd >= endPos || candEnd-inkling2HybridMinMatch+1 < minValid {
+			continue
+		}
+		if candEnd+1 >= d.total {
+			continue
+		}
+		match := true
+		for j := 0; j < inkling2HybridMinMatch; j++ {
+			if d.ring[(candEnd-j)%inkling2HybridRingSize] != d.ring[(endPos-j)%inkling2HybridRingSize] {
+				match = false
+				break
+			}
+		}
+		if !match {
+			continue
+		}
+		take := min(k, inkling2HybridMaxDraft, endPos-candEnd)
+		out := make([]int, take)
+		for j := 0; j < take; j++ {
+			out[j] = d.ring[(candEnd+1+j)%inkling2HybridRingSize]
+		}
+		return out
+	}
+	return nil
+}
+
+func (d *inkling2HybridDrafter) Draft(history []int, k int) []int {
+	d.sync(history)
+	if props := d.lookup(k); len(props) > 0 {
+		return props
+	}
+	if d.fallback == nil {
+		return nil
+	}
+	return d.fallback.Draft(history, k)
+}
+
+func (d *inkling2HybridDrafter) Observe(s *inkling2Resident, fed []int, keep int) error {
+	if d.fallback == nil {
+		return nil
+	}
+	return d.fallback.Observe(s, fed, keep)
+}
+
+func (d *inkling2HybridDrafter) ObserveCost(w int, dur time.Duration) {
+	if c, ok := d.fallback.(inkling2CostObserver); ok {
+		c.ObserveCost(w, dur)
+	}
 }
