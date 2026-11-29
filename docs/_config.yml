@@ -9,12 +9,12 @@
 # matter; jekyll-sitemap generates /sitemap.xml automatically. Both are allow-listed
 # on GitHub Pages. The pages-theme below invokes {% seo %} in its <head>.
 
-title: "Netra Fused Agent Kernel (`fak`)"
+title: "fak — a local coding runtime"
 description: >-
-  Netra Fused Agent Kernel (`fak`): one Go binary you put in front of the AI agent you
-  already run — Claude Code, Codex, Cursor, or any OpenAI / Anthropic / MCP client.
-  Cheaper long sessions, the right model per call, fewer wasted turns, and an auditable
-  verdict for every tool call.
+  fak is a local coding runtime: run a coding model on your own computer with one Go
+  binary, keep your prompts local, and route your coding agent (Claude Code, Codex,
+  Cursor, or any OpenAI / Anthropic / MCP client) through a gateway; an opt-in
+  fail_closed policy allows reads and blocks writes.
 author: Anthony Chaudhary
 lang: en
 
@@ -30,7 +30,7 @@ plugins:
 
 # jekyll-seo-tag extras
 social:
-  name: Netra Fused Agent Kernel (`fak`)
+  name: "fak — a local coding runtime"
   links:
     - "https://github.com/anthony-chaudhary/fak"
 github:

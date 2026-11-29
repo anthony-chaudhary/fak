@@ -30,7 +30,7 @@ FG = (230, 237, 243)       # near-white
 MUTED = (139, 148, 158)    # gray
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OUT = os.path.join(ROOT, "visuals", "social-preview.png")
+OUT = os.environ.get("SOCIAL_PREVIEW_OUT") or os.path.join(ROOT, "visuals", "social-preview.png")
 
 FONT_DIRS = [
     r"C:\Windows\Fonts",
@@ -64,6 +64,33 @@ def text_w(draw, s, f):
     return draw.textbbox((0, 0), s, font=f)[2]
 
 
+# Card copy. Every claim here must trace to README.md or a published benchmark
+# receipt; tools/gen_social_preview_test.py guards retired phrasing and overflow.
+KICKER = "a local coding runtime"
+TITLE = "fak"
+SUBTITLE = (
+    "Run a coding model on your own computer,",
+    "and route your agent through an opt-in read-only gate.",
+)
+PILLS = (
+    ("fak up  ·  one-command local model", ACCENT),
+    ("opt-in fail_closed  ·  writes blocked", ACCENT2),
+)
+FOOTER = (
+    "1.84× lower median TTFT vs realugbun llama.cpp (RTX 5080, 4 concurrent, 2K prompt)",
+    "Metal  ·  CUDA  ·  Vulkan  ·  CPU  ·  Go  ·  Apache-2.0",
+    "github.com/anthony-chaudhary/fak",
+)
+PAD = 80
+# Font sizes shared by main() and the fit test so they cannot drift.
+SIZE_KICKER, SIZE_TITLE, SIZE_SUB, SIZE_PILL, SIZE_FOOT = 28, 96, 36, 30, 26
+
+
+def card_lines():
+    """Every text run drawn on the card, for tests and audits."""
+    return [KICKER, TITLE, *SUBTITLE, *(label for label, _ in PILLS), *FOOTER]
+
+
 def main():
     img = Image.new("RGB", (W, H), BG)
     d = ImageDraw.Draw(img)
@@ -71,52 +98,41 @@ def main():
     # Accent bar down the left edge.
     d.rectangle([0, 0, 12, H], fill=ACCENT)
 
-    f_kicker = font(MONO_CANDIDATES, 28)
-    f_title = font(BOLD_CANDIDATES, 96)
-    f_sub = font(REG_CANDIDATES, 36)
-    f_pill = font(REG_CANDIDATES, 30)
-    f_foot = font(REG_CANDIDATES, 28)
+    f_kicker = font(MONO_CANDIDATES, SIZE_KICKER)
+    f_title = font(BOLD_CANDIDATES, SIZE_TITLE)
+    f_sub = font(REG_CANDIDATES, SIZE_SUB)
+    f_pill = font(REG_CANDIDATES, SIZE_PILL)
+    f_foot = font(REG_CANDIDATES, SIZE_FOOT)
 
-    pad = 80
-    y = 70
+    pad = PAD
+    y = 60
 
-    # Kicker
-    d.text((pad, y), "the agent kernel", font=f_kicker, fill=ACCENT)
-    y += 56
+    d.text((pad, y), KICKER, font=f_kicker, fill=ACCENT)
+    y += 52
 
-    # Title
-    d.text((pad, y), "fak", font=f_title, fill=FG)
-    y += 120
+    d.text((pad, y), TITLE, font=f_title, fill=FG)
+    y += 118
 
-    # Subtitle (the thesis, in plain words)
-    d.text((pad, y), "Treat the model like an untrusted program,",
-           font=f_sub, fill=FG)
-    y += 46
-    d.text((pad, y), "and the tool call like a syscall.", font=f_sub, fill=FG)
-    y += 84
+    for line in SUBTITLE:
+        d.text((pad, y), line, font=f_sub, fill=FG)
+        y += 46
+    y += 34
 
-    # Two capability pills
-    pills = [
-        ("default-deny permission gate", ACCENT),
-        ("addressable bit-exact KV cache", ACCENT2),
-    ]
     px = pad
-    for label, color in pills:
+    for label, color in PILLS:
         tw = text_w(d, label, f_pill)
         box_w = tw + 56
         d.rounded_rectangle([px, y, px + box_w, y + 56], radius=28,
                             outline=color, width=2, fill=PANEL)
         d.text((px + 28, y + 11), label, font=f_pill, fill=color)
         px += box_w + 24
-    y += 110
+    y += 100
 
-    # Footer line
-    d.text((pad, y),
-           "prompt-injection containment + cache-efficient self-hosted LLM agent fleets",
-           font=f_foot, fill=MUTED)
+    d.text((pad, y), FOOTER[0], font=f_foot, fill=FG)
     y += 40
-    d.text((pad, y), "Go  ·  Apache-2.0  ·  github.com/anthony-chaudhary/fak",
-           font=f_foot, fill=MUTED)
+    for line in FOOTER[1:]:
+        d.text((pad, y), line, font=f_foot, fill=MUTED)
+        y += 36
 
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     img.save(OUT, "PNG")
