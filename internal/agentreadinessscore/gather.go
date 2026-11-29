@@ -25,6 +25,10 @@ func gather(root string) ([]KPI, map[string]int) {
 	}
 	llmsPresent := present(llmsFile)
 	llmsFullPresent := present(llmsFullFile)
+	var llmsDrift []string
+	if llmsPresent {
+		llmsDrift = llmsMapDriftDefects(root, texts[llmsFile])
+	}
 	idEvidence, idMissing := findIdentityEvidence(texts)
 	var deadLinks []string
 	for _, doc := range orientationDocs {
@@ -62,10 +66,36 @@ func gather(root string) ([]KPI, map[string]int) {
 	guardMissing := missingGuardrails(agentsText)
 
 	var toolFiles []string
+	toolSet := map[string]bool{}
 	toolRe := regexp.MustCompile(`tools/[^/]*scorecard[^/]*\.py$`)
+	goScoreRe := regexp.MustCompile(`cmd/fak/[^/]*score[^/]*\.go$`)
+	addTool := func(rel string) {
+		if toolSet[rel] {
+			return
+		}
+		if toolRe.MatchString(rel) && !strings.HasSuffix(rel, "_test.py") {
+			toolSet[rel] = true
+			toolFiles = append(toolFiles, rel)
+			return
+		}
+		if goScoreRe.MatchString(rel) && !strings.HasSuffix(rel, "_test.go") {
+			txt := safeRead(root, rel)
+			if strings.Contains(txt, "flag.NewFlagSet") || strings.Contains(txt, "scorecardCmdSetup") {
+				toolSet[rel] = true
+				toolFiles = append(toolFiles, rel)
+			}
+		}
+	}
 	for _, f := range trackedList {
-		if toolRe.MatchString(f) && !strings.HasSuffix(f, "_test.py") {
-			toolFiles = append(toolFiles, f)
+		addTool(f)
+	}
+	for _, pat := range []string{filepath.Join("tools", "*scorecard*.py"), filepath.Join("cmd", "fak", "*score*.go")} {
+		if matches, _ := filepath.Glob(filepath.Join(root, pat)); matches != nil {
+			for _, m := range matches {
+				if relOS, err := filepath.Rel(root, m); err == nil {
+					addTool(filepath.ToSlash(relOS))
+				}
+			}
 		}
 	}
 	sort.Strings(toolFiles)
@@ -141,7 +171,7 @@ func gather(root string) ([]KPI, map[string]int) {
 	kpis := []KPI{
 		kpiAgentsEntrypoint(agentsText, present(agentsFile)),
 		kpiAgentConfig(missingAgentConfigs(configPresent)),
-		kpiLLMSMap(llmsPresent, llmsFullPresent),
+		kpiLLMSMapWithDrift(llmsPresent, llmsFullPresent, llmsDrift),
 		kpiIdentityStatementWithEvidence(idEvidence, idMissing),
 		kpiEntryLinksResolve(deadLinks),
 		kpiFirstCommand(fcFound, fcWhere),
@@ -260,4 +290,78 @@ func readGatherInputs(root string) gatherInputs {
 		texts:       texts,
 		pasteTexts:  pasteTexts,
 	}
+}
+
+var (
+	llmsVersionClaimRe = regexp.MustCompile(`(?m)(?:Version:\s*\*\*v?([0-9]+\.[0-9]+\.[0-9]+)\*\*|` + "`fak`" + `\s+v([0-9]+\.[0-9]+\.[0-9]+)|cmd/fak@v([0-9]+\.[0-9]+\.[0-9]+))`)
+	llmsXDepCountRe    = regexp.MustCompile(`(?i)\b(zero|one|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+(?:` + "`" + `)?golang\.org/x(?:` + "`" + `)?\s+dependenc(?:y|ies)\b`)
+	goModXDepRe        = regexp.MustCompile(`(?m)^\s*(?:require\s+)?(golang\.org/x/[A-Za-z0-9_.\-]+)`)
+)
+
+func wordOrIntCount(tok string) (int, bool) {
+	switch strings.ToLower(strings.TrimSpace(tok)) {
+	case "zero":
+		return 0, true
+	case "one":
+		return 1, true
+	case "two":
+		return 2, true
+	case "three":
+		return 3, true
+	case "four":
+		return 4, true
+	case "five":
+		return 5, true
+	case "six":
+		return 6, true
+	case "seven":
+		return 7, true
+	case "eight":
+		return 8, true
+	case "nine":
+		return 9, true
+	case "ten":
+		return 10, true
+	}
+	var n int
+	if _, err := fmt.Sscanf(tok, "%d", &n); err == nil {
+		return n, true
+	}
+	return 0, false
+}
+
+// llmsMapDriftDefects cross-checks llms.txt version claims against VERSION and
+// golang.org/x dependency count claims against go.mod.
+func llmsMapDriftDefects(root, llmsText string) []string {
+	var defects []string
+	version := strings.TrimSpace(safeRead(root, "VERSION"))
+	if version != "" {
+		for _, m := range llmsVersionClaimRe.FindAllStringSubmatch(llmsText, -1) {
+			claimed := m[1]
+			if claimed == "" {
+				claimed = m[2]
+			}
+			if claimed == "" {
+				claimed = m[3]
+			}
+			if claimed != "" && claimed != version {
+				defects = append(defects, fmt.Sprintf("llms.txt states version %s, but VERSION is %s", claimed, version))
+			}
+		}
+	}
+	goMod := safeRead(root, goModFile)
+	if goMod != "" {
+		seen := map[string]bool{}
+		for _, m := range goModXDepRe.FindAllStringSubmatch(goMod, -1) {
+			seen[m[1]] = true
+		}
+		if len(seen) > 0 {
+			for _, m := range llmsXDepCountRe.FindAllStringSubmatch(llmsText, -1) {
+				if claimed, ok := wordOrIntCount(m[1]); ok && claimed != len(seen) {
+					defects = append(defects, fmt.Sprintf("llms.txt states %d golang.org/x dependency/ies, but go.mod has %d", claimed, len(seen)))
+				}
+			}
+		}
+	}
+	return dedup(defects)
 }

@@ -419,6 +419,18 @@ func TestHonestyLedgerKpi(t *testing.T) {
 	if k := kpiHonestyLedger(true, 33, nil); len(k.Defects) != 0 || !strings.Contains(k.Detail, "33 claim record(s), 0 violation(s)") {
 		t.Errorf("clean ledger => %v", k.Defects)
 	}
+	// Violations > 8 must NOT be capped or hidden in soft.
+	many := make([]string, 12)
+	for i := range many {
+		many[i] = "docs/claims/x.md:1: EXPOSURE_UNDECLARED: unclosed"
+	}
+	uncapped := kpiHonestyLedger(true, 12, many)
+	if len(uncapped.Defects) != 12 {
+		t.Errorf("honesty_ledger capped violations at %d, want all 12 in Defects", len(uncapped.Defects))
+	}
+	if len(uncapped.Soft) != 0 {
+		t.Errorf("honesty_ledger must not hide overflow violations in Soft, got %v", uncapped.Soft)
+	}
 }
 
 func TestIntegrationRecipesKpi(t *testing.T) {
@@ -486,6 +498,13 @@ func TestMachineConsumableIsSoft(t *testing.T) {
 	if k.Score != 75 || len(k.Soft) != 2 {
 		t.Errorf("6/8 => score %d, soft %d; want 75, 2", k.Score, len(k.Soft))
 	}
+	zero := kpiMachineConsumable(0, 0, nil)
+	if zero.Score != 0 || len(zero.Soft) == 0 {
+		t.Errorf("0/0 machine_consumable must fail closed with score 0 and soft signal, got %+v", zero)
+	}
+	if !toolHasJSON(`fs.Bool("json", false, "emit JSON")`) {
+		t.Error("toolHasJSON must recognize Go flag.Bool(\"json\", ...)")
+	}
 }
 
 // --- paste-and-run success KPIs ---------------------------------------------
@@ -541,6 +560,10 @@ func TestFirstCommandRunsKpi(t *testing.T) {
 	if len(ok.Defects) != 0 || ok.Score != 100 || ok.Group != "adopt" {
 		t.Errorf("clean => %+v", ok)
 	}
+	noPolicy := kpiFirstCommandRuns(true, true, "", false)
+	if len(noPolicy.Defects) != 0 || noPolicy.Score != 100 || strings.Contains(noPolicy.Detail, "policy  resolves") {
+		t.Errorf("empty policyRef must not render double-space 'policy  resolves', got %+v", noPolicy)
+	}
 	miss := kpiFirstCommandRuns(true, false, "examples/gone.json", false)
 	if len(miss.Defects) != 1 || !strings.Contains(miss.Defects[0], "doesn't exist") {
 		t.Errorf("missing policy => %+v", miss)
@@ -550,8 +573,8 @@ func TestFirstCommandRunsKpi(t *testing.T) {
 		t.Errorf("secret key => %+v", keyed)
 	}
 	absent := kpiFirstCommandRuns(false, true, "", false)
-	if len(absent.Defects) != 0 || absent.Score != 100 {
-		t.Errorf("no first command => abstain, got %+v", absent)
+	if len(absent.Defects) == 0 || absent.Score != 0 {
+		t.Errorf("no first command => fail closed (score 0 + defect), got %+v", absent)
 	}
 }
 
@@ -876,8 +899,8 @@ func TestRefusalRecoveryMappedKpi(t *testing.T) {
 			t.Errorf("defect missing 'recovery': %q", d)
 		}
 	}
-	if k := kpiRefusalRecoveryMapped(nil, 0); k.Score != 100 {
-		t.Errorf("unparsable dos.toml (total 0) => abstain clean, got score %d", k.Score)
+	if k := kpiRefusalRecoveryMapped(nil, 0); k.Score != 0 || len(k.Defects) == 0 {
+		t.Errorf("unparsable dos.toml (total 0) => fail closed (score 0 + defect), got %+v", k)
 	}
 }
 
@@ -905,8 +928,8 @@ func TestQuickstartSuccessSignalKpi(t *testing.T) {
 	if len(bad.Defects) != 1 || bad.Score != 40 || !strings.Contains(bad.Defects[0], "expected") {
 		t.Errorf("no signal => %+v", bad)
 	}
-	if absent := kpiQuickstartSuccessSignal(false, false); len(absent.Defects) != 0 || absent.Score != 100 {
-		t.Errorf("no first command => abstain, got %+v", absent)
+	if absent := kpiQuickstartSuccessSignal(false, false); len(absent.Defects) == 0 || absent.Score != 0 {
+		t.Errorf("no first command => fail closed (score 0 + defect), got %+v", absent)
 	}
 }
 

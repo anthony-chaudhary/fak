@@ -56,17 +56,43 @@ const DebtKey = "default_value_debt"
 // default-value debt reappears.
 const CleanFloor = 0
 
-// FlagSources are the two surfaces whose value-flags this card classifies. guard.go is
-// the flagship `fak guard -- claude` proxy; serve.go is the in-kernel serve loop. Both
-// define their knobs with the same flag.FlagSet idiom, so one parser reads both.
+// FlagSources names the canonical entry surfaces parsed by cross-repo featureindex
+// consumers; FlagSourceGlobs expands dynamically over all guard*.go and serve*.go splits
+// (excluding *_test.go) in BuildAsOf so split files are never silently missed.
 var FlagSources = []string{
 	"cmd/fak/guard.go",
 	"cmd/fak/serve.go",
 }
 
-// AmplificationSurface is the exit-summary source whose kernel.Counters fold check
-// grades. It is the file that renders the `fak guard:` exit lines.
-const AmplificationSurface = "cmd/fak/guard.go"
+// FlagSourceGlobs lists the surface globs scanned dynamically by BuildAsOf.
+var FlagSourceGlobs = []string{
+	"cmd/fak/guard*.go",
+	"cmd/fak/serve*.go",
+}
+
+// AmplificationSurface names the glob of exit-summary sources whose kernel.Counters
+// fold check grades.
+const AmplificationSurface = "cmd/fak/guard*.go"
+
+func discoverGoSurfaces(root, dirRel, pattern string) []string {
+	matches, err := filepath.Glob(filepath.Join(root, filepath.FromSlash(dirRel), pattern))
+	if err != nil {
+		return nil
+	}
+	sort.Strings(matches)
+	var out []string
+	for _, m := range matches {
+		if strings.HasSuffix(m, "_test.go") {
+			continue
+		}
+		rel, err := filepath.Rel(root, m)
+		if err != nil {
+			continue
+		}
+		out = append(out, filepath.ToSlash(rel))
+	}
+	return out
+}
 
 // ScoreSurfaces are the score/report surfaces graded for a default "planned"/
 // modeled headline source.
@@ -522,10 +548,16 @@ func kpiValueFlagDefaultOn(flags []valueFlag, asOf time.Time) scorecard.KPI {
 			"%s: value-flag --%s ships default-OFF (default %s); %s -- omission harm may now exceed exposure harm (%s)",
 			lastSegment(f.source), f.name, f.defLit, detail, class))
 	}
-	score := 100.0
-	if total > 0 {
-		score = 100.0 * float64(total-len(defects)) / float64(total)
+	if total == 0 {
+		defects = append(defects, "ZERO_SURFACE_EXAMINED: 0 value-flags parsed across guard/serve surfaces (0/0 vacuous pass refused)")
+		return scorecard.KPI{
+			Key: "value_flag_default_on", Group: "value",
+			Score:   0.0,
+			Detail:  "0/0 value-flags carry a current reason+review date for their ON/OFF default",
+			Defects: defects,
+		}
 	}
+	score := 100.0 * float64(total-len(defects)) / float64(total)
 	return scorecard.KPI{
 		Key: "value_flag_default_on", Group: "value",
 		Score:   score,
@@ -627,38 +659,53 @@ var proxyAwareMarkers = []string{
 }
 
 // kpiNoVacuousCounterFold (HARD): an exit-summary function that reads kernel.Counters
-// into a `fak guard:` line must carry a proxy-aware marker, because those counters are
-// structurally 0 on the dominant Decide-only `fak guard -- claude` proxy. A fold with no
-// such marker would print a vacuous 0/1.0x on the dominant path (VACUOUS_ON_GUARD). The
-// check is per FUNCTION block: it scans each func that both reads a counter field and
-// renders a `fak guard:` line, and requires a marker somewhere in that block.
+// into a `fak guard:` or `guardSection(...)` exit line must carry a proxy-aware marker,
+// because those counters are structurally 0 on the dominant Decide-only `fak guard -- claude`
+// proxy. Fails closed (score = 0, hard defect) when folds == 0.
 func kpiNoVacuousCounterFold(text, source string) scorecard.KPI {
+	k, _ := kpiNoVacuousCounterFoldSurfaces(map[string]string{source: text})
+	return k
+}
+
+func kpiNoVacuousCounterFoldSurfaces(surfaces map[string]string) (scorecard.KPI, int) {
 	var defects []string
 	folds := 0
-	for _, fn := range splitFuncs(text) {
-		low := strings.ToLower(fn.body)
-		readsCounter := counterReadRe.MatchString(fn.body)
-		rendersGuardLine := strings.Contains(low, "fak guard:")
-		if !readsCounter || !rendersGuardLine {
-			continue
-		}
-		folds++
-		if !scorecard.HasAny(fn.body, proxyAwareMarkers) {
-			defects = append(defects, fmt.Sprintf(
-				"%s: func %s folds kernel.Counters (%s) into a `fak guard:` exit line with no proxy-aware path-split -- those counters are 0 on the Decide-only guard proxy, so the line is vacuous there (VACUOUS_ON_GUARD)",
-				lastSegment(source), fn.name, namedCounters(fn.body)))
+	for _, source := range sortedKeys(surfaces) {
+		text := surfaces[source]
+		for _, fn := range splitFuncs(text) {
+			low := strings.ToLower(fn.body)
+			readsCounter := counterReadRe.MatchString(fn.body)
+			rendersGuardLine := strings.Contains(low, "fak guard:") || strings.Contains(low, "guardsection(")
+			if !readsCounter || !rendersGuardLine {
+				continue
+			}
+			folds++
+			if !scorecard.HasAny(fn.body, proxyAwareMarkers) {
+				defects = append(defects, fmt.Sprintf(
+					"%s: func %s folds kernel.Counters (%s) into a `fak guard:` exit line with no proxy-aware path-split -- those counters are 0 on the Decide-only guard proxy, so the line is vacuous there (VACUOUS_ON_GUARD)",
+					lastSegment(source), fn.name, namedCounters(fn.body)))
+			}
 		}
 	}
-	score := 100.0
-	if folds > 0 {
-		score = 100.0 * float64(folds-len(defects)) / float64(folds)
+	if folds == 0 {
+		defects = append(defects, "ZERO_SURFACE_EXAMINED: 0 kernel.Counters exit-summary folds found across guard surfaces (0/0 vacuous pass refused)")
+		return scorecard.KPI{
+			Key: "no_vacuous_counter_fold", Group: "value",
+			Score:   0.0,
+			Detail:  "0/0 kernel.Counters exit-folds are proxy-aware",
+			Defects: defects,
+		}, 0
+	}
+	score := 100.0 * float64(folds-len(defects)) / float64(folds)
+	if score < 0 {
+		score = 0
 	}
 	return scorecard.KPI{
 		Key: "no_vacuous_counter_fold", Group: "value",
 		Score:   score,
 		Detail:  fmt.Sprintf("%d/%d kernel.Counters exit-folds are proxy-aware", folds-len(defects), folds),
 		Defects: defects,
-	}
+	}, folds
 }
 
 // kpiObservedNotModeledDefault (HARD): a score/report surface must not default its
@@ -687,10 +734,16 @@ func kpiObservedNotModeledDefault(surfaces map[string]string) scorecard.KPI {
 			"%s: score surface defaults its headline source to \"planned\" (modeled), upgraded to observed only when live telemetry is present -- the default report is a modeled number (C_MODELED_NOT_OBSERVED)",
 			lastSegment(path)))
 	}
-	score := 100.0
-	if checked > 0 {
-		score = 100.0 * float64(checked-len(defects)) / float64(checked)
+	if checked == 0 {
+		defects = append(defects, "ZERO_SURFACE_EXAMINED: 0 score surfaces examined for observed-not-modeled default (0/0 vacuous pass refused)")
+		return scorecard.KPI{
+			Key: "observed_not_modeled_default", Group: "value",
+			Score:   0.0,
+			Detail:  "0/0 score surfaces default to an OBSERVED headline",
+			Defects: defects,
+		}
 	}
+	score := 100.0 * float64(checked-len(defects)) / float64(checked)
 	return scorecard.KPI{
 		Key: "observed_not_modeled_default", Group: "value",
 		Score:   score,
@@ -708,21 +761,31 @@ func Build(root string) scorecard.Payload {
 // BuildAsOf evaluates the default-value scorecard as of a given timestamp, providing a
 // deterministic scoring seam for tests and historical audits. root is the repo root.
 func BuildAsOf(root string, asOf time.Time) scorecard.Payload {
+	guardFiles := discoverGoSurfaces(root, "cmd/fak", "guard*.go")
+	serveFiles := discoverGoSurfaces(root, "cmd/fak", "serve*.go")
+	flagFiles := append(append([]string{}, guardFiles...), serveFiles...)
+
 	var flags []valueFlag
-	for _, rel := range FlagSources {
+	ampSurfaces := map[string]string{}
+	for _, rel := range guardFiles {
+		text := scorecard.SafeRead(filepath.Join(root, filepath.FromSlash(rel)))
+		ampSurfaces[rel] = text
+		flags = append(flags, ParseFlags(text, rel, root)...)
+	}
+	for _, rel := range serveFiles {
 		text := scorecard.SafeRead(filepath.Join(root, filepath.FromSlash(rel)))
 		flags = append(flags, ParseFlags(text, rel, root)...)
 	}
-	ampText := scorecard.SafeRead(filepath.Join(root, filepath.FromSlash(AmplificationSurface)))
 	scoreSurfaces := map[string]string{}
 	for _, rel := range ScoreSurfaces {
 		scoreSurfaces[rel] = scorecard.SafeRead(filepath.Join(root, filepath.FromSlash(rel)))
 	}
 
+	counterKPI, foldsSeen := kpiNoVacuousCounterFoldSurfaces(ampSurfaces)
 	kpis := []scorecard.KPI{
 		kpiValueFlagDefaultOn(flags, asOf),
 		kpiValueFlagContextParity(flags),
-		kpiNoVacuousCounterFold(ampText, AmplificationSurface),
+		counterKPI,
 		kpiObservedNotModeledDefault(scoreSurfaces),
 	}
 	debt := 0
@@ -752,11 +815,12 @@ func BuildAsOf(root string, asOf time.Time) scorecard.Payload {
 		ExtraCorpus: map[string]any{
 			"value_flags_seen":          len(flags),
 			"value_flags_off":           offFlags,
+			"counter_folds_seen":        foldsSeen,
 			"reviewed_opt_in_flags":     len(offWithReason),
 			"reviewed_default_on_flags": len(onWithReason),
 			"reviewed_default_flags":    len(offWithReason) + len(onWithReason),
 			"next_default_review":       nextGateReview(asOf),
-			"flag_surfaces":             len(FlagSources),
+			"flag_surfaces":             len(flagFiles),
 			"score_surfaces":            len(ScoreSurfaces),
 		},
 	})

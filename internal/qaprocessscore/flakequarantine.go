@@ -301,6 +301,15 @@ func FlakeQuarantine(l QuarantineLedger) scorecard.KPI {
 	}
 
 	total := len(l.Entries)
+	if total == 0 && l.Soak <= 0 {
+		return scorecard.KPI{
+			Key:     FlakeQuarantineKey,
+			Group:   "flake",
+			Score:   0,
+			Detail:  "0 soak trees observed (fail closed)",
+			Defects: []string{"ZERO_SURFACE_EXAMINED: flake_quarantine invoked with 0 soak trees and 0 entries (0/0 vacuous pass refused)"},
+		}
+	}
 	score := 100.0
 	detail := "no rerun-masked flakes observed in the soak window"
 	if total > 0 {

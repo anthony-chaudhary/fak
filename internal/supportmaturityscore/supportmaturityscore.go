@@ -181,8 +181,8 @@ func countBy(cells []covmatrix.Cell) map[covmatrix.Support]int {
 }
 
 func pct(n, total int) float64 {
-	if total == 0 {
-		return 100
+	if total <= 0 {
+		return 0
 	}
 	return 100 * float64(n) / float64(total)
 }

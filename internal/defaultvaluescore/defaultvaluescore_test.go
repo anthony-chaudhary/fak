@@ -353,13 +353,40 @@ func formatGood(kc kernel.Counters) string {
 }
 
 func TestCounterFold_NonGuardLineIgnored(t *testing.T) {
-	// A function that reads counters but renders no `fak guard:` exit line is not an exit
-	// surface; it must not count toward the fold check at all.
+	// A function that reads counters but renders no `fak guard:` / `guardSection` exit line
+	// must not count as a fold, while a proxy-aware exit fold alongside it keeps folds == 1.
 	src := `
-func tally(kc kernel.Counters) int64 { return kc.VDSOHits + kc.Denies }`
+func tally(kc kernel.Counters) int64 { return kc.VDSOHits + kc.Denies }
+func formatGood(kc kernel.Counters) string {
+	if kc.VDSOHits == 0 && kc.Transforms == 0 {
+		return "fak guard: floor effect (proxy path: the kernel adjudicates with Decide)"
+	}
+	return fmt.Sprintf("fak guard: amplification %dx", kc.VDSOHits)
+}`
 	k := kpiNoVacuousCounterFold(src, "cmd/fak/guard.go")
 	if len(k.Defects) != 0 {
 		t.Errorf("a non-exit counter read must be ignored, got %v", k.Defects)
+	}
+	if k.Detail != "1/1 kernel.Counters exit-folds are proxy-aware" {
+		t.Errorf("expected exactly 1 fold (tally ignored), got %q", k.Detail)
+	}
+}
+
+func TestCounterFold_ZeroFoldsFailsClosed(t *testing.T) {
+	k := kpiNoVacuousCounterFold("", "cmd/fak/guard_format.go")
+	if len(k.Defects) == 0 || !strings.Contains(k.Defects[0], "ZERO_SURFACE_EXAMINED") {
+		t.Fatalf("0/0 counter-fold scan must fail closed with ZERO_SURFACE_EXAMINED, got %+v", k)
+	}
+	if k.Score != 0.0 {
+		t.Fatalf("0/0 counter-fold score=%v, want 0", k.Score)
+	}
+
+	p := Build(t.TempDir())
+	if p.OK {
+		t.Fatalf("empty root must fail closed (OK=false), got %+v", p)
+	}
+	if got := anyIntCorpus(p.Corpus[DebtKey]); got <= 0 {
+		t.Fatalf("empty root default_value_debt=%d, want > 0", got)
 	}
 }
 
@@ -411,6 +438,15 @@ func TestLiveTreeFloorPinned(t *testing.T) {
 	got := anyIntCorpus(p.Corpus[DebtKey])
 	if got > CleanFloor {
 		t.Errorf("default-value debt rose above the floor %d: %d (%s)", CleanFloor, got, p.Reason)
+	}
+	if folds := anyIntCorpus(p.Corpus["counter_folds_seen"]); folds <= 0 {
+		t.Errorf("counter_folds_seen=%d, want > 0 (must discover guard_format.go counter folds)", folds)
+	}
+	if flags := anyIntCorpus(p.Corpus["value_flags_seen"]); flags <= 0 {
+		t.Errorf("value_flags_seen=%d, want > 0", flags)
+	}
+	if surfaces := anyIntCorpus(p.Corpus["flag_surfaces"]); surfaces <= 2 {
+		t.Errorf("flag_surfaces=%d, want > 2 (must glob guard*.go and serve*.go)", surfaces)
 	}
 }
 

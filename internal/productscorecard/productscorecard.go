@@ -562,7 +562,7 @@ func ManagedContextSLOReport(slos []ManagedContextSLO) map[string]any {
 			"detail": slo.Detail, "next_action": slo.NextAction,
 		})
 	}
-	score := 100.0
+	score := 0.0
 	total := len(requiredManagedContextSLOs)
 	if total > 0 {
 		score = math.Round((100.0*float64(total-debt)/float64(total))*10) / 10

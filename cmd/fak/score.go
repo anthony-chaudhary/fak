@@ -39,6 +39,7 @@ var scoreRoutes = map[string]func(argv []string){
 	"default-value":       cmdDefaultValueScorecard,
 	"dogfood":             cmdDogfoodScore,
 	"dojo-rsi":            cmdDojoRSI,
+	"epistemic":           cmdEpistemicScorecard,
 	"flow":                cmdFlowScore,
 	"focus":               cmdFocusScore,
 	"generalization":      cmdGeneralizationScorecard,

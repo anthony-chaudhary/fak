@@ -9,6 +9,7 @@ package agentreadinessscore
 // the payload, a hard defect silently demoted to a soft signal) fails here.
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -159,5 +160,41 @@ func TestBuildScoresTheAgentsEntrypointFromItsText(t *testing.T) {
 	}
 	if full.Score != 100 {
 		t.Errorf("complete %s scored %d, want 100", agentsFile, full.Score)
+	}
+}
+
+func TestLLMSMapDetectsVersionAndDepCountDrift(t *testing.T) {
+	root := fixtureRoot(t)
+	mustWrite(t, filepath.Join(root, "VERSION"), "0.60.0\n")
+	mustWrite(t, filepath.Join(root, goModFile), "module example.com/fak\n\ngo 1.26.0\n\nrequire (\n\tgolang.org/x/term v0.47.0\n\tgolang.org/x/sys v0.49.0\n\tgolang.org/x/image v0.47.0\n\tgolang.org/x/text v0.43.0\n)\n")
+	mustWrite(t, filepath.Join(root, llmsFile), "# fak\nVersion: **0.57.0**\nUses two `golang.org/x` dependencies.\n")
+	mustWrite(t, filepath.Join(root, llmsFullFile), "# full\n")
+
+	drifted := kpiByName(t, Build(root), "llms_map")
+	if len(drifted.Defects) != 2 {
+		t.Fatalf("expected 2 llms_map drift defects (version + dep count), got %d: %v", len(drifted.Defects), drifted.Defects)
+	}
+	if drifted.Score >= 100 {
+		t.Errorf("drifted llms_map score=%d, want < 100", drifted.Score)
+	}
+
+	mustWrite(t, filepath.Join(root, llmsFile), "# fak\nVersion: **0.60.0**\nUses four `golang.org/x` dependencies.\n")
+	clean := kpiByName(t, Build(root), "llms_map")
+	if len(clean.Defects) != 0 || clean.Score != 100 {
+		t.Fatalf("consistent llms.txt should pass cleanly, got %+v", clean)
+	}
+}
+
+func TestMachineConsumableIncludesGoScorecards(t *testing.T) {
+	root := fixtureRoot(t)
+	if err := os.MkdirAll(filepath.Join(root, "cmd", "fak"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(root, "cmd", "fak", "demoscore.go"), "package main\nfunc runDemoScore() {\n\tfs := flag.NewFlagSet(\"fak score demo\", flag.ContinueOnError)\n\t_ = fs.Bool(\"json\", false, \"emit JSON\")\n}\n")
+	mustWrite(t, filepath.Join(root, "cmd", "fak", "score.go"), "package main\nvar scoreRoutes = map[string]func([]string){}\n")
+
+	k := kpiByName(t, Build(root), "machine_consumable")
+	if k.Score != 100 || k.Detail != "1/1 measurement tools expose --json (100%)" {
+		t.Fatalf("expected 1/1 Go scorecard recognized (ignoring score.go helper), got %+v", k)
 	}
 }

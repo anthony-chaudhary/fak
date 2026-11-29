@@ -25,6 +25,7 @@ func TestScoreRoutesCoverTheMetaVerbs(t *testing.T) {
 		"default-value",
 		"dogfood",
 		"dojo-rsi",
+		"epistemic",
 		"flow",
 		"focus",
 		"generalization",

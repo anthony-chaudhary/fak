@@ -215,7 +215,10 @@ func localLinks(text, docRel, root string) []localLink {
 }
 
 func toolHasJSON(text string) bool {
-	return strings.Contains(text, `"--json"`) || strings.Contains(text, "'--json'")
+	return strings.Contains(text, `"--json"`) ||
+		strings.Contains(text, "'--json'") ||
+		strings.Contains(text, `Bool("json"`) ||
+		strings.Contains(text, "scorecardCmdSetup")
 }
 
 func isSubstantiveRecipe(text string) bool {

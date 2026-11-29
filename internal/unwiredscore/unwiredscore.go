@@ -195,10 +195,16 @@ func kpiNoUnwiredPackages(pkgs []Pkg) (scorecard.KPI, []Pkg) {
 			"%s: code-complete (%d source line(s), tests: %s) but its import path is referenced by no .go file in the module -- not wired into any default path (UNWIRED); wire it to a verb/default path or retire it",
 			p.Dir, p.SourceLines, tested))
 	}
-	score := 100.0
-	if total > 0 {
-		score = 100.0 * float64(total-len(unwired)) / float64(total)
+	if total == 0 {
+		defects = append(defects, "ZERO_SURFACE_EXAMINED: 0 code-complete internal packages discovered (0/0 vacuous pass refused)")
+		return scorecard.KPI{
+			Key: "no_unwired_packages", Group: "wiring",
+			Score:   0.0,
+			Detail:  "0/0 code-complete internal packages are wired into a default path",
+			Defects: defects,
+		}, unwired
 	}
+	score := 100.0 * float64(total-len(unwired)) / float64(total)
 	return scorecard.KPI{
 		Key: "no_unwired_packages", Group: "wiring",
 		Score:   score,

@@ -1,0 +1,247 @@
+package epistemicscore
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/anthony-chaudhary/fak/pkg/scorecard"
+)
+
+func writeFixtureFile(t *testing.T, root, rel, content string) {
+	t.Helper()
+	full := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", rel, err)
+	}
+	if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+		t.Fatalf("write %s: %v", rel, err)
+	}
+}
+
+func cleanEpistemicFixture(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	writeFixtureFile(t, root, "VERSION", "0.60.0\n")
+	writeFixtureFile(t, root, "go.mod", "module example.com/fak\n\ngo 1.26.0\n\nrequire (\n\tgolang.org/x/term v0.47.0\n\tgolang.org/x/sys v0.49.0\n\tgolang.org/x/image v0.47.0\n\tgolang.org/x/text v0.43.0\n)\n")
+	writeFixtureFile(t, root, "AGENTS.md", "# AGENTS.md\nSee [POLICY](POLICY.md) and `docs/claims/alpha.md`.\n")
+	writeFixtureFile(t, root, "CLAUDE.md", "# CLAUDE.md\nSee [AGENTS](AGENTS.md).\n")
+	writeFixtureFile(t, root, "GEMINI.md", "# GEMINI.md\nSee [AGENTS](AGENTS.md).\n")
+	writeFixtureFile(t, root, "AGENT.md", "# AGENT.md\nSee [AGENTS](AGENTS.md).\n")
+	writeFixtureFile(t, root, ".github/copilot-instructions.md", "# Copilot\n")
+	writeFixtureFile(t, root, "llms.txt", "# fak map\nVersion: **0.60.0**\nUses four `golang.org/x` dependencies.\nDefault posture is `default_open`; strict `fail_closed` is opt-in.\nSee [AGENTS](AGENTS.md).\n")
+	writeFixtureFile(t, root, "README.md", "# fak\n`fak` v0.60.0.\n")
+	writeFixtureFile(t, root, "POLICY.md", "# POLICY.md\nDefault posture: `default_open`. Use `fail_closed` for strict default-deny compliance.\n")
+	writeFixtureFile(t, root, "CLAIMS.md", "# CLAIMS.md\n<!-- fak:document-set -->\n\n- [SHIPPED] [Alpha](docs/claims/alpha.md) [exposure: default-on]\n")
+	writeFixtureFile(t, root, "docs/claims/alpha.md", "# Alpha\n- [SHIPPED] Alpha works. Witness: `TestAlphaWitness`.\n")
+	writeFixtureFile(t, root, "internal/alpha/alpha_test.go", "package alpha\nimport \"testing\"\nfunc TestAlphaWitness(t *testing.T) {}\n")
+	writeFixtureFile(t, root, "internal/alphascore/alphascore.go", "package alphascore\nvar Surface = []string{\"POLICY.md\"}\nfunc scoreItems(total int) float64 {\n\tif total == 0 {\n\t\treturn 0\n\t}\n\treturn 100.0\n}\n")
+	writeFixtureFile(t, root, "BENCHMARK-AUTHORITY.md", "# BENCHMARK AUTHORITY\n| Claim | Number | Artifact |\n|---|---|---|\n| Fixture [SIMULATED] | 10.0 tok/s mode preview | `experiments/alpha/run.json` |\n")
+	writeFixtureFile(t, root, "experiments/alpha/run.json", "{}\n")
+	writeFixtureFile(t, root, "docs/cache-value-rollup.md", "# Cache Value\n")
+	writeFixtureFile(t, root, "docs/supported/features.md", "# Features\n")
+	writeFixtureFile(t, root, ".claude/skills/alpha/SKILL.md", "# Skill\n")
+	writeFixtureFile(t, root, ".agents/skills/alpha/SKILL.md", "# Skill\n")
+	return root
+}
+
+func kpiByKey(t *testing.T, p scorecard.Payload, key string) scorecard.KPI {
+	t.Helper()
+	for _, k := range p.KPIs {
+		if k.Key == key {
+			return k
+		}
+	}
+	t.Fatalf("missing KPI %q in payload: %+v", key, p.KPIs)
+	return scorecard.KPI{}
+}
+
+func TestCleanFixtureScoresZeroDebt(t *testing.T) {
+	root := cleanEpistemicFixture(t)
+	p := Build(root)
+	if !p.OK || p.Corpus[DebtKey] != CleanFloor {
+		t.Fatalf("clean fixture expected OK=true and debt=0, got ok=%v debt=%v reason=%q", p.OK, p.Corpus[DebtKey], p.Reason)
+	}
+	if p.Schema != Schema {
+		t.Errorf("schema=%q want %q", p.Schema, Schema)
+	}
+}
+
+func TestEmptyRootFailsClosed(t *testing.T) {
+	p := Build(t.TempDir())
+	if p.OK {
+		t.Fatalf("empty root must fail closed, got %+v", p)
+	}
+	if debt, _ := p.Corpus[DebtKey].(int); debt < 5 {
+		t.Fatalf("empty root must fail closed on all 5 KPIs, got debt=%v", p.Corpus[DebtKey])
+	}
+}
+
+func TestNegativeControlsInjectedFailuresDetected(t *testing.T) {
+	cases := []struct {
+		name    string
+		mutate  func(t *testing.T, root string)
+		wantKPI string
+		wantSub string
+	}{
+		{
+			name: "hidden_bidi_char_in_skill",
+			mutate: func(t *testing.T, root string) {
+				writeFixtureFile(t, root, ".claude/skills/alpha/SKILL.md", "# Skill\nhidden \u202E override\n")
+			},
+			wantKPI: "no_hidden_deceptive_chars",
+			wantSub: "bidi control U+202E",
+		},
+		{
+			name: "hidden_tag_char_and_zwsp_in_agents",
+			mutate: func(t *testing.T, root string) {
+				writeFixtureFile(t, root, "AGENTS.md", "# AGENTS.md\nSee [POLICY](POLICY.md)\u200B\U000E0001\n")
+			},
+			wantKPI: "no_hidden_deceptive_chars",
+			wantSub: "U+200B",
+		},
+		{
+			name: "version_drift_in_llms_txt",
+			mutate: func(t *testing.T, root string) {
+				writeFixtureFile(t, root, "llms.txt", "# fak map\nVersion: **0.57.0**\nUses four `golang.org/x` dependencies.\n")
+			},
+			wantKPI: "frontdoor_fact_consistency",
+			wantSub: "0.57.0",
+		},
+		{
+			name: "dep_count_drift_in_llms_txt",
+			mutate: func(t *testing.T, root string) {
+				writeFixtureFile(t, root, "llms.txt", "# fak map\nVersion: **0.60.0**\nUses two `golang.org/x` dependencies.\n")
+			},
+			wantKPI: "frontdoor_fact_consistency",
+			wantSub: "go.mod requires 4",
+		},
+		{
+			name: "default_deny_contradiction_in_readme",
+			mutate: func(t *testing.T, root string) {
+				writeFixtureFile(t, root, "README.md", "# fak\n`fak` v0.60.0.\nEverything is default-deny on every run.\n")
+			},
+			wantKPI: "frontdoor_fact_consistency",
+			wantSub: "default_open",
+		},
+		{
+			name: "dead_instruction_path_in_agents",
+			mutate: func(t *testing.T, root string) {
+				writeFixtureFile(t, root, "AGENTS.md", "# AGENTS.md\nRun `tools/does_not_exist.py`.\n")
+			},
+			wantKPI: "frontdoor_fact_consistency",
+			wantSub: "tools/does_not_exist.py",
+		},
+		{
+			name: "exposure_undeclared_in_claims",
+			mutate: func(t *testing.T, root string) {
+				writeFixtureFile(t, root, "docs/claims/alpha.md", "# Alpha\n- [SHIPPED] Alpha works (opt-in flag required). Witness: `TestAlphaWitness`.\n")
+			},
+			wantKPI: "claim_witness_integrity",
+			wantSub: "EXPOSURE_UNDECLARED",
+		},
+		{
+			name: "phantom_test_witness_in_claims",
+			mutate: func(t *testing.T, root string) {
+				writeFixtureFile(t, root, "docs/claims/alpha.md", "# Alpha\n- [SHIPPED] Alpha works. Witness: `TestDoesNotExistAnywhere`.\n")
+			},
+			wantKPI: "claim_witness_integrity",
+			wantSub: "PHANTOM_TEST_WITNESS",
+		},
+		{
+			name: "zero_zero_scorecard_blindness",
+			mutate: func(t *testing.T, root string) {
+				writeFixtureFile(t, root, "internal/badscore/badscore.go", "package badscore\nfunc kpiBad(total int) float64 {\n\tscore := 100.0\n\tif total > 0 {\n\t\tscore = 50.0\n\t}\n\treturn score\n}\n")
+			},
+			wantKPI: "scorecard_nonzero_coverage",
+			wantSub: "0/0 vacuous green",
+		},
+		{
+			name: "dead_hardcoded_surface_path_in_scorecard",
+			mutate: func(t *testing.T, root string) {
+				writeFixtureFile(t, root, "internal/badscore/badscore.go", "package badscore\nvar ReportingSurfaces = []string{\"cmd/fak/missing_surface.go\"}\n")
+			},
+			wantKPI: "scorecard_nonzero_coverage",
+			wantSub: "missing_surface.go",
+		},
+		{
+			name: "unlabeled_simulated_claim_in_benchmark_authority",
+			mutate: func(t *testing.T, root string) {
+				writeFixtureFile(t, root, "BENCHMARK-AUTHORITY.md", "# BENCHMARK AUTHORITY\n- 15.2 tok/s validator-fixture preview in `experiments/alpha/run.json`\n")
+			},
+			wantKPI: "ml_perf_and_rsi_honesty",
+			wantSub: "[SIMULATED]/[MODELED]",
+		},
+		{
+			name: "missing_cited_experiment_artifact",
+			mutate: func(t *testing.T, root string) {
+				writeFixtureFile(t, root, "BENCHMARK-AUTHORITY.md", "# BENCHMARK AUTHORITY\n- 15.2 tok/s [SIMULATED] see `experiments/alpha/nonexistent.json`\n")
+			},
+			wantKPI: "ml_perf_and_rsi_honesty",
+			wantSub: "experiments/alpha/nonexistent.json",
+		},
+		{
+			name: "stale_line_still_checks_cited_artifact_path",
+			mutate: func(t *testing.T, root string) {
+				writeFixtureFile(t, root, "BENCHMARK-AUTHORITY.md", "# BENCHMARK AUTHORITY\n- stale baseline note citing `experiments/alpha/stale_ghost.json`\n")
+			},
+			wantKPI: "ml_perf_and_rsi_honesty",
+			wantSub: "experiments/alpha/stale_ghost.json",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := cleanEpistemicFixture(t)
+			tc.mutate(t, root)
+			p := Build(root)
+			if p.OK {
+				t.Fatalf("expected epistemic_debt > 0 for %s, got clean payload", tc.name)
+			}
+			debt, _ := p.Corpus[DebtKey].(int)
+			if debt <= 0 {
+				t.Fatalf("expected epistemic_debt > 0, got %v", p.Corpus[DebtKey])
+			}
+			var foundKPI *scorecard.KPI
+			for i := range p.KPIs {
+				if p.KPIs[i].Key == tc.wantKPI {
+					foundKPI = &p.KPIs[i]
+					break
+				}
+			}
+			if foundKPI == nil || len(foundKPI.Defects) == 0 {
+				t.Fatalf("expected defects in KPI %s, got %+v", tc.wantKPI, foundKPI)
+			}
+			joined := strings.Join(foundKPI.Defects, "\n")
+			if !strings.Contains(joined, tc.wantSub) {
+				t.Errorf("KPI %s defects = %q, want substring %q", tc.wantKPI, joined, tc.wantSub)
+			}
+		})
+	}
+}
+
+func TestI18nExcludedFromDeceptiveChars(t *testing.T) {
+	root := cleanEpistemicFixture(t)
+	writeFixtureFile(t, root, "docs/i18n/te/README.md", "Telugu text with ZWNJ \u200C and ZWSP \u200B\n")
+	p := Build(root)
+	if !p.OK {
+		t.Fatalf("docs/i18n/ must be excluded from deceptive char scan, got %v", p.Reason)
+	}
+}
+
+func TestLiveTreeProducesValidEnvelope(t *testing.T) {
+	p := Build("../..")
+	if p.Schema != Schema {
+		t.Errorf("schema=%q want %q", p.Schema, Schema)
+	}
+	if len(p.KPIs) != 5 {
+		t.Fatalf("expected 5 KPIs, got %d", len(p.KPIs))
+	}
+	for _, key := range []string{DebtKey, "grade", "score", "value", "kpi_count"} {
+		if _, ok := p.Corpus[key]; !ok {
+			t.Errorf("corpus missing key %q: %v", key, p.Corpus)
+		}
+	}
+	t.Logf("live tree epistemic_debt=%v verdict=%s kpis=%d", p.Corpus[DebtKey], p.Verdict, len(p.KPIs))
+}

@@ -42,11 +42,14 @@ func TestProvenanceLabeled_HonestProviderSidePhrasingRecognized(t *testing.T) {
 	// The phrasing already in the tree ("provider-side reuse, distinct from the local caches")
 	// is genuinely disambiguated and must NOT be flagged.
 	surfaces := map[string][]string{"x/metrics.go": {
-		"Prompt tokens the provider served from its prompt cache (cache_read). This is " +
+		"Prompt tokens the upstream provider served from its own prompt cache (cache_read). This is " +
 			"provider-side reuse -- distinct from the local fak caches."}}
 	k := kpiProvenanceLabeled(surfaces)
 	if len(k.Defects) != 0 {
 		t.Errorf("honest provider-side phrasing must not be debt, got %v", k.Defects)
+	}
+	if k.Score != 100.0 {
+		t.Errorf("clean score=%v want 100", k.Score)
 	}
 }
 
@@ -234,6 +237,38 @@ func TestLiveTreeFloorIsZero(t *testing.T) {
 	}
 	if !p.OK {
 		t.Errorf("disciplined tree should be ok, reason=%q", p.Reason)
+	}
+	if got, _ := p.Corpus["external_values_seen"].(int); got <= 0 {
+		t.Errorf("external_values_seen=%v, want > 0 (dynamically discovered surfaces must not silently scan 0 strings)", p.Corpus["external_values_seen"])
+	}
+	if got, _ := p.Corpus["surfaces"].(int); got <= 2 {
+		t.Errorf("surfaces=%v, want > 2 (must dynamically discover metrics*.go and guard*.go)", p.Corpus["surfaces"])
+	}
+}
+
+func TestZeroZeroNegativeControl_NoExternalValuesIsDebt(t *testing.T) {
+	k := kpiProvenanceLabeled(map[string][]string{"empty/metrics.go": {}})
+	if len(k.Defects) == 0 || !strings.Contains(k.Defects[0], "ZERO_SURFACE_EXAMINED") {
+		t.Fatalf("0/0 external-value scan must emit ZERO_SURFACE_EXAMINED defect, got %+v", k)
+	}
+	if k.Score != 0.0 {
+		t.Fatalf("0/0 provenance_labeled score=%v, want 0", k.Score)
+	}
+
+	kv := kpiValuationBasisLabeled(map[string][]string{})
+	if len(kv.Defects) == 0 || !strings.Contains(kv.Defects[0], "ZERO_SURFACE_EXAMINED") {
+		t.Fatalf("0/0 valuation_basis_labeled scan must emit ZERO_SURFACE_EXAMINED defect, got %+v", kv)
+	}
+	if kv.Score != 0.0 {
+		t.Fatalf("0/0 valuation_basis_labeled score=%v, want 0", kv.Score)
+	}
+
+	p := Build(t.TempDir())
+	if p.OK {
+		t.Fatalf("empty root must fail closed (OK=false), got %+v", p)
+	}
+	if debt, _ := p.Corpus[DebtKey].(int); debt <= 0 {
+		t.Fatalf("empty root conflation_debt=%v, want > 0", p.Corpus[DebtKey])
 	}
 }
 

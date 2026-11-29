@@ -58,19 +58,29 @@ func kpiAgentConfig(missing []string) KPI {
 }
 
 func kpiLLMSMap(llmsPresent, llmsFullPresent bool) KPI {
+	return kpiLLMSMapWithDrift(llmsPresent, llmsFullPresent, nil)
+}
+
+func kpiLLMSMapWithDrift(llmsPresent, llmsFullPresent bool, driftDefects []string) KPI {
 	defects := []string{}
 	soft := []string{}
+	missingHard := 0
 	if !llmsPresent {
 		defects = append(defects, "missing "+llmsFile+" — the agent / answer-engine doc-map")
+		missingHard = 1
+	} else if len(driftDefects) > 0 {
+		defects = append(defects, driftDefects...)
 	}
 	if !llmsFullPresent {
 		soft = append(soft, "no "+llmsFullFile+" (the inlined full doc-map an answer engine ingests)")
 	}
 	detail := llmsFile + " present"
-	if len(defects) > 0 {
+	if !llmsPresent {
 		detail = "no " + llmsFile
+	} else if len(driftDefects) > 0 {
+		detail = llmsFile + " has " + strconv.Itoa(len(driftDefects)) + " fact-drift defect(s)"
 	}
-	return KPI{"llms_map", "discover", mathx.ClampScore(100 - 60*float64(len(defects)) - 8*float64(len(soft))), detail, defects, soft}
+	return KPI{"llms_map", "discover", mathx.ClampScore(100 - 60*float64(missingHard) - 30*float64(len(driftDefects)) - 8*float64(len(soft))), detail, defects, soft}
 }
 
 func kpiIdentityStatement(presentIn, missingFrom []string) KPI {
@@ -166,16 +176,9 @@ func kpiHonestyLedger(present bool, claimRecords int, violations []string) KPI {
 	if !present {
 		defects = append(defects, "missing "+claimsFile+" — the honesty ledger an agent trusts (every claim tagged shipped/simulated/stub)")
 	} else {
-		limit := violations
-		if len(limit) > 8 {
-			limit = limit[:8]
-		}
-		defects = append(defects, limit...)
+		defects = append(defects, violations...)
 	}
 	soft := []string{}
-	if present && len(violations) > 8 {
-		soft = append(soft, "... and "+strconv.Itoa(len(violations)-8)+" more honesty-ledger violation(s)")
-	}
 	base := 0.0
 	nPresentDefects := 0
 	if present {
@@ -252,6 +255,10 @@ func kpiContributorContract(contributing, linked, greenGate bool) KPI {
 
 func kpiMachineConsumable(jsonTools, totalTools int, missing []string) KPI {
 	soft := []string{}
+	if totalTools == 0 {
+		soft = append(soft, "no measurement tools found — 0/0 vacuous pass refused")
+		return KPI{"machine_consumable", "build", 0, "no measurement tools found (0/0 fail closed)", []string{}, soft}
+	}
 	lim := missing
 	if len(lim) > 8 {
 		lim = lim[:8]
@@ -259,14 +266,8 @@ func kpiMachineConsumable(jsonTools, totalTools int, missing []string) KPI {
 	for _, m := range lim {
 		soft = append(soft, "tool without a --json surface: "+m)
 	}
-	rate := 1.0
-	if totalTools != 0 {
-		rate = float64(jsonTools) / float64(totalTools)
-	}
-	detail := "no measurement tools found"
-	if totalTools != 0 {
-		detail = strconv.Itoa(jsonTools) + "/" + strconv.Itoa(totalTools) + " measurement tools expose --json (" + pctString(rate) + ")"
-	}
+	rate := float64(jsonTools) / float64(totalTools)
+	detail := strconv.Itoa(jsonTools) + "/" + strconv.Itoa(totalTools) + " measurement tools expose --json (" + pctString(rate) + ")"
 	return KPI{"machine_consumable", "build", mathx.ClampScore(math.RoundToEven(100 * rate)), detail, []string{}, soft}
 }
 
@@ -321,7 +322,8 @@ func kpiFencedPathsResolve(badPaths []string) KPI {
 
 func kpiFirstCommandRuns(found, policyOK bool, policyRef string, needsKey bool) KPI {
 	if !found {
-		return KPI{"first_command_runs", "adopt", 100, "no first command to check (see first_command)", []string{}, []string{}}
+		return KPI{"first_command_runs", "adopt", 0, "no runnable first command found",
+			[]string{"no first command found to verify cold runnability (see first_command)"}, []string{}}
 	}
 	defects := []string{}
 	if !policyOK {
@@ -334,7 +336,10 @@ func kpiFirstCommandRuns(found, policyOK bool, policyRef string, needsKey bool) 
 	if needsKey {
 		defects = append(defects, "the first command sold as the no-setup proof secretly needs a key (--api-key-env / --provider) — it is not the no-key/no-model/no-GPU form an agent can run cold")
 	}
-	detail := "the first command runs cold (policy " + policyRef + " resolves, no key)"
+	detail := "the first command runs cold (no policy file required, no key)"
+	if policyRef != "" {
+		detail = "the first command runs cold (policy " + policyRef + " resolves, no key)"
+	}
 	if len(defects) > 0 {
 		detail = strconv.Itoa(len(defects)) + " runnability gap(s) in the first command"
 	}
@@ -356,23 +361,24 @@ func kpiPlatformGuidanceConsistent(sellsMake, hasBridge bool) KPI {
 }
 
 func kpiRefusalRecoveryMapped(unmapped []string, total int) KPI {
+	if total == 0 {
+		return KPI{"refusal_recovery_mapped", "build", 0, "0/0 kernel refusal tokens parsed (fail closed)",
+			[]string{"no dos.toml [reasons.*] parsed — cannot verify refusal recovery mapping"}, []string{}}
+	}
 	defects := []string{}
 	for _, t := range unmapped {
 		defects = append(defects, "refusal token has no query-backed recovery: "+t+" — add summary/fix metadata to its dos.toml [reasons] block and keep the AGENTS.md query commands usable")
 	}
 	mapped := total - len(unmapped)
-	score := 100
-	detail := "no dos.toml [reasons.*] parsed — abstain"
-	if total != 0 {
-		score = mathx.ClampScore(100 * float64(mapped) / float64(total))
-		detail = strconv.Itoa(mapped) + "/" + strconv.Itoa(total) + " kernel refusal tokens have an agent-facing recovery"
-	}
+	score := mathx.ClampScore(100 * float64(mapped) / float64(total))
+	detail := strconv.Itoa(mapped) + "/" + strconv.Itoa(total) + " kernel refusal tokens have an agent-facing recovery"
 	return KPI{"refusal_recovery_mapped", "build", score, detail, defects, []string{}}
 }
 
 func kpiQuickstartSuccessSignal(found, hasSignal bool) KPI {
 	if !found {
-		return KPI{"quickstart_success_signal", "adopt", 100, "no first command to check (see first_command)", []string{}, []string{}}
+		return KPI{"quickstart_success_signal", "adopt", 0, "no proof block found",
+			[]string{"no first-command proof block found to verify observable success signal"}, []string{}}
 	}
 	defects := []string{}
 	if !hasSignal {

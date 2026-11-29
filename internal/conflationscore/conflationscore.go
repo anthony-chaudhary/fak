@@ -36,12 +36,45 @@ const DebtKey = "conflation_debt"
 // CleanFloor is the disciplined tree's expected debt; the live-tree smoke pins it.
 const CleanFloor = 0
 
-// ReportingSurfaces are the fact-reporting Go files this scorecard gardens. Each renders
-// operator-facing numbers/statuses (metric help, exit summaries). Add a surface here when a
-// new reporting file lands; the scorecard then holds it to the same provenance discipline.
+// ReportingSurfaces lists the default surface globs/paths this scorecard gardens.
+// Build dynamically discovers `internal/gateway/metrics*.go` and `cmd/fak/guard*.go`
+// (excluding `*_test.go`) so split files never disappear behind stale hardcoded paths.
 var ReportingSurfaces = []string{
-	"internal/gateway/metrics.go",
-	"cmd/fak/guard.go",
+	"internal/gateway/metrics*.go",
+	"cmd/fak/guard*.go",
+}
+
+// discoverReportingSurfaces returns sorted repo-relative slash paths for all non-test
+// `internal/gateway/metrics*.go` and `cmd/fak/guard*.go` files under root.
+func discoverReportingSurfaces(root string) []string {
+	patterns := []string{
+		filepath.Join(root, "internal", "gateway", "metrics*.go"),
+		filepath.Join(root, "cmd", "fak", "guard*.go"),
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, pat := range patterns {
+		matches, err := filepath.Glob(pat)
+		if err != nil {
+			continue
+		}
+		sort.Strings(matches)
+		for _, m := range matches {
+			if strings.HasSuffix(m, "_test.go") {
+				continue
+			}
+			rel, err := filepath.Rel(root, m)
+			if err != nil {
+				continue
+			}
+			slashed := filepath.ToSlash(rel)
+			if !seen[slashed] {
+				seen[slashed] = true
+				out = append(out, slashed)
+			}
+		}
+	}
+	return out
 }
 
 // CacheHeadlineRoots are docs/claim surfaces where a terse cache headline can
@@ -169,17 +202,44 @@ var valuationBasisQualifiers = []string{
 // bug" pattern), ported from the Python re.search with re.I.
 var faultSignalNamed = regexp.MustCompile(`(?i)only\b.{0,40}\bis\s+(?:fak's|the\s+\w+\s+)?bug`)
 
+// nonExternalUpstreamPhrases identify fak's own local-router or adjudication states that
+// mention "upstream" without reporting an external provider value.
+var nonExternalUpstreamPhrases = []string{
+	"local-router upstream",
+	"routed chat upstream",
+	"upstream adjudication",
+	"codex upstream auth",
+	"upstream announced tool calls",
+}
+
+func isExternalValueString(s string) bool {
+	if !scorecard.HasAny(s, externalValueTokens) {
+		return false
+	}
+	if scorecard.HasAny(s, nonExternalUpstreamPhrases) &&
+		!scorecard.HasAny(s, []string{
+			"cache_read_input_tokens", "cache_creation_input_tokens",
+			"provider cache", "remote prompt cache", "provider-reported",
+			"provider billed", "what the provider billed",
+		}) {
+		return false
+	}
+	return true
+}
+
 // help/summary extraction regexes, ported from extract_help_strings. The Go string-literal
 // backslashes mirror the Python raw strings; ([^"\\]|\\.)* captures a Go double-quoted string
 // body with escapes.
 var (
 	reWriteHelp = regexp.MustCompile(`write(?:HelpType|Counter)\(\s*[^,]+,\s*"[^"]*",\s*"((?:[^"\\]|\\.)*)"`)
 	reFprintf   = regexp.MustCompile(`Fprintf\(\s*&?\w+\s*,\s*"((?:[^"\\]|\\.)*)"`)
+	reGuardRow  = regexp.MustCompile(`guardRow\(\s*"(?:[^"\\]|\\.)*"\s*,\s*(?:fmt\.Sprintf\(\s*)?"((?:[^"\\]|\\.)*)"`)
+	reGuardNote = regexp.MustCompile(`guardNote\(\s*(?:fmt\.Sprintf\(\s*)?"((?:[^"\\]|\\.)*)"`)
 )
 
 // ExtractHelpStrings pulls the operator-facing fact-strings out of a reporting source file:
-// the help arguments of writeHelpType/writeCounter and the format strings of the exit-summary
-// Fprintf calls. These are the strings a human reads, so they are what the KPIs grade.
+// the help arguments of writeHelpType/writeCounter, the format strings of exit-summary
+// Fprintf calls, and guardRow/guardNote exit-summary builders.
 func ExtractHelpStrings(text string) []string {
 	var out []string
 	for _, m := range reWriteHelp.FindAllStringSubmatch(text, -1) {
@@ -191,6 +251,12 @@ func ExtractHelpStrings(text string) []string {
 		if strings.Contains(s, "fak guard:") || strings.Contains(low, "compaction") || strings.Contains(low, "cache") {
 			out = append(out, s)
 		}
+	}
+	for _, m := range reGuardRow.FindAllStringSubmatch(text, -1) {
+		out = append(out, unescape(m[1]))
+	}
+	for _, m := range reGuardNote.FindAllStringSubmatch(text, -1) {
+		out = append(out, unescape(m[1]))
 	}
 	return out
 }
@@ -228,13 +294,14 @@ func unescape(s string) string {
 
 // kpiProvenanceLabeled (HARD): every help/summary string reporting an EXTERNAL value must
 // carry an OBSERVED-side qualifier so a reader knows fak is relaying, not asserting, it.
+// Fails closed on 0/0 (ZERO_SURFACE_EXAMINED) so stale surface lists cannot score 100.
 func kpiProvenanceLabeled(surfaces map[string][]string) scorecard.KPI {
 	var defects []string
 	totalExternal := 0
 	for _, path := range sortedKeys(surfaces) {
 		sid := lastSegment(path)
 		for _, s := range surfaces[path] {
-			if scorecard.HasAny(s, externalValueTokens) {
+			if isExternalValueString(s) {
 				totalExternal++
 				if !scorecard.HasAny(s, observedQualifiers) {
 					defects = append(defects, sid+": external value reported without an OBSERVED/provider-relayed qualifier: \""+scorecard.Clip(s, 90)+"\"")
@@ -242,13 +309,17 @@ func kpiProvenanceLabeled(surfaces map[string][]string) scorecard.KPI {
 			}
 		}
 	}
+	if totalExternal == 0 {
+		defects = append(defects, "ZERO_SURFACE_EXAMINED: 0 external-value reporting strings found across reporting surfaces (0/0 vacuous pass refused)")
+		return scorecard.KPI{
+			Key: "provenance_labeled", Group: "honesty", Score: 0.0,
+			Detail:  detailCounts(0, 0, "external-value strings carry a provenance label"),
+			Defects: defects,
+		}
+	}
 	score := 100.0
 	if len(defects) > 0 {
-		denom := totalExternal
-		if denom < 1 {
-			denom = 1
-		}
-		score = 100.0 * (1 - float64(len(defects))/float64(denom))
+		score = 100.0 * (1 - float64(len(defects))/float64(totalExternal))
 		if score < 0 {
 			score = 0
 		}
@@ -340,6 +411,14 @@ func kpiCacheHeadlineProvenance(surfaces map[string][]cacheHeadlineLine) scoreca
 			}
 		}
 	}
+	if len(surfaces) == 0 {
+		defects = append(defects, "ZERO_SURFACE_EXAMINED: 0 cache-headline doc surfaces scanned (0/0 vacuous pass refused)")
+		return scorecard.KPI{
+			Key: "cache_headline_provenance", Group: "honesty", Score: 0.0,
+			Detail:  detailCounts(0, 0, "cache headline claims carry owner/plane/provenance"),
+			Defects: defects,
+		}
+	}
 	score := 100.0
 	if len(defects) > 0 {
 		denom := total
@@ -382,9 +461,11 @@ func isCacheDollarClaim(s string) bool {
 func kpiValuationBasisLabeled(surfaces map[string][]string) scorecard.KPI {
 	var defects []string
 	total := 0
+	totalStrings := 0
 	for _, path := range sortedKeys(surfaces) {
 		sid := lastSegment(path)
 		for _, s := range surfaces[path] {
+			totalStrings++
 			if !isCacheDollarClaim(s) {
 				continue
 			}
@@ -392,6 +473,14 @@ func kpiValuationBasisLabeled(surfaces map[string][]string) scorecard.KPI {
 			if !scorecard.HasAny(s, valuationBasisQualifiers) {
 				defects = append(defects, sid+": cache-value dollar emitted with no valuation_basis (1.0x full-input vs 0.1x cache-read marginal): \""+scorecard.Clip(s, 90)+"\"")
 			}
+		}
+	}
+	if len(surfaces) == 0 || totalStrings == 0 {
+		defects = append(defects, "ZERO_SURFACE_EXAMINED: 0 reporting strings extracted across surfaces for valuation-basis audit (0/0 vacuous pass refused)")
+		return scorecard.KPI{
+			Key: "valuation_basis_labeled", Group: "honesty", Score: 0.0,
+			Detail:  detailCounts(0, 0, "cache-value dollars name their valuation basis"),
+			Defects: defects,
 		}
 	}
 	score := 100.0
@@ -424,20 +513,21 @@ func cacheHeadlineClaim(line string) bool {
 // Build reads the reporting surfaces, runs the conflation KPIs, and folds them into the
 // control-pane payload via the shared kernel. root is the repo root.
 func Build(root string) scorecard.Payload {
+	discovered := discoverReportingSurfaces(root)
 	surfaces := map[string][]string{}
 	externalSeen := 0
-	for _, rel := range ReportingSurfaces {
+	for _, rel := range discovered {
 		text := scorecard.SafeRead(filepath.Join(root, filepath.FromSlash(rel)))
 		strs := ExtractHelpStrings(text)
 		surfaces[rel] = strs
 		for _, s := range strs {
-			if scorecard.HasAny(s, externalValueTokens) {
+			if isExternalValueString(s) {
 				externalSeen++
 			}
 		}
 	}
 	cacheDollarSeen := 0
-	for _, rel := range ReportingSurfaces {
+	for _, rel := range discovered {
 		for _, s := range surfaces[rel] {
 			if isCacheDollarClaim(s) {
 				cacheDollarSeen++
@@ -473,7 +563,7 @@ func Build(root string) scorecard.Payload {
 		NextAction:      next,
 		NextActionClean: next,
 		ExtraCorpus: map[string]any{
-			"surfaces":                   len(ReportingSurfaces),
+			"surfaces":                   len(discovered),
 			"external_values_seen":       externalSeen,
 			"cache_headline_claims_seen": cacheClaimsSeen,
 			"cache_dollar_claims_seen":   cacheDollarSeen,
