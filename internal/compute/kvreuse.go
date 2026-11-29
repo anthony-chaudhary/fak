@@ -52,3 +52,24 @@ func KVReuseEstimate(s KVSpanStats, clock uint64) float64 {
 	}
 	return base * math.Exp(-(float64(age)-meanIA)/meanIA)
 }
+
+// KVReuseLookupDecay estimates reuse worth as (hits+1)/(lookups+2), decaying
+// monotonically as lookup misses accumulate. Negative counts clamp to zero and
+// lookups is floored at hits so the estimate stays in (0, 1).
+func KVReuseLookupDecay(hits, lookups int) float64 {
+	if hits < 0 {
+		hits = 0
+	}
+	if lookups < hits {
+		lookups = hits
+	}
+	return float64(hits+1) / float64(lookups+2)
+}
+
+// LookupDecayKVReuseEstimator returns an alternate KVReuseEstimator that
+// scores a span by (s.Hits+1)/(lookups+2) so lookup misses decay entry worth.
+func LookupDecayKVReuseEstimator(lookups int) KVReuseEstimator {
+	return func(s KVSpanStats) float64 {
+		return KVReuseLookupDecay(s.Hits, lookups)
+	}
+}

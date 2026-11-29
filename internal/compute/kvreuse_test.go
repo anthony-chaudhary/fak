@@ -122,3 +122,47 @@ func TestKVReuseTermCustomEstimator(t *testing.T) {
 		t.Fatalf("nil estimator fallback got %v, want 6.0", gotDefault)
 	}
 }
+
+func TestKVEvictionCostLookupDecayEstimator(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name    string
+		hits    int
+		lookups int
+		want    float64
+	}{
+		{name: "zero_prior", hits: 0, lookups: 0, want: 0.5},
+		{name: "with_misses", hits: 2, lookups: 10, want: 0.25},
+		{name: "all_hits", hits: 5, lookups: 5, want: 6.0 / 7.0},
+		{name: "negative_clamped", hits: -3, lookups: -1, want: 0.5},
+		{name: "lookups_floored_at_hits", hits: 3, lookups: 1, want: 4.0 / 5.0},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := KVReuseTermWithEstimator(
+				KVSpanStats{Hits: tc.hits},
+				LookupDecayKVReuseEstimator(tc.lookups),
+			)
+			if math.Abs(got-tc.want) > 1e-12 {
+				t.Fatalf("got %.12f, want %.12f", got, tc.want)
+			}
+		})
+	}
+
+	// Lookup misses must strictly reduce reuse worth for fixed hits.
+	lowMiss := KVReuseTermWithEstimator(KVSpanStats{Hits: 4}, LookupDecayKVReuseEstimator(5))
+	highMiss := KVReuseTermWithEstimator(KVSpanStats{Hits: 4}, LookupDecayKVReuseEstimator(20))
+	if !(lowMiss > highMiss) {
+		t.Fatalf("expected misses to decay worth: lowMiss=%v highMiss=%v", lowMiss, highMiss)
+	}
+
+	// Direct helper and nil-estimator fallback check.
+	if got, want := KVReuseLookupDecay(2, 10), 0.25; math.Abs(got-want) > 1e-12 {
+		t.Fatalf("KVReuseLookupDecay(2, 10) = %.12f, want %.12f", got, want)
+	}
+	if got, want := KVReuseTermWithEstimator(KVSpanStats{Hits: 4}, nil), 5.0; got != want {
+		t.Fatalf("nil estimator fallback = %v, want %v", got, want)
+	}
+}
