@@ -215,6 +215,22 @@ func TestScanKeepsExploratoryDecodeWithoutBaseline(t *testing.T) {
 	}
 }
 
+func TestScanWarnsOnNonMatchingSchemaScoreJSON(t *testing.T) {
+	root := t.TempDir()
+	writeScore(t, root, "other-schema", `{"schema":"other.score.v2","value":123}`)
+
+	report, err := Scan(root)
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	if len(report.Rows) != 0 {
+		t.Fatalf("rows = %d, want 0", len(report.Rows))
+	}
+	if len(report.Warnings) != 1 || report.Warnings[0].Field != "schema" || !strings.Contains(report.Warnings[0].Message, "other.score.v2") {
+		t.Fatalf("expected schema skip warning, got %+v", report.Warnings)
+	}
+}
+
 func writeScore(t *testing.T, root, name, body string) {
 	t.Helper()
 	dir := filepath.Join(root, "runs", "by-machine", "node-macos-a", name)

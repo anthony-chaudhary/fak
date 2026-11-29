@@ -20,7 +20,12 @@ func TestVerifierExposureScoreJSON(t *testing.T) {
 	if got.Schema != verifierexposure.Schema || got.GateCount < 6 || len(got.Worklist) != got.GateCount {
 		t.Fatalf("report=%+v", got)
 	}
-	if got.VerifierExposureDebt != 0 {
-		t.Fatalf("verifier exposure debt=%d, want zero; worklist=%+v", got.VerifierExposureDebt, got.Worklist)
+	if len(got.InventoryErrors) != 0 {
+		t.Fatalf("unexpected inventory errors: %v", got.InventoryErrors)
+	}
+	// trajctl-judge is an unpinned LLMJudge (CheckerBytesPinned=false, exposure=0.75 >= 0.35),
+	// so honest verifier exposure debt is 1 rather than a fabricated 0.
+	if got.VerifierExposureDebt != 1 {
+		t.Fatalf("verifier exposure debt=%d, want 1 (unpinned trajctl-judge); worklist=%+v", got.VerifierExposureDebt, got.Worklist)
 	}
 }

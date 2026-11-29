@@ -28,7 +28,8 @@ func TestRooflineExplicitPolicy(t *testing.T) {
 				Metric: p.Metric, Units: p.Units, Scope: p.Scope,
 			},
 			AchievedBandwidthGBps: 80, LogitCosineSimilarity: 0.999948,
-			Simulated: true, ProofToken: "synthetic-arithmetic-only-not-execution-proof",
+			ExecutionTimeMs: 10,
+			Simulated:       false, ProofToken: "fak-proof:physical:sha256:0123456789abcdef",
 		}
 	}
 	type testCase struct {
@@ -83,13 +84,13 @@ func TestRooflineExplicitPolicy(t *testing.T) {
 		}, wantErr: ErrIncompatibleDenominator},
 		{name: "finite inputs cannot produce infinite ratio", policy: halo, edit: func(r *BenchmarkReceipt) { r.RooflineDenominator.Value = math.SmallestNonzeroFloat64 }, wantErr: ErrInvalidMetrics},
 		{name: "numerical floor retained", policy: halo, edit: func(r *BenchmarkReceipt) { r.LogitCosineSimilarity = 0.99985 }, wantErr: ErrLogitDivergence},
-		{name: "nested measured preserves provenance", policy: measured, json: `{"device":"gfx1151","model_architecture":"qwen38","bandwidth_metric":"memory_bandwidth","bandwidth_units":"GB/s","bandwidth_scope":"device-dram","roofline_attainment":{"measured_roofline":100,"useful_throughput":80},"logit_cosine_similarity":0.999948,"simulated":true,"proof_token":"synthetic"}`, wantRatio: 0.8},
-		{name: "nested measured fails legacy packet", policy: halo, legacy: true, json: `{"device":"gfx1151","model_architecture":"qwen38","roofline_attainment":{"measured_roofline":100,"useful_throughput":80},"logit_cosine_similarity":0.999948,"simulated":true,"proof_token":"synthetic"}`, wantErr: ErrIncompatibleDenominator},
-		{name: "nested full theoretical remains supported", policy: halo, legacy: true, json: `{"hardware":{"target_isa":"gfx1151","peak_dram_bandwidth_gbps":100},"workload":{"model":"qwen38"},"roofline_attainment":{"useful_throughput":80},"logit_cosine_similarity":0.999948,"simulated":true,"proof_token":"synthetic"}`, wantRatio: 0.8},
-		{name: "nested negative ceiling retained for refusal", policy: halo, legacy: true, json: `{"device":"gfx1151","model_architecture":"qwen38","hardware":{"peak_dram_bandwidth_gbps":-1},"achieved_bandwidth_gbps":80,"logit_cosine_similarity":0.999948,"simulated":true,"proof_token":"synthetic"}`, wantErr: ErrMissingDenominator},
+		{name: "nested measured preserves provenance", policy: measured, json: `{"device":"gfx1151","model_architecture":"qwen38","bandwidth_metric":"memory_bandwidth","bandwidth_units":"GB/s","bandwidth_scope":"device-dram","roofline_attainment":{"measured_roofline":100,"useful_throughput":80},"logit_cosine_similarity":0.999948,"execution_time_ms":10,"proof_token":"fak-proof:physical:sha256:0123456789abcdef"}`, wantRatio: 0.8},
+		{name: "nested measured fails legacy packet", policy: halo, legacy: true, json: `{"device":"gfx1151","model_architecture":"qwen38","roofline_attainment":{"measured_roofline":100,"useful_throughput":80},"logit_cosine_similarity":0.999948,"execution_time_ms":10,"proof_token":"fak-proof:physical:sha256:0123456789abcdef"}`, wantErr: ErrIncompatibleDenominator},
+		{name: "nested full theoretical remains supported", policy: halo, legacy: true, json: `{"hardware":{"target_isa":"gfx1151","peak_dram_bandwidth_gbps":100},"workload":{"model":"qwen38"},"roofline_attainment":{"useful_throughput":80},"logit_cosine_similarity":0.999948,"execution_time_ms":10,"proof_token":"fak-proof:physical:sha256:0123456789abcdef"}`, wantRatio: 0.8},
+		{name: "nested negative ceiling retained for refusal", policy: halo, legacy: true, json: `{"device":"gfx1151","model_architecture":"qwen38","hardware":{"peak_dram_bandwidth_gbps":-1},"achieved_bandwidth_gbps":80,"logit_cosine_similarity":0.999948,"execution_time_ms":10,"proof_token":"fak-proof:physical:sha256:0123456789abcdef"}`, wantErr: ErrMissingDenominator},
 		{name: "nested zero flat ceiling cannot be replaced", policy: halo, json: `{"theoretical_peak_bandwidth_gbps":0,"hardware":{"peak_dram_bandwidth_gbps":100}}`, wantErr: ErrIncompatibleDenominator, decodeErr: true},
 		{name: "nested device mismatch refused", policy: halo, json: `{"device":"gfx1151","hardware":{"target_isa":"synthetic-nvidia-device","peak_dram_bandwidth_gbps":100}}`, wantErr: ErrMismatchedTargetDevice, decodeErr: true},
-		{name: "nested measured and theoretical ambiguous", policy: halo, legacy: true, json: `{"device":"gfx1151","model_architecture":"qwen38","hardware":{"peak_dram_bandwidth_gbps":100},"roofline_attainment":{"measured_roofline":80,"useful_throughput":80},"logit_cosine_similarity":0.999948,"simulated":true,"proof_token":"synthetic"}`, wantErr: ErrIncompatibleDenominator},
+		{name: "nested measured and theoretical ambiguous", policy: halo, legacy: true, json: `{"device":"gfx1151","model_architecture":"qwen38","hardware":{"peak_dram_bandwidth_gbps":100},"roofline_attainment":{"measured_roofline":80,"useful_throughput":80},"logit_cosine_similarity":0.999948,"execution_time_ms":10,"proof_token":"fak-proof:physical:sha256:0123456789abcdef"}`, wantErr: ErrIncompatibleDenominator},
 		{name: "duplicate ceiling cannot discount denominator", policy: halo, json: `{"device":"gfx1151","model_architecture":"qwen38","theoretical_peak_bandwidth_gbps":100,"theoretical_peak_bandwidth_gbps":80,"achieved_bandwidth_gbps":64,"logit_cosine_similarity":0.999948}`, wantErr: ErrIncompatibleDenominator, decodeErr: true},
 		{name: "case variant ceiling duplicate", policy: halo, json: `{"theoretical_peak_bandwidth_gbps":100,"THEORETICAL_PEAK_BANDWIDTH_GBPS":80}`, wantErr: ErrIncompatibleDenominator, decodeErr: true},
 		{name: "escaped ceiling duplicate", policy: halo, json: `{"theoretical_peak_bandwidth_gbps":100,"theoretical_peak_bandwidth_\u0067bps":80}`, wantErr: ErrIncompatibleDenominator, decodeErr: true},
@@ -99,7 +100,7 @@ func TestRooflineExplicitPolicy(t *testing.T) {
 		{name: "nested measured duplicate ceiling", policy: measured, json: `{"roofline_attainment":{"measured_roofline":100,"MEASURED_ROOFLINE":80}}`, wantErr: ErrIncompatibleDenominator, decodeErr: true},
 		{name: "conflicting achieved bandwidth refused", policy: halo, json: `{"theoretical_peak_bandwidth_gbps":100,"achieved_bandwidth_gbps":80,"roofline_attainment":{"useful_throughput":64}}`, wantErr: ErrInvalidMetrics, decodeErr: true},
 		{name: "conflicting logit similarity refused", policy: halo, json: `{"logit_cosine_similarity":0.999948,"numerical_parity":{"logit_cosine_similarity":0.9}}`, wantErr: ErrInvalidMetrics, decodeErr: true},
-		{name: "opaque metadata contents unchanged", policy: halo, legacy: true, json: `{"device":"gfx1151","model_architecture":"qwen38","theoretical_peak_bandwidth_gbps":100,"achieved_bandwidth_gbps":80,"logit_cosine_similarity":0.999948,"simulated":true,"proof_token":"synthetic","metadata":{"value":100,"value":80}}`, wantRatio: 0.8},
+		{name: "opaque metadata contents unchanged", policy: halo, legacy: true, json: `{"device":"gfx1151","model_architecture":"qwen38","theoretical_peak_bandwidth_gbps":100,"achieved_bandwidth_gbps":80,"logit_cosine_similarity":0.999948,"execution_time_ms":10,"proof_token":"fak-proof:physical:sha256:0123456789abcdef","metadata":{"value":100,"value":80}}`, wantRatio: 0.8},
 
 		{name: "nested conflicting theoretical ceiling", policy: halo, json: `{"theoretical_peak_bandwidth_gbps":100,"hardware":{"peak_dram_bandwidth_gbps":80}}`, wantErr: ErrIncompatibleDenominator, decodeErr: true},
 		{name: "nested conflicting measured ceiling", policy: measured, json: `{"measured_peak_bandwidth_gbps":100,"roofline_attainment":{"measured_roofline":80}}`, wantErr: ErrIncompatibleDenominator, decodeErr: true},
@@ -206,6 +207,7 @@ func validTestReceipt() *BenchmarkReceipt {
 		Simulated:                    false,
 		ExecutionTimeMs:              12.45,
 		TokensPerSecond:              184.10,
+		ProofToken:                   "fak-proof:physical:sha256:0123456789abcdef",
 		PromptTokens:                 512,
 		DecodeTokens:                 128,
 		TotalTokens:                  640,
@@ -250,16 +252,13 @@ func TestValidateRooflineAttainment_ValidPassesWithCleanStatus(t *testing.T) {
 		t.Errorf("logit cosine similarity %.6f < 0.999900", res.LogitCosineSimilarity)
 	}
 
-	// Test valid simulated run with proof token passes cleanly as well
+	// Simulated run must be barred from passing physical attainment validation even with a proof token
 	simReceipt := validTestReceipt()
 	simReceipt.Simulated = true
 	simReceipt.ProofToken = "fak-proof:simulated:sha256:7e78da5d7e3ae28d"
 	simRes, simErr := ValidateRooflineAttainment(simReceipt)
-	if simErr != nil {
-		t.Fatalf("expected valid simulated receipt with proof token to pass, got: %v", simErr)
-	}
-	if !simRes.Passed || !simRes.Clean() {
-		t.Fatalf("expected simulated receipt to pass cleanly: %v", simRes.Violations)
+	if !errors.Is(simErr, ErrSimulatedNotPhysical) || simRes == nil || simRes.Passed {
+		t.Fatalf("expected simulated receipt to be barred from Passed physical evidence: res=%+v err=%v", simRes, simErr)
 	}
 }
 
@@ -425,6 +424,22 @@ func TestValidateRooflineAttainment_AdditionalRejectionCriteria(t *testing.T) {
 		_, errCount := ValidateRooflineAttainment(r3)
 		if errCount == nil || !errors.Is(errCount, ErrInvalidMetrics) {
 			t.Errorf("expected ErrInvalidMetrics for negative token count, got %v", errCount)
+		}
+	})
+
+	t.Run("zero execution time or unstructured proof token fails", func(t *testing.T) {
+		rZeroExec := validTestReceipt()
+		rZeroExec.ExecutionTimeMs = 0
+		if res, err := ValidateRooflineAttainment(rZeroExec); !errors.Is(err, ErrInvalidMetrics) || res == nil || res.Passed {
+			t.Fatalf("expected ErrInvalidMetrics for ExecutionTimeMs=0 with positive throughput, got res=%+v err=%v", res, err)
+		}
+
+		for _, badToken := range []string{"", "synthetic", "fak-proof:incomplete"} {
+			rBadProof := validTestReceipt()
+			rBadProof.ProofToken = badToken
+			if res, err := ValidateRooflineAttainment(rBadProof); !errors.Is(err, ErrMissingProofToken) || res == nil || res.Passed {
+				t.Fatalf("expected ErrMissingProofToken for ProofToken=%q, got res=%+v err=%v", badToken, res, err)
+			}
 		}
 	})
 

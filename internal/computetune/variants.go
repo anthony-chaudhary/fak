@@ -48,11 +48,14 @@ func clamp(v, lo, hi int) int { return max(lo, min(v, hi)) }
 // ScaledCandidate. Variants the reference cannot run are ignored.
 func checkVariants(ctx context.Context, p Profile, cand, ref Candidate, correct Correct, policy Policy) (reason string, unchecked bool) {
 	if policy.RaggedVariants {
-		for _, v := range variantProfiles(p)[1:] {
+		profiles := variantProfiles(p)[1:]
+		raggedChecked := 0
+		for _, v := range profiles {
 			want, err := ref.Run(ctx, v)
 			if err != nil {
 				continue
 			}
+			raggedChecked++
 			got, err := cand.Run(ctx, v)
 			if err != nil {
 				return fmt.Sprintf("incorrect at ragged variant %dx%dx%d: execution: %v", v.M, v.N, v.K, err), unchecked
@@ -61,18 +64,26 @@ func checkVariants(ctx context.Context, p Profile, cand, ref Candidate, correct 
 				return fmt.Sprintf("incorrect at ragged variant %dx%dx%d: %v", v.M, v.N, v.K, err), unchecked
 			}
 		}
+		if len(profiles) > 0 && raggedChecked == 0 {
+			return "ragged variants requested but reference failed on all variants", true
+		}
 	}
 	if len(policy.InputScales) > 0 {
 		sc, okC := cand.(ScaledCandidate)
 		sr, okR := ref.(ScaledCandidate)
-		if !okC || !okR {
-			return "", true
+		if !okR {
+			return "input scales requested but reference does not implement ScaledCandidate", true
 		}
+		if !okC {
+			return "input scales requested but candidate does not implement ScaledCandidate", true
+		}
+		scalesChecked := 0
 		for _, s := range policy.InputScales {
 			want, err := sr.RunScaled(ctx, p, s)
 			if err != nil {
 				continue
 			}
+			scalesChecked++
 			got, err := sc.RunScaled(ctx, p, s)
 			if err != nil {
 				return fmt.Sprintf("incorrect at input scale %g: execution: %v", s, err), unchecked
@@ -80,6 +91,9 @@ func checkVariants(ctx context.Context, p Profile, cand, ref Candidate, correct 
 			if err := correct(got, want); err != nil {
 				return fmt.Sprintf("incorrect at input scale %g: %v", s, err), unchecked
 			}
+		}
+		if scalesChecked == 0 {
+			return "input scales requested but reference failed on all scales", true
 		}
 	}
 	return "", unchecked

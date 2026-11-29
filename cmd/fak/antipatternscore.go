@@ -61,6 +61,8 @@ func runAntipatternScorecard(stdout, stderr io.Writer, argv []string) int {
 	checkerBaseline, err := safecommit.PinCheckers(root, []string{
 		"internal/antipattern/antipattern.go",
 		"internal/antipattern/detect.go",
+		"internal/antipattern/checker_games.go",
+		"internal/antipattern/rework.go",
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "fak antipattern-scorecard: pin checkers: %v\n", err)

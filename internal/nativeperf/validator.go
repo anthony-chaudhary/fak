@@ -41,6 +41,12 @@ var (
 	// ErrSimulatedWithoutProof indicates a simulated benchmark run lacked a proof token or signature.
 	ErrSimulatedWithoutProof = errors.New("nativeperf: simulated benchmark receipt missing proof token or signature")
 
+	// ErrSimulatedNotPhysical indicates a simulated benchmark run cannot satisfy physical evidence validation.
+	ErrSimulatedNotPhysical = errors.New("nativeperf: simulated benchmark receipt cannot pass physical evidence validation")
+
+	// ErrMissingProofToken indicates positive throughput or bandwidth lacked a structured proof token.
+	ErrMissingProofToken = errors.New("nativeperf: missing or unstructured proof token")
+
 	// ErrMismatchedTargetDevice indicates the receipt targets hardware outside the selected policy.
 	ErrMismatchedTargetDevice = errors.New("nativeperf: target device does not match roofline policy")
 
@@ -342,6 +348,9 @@ func validateRooflineAttainment(receipt *BenchmarkReceipt, policy RooflinePolicy
 	if !finiteRooflineValue(receipt.ExecutionTimeMs) || receipt.ExecutionTimeMs < 0 {
 		reject(ErrInvalidMetrics, fmt.Sprintf("invalid execution time: %v ms", receipt.ExecutionTimeMs))
 	}
+	if (receipt.AchievedBandwidthGBps > 0 || receipt.TokensPerSecond > 0) && (!finiteRooflineValue(receipt.ExecutionTimeMs) || receipt.ExecutionTimeMs <= 0) {
+		reject(ErrInvalidMetrics, fmt.Sprintf("non-positive execution time %v ms for claimed positive throughput/bandwidth", receipt.ExecutionTimeMs))
+	}
 	if !finiteRooflineValue(receipt.LatencyMs) || receipt.LatencyMs < 0 {
 		reject(ErrInvalidMetrics, fmt.Sprintf("invalid latency: %v ms", receipt.LatencyMs))
 	}
@@ -359,8 +368,15 @@ func validateRooflineAttainment(receipt *BenchmarkReceipt, policy RooflinePolicy
 	if isInvalidOrMismatchedModel(receipt.ModelArchitecture) {
 		reject(ErrMismatchedModelArch, fmt.Sprintf("missing or mismatched model architecture %q", receipt.ModelArchitecture))
 	}
-	if receipt.IsSim() && strings.TrimSpace(receipt.ProofToken) == "" && strings.TrimSpace(receipt.Signature) == "" {
-		reject(ErrSimulatedWithoutProof, "simulated-only run without proof token or signature")
+	if receipt.IsSim() {
+		if strings.TrimSpace(receipt.ProofToken) == "" && strings.TrimSpace(receipt.Signature) == "" {
+			reject(ErrSimulatedWithoutProof, "simulated-only run without proof token or signature")
+		} else {
+			reject(ErrSimulatedNotPhysical, "simulated-only run cannot pass physical hardware evidence validation")
+		}
+	}
+	if (receipt.AchievedBandwidthGBps > 0 || receipt.TokensPerSecond > 0) && !isStructuredProofToken(receipt.ProofToken) {
+		reject(ErrMissingProofToken, fmt.Sprintf("positive throughput/bandwidth requires structured non-empty proof token (got %q)", receipt.ProofToken))
 	}
 
 	denominator, denominatorErr := policy.denominator(receipt)
@@ -399,4 +415,21 @@ func validateRooflineAttainment(receipt *BenchmarkReceipt, policy RooflinePolicy
 		return res, &RooflineValidationError{Result: res, Violations: res.Violations, Err: primaryErr}
 	}
 	return res, nil
+}
+
+func isStructuredProofToken(token string) bool {
+	trimmed := strings.TrimSpace(token)
+	if trimmed == "" {
+		return false
+	}
+	parts := strings.Split(trimmed, ":")
+	if len(parts) < 3 {
+		return false
+	}
+	for _, part := range parts {
+		if strings.TrimSpace(part) == "" {
+			return false
+		}
+	}
+	return true
 }

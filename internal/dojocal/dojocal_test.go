@@ -290,8 +290,19 @@ func TestRevertWithoutWitness(t *testing.T) {
 		t.Fatalf("expected a real gain to exist (delta %v) — the revert must be witness-driven, not gain-driven", noWitness.MeasuredDelta)
 	}
 
+	// same gain, but a trivial bare {"ok":true} witness must REVERT and fail CheckIteration
+	trivial := RunIteration(r, pl.Worst, DefaultMinSample, map[string]any{"ok": true})
+	if trivial.Kept {
+		t.Fatalf("kept with trivial bare {\"ok\":true} witness: %+v", trivial)
+	}
+	fabricatedTrivial := trivial
+	fabricatedTrivial.Kept = true
+	if v := CheckIteration(fabricatedTrivial); len(v) == 0 {
+		t.Fatal("CheckIteration accepted bare {\"ok\":true} witness")
+	}
+
 	// same gain, but a too-small sample floor also REVERTs
-	tooFew := RunIteration(r, pl.Worst, 99, map[string]any{"ok": true})
+	tooFew := RunIteration(r, pl.Worst, 99, map[string]any{"ok": true, "suite": "go test ./... PASS"})
 	if tooFew.Kept {
 		t.Fatalf("kept with sample %d below min 99: %+v", pl.Worst.Sample, tooFew)
 	}

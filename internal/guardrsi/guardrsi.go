@@ -1,6 +1,8 @@
 package guardrsi
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -80,6 +82,9 @@ type Fold struct {
 	// enter ChildCrash or VerdictQuality's crash penalty.
 	RateLimitExit    int            `json:"rate_limit_exit,omitempty"`
 	ByRateLimitClass map[string]int `json:"by_rate_limit_class,omitempty"`
+	UnreadableFiles  int            `json:"unreadable_files,omitempty"`
+	CorruptLines     int            `json:"corrupt_lines,omitempty"`
+	RowDigest        string         `json:"row_digest,omitempty"`
 }
 
 type Bucket struct {
@@ -97,18 +102,20 @@ type FoldPayload struct {
 }
 
 type Iteration struct {
-	Schema          string         `json:"schema"`
-	Goal            string         `json:"goal"`
-	JournalPaths    []string       `json:"journal_paths"`
-	Fold            Fold           `json:"fold"`
-	BaselineQuality float64        `json:"baseline_quality"`
-	Candidate       Bucket         `json:"candidate"`
-	ReplayedQuality float64        `json:"replayed_quality"`
-	MeasuredDelta   float64        `json:"measured_delta"`
-	Witness         map[string]any `json:"witness,omitempty"`
-	Kept            bool           `json:"kept"`
-	Reason          string         `json:"reason"`
-	KeepRevertRule  string         `json:"keep_revert_rule"`
+	Schema            string         `json:"schema"`
+	Goal              string         `json:"goal"`
+	JournalPaths      []string       `json:"journal_paths"`
+	AfterJournalPaths []string       `json:"after_journal_paths,omitempty"`
+	Fold              Fold           `json:"fold"`
+	AfterFold         *Fold          `json:"after_fold,omitempty"`
+	BaselineQuality   float64        `json:"baseline_quality"`
+	Candidate         Bucket         `json:"candidate"`
+	ReplayedQuality   float64        `json:"replayed_quality"`
+	MeasuredDelta     float64        `json:"measured_delta"`
+	Witness           map[string]any `json:"witness,omitempty"`
+	Kept              bool           `json:"kept"`
+	Reason            string         `json:"reason"`
+	KeepRevertRule    string         `json:"keep_revert_rule"`
 }
 
 // KPIResult is the binary scorecard criterion shape shared by the Go-native cards.
@@ -173,9 +180,12 @@ func DiagnoseAuditGap(root string) string {
 
 func FoldRows(paths []string) Fold {
 	fold := Fold{ByVerdict: map[string]int{}, ByReason: map[string]int{}, ByOperationalKind: map[string]int{}, ByProviderOutcomeKind: map[string]int{}, ByCrashClass: map[string]int{}, ByRateLimitClass: map[string]int{}}
+	h := sha256.New()
+	hashedRows := 0
 	for _, path := range paths {
 		b, err := os.ReadFile(path)
 		if err != nil {
+			fold.UnreadableFiles++
 			continue
 		}
 		for _, line := range strings.Split(string(b), "\n") {
@@ -185,8 +195,12 @@ func FoldRows(paths []string) Fold {
 			}
 			var row map[string]any
 			if err := json.Unmarshal([]byte(line), &row); err != nil {
+				fold.CorruptLines++
 				continue
 			}
+			h.Write([]byte(line))
+			h.Write([]byte("\n"))
+			hashedRows++
 			kind := strings.ToUpper(strings.TrimSpace(scorecard.StringValue(row["kind"])))
 			verdictVal := strings.ToUpper(strings.TrimSpace(scorecard.StringValue(row["verdict"])))
 			if KnownOperationalKinds[kind] || KnownOperationalKinds[verdictVal] {
@@ -246,6 +260,9 @@ func FoldRows(paths []string) Fold {
 				}
 			}
 		}
+	}
+	if hashedRows > 0 {
+		fold.RowDigest = "sha256:" + hex.EncodeToString(h.Sum(nil))
 	}
 	return fold
 }
@@ -341,50 +358,79 @@ func BuildFold(root, auditPath string) FoldPayload {
 	}
 }
 
+// RunIteration evaluates the baseline journal without fabricating post-edit gains.
+// Without a separate post-change journal, no improvement can be claimed (kept=false).
 func RunIteration(root, auditPath string, witness map[string]any) Iteration {
-	paths := JournalPaths(root, auditPath)
+	return RunIterationWithAfter(root, auditPath, "", witness)
+}
+
+// RunIterationWithAfter compares a baseline journal against an independently
+// captured post-change journal (`afterAuditPath`) with distinct row digests.
+func RunIterationWithAfter(root, beforeAuditPath, afterAuditPath string, witness map[string]any) Iteration {
+	paths := JournalPaths(root, beforeAuditPath)
 	fold := FoldRows(paths)
 	base := VerdictQuality(fold)
 	target := WorstBucket(fold)
-	repaired := fold
-	repaired.UnknownVerdict = 0
-	repaired.BlankReasonOnDeny = 0
-	repaired.WitnesslessBlock = 0
-	repaired.ChildCrash = 0
-	next := VerdictQuality(repaired)
-	delta := mathx.Round3(next - base)
-	haveWitness := false
-	if witness != nil {
-		if v, ok := witness["ok"].(bool); ok && v {
-			haveWitness = true
+
+	var afterPaths []string
+	var afterFold *Fold
+	next := base
+	if strings.TrimSpace(afterAuditPath) != "" {
+		afterPaths = JournalPaths(root, afterAuditPath)
+		if len(afterPaths) > 0 {
+			af := FoldRows(afterPaths)
+			afterFold = &af
+			next = VerdictQuality(af)
 		}
 	}
+	delta := mathx.Round3(next - base)
+	haveWitness := WitnessOK(witness)
+	distinctPaths := len(afterPaths) > 0 && !samePathSets(paths, afterPaths)
+	distinctDigests := afterFold != nil && fold.RowDigest != "" && afterFold.RowDigest != "" && afterFold.RowDigest != fold.RowDigest
+	cleanBefore := fold.UnreadableFiles == 0 && fold.CorruptLines == 0
+	cleanAfter := afterFold != nil && afterFold.UnreadableFiles == 0 && afterFold.CorruptLines == 0
 	strictGain := delta > 0
-	kept := fold.TotalRows > 0 && strictGain && haveWitness
+	kept := fold.TotalRows > 0 && afterFold != nil && afterFold.TotalRows > 0 &&
+		distinctPaths && distinctDigests && cleanBefore && cleanAfter && strictGain && haveWitness
+
 	reason := ""
 	switch {
+	case fold.UnreadableFiles > 0 || fold.CorruptLines > 0:
+		reason = fmt.Sprintf("baseline journal has %d unreadable file(s) and %d corrupt JSONL line(s); repair before keeping", fold.UnreadableFiles, fold.CorruptLines)
 	case fold.TotalRows == 0:
 		reason = "empty journal -- " + DiagnoseAuditGap(root)
+	case strings.TrimSpace(afterAuditPath) == "":
+		reason = "no post-edit journal supplied (--after-audit); replay requires an independently captured post-change journal (no in-memory gain fabrication)"
+	case afterFold == nil || afterFold.TotalRows == 0:
+		reason = "post-edit journal is missing or empty; cannot verify improvement"
+	case afterFold.UnreadableFiles > 0 || afterFold.CorruptLines > 0:
+		reason = fmt.Sprintf("post-edit journal has %d unreadable file(s) and %d corrupt JSONL line(s); repair before keeping", afterFold.UnreadableFiles, afterFold.CorruptLines)
+	case !distinctPaths:
+		reason = "post-edit journal paths must be distinct from baseline journal paths"
+	case !distinctDigests:
+		reason = "post-edit journal has identical or missing row digest compared to baseline"
 	case !strictGain:
-		reason = fmt.Sprintf("no strict gain (verdict-quality %.3g -> %.3g, delta %.3g); the journal already has no honesty hole to close", base, next, delta)
+		reason = fmt.Sprintf("no strict gain (verdict-quality %.3g -> %.3g, delta %.3g); the post-edit journal did not strictly improve baseline", base, next, delta)
 	case !haveWitness:
-		reason = "metric improved but no external witness supplied; supply a green `go test ./...` / `fak policy check` witness to KEEP"
+		reason = "metric improved but no structured external witness supplied; supply a green command/suite witness (bare {\"ok\":true} is rejected) to KEEP"
 	default:
-		reason = fmt.Sprintf("KEPT: verdict-quality %.3g -> %.3g (delta +%.3g) on %d real row(s), witness green", base, next, delta, fold.TotalRows)
+		reason = fmt.Sprintf("KEPT: verdict-quality %.3g -> %.3g (delta +%.3g) across %d -> %d real row(s), witness green", base, next, delta, fold.TotalRows, afterFold.TotalRows)
 	}
 	return Iteration{
-		Schema:          VerdictSchema,
-		Goal:            "drive guard verdict-quality toward 100 from our own usage journal",
-		JournalPaths:    paths,
-		Fold:            fold,
-		BaselineQuality: base,
-		Candidate:       target,
-		ReplayedQuality: next,
-		MeasuredDelta:   delta,
-		Witness:         witness,
-		Kept:            kept,
-		Reason:          reason,
-		KeepRevertRule:  "KEEP iff rows>0 AND replayed verdict-quality strictly higher than baseline AND an external witness (suite green) confirms no regression; else REVERT. Worst-bucket-first.",
+		Schema:            VerdictSchema,
+		Goal:              "drive guard verdict-quality toward 100 from our own usage journal",
+		JournalPaths:      paths,
+		AfterJournalPaths: afterPaths,
+		Fold:              fold,
+		AfterFold:         afterFold,
+		BaselineQuality:   base,
+		Candidate:         target,
+		ReplayedQuality:   next,
+		MeasuredDelta:     delta,
+		Witness:           witness,
+		Kept:              kept,
+		Reason:            reason,
+		KeepRevertRule:    "KEEP iff baseline & distinct post-edit journals have rows>0, zero unreadable/corrupt lines, distinct row digests, replayed verdict-quality strictly higher than baseline, AND a structured external witness confirms no regression; else REVERT. Worst-bucket-first.",
 	}
 }
 
@@ -397,19 +443,118 @@ func CheckIteration(it Iteration) []string {
 		if it.Fold.TotalRows <= 0 {
 			out = append(out, "kept=true on an empty journal (0 real rows) -- fabricated gain")
 		}
+		if it.Fold.UnreadableFiles > 0 || it.Fold.CorruptLines > 0 {
+			out = append(out, fmt.Sprintf("kept=true with %d unreadable file(s) and %d corrupt line(s) in baseline journal", it.Fold.UnreadableFiles, it.Fold.CorruptLines))
+		}
+		if it.AfterFold == nil || len(it.AfterJournalPaths) == 0 || it.AfterFold.TotalRows <= 0 {
+			out = append(out, "kept=true without a real post-edit journal (after_fold / after_journal_paths)")
+		} else {
+			if it.AfterFold.UnreadableFiles > 0 || it.AfterFold.CorruptLines > 0 {
+				out = append(out, fmt.Sprintf("kept=true with %d unreadable file(s) and %d corrupt line(s) in post-edit journal", it.AfterFold.UnreadableFiles, it.AfterFold.CorruptLines))
+			}
+			if samePathSets(it.JournalPaths, it.AfterJournalPaths) {
+				out = append(out, "kept=true with identical baseline and post-edit journal paths")
+			}
+			if it.Fold.RowDigest == "" || it.AfterFold.RowDigest == "" || it.Fold.RowDigest == it.AfterFold.RowDigest {
+				out = append(out, "kept=true without distinct baseline and post-edit row digests")
+			}
+			wantBase := VerdictQuality(it.Fold)
+			wantNext := VerdictQuality(*it.AfterFold)
+			wantDelta := mathx.Round3(wantNext - wantBase)
+			if math.Abs(it.ReplayedQuality-wantNext) > 1e-6 || math.Abs(it.MeasuredDelta-wantDelta) > 1e-6 {
+				out = append(out, fmt.Sprintf("kept=true but replayed_quality=%v / measured_delta=%v do not match folded before/after journals (%v / %v)", it.ReplayedQuality, it.MeasuredDelta, wantNext, wantDelta))
+			}
+		}
 		if it.MeasuredDelta <= 0 {
 			out = append(out, fmt.Sprintf("kept=true but measured_delta=%v is not a strict improvement", it.MeasuredDelta))
 		}
-		ok := false
-		if it.Witness != nil {
-			v, _ := it.Witness["ok"].(bool)
-			ok = v
-		}
-		if !ok {
-			out = append(out, "kept=true with no green external witness")
+		if !WitnessOK(it.Witness) {
+			out = append(out, "kept=true with missing or trivial witness (bare {\"ok\":true} is rejected)")
 		}
 	}
 	return out
+}
+
+// WitnessOK verifies that an external witness carries ok:true plus structured
+// execution proof (such as command + exit_code=0, or a non-trivial suite/receipt/digest).
+func WitnessOK(witness map[string]any) bool {
+	if witness == nil || len(witness) < 2 {
+		return false
+	}
+	v, ok := witness["ok"].(bool)
+	if !ok || !v {
+		return false
+	}
+	if codeRaw, hasCode := witness["exit_code"]; hasCode {
+		code, numeric := witnessInt(codeRaw)
+		if !numeric || code != 0 {
+			return false
+		}
+	}
+	cmd := strings.TrimSpace(scorecard.StringValue(witness["command"]))
+	suite := strings.TrimSpace(scorecard.StringValue(witness["suite"]))
+	receipt := strings.TrimSpace(scorecard.StringValue(witness["receipt"]))
+	digest := strings.TrimSpace(scorecard.StringValue(witness["digest"]))
+	check := strings.TrimSpace(scorecard.StringValue(witness["check"]))
+	head := strings.TrimSpace(scorecard.StringValue(witness["head"]))
+	commit := strings.TrimSpace(scorecard.StringValue(witness["commit"]))
+
+	if cmd != "" {
+		_, hasCode := witness["exit_code"]
+		return hasCode || head != "" || commit != "" || suite != "" || receipt != "" || digest != ""
+	}
+	for _, field := range []string{suite, receipt, digest, check} {
+		low := strings.ToLower(strings.TrimSpace(field))
+		switch low {
+		case "", "ok", "true", "pass", "passed", "yes":
+			continue
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+func witnessInt(v any) (int, bool) {
+	switch x := v.(type) {
+	case int:
+		return x, true
+	case int64:
+		return int(x), true
+	case float64:
+		if float64(int(x)) == x {
+			return int(x), true
+		}
+		return 0, false
+	default:
+		return 0, false
+	}
+}
+
+func samePathSets(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	norm := func(ps []string) []string {
+		out := make([]string, len(ps))
+		for i, p := range ps {
+			abs, err := filepath.Abs(p)
+			if err == nil {
+				out[i] = filepath.Clean(abs)
+			} else {
+				out[i] = filepath.Clean(p)
+			}
+		}
+		sort.Strings(out)
+		return out
+	}
+	na, nb := norm(a), norm(b)
+	for i := range na {
+		if na[i] != nb[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func RenderIteration(it Iteration) string {

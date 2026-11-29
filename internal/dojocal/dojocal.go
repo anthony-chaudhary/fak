@@ -31,6 +31,7 @@ package dojocal
 import (
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/anthony-chaudhary/fak/internal/dojo"
 	"github.com/anthony-chaudhary/fak/internal/mathx"
@@ -542,11 +543,75 @@ func cellIsFloor(episodes []dojo.Episode, lever, metric string) bool {
 }
 
 func witnessOK(witness map[string]any) bool {
-	if witness == nil {
+	return WitnessOK(witness)
+}
+
+// WitnessOK verifies that an external witness carries ok:true plus structured
+// execution proof (such as command + exit_code=0, or a non-trivial suite/receipt/digest).
+// Bare {"ok":true} or unbacked witnesses are rejected.
+func WitnessOK(witness map[string]any) bool {
+	if witness == nil || len(witness) < 2 {
 		return false
 	}
 	v, ok := witness["ok"].(bool)
-	return ok && v
+	if !ok || !v {
+		return false
+	}
+	if codeRaw, hasCode := witness["exit_code"]; hasCode {
+		code, numeric := witnessInt(codeRaw)
+		if !numeric || code != 0 {
+			return false
+		}
+	}
+	cmd := strings.TrimSpace(witnessStr(witness["command"]))
+	suite := strings.TrimSpace(witnessStr(witness["suite"]))
+	receipt := strings.TrimSpace(witnessStr(witness["receipt"]))
+	digest := strings.TrimSpace(witnessStr(witness["digest"]))
+	check := strings.TrimSpace(witnessStr(witness["check"]))
+	head := strings.TrimSpace(witnessStr(witness["head"]))
+	commit := strings.TrimSpace(witnessStr(witness["commit"]))
+
+	if cmd != "" {
+		_, hasCode := witness["exit_code"]
+		return hasCode || head != "" || commit != "" || suite != "" || receipt != "" || digest != ""
+	}
+	for _, field := range []string{suite, receipt, digest, check} {
+		if isNonTrivialProofString(field) {
+			return true
+		}
+	}
+	return false
+}
+
+func witnessStr(v any) string {
+	s, _ := v.(string)
+	return s
+}
+
+func witnessInt(v any) (int, bool) {
+	switch x := v.(type) {
+	case int:
+		return x, true
+	case int64:
+		return int(x), true
+	case float64:
+		if float64(int(x)) == x {
+			return int(x), true
+		}
+		return 0, false
+	default:
+		return 0, false
+	}
+}
+
+func isNonTrivialProofString(s string) bool {
+	low := strings.ToLower(strings.TrimSpace(s))
+	switch low {
+	case "", "ok", "true", "pass", "passed", "yes":
+		return false
+	default:
+		return true
+	}
 }
 
 // CheckIteration re-derives the KEEP invariants from the iteration's own fields —

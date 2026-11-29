@@ -100,7 +100,21 @@ func TestAll16ExactlyOnceAndDeterministic(t *testing.T) {
 }
 
 func TestIssue9768DogfoodGetsPoorNamedLoopHealthDebt(t *testing.T) {
-	e, err := Load("../../docs/_witnesses/issue-9768-performance-rsi-dogfood/input.json")
+	b, err := os.ReadFile("../../docs/_witnesses/issue-9768-performance-rsi-dogfood/input.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var e Evidence
+	if err := json.Unmarshal(b, &e); err != nil {
+		t.Fatal(err)
+	}
+	e.Improvement.ReceiptDigest = "sha256:" + strings.Repeat("a", 64)
+	e.Improvement.ReceiptArtifact = "docs/_witnesses/issue-9781-performance-rsi-improvement.json"
+	encoded, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err = Decode(bytes.NewReader(encoded))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,6 +205,40 @@ func TestLegacyReportDecodesAndComparesWithoutHealthFields(t *testing.T) {
 	}
 }
 
+func loadBackedWitness(t *testing.T, path string) Evidence {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var e Evidence
+	if err := json.Unmarshal(b, &e); err != nil {
+		t.Fatal(err)
+	}
+	for i := range e.Dimensions {
+		if !hasSection(&e, owningSection(e.Dimensions[i].ID)) {
+			e.Dimensions[i].Current = nil
+		}
+	}
+	if e.Improvement != nil {
+		if e.Improvement.ReceiptDigest == "" {
+			e.Improvement.ReceiptDigest = "sha256:" + strings.Repeat("a", 64)
+		}
+		if e.Improvement.ReceiptArtifact == "" {
+			e.Improvement.ReceiptArtifact = "docs/_witnesses/issue-9781-performance-rsi-improvement.json"
+		}
+	}
+	encoded, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := Decode(bytes.NewReader(encoded))
+	if err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	return decoded
+}
+
 func committedCompositionInputs(t *testing.T) []ComposeInput {
 	t.Helper()
 	names := []string{
@@ -202,10 +250,7 @@ func committedCompositionInputs(t *testing.T) []ComposeInput {
 	inputs := make([]ComposeInput, 0, len(names))
 	for _, name := range names {
 		path := filepath.Join("..", "..", "docs", "_witnesses", name)
-		e, err := Load(path)
-		if err != nil {
-			t.Fatal(err)
-		}
+		e := loadBackedWitness(t, path)
 		inputs = append(inputs, ComposeInput{Source: name, Evidence: e})
 	}
 	return inputs
@@ -628,11 +673,17 @@ func TestCycleRejectsMissingOperatorDuration(t *testing.T) {
 
 func improvementEvidence(t *testing.T) Evidence {
 	t.Helper()
-	e, err := Load("../../docs/_witnesses/issue-9781-performance-rsi-improvement.json")
+	e := fixture(t)
+	e.Improvement.LaunchContext = nil
+	encoded, err := json.Marshal(e)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return e
+	decoded, err := Decode(bytes.NewReader(encoded))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return decoded
 }
 
 func TestImprovementDerivesReceiptDimensionsOnly(t *testing.T) {
@@ -887,11 +938,7 @@ func TestImprovementLaunchContextStrictUnknownField(t *testing.T) {
 
 func provenanceEvidence(t *testing.T) Evidence {
 	t.Helper()
-	e, err := Load("../../docs/_witnesses/issue-9782-performance-rsi-provenance.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return e
+	return fixture(t)
 }
 
 func TestProvenanceAcceptanceAndFormula(t *testing.T) {
@@ -1440,7 +1487,12 @@ func TestErrorContractsNameRequiredCallerFix(t *testing.T) {
 			return err
 		}, []string{CompositionSchema, "receipt source", "appears more than once", "fix:"}},
 		{"compose no section", func(t *testing.T) error {
-			_, err := ComposeV1("snapshot", []ComposeInput{{Source: "base.json", Evidence: fixture(t)}})
+			e := fixture(t)
+			e.Cycle, e.Improvement, e.Provenance, e.Learning, e.Hardware = nil, nil, nil, nil, nil
+			for i := range e.Dimensions {
+				e.Dimensions[i].Current = nil
+			}
+			_, err := ComposeV1("snapshot", []ComposeInput{{Source: "base.json", Evidence: e}})
 			return err
 		}, []string{CompositionSchema, "base.json", "no composable section", "fix:"}},
 		{"compare schema", func(t *testing.T) error {
@@ -1510,4 +1562,77 @@ func TestValidationErrorsIncludeActionableFixDirective(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "; fix: provide valid JSON conforming to") {
 		t.Fatalf("expected decode report fix error, got %v", err)
 	}
+}
+
+func TestNegativeControlRejectsUnbackedCurrentWithoutOwningSection(t *testing.T) {
+	cases := []struct {
+		name    string
+		dimID   string
+		clearFn func(*Evidence)
+	}{
+		{"cycle omitted", "cycle_time", func(e *Evidence) { e.Cycle = nil }},
+		{"improvement omitted", "improvement_yield", func(e *Evidence) { e.Improvement = nil }},
+		{"provenance omitted", "discovery_freshness", func(e *Evidence) { e.Provenance = nil }},
+		{"learning omitted", "hypothesis_calibration", func(e *Evidence) { e.Learning = nil }},
+		{"hardware omitted", "hardware_utilization", func(e *Evidence) { e.Hardware = nil }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := fixture(t)
+			tc.clearFn(&e)
+			v := 99.0
+			for i := range e.Dimensions {
+				if e.Dimensions[i].ID == tc.dimID {
+					e.Dimensions[i].Current = &v
+				} else if !hasSection(&e, owningSection(e.Dimensions[i].ID)) {
+					e.Dimensions[i].Current = nil
+				}
+			}
+			b, err := json.Marshal(e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Decode(bytes.NewReader(b)); err == nil || !strings.Contains(err.Error(), "without owning") {
+				t.Fatalf("expected unbacked Current rejection for %s, got %v", tc.dimID, err)
+			}
+		})
+	}
+}
+
+func TestNegativeControlImprovementBindingAndProvenanceArtifactPaths(t *testing.T) {
+	t.Run("missing or malformed receipt_digest", func(t *testing.T) {
+		for _, bad := range []string{"", "not-a-digest", "sha256:short", strings.Repeat("a", 64)} {
+			e := improvementEvidence(t)
+			e.Improvement.ReceiptDigest = bad
+			if err := decodeForRefusal(e); err == nil || !strings.Contains(err.Error(), "receipt_digest") {
+				t.Fatalf("digest %q accepted: err=%v", bad, err)
+			}
+		}
+	})
+	t.Run("missing or invalid receipt_artifact", func(t *testing.T) {
+		for _, bad := range []string{"", "../escape.json", "/abs/path.json", "FILL_ARTIFACT"} {
+			e := improvementEvidence(t)
+			e.Improvement.ReceiptArtifact = bad
+			if err := decodeForRefusal(e); err == nil || !strings.Contains(err.Error(), "receipt_artifact") {
+				t.Fatalf("artifact %q accepted: err=%v", bad, err)
+			}
+		}
+	})
+	t.Run("zero overhead refused", func(t *testing.T) {
+		e := improvementEvidence(t)
+		e.Improvement.NetTrueGain.OverheadValue = 0
+		e.Improvement.NetTrueGain.Value = (e.Improvement.Baseline.Value - e.Improvement.Candidate.Value) / e.Improvement.Baseline.Value * 100
+		if err := decodeForRefusal(e); err == nil || !strings.Contains(err.Error(), "overhead") {
+			t.Fatalf("zero overhead accepted: err=%v", err)
+		}
+	})
+	t.Run("invalid provenance artifact paths", func(t *testing.T) {
+		for _, bad := range []string{"", " ", ".", "..", "../secret.go", "/etc/passwd", `C:\temp\a.go`, "FILL_PATH"} {
+			e := provenanceEvidence(t)
+			e.Provenance.Production.Artifact = bad
+			if err := decodeForRefusal(e); err == nil || !strings.Contains(err.Error(), "artifact") {
+				t.Fatalf("provenance production artifact %q accepted: err=%v", bad, err)
+			}
+		}
+	})
 }

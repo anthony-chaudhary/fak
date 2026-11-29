@@ -16,13 +16,19 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -44,6 +50,7 @@ func main() {
 		arrivalRate  = flag.Float64("arrival-rate", 0, "request rate (req/s) for -arrival; 0 falls back to -rate")
 		smoothness   = flag.Float64("arrival-smoothness", 0, "Gamma shape for -arrival=gamma (1.0 = Poisson-equivalent; <1 burstier, >1 more regular); 0 = 1.0")
 		arrivalSeed  = flag.Int64("arrival-seed", 0, "seed for the -arrival generator so a shaped run is reproducible")
+		noCacheNonce = flag.Bool("no-cache-nonce", false, "inject a unique per-request nonce and Cache-Control: no-store header")
 		timeout      = flag.Duration("timeout", 20*time.Minute, "overall timeout")
 		out          = flag.String("out", "", "write MATRIX.json here (default: stdout)")
 	)
@@ -75,6 +82,9 @@ func main() {
 		os.Exit(2)
 	}
 	cfg.Arrival = pattern
+	if *noCacheNonce {
+		cfg.HTTPClient = newNoCacheNonceClient(&http.Client{Timeout: 120 * time.Second, Transport: socketDefaultsTransport()})
+	}
 	if err := validateConfig(cfg); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
@@ -134,4 +144,83 @@ func parseInts(s string) ([]int, error) {
 		return nil, fmt.Errorf("no concurrency values")
 	}
 	return out, nil
+}
+
+type nonceRoundTripper struct {
+	base    http.RoundTripper
+	counter atomic.Uint64
+}
+
+func newNoCacheNonceClient(baseClient *http.Client) *http.Client {
+	if baseClient == nil {
+		baseClient = &http.Client{Timeout: 120 * time.Second, Transport: socketDefaultsTransport()}
+	}
+	base := baseClient.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	clone := *baseClient
+	clone.Transport = &nonceRoundTripper{base: base}
+	return &clone
+}
+
+func (n *nonceRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	clone.Header.Set("Cache-Control", "no-store")
+	if req.Body != nil {
+		raw, err := io.ReadAll(req.Body)
+		_ = req.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		nonce := n.nextNonce()
+		mutated := injectRequestNonce(raw, nonce)
+		clone.Body = io.NopCloser(bytes.NewReader(mutated))
+		clone.ContentLength = int64(len(mutated))
+		clone.GetBody = func() (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(mutated)), nil
+		}
+	}
+	return n.base.RoundTrip(clone)
+}
+
+func (n *nonceRoundTripper) nextNonce() string {
+	seq := n.counter.Add(1)
+	var b [6]byte
+	_, _ = rand.Read(b[:])
+	return fmt.Sprintf("%d-%s", seq, hex.EncodeToString(b[:]))
+}
+
+func injectRequestNonce(raw []byte, nonce string) []byte {
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil || payload == nil {
+		return raw
+	}
+	tag := "\n[nonce:" + nonce + "]"
+	msgs, ok := payload["messages"].([]any)
+	if !ok {
+		return raw
+	}
+	updated := false
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m, ok := msgs[i].(map[string]any)
+		if !ok {
+			continue
+		}
+		role, _ := m["role"].(string)
+		if role == "user" {
+			content, _ := m["content"].(string)
+			m["content"] = content + tag
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		payload["messages"] = append(msgs, map[string]any{"role": "user", "content": strings.TrimPrefix(tag, "\n")})
+	}
+	out, err := json.Marshal(payload)
+	if err != nil {
+		return raw
+	}
+	return out
 }

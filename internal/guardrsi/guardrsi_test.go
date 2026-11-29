@@ -295,13 +295,23 @@ func TestUnexplainedBlockLowersQuality(t *testing.T) {
 	}
 }
 
-func TestRunKeepsOnlyOnGainWithWitness(t *testing.T) {
+func TestRunKeepsOnlyOnRealAfterJournalGainWithStructuredWitness(t *testing.T) {
 	root := t.TempDir()
-	p := writeJournal(t, []map[string]any{
+	before := writeJournal(t, []map[string]any{
 		{"verdict": "ALLOW", "kind": "DECIDE"},
 		{"verdict": "DENY", "kind": "DENY"},
 	})
-	it := RunIteration(root, p, map[string]any{"ok": true, "suite": "go test ./... PASS"})
+	after := writeJournal(t, []map[string]any{
+		{"verdict": "ALLOW", "kind": "DECIDE"},
+		{"verdict": "DENY", "kind": "DENY", "reason": "POLICY_BLOCK", "witness": map[string]any{"policy": "workspace"}},
+	})
+	// Without an after-journal, RunIteration must NOT fabricate a delta in memory.
+	noAfter := RunIteration(root, before, map[string]any{"ok": true, "suite": "go test ./... PASS"})
+	if noAfter.Kept || noAfter.MeasuredDelta != 0 || noAfter.ReplayedQuality != noAfter.BaselineQuality {
+		t.Fatalf("RunIteration fabricated gain without after-journal: %+v", noAfter)
+	}
+
+	it := RunIterationWithAfter(root, before, after, map[string]any{"ok": true, "command": "go test ./internal/guardrsi", "exit_code": 0})
 	if !it.Kept || it.MeasuredDelta <= 0 {
 		t.Fatalf("iteration = %+v, want kept with strict gain", it)
 	}
@@ -310,22 +320,77 @@ func TestRunKeepsOnlyOnGainWithWitness(t *testing.T) {
 	}
 }
 
-func TestRunRevertsWithoutWitness(t *testing.T) {
+func TestRunRevertsOnTrivialOrMissingWitness(t *testing.T) {
 	root := t.TempDir()
-	p := writeJournal(t, []map[string]any{
+	before := writeJournal(t, []map[string]any{
 		{"verdict": "ALLOW", "kind": "DECIDE"},
 		{"verdict": "DENY", "kind": "DENY"},
 	})
-	it := RunIteration(root, p, nil)
+	after := writeJournal(t, []map[string]any{
+		{"verdict": "ALLOW", "kind": "DECIDE"},
+		{"verdict": "DENY", "kind": "DENY", "reason": "POLICY_BLOCK", "witness": map[string]any{"policy": "workspace"}},
+	})
+	it := RunIterationWithAfter(root, before, after, nil)
 	if it.Kept || it.MeasuredDelta <= 0 || !strings.Contains(it.Reason, "witness") {
 		t.Fatalf("iteration = %+v, want revert without witness", it)
+	}
+	trivial := RunIterationWithAfter(root, before, after, map[string]any{"ok": true})
+	if trivial.Kept || !strings.Contains(trivial.Reason, "witness") {
+		t.Fatalf("trivial witness must not keep: %+v", trivial)
+	}
+	if v := CheckIteration(Iteration{
+		Schema:            VerdictSchema,
+		JournalPaths:      []string{before},
+		AfterJournalPaths: []string{after},
+		Fold:              it.Fold,
+		AfterFold:         it.AfterFold,
+		BaselineQuality:   it.BaselineQuality,
+		ReplayedQuality:   it.ReplayedQuality,
+		MeasuredDelta:     it.MeasuredDelta,
+		Witness:           map[string]any{"ok": true},
+		Kept:              true,
+	}); len(v) == 0 {
+		t.Fatal("CheckIteration must reject bare {\"ok\":true} witness")
+	}
+}
+
+func TestRunRejectsSameJournalOrIdenticalDigests(t *testing.T) {
+	root := t.TempDir()
+	before := writeJournal(t, []map[string]any{
+		{"verdict": "ALLOW", "kind": "DECIDE"},
+		{"verdict": "DENY", "kind": "DENY"},
+	})
+	samePath := RunIterationWithAfter(root, before, before, map[string]any{"ok": true, "suite": "go test ./... PASS"})
+	if samePath.Kept {
+		t.Fatalf("same journal path must not keep: %+v", samePath)
+	}
+	copyAfter := writeJournal(t, []map[string]any{
+		{"verdict": "ALLOW", "kind": "DECIDE"},
+		{"verdict": "DENY", "kind": "DENY"},
+	})
+	sameDigest := RunIterationWithAfter(root, before, copyAfter, map[string]any{"ok": true, "suite": "go test ./... PASS"})
+	if sameDigest.Kept {
+		t.Fatalf("identical digest journal must not keep: %+v", sameDigest)
+	}
+}
+
+func TestFoldSurfacesCorruptAndUnreadableCounts(t *testing.T) {
+	dir := t.TempDir()
+	corruptPath := filepath.Join(dir, "corrupt.jsonl")
+	if err := os.WriteFile(corruptPath, []byte("{\"verdict\":\"ALLOW\"}\n{not-json\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	missingPath := filepath.Join(dir, "missing.jsonl")
+	fold := FoldRows([]string{corruptPath, missingPath})
+	if fold.TotalRows != 1 || fold.CorruptLines != 1 || fold.UnreadableFiles != 1 {
+		t.Fatalf("fold = %+v, want TotalRows=1 CorruptLines=1 UnreadableFiles=1", fold)
 	}
 }
 
 func TestRunRefusesEmptyJournal(t *testing.T) {
 	root := t.TempDir()
 	p := writeJournal(t, nil)
-	it := RunIteration(root, p, map[string]any{"ok": true})
+	it := RunIteration(root, p, map[string]any{"ok": true, "suite": "go test ./... PASS"})
 	if it.Kept || it.Fold.TotalRows != 0 || !strings.Contains(it.Reason, "empty journal") {
 		t.Fatalf("iteration = %+v, want empty-journal refusal", it)
 	}
@@ -342,6 +407,32 @@ func TestCheckRejectsFabricatedKeptIteration(t *testing.T) {
 	violations := CheckIteration(it)
 	if len(violations) < 3 {
 		t.Fatalf("violations = %v, want rows/delta/witness failures", violations)
+	}
+
+	// Fabricated in-memory delta without matching before/after folds must fail CheckIteration.
+	before := writeJournal(t, []map[string]any{
+		{"verdict": "ALLOW", "kind": "DECIDE"},
+		{"verdict": "DENY", "kind": "DENY"},
+	})
+	after := writeJournal(t, []map[string]any{
+		{"verdict": "ALLOW", "kind": "DECIDE"},
+		{"verdict": "DENY", "kind": "DENY"},
+	})
+	bf, af := FoldRows([]string{before}), FoldRows([]string{after})
+	fabricated := Iteration{
+		Schema:            VerdictSchema,
+		JournalPaths:      []string{before},
+		AfterJournalPaths: []string{after},
+		Fold:              bf,
+		AfterFold:         &af,
+		BaselineQuality:   50,
+		ReplayedQuality:   100,
+		MeasuredDelta:     50,
+		Witness:           map[string]any{"ok": true, "suite": "go test ./... PASS"},
+		Kept:              true,
+	}
+	if v := CheckIteration(fabricated); len(v) == 0 {
+		t.Fatal("CheckIteration accepted fabricated delta on identical journals")
 	}
 }
 

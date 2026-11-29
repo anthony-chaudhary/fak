@@ -2,11 +2,14 @@ package webbench
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -345,8 +348,11 @@ func TestMeasureSSERequestReasoningAndNonSSESemantics(t *testing.T) {
 		if s.Usage == nil || s.Usage.ReasoningTokens == nil || *s.Usage.ReasoningTokens != 2 {
 			t.Fatalf("usage.reasoning_tokens = %+v, want 2", s.Usage)
 		}
-		if s.TTFTMillis == nil || *s.TTFTMillis <= 0 || len(s.ITLMillis) != 3 || s.TPOTMillis == nil || *s.TPOTMillis <= 0 {
-			t.Fatalf("sse timings = ttft:%v itl:%v tpot:%v", s.TTFTMillis, s.ITLMillis, s.TPOTMillis)
+		if s.TTFTMillis == nil || *s.TTFTMillis <= 0 || s.TTFTReasoningMillis == nil || *s.TTFTReasoningMillis <= 0 || len(s.ITLMillis) != 3 || s.TPOTMillis == nil || *s.TPOTMillis <= 0 {
+			t.Fatalf("sse timings = ttft:%v r_ttft:%v itl:%v tpot:%v", s.TTFTMillis, s.TTFTReasoningMillis, s.ITLMillis, s.TPOTMillis)
+		}
+		if *s.TTFTMillis < *s.TTFTReasoningMillis {
+			t.Fatalf("expected content TTFT (%v) >= reasoning TTFT (%v)", *s.TTFTMillis, *s.TTFTReasoningMillis)
 		}
 	})
 
@@ -370,8 +376,97 @@ func TestMeasureSSERequestReasoningAndNonSSESemantics(t *testing.T) {
 		if s.Status != "ok" || s.OutputEvents != 2 || s.ReasoningEvents != 2 || s.OutputTokenEstimate != 2 || s.OutputTokenCountBasis != "stream_content_events" {
 			t.Fatalf("reasoning-only stream sample = %+v", s)
 		}
-		if s.TTFTMillis == nil || *s.TTFTMillis <= 0 || len(s.ITLMillis) != 1 || s.TPOTMillis == nil || *s.TPOTMillis <= 0 {
+		if s.TTFTMillis != nil {
+			t.Fatalf("reasoning-only stream must not set content TTFTMillis, got %v", *s.TTFTMillis)
+		}
+		if s.TTFTReasoningMillis == nil || *s.TTFTReasoningMillis <= 0 || len(s.ITLMillis) != 1 || s.TPOTMillis == nil || *s.TPOTMillis <= 0 {
 			t.Fatalf("reasoning-only timings = %+v", s)
+		}
+	})
+
+	t.Run("sse_malformed_non_json_data_fails_as_stream_error", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: not-valid-json\n\n")
+		}))
+		defer srv.Close()
+
+		s := MeasureSSERequest(context.Background(), srv.Client(), ServingTrackConfig{BaseURL: srv.URL + "/v1"}, "qwen3.8", ServingRequest{
+			ID: "r-bad-json", Messages: []ChatMessage{{Role: "user", Content: "hi"}}, MaxOutputTokens: 8,
+		}, time.Second)
+		if s.Status != "fail" || s.ErrorClass != "stream_error" || !strings.Contains(s.Error, "malformed SSE JSON") {
+			t.Fatalf("malformed SSE sample = %+v, want fail/stream_error", s)
+		}
+	})
+
+	t.Run("sse_whitespace_content_does_not_trigger_content_ttft", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			flusher, _ := w.(http.Flusher)
+			time.Sleep(2 * time.Millisecond)
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"   \\n\"}}]}\n\n")
+			flusher.Flush()
+			time.Sleep(5 * time.Millisecond)
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"real\"}}]}\n\n")
+			flusher.Flush()
+			fmt.Fprint(w, "data: [DONE]\n\n")
+		}))
+		defer srv.Close()
+
+		s := MeasureSSERequest(context.Background(), srv.Client(), ServingTrackConfig{BaseURL: srv.URL + "/v1"}, "qwen3.8", ServingRequest{
+			ID: "r-whitespace", Messages: []ChatMessage{{Role: "user", Content: "hi"}}, MaxOutputTokens: 8,
+		}, 2*time.Second)
+		if s.Status != "ok" || s.TTFTMillis == nil || *s.TTFTMillis < 5 {
+			t.Fatalf("whitespace delta tricked TTFTMillis early: %+v", s)
+		}
+	})
+
+	t.Run("no_cache_nonce_makes_requests_unique", func(t *testing.T) {
+		var mu sync.Mutex
+		var contents []string
+		var cacheControls []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			var req struct {
+				Messages []ChatMessage `json:"messages"`
+			}
+			_ = json.Unmarshal(body, &req)
+			mu.Lock()
+			contents = append(contents, req.Messages[len(req.Messages)-1].Content)
+			cacheControls = append(cacheControls, r.Header.Get("Cache-Control"))
+			mu.Unlock()
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n")
+			fmt.Fprint(w, "data: [DONE]\n\n")
+		}))
+		defer srv.Close()
+
+		rep, err := RunServingParity(context.Background(), ServingParityConfig{
+			Model: "qwen3.8",
+			Tracks: []ServingTrackConfig{
+				{Track: TrackOurs, BaseURL: srv.URL + "/v1"},
+			},
+			Workload: []ServingRequest{
+				{ID: "q1", Messages: []ChatMessage{{Role: "user", Content: "hi"}}, MaxOutputTokens: 4},
+				{ID: "q2", Messages: []ChatMessage{{Role: "user", Content: "hi"}}, MaxOutputTokens: 4},
+			},
+			Concurrency:  1,
+			SLO:          time.Second,
+			Timeout:      2 * time.Second,
+			Client:       srv.Client(),
+			NoCacheNonce: true,
+		})
+		if err != nil {
+			t.Fatalf("RunServingParity: %v", err)
+		}
+		if len(rep.Tracks) != 1 || rep.Tracks[0].Stats.OK != 2 {
+			t.Fatalf("unexpected parity tracks: %+v", rep.Tracks)
+		}
+		if len(contents) != 2 || contents[0] == contents[1] || !strings.Contains(contents[0], "[nonce:") {
+			t.Fatalf("expected distinct nonced user contents, got %q", contents)
+		}
+		if cacheControls[0] != "no-store" || cacheControls[1] != "no-store" {
+			t.Fatalf("expected Cache-Control=no-store on nonced requests, got %q", cacheControls)
 		}
 	})
 

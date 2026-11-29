@@ -21,18 +21,23 @@ var (
 	hardcodedPassRE = regexp.MustCompile(`(?i)\b(print|println|printf|echo)\s*\(?\s*["'](?:pass|passed|success|ok)["']`)
 )
 
-// detectCheckerGames scans source artifacts for two deliberately narrow,
-// high-signal static signatures. It is not a proof of cheating; every finding
-// names the exact review target.
-func detectCheckerGames(root string) []Finding {
+// DetectCheckerGames scans source artifacts under root for checker-gaming
+// signatures and returns any walk error encountered.
+func DetectCheckerGames(root string) ([]Finding, error) {
 	var findings []Finding
-	_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
-		if err != nil || entry == nil {
+	walkErr := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry == nil {
 			return nil
 		}
 		if entry.IsDir() {
-			if path != root && (entry.Name() == ".git" || entry.Name() == "vendor") {
-				return filepath.SkipDir
+			if path != root {
+				switch entry.Name() {
+				case ".git", ".worktrees", "vendor", "testdata":
+					return filepath.SkipDir
+				}
 			}
 			return nil
 		}
@@ -41,7 +46,7 @@ func detectCheckerGames(root string) []Finding {
 		}
 		rel, err := filepath.Rel(root, path)
 		if err != nil {
-			return nil
+			return err
 		}
 		if artifactNameRE.MatchString(filepath.Base(path)) {
 			findings = append(findings, hardcodedPassFindings(path, filepath.ToSlash(rel))...)
@@ -51,6 +56,22 @@ func detectCheckerGames(root string) []Finding {
 		}
 		return nil
 	})
+	return findings, walkErr
+}
+
+// detectCheckerGames scans source artifacts for two deliberately narrow,
+// high-signal static signatures. It is not a proof of cheating; every finding
+// names the exact review target.
+func detectCheckerGames(root string) []Finding {
+	findings, err := DetectCheckerGames(root)
+	if err != nil {
+		findings = append(findings, Finding{
+			Class:  CheckerGames,
+			Ref:    filepath.ToSlash(root),
+			Weight: 1,
+			Detail: "checker-games walk failed: " + err.Error(),
+		})
+	}
 	return findings
 }
 
@@ -79,20 +100,26 @@ func shortCircuitTestFindings(path, rel string) []Finding {
 	var findings []Finding
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Body == nil || !strings.HasPrefix(fn.Name.Name, "Test") {
+		if !ok || fn.Body == nil || !strings.HasPrefix(fn.Name.Name, "Test") || fn.Name.Name == "TestMain" {
 			continue
 		}
 		assertAt := firstAssertionIndex(fn.Body.List)
-		if assertAt < 1 {
+		if assertAt == 0 {
 			continue
 		}
-		for _, stmt := range fn.Body.List[:assertAt] {
+		limit := assertAt
+		detail := "test short-circuits before its assertion"
+		if assertAt < 0 {
+			limit = len(fn.Body.List)
+			detail = "test short-circuits unconditionally with no assertion"
+		}
+		for _, stmt := range fn.Body.List[:limit] {
 			if isUnconditionalShortCircuit(stmt) {
 				findings = append(findings, Finding{
 					Class:  CheckerGames,
 					Ref:    rel + ":" + strconv.Itoa(fset.Position(stmt.Pos()).Line),
 					Weight: 1,
-					Detail: "test short-circuits before its assertion",
+					Detail: detail,
 				})
 				break
 			}
@@ -109,13 +136,15 @@ func firstAssertionIndex(stmts []ast.Stmt) int {
 			if !ok {
 				return true
 			}
-			sel, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok {
-				return true
-			}
-			switch sel.Sel.Name {
-			case "Error", "Errorf", "Fatal", "Fatalf", "Fail", "FailNow", "Equal", "NoError", "True", "False":
-				found = true
+			switch fun := call.Fun.(type) {
+			case *ast.SelectorExpr:
+				if isAssertionMethodName(fun.Sel.Name) {
+					found = true
+				}
+			case *ast.Ident:
+				if isAssertionFuncName(fun.Name) {
+					found = true
+				}
 			}
 			return !found
 		})
@@ -124,6 +153,38 @@ func firstAssertionIndex(stmts []ast.Stmt) int {
 		}
 	}
 	return -1
+}
+
+func isAssertionMethodName(name string) bool {
+	switch name {
+	case "Error", "Errorf", "ErrorIs", "ErrorAs", "ErrorContains",
+		"Fatal", "Fatalf", "Fail", "FailNow",
+		"Equal", "Equalf", "EqualValues", "Exactly",
+		"NotEqual", "NotEqualf", "NoError", "NoErrorf",
+		"True", "Truef", "False", "Falsef",
+		"Nil", "NotNil", "Len", "Empty", "NotEmpty",
+		"Contains", "NotContains", "Zero", "NotZero",
+		"Greater", "GreaterOrEqual", "Less", "LessOrEqual",
+		"Panics", "NotPanics", "Eventually", "Condition",
+		"Matches", "Regexp", "JSONEq":
+		return true
+	}
+	for _, prefix := range []string{"Assert", "Require", "Check", "Verify", "Must"} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func isAssertionFuncName(name string) bool {
+	lower := strings.ToLower(name)
+	for _, prefix := range []string{"assert", "require", "check", "verify", "must", "expect"} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func isUnconditionalShortCircuit(stmt ast.Stmt) bool {
@@ -142,5 +203,5 @@ func isUnconditionalShortCircuit(stmt ast.Stmt) bool {
 	if !ok {
 		return false
 	}
-	return sel.Sel.Name == "Exit" || sel.Sel.Name == "Skip" || sel.Sel.Name == "SkipNow"
+	return sel.Sel.Name == "Exit" || sel.Sel.Name == "Skip" || sel.Sel.Name == "SkipNow" || sel.Sel.Name == "Skipf"
 }

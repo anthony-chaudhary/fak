@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -119,6 +122,7 @@ type ServingRequest struct {
 	Messages             []ChatMessage `json:"messages"`
 	MaxOutputTokens      int           `json:"max_output_tokens"`
 	PromptTokensEstimate int           `json:"prompt_tokens_estimate"`
+	Nonce                string        `json:"nonce,omitempty"`
 }
 
 func BuildServingWorkload(d *Dataset, gm GeometryModel, limit, agents, maxOutputTokens int, sharedPrefix string) []ServingRequest {
@@ -189,15 +193,16 @@ type ServingTrackConfig struct {
 }
 
 type ServingParityConfig struct {
-	GeneratedAt string
-	MachineID   string
-	Model       string
-	Tracks      []ServingTrackConfig
-	Workload    []ServingRequest
-	Concurrency int
-	SLO         time.Duration
-	Timeout     time.Duration
-	Client      *http.Client
+	GeneratedAt  string
+	MachineID    string
+	Model        string
+	Tracks       []ServingTrackConfig
+	Workload     []ServingRequest
+	Concurrency  int
+	SLO          time.Duration
+	Timeout      time.Duration
+	Client       *http.Client
+	NoCacheNonce bool
 }
 
 type ServingParityReport struct {
@@ -258,6 +263,7 @@ type ServingSample struct {
 	HTTPStatus            int           `json:"http_status,omitempty"`
 	StreamMode            string        `json:"stream_mode,omitempty"`
 	TTFTMillis            *float64      `json:"ttft_ms,omitempty"`
+	TTFTReasoningMillis   *float64      `json:"ttft_reasoning_ms,omitempty"`
 	ITLMillis             []float64     `json:"itl_ms,omitempty"`
 	TPOTMillis            *float64      `json:"tpot_ms,omitempty"`
 	EndToEndMillis        float64       `json:"end_to_end_ms"`
@@ -376,6 +382,9 @@ func RunServingParity(ctx context.Context, cfg ServingParityConfig) (*ServingPar
 			RequiredTracks:    []string{string(TrackVLLM), string(TrackSGLang), string(TrackFakFrontsFleet)},
 			ParityClaimGate:   "A parity-or-better claim requires a serving parity artifact with measured vllm, sglang, and fak-fronts-fleet tracks.",
 		},
+	}
+	if cfg.NoCacheNonce {
+		cfg.Workload = withUniqueServingNonces(cfg.Workload)
 	}
 	for _, tc := range cfg.Tracks {
 		tr, err := measureTrack(ctx, cfg, tc)
@@ -544,9 +553,13 @@ func measureSSERequest(ctx context.Context, client *http.Client, tc ServingTrack
 	if req.MaxOutputTokens <= 0 {
 		req.MaxOutputTokens = 64
 	}
+	messages := req.Messages
+	if req.Nonce != "" {
+		messages = applyServingNonce(messages, req.Nonce)
+	}
 	payload := map[string]any{
 		"model":       model,
-		"messages":    req.Messages,
+		"messages":    messages,
 		"max_tokens":  req.MaxOutputTokens,
 		"temperature": 0,
 		"stream":      true,
@@ -571,6 +584,9 @@ func measureSSERequest(ctx context.Context, client *http.Client, tc ServingTrack
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "text/event-stream")
+	if req.Nonce != "" {
+		httpReq.Header.Set("Cache-Control", "no-store")
+	}
 	if arm := strings.TrimSpace(tc.ProjectArm); arm != "" {
 		httpReq.Header.Set("X-Fak-Project-Arm", arm)
 	}
@@ -642,7 +658,7 @@ func measureSSERequest(ctx context.Context, client *http.Client, tc ServingTrack
 	sample.StreamMode = "sse"
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	var first, last time.Time
+	var firstEvent, firstVisible, firstReasoning, last time.Time
 	var content strings.Builder
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
@@ -672,14 +688,22 @@ func measureSSERequest(ctx context.Context, client *http.Client, tc ServingTrack
 		if chunk.Usage != nil {
 			sample.Usage = chunk.Usage
 		}
-		if !chunk.HasContent {
+		if !chunk.hasAnyContent() {
 			continue
 		}
 		now := time.Now()
-		if first.IsZero() {
-			first = now
-			ttft := millis(first.Sub(start))
+		if chunk.HasVisibleContent && firstVisible.IsZero() {
+			firstVisible = now
+			ttft := millis(firstVisible.Sub(start))
 			sample.TTFTMillis = &ttft
+		}
+		if chunk.HasReasoning && firstReasoning.IsZero() {
+			firstReasoning = now
+			rttft := millis(firstReasoning.Sub(start))
+			sample.TTFTReasoningMillis = &rttft
+		}
+		if firstEvent.IsZero() {
+			firstEvent = now
 		} else {
 			sample.ITLMillis = append(sample.ITLMillis, millis(now.Sub(last)))
 		}
@@ -708,12 +732,12 @@ func measureSSERequest(ctx context.Context, client *http.Client, tc ServingTrack
 		sample.OutputTokenEstimate = EstimateTokens(content.String())
 		sample.OutputTokenCountBasis = "estimated_content_tokens"
 	}
-	if sample.OutputEvents > 1 && !first.IsZero() {
+	if sample.OutputEvents > 1 && !firstEvent.IsZero() {
 		divisor := float64(sample.OutputEvents - 1)
 		if sample.OutputTokensExact != nil && *sample.OutputTokensExact > 1 && *sample.OutputTokensExact >= sample.OutputEvents {
 			divisor = float64(*sample.OutputTokensExact - 1)
 		}
-		tpot := (float64(end.Sub(first)) / float64(time.Millisecond)) / divisor
+		tpot := (float64(end.Sub(firstEvent)) / float64(time.Millisecond)) / divisor
 		sample.TPOTMillis = floatPtr(tpot)
 	}
 	sample.Status = "ok"
@@ -721,12 +745,17 @@ func measureSSERequest(ctx context.Context, client *http.Client, tc ServingTrack
 }
 
 type servingStreamChunk struct {
-	Content      string
-	HasContent   bool
-	HasReasoning bool
-	OutputTokens *int
-	Usage        *ServingUsage
-	StreamError  string
+	Content           string
+	HasVisibleContent bool
+	HasContent        bool
+	HasReasoning      bool
+	OutputTokens      *int
+	Usage             *ServingUsage
+	StreamError       string
+}
+
+func (c servingStreamChunk) hasAnyContent() bool {
+	return c.HasVisibleContent || c.HasContent || c.HasReasoning
 }
 
 type servingUsageWire struct {
@@ -788,7 +817,7 @@ func streamChunk(data string) (servingStreamChunk, bool) {
 		Error json.RawMessage   `json:"error"`
 	}
 	if err := json.Unmarshal([]byte(data), &chunk); err != nil {
-		return servingStreamChunk{Content: data, HasContent: true}, true
+		return servingStreamChunk{StreamError: fmt.Sprintf("malformed SSE JSON: %v", err)}, true
 	}
 	if errMsg := extractServingWireError(chunk.Error); errMsg != "" {
 		return servingStreamChunk{StreamError: errMsg}, true
@@ -803,19 +832,53 @@ func streamChunk(data string) (servingStreamChunk, bool) {
 		if reasoning == "" {
 			reasoning = ch.Delta.Reasoning
 		}
-		if ch.Delta.Content != "" || reasoning != "" {
-			out.Content = reasoning + ch.Delta.Content
-			out.HasContent = true
-			out.HasReasoning = reasoning != ""
-			return out, true
+		visible := ch.Delta.Content
+		if visible == "" {
+			visible = ch.Text
 		}
-		if ch.Text != "" {
-			out.Content = ch.Text
-			out.HasContent = true
+		if visible != "" || reasoning != "" {
+			out.Content = reasoning + visible
+			out.HasVisibleContent = strings.TrimSpace(visible) != ""
+			out.HasContent = out.HasVisibleContent || reasoning != ""
+			out.HasReasoning = reasoning != ""
 			return out, true
 		}
 	}
 	return out, out.OutputTokens != nil || out.Usage != nil
+}
+
+var servingNonceSeq atomic.Uint64
+
+func nextServingNonce() string {
+	seq := servingNonceSeq.Add(1)
+	var b [6]byte
+	_, _ = rand.Read(b[:])
+	return fmt.Sprintf("%d-%s", seq, hex.EncodeToString(b[:]))
+}
+
+func withUniqueServingNonces(in []ServingRequest) []ServingRequest {
+	out := make([]ServingRequest, len(in))
+	for i, req := range in {
+		cp := req
+		if cp.Nonce == "" {
+			cp.Nonce = nextServingNonce()
+		}
+		out[i] = cp
+	}
+	return out
+}
+
+func applyServingNonce(msgs []ChatMessage, nonce string) []ChatMessage {
+	out := make([]ChatMessage, len(msgs))
+	copy(out, msgs)
+	tag := "\n[nonce:" + nonce + "]"
+	for i := len(out) - 1; i >= 0; i-- {
+		if out[i].Role == "user" {
+			out[i].Content += tag
+			return out
+		}
+	}
+	return append(out, ChatMessage{Role: "user", Content: strings.TrimPrefix(tag, "\n")})
 }
 
 func completionContentAndUsage(data []byte) (string, *int, *ServingUsage, string) {

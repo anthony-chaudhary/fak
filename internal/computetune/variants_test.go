@@ -116,3 +116,76 @@ func TestVariantProfiles(t *testing.T) {
 		t.Fatalf("got %d variants for 1x1x1", got)
 	}
 }
+
+func TestTuneFailsClosedWhenInputScalesLackScaledCandidate(t *testing.T) {
+	p := profile(4, 4, 4)
+	ref := variantFake{id: "ref", shape: refRows}
+	unscaled := fakeCandidate{id: "unscaled", result: func(p Profile) ([]float32, error) { return refRows(p, 1), nil }}
+	measure := func(_ context.Context, c Candidate, _ Profile) (time.Duration, error) {
+		if c.ID() == "ref" {
+			return 2 * time.Millisecond, nil
+		}
+		return time.Millisecond, nil
+	}
+	pol := Policy{
+		Warmup:            0,
+		Repeats:           3,
+		Statistic:         "median",
+		TimerDomain:       "host",
+		FallbackCandidate: "ref",
+		InputScales:       []float64{1, -1},
+	}
+	_, rep, err := Tune(context.Background(), []Profile{p}, []Candidate{ref, unscaled}, ref, exact, measure, pol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Profiles[0].SelectedID != "ref" {
+		t.Fatalf("selected %q, want ref (unscaled candidate must not win)", rep.Profiles[0].SelectedID)
+	}
+	got := resultByID(rep.Profiles[0].Candidates, "unscaled")
+	if got == nil || got.Correct || !got.VariantsUnchecked || !strings.Contains(got.RefusalReason, "ScaledCandidate") {
+		t.Fatalf("unscaled candidate must fail closed with VariantsUnchecked=true, got %+v", got)
+	}
+}
+
+type failingVariantRef struct{ errAllVariants bool }
+
+func (failingVariantRef) ID() string { return "ref" }
+func (r failingVariantRef) Run(_ context.Context, p Profile) ([]float32, error) {
+	if r.errAllVariants && (p.M != 8 || p.N != 8 || p.K != 8) {
+		return nil, varErr("variant unavailable")
+	}
+	return refRows(p, 1), nil
+}
+func (failingVariantRef) RunScaled(_ context.Context, p Profile, s float64) ([]float32, error) {
+	return nil, varErr("scaled unavailable")
+}
+
+func TestCheckVariantsFailsClosedWhenReferenceFailsAllVariantsOrScales(t *testing.T) {
+	p := profile(8, 8, 8)
+	cand := variantFake{id: "cand", shape: refRows}
+	for _, tc := range []struct {
+		name   string
+		policy Policy
+		sub    string
+	}{
+		{
+			name:   "all_ragged_fail",
+			policy: Policy{RaggedVariants: true},
+			sub:    "reference failed on all variants",
+		},
+		{
+			name:   "all_scales_fail",
+			policy: Policy{InputScales: []float64{1, -1}},
+			sub:    "reference failed on all scales",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ref := failingVariantRef{errAllVariants: tc.name == "all_ragged_fail"}
+			reason, unchecked := checkVariants(context.Background(), p, cand, ref, exact, tc.policy)
+			if !unchecked || !strings.Contains(reason, tc.sub) {
+				t.Fatalf("expected fail-closed refusal containing %q with unchecked=true, got reason=%q unchecked=%v", tc.sub, reason, unchecked)
+			}
+		})
+	}
+}

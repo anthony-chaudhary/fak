@@ -82,6 +82,9 @@ func runGuardVerdictRSIFold(stdout, stderr io.Writer, argv []string) int {
 	}
 	fmt.Fprintf(stdout, "guard-verdict-rsi fold: rows %d  quality %.3g  by_verdict %v\n",
 		payload.Fold.TotalRows, payload.VerdictQuality, payload.Fold.ByVerdict)
+	if payload.Fold.UnreadableFiles > 0 || payload.Fold.CorruptLines > 0 {
+		fmt.Fprintf(stdout, "  warnings: unreadable_files=%d corrupt_lines=%d\n", payload.Fold.UnreadableFiles, payload.Fold.CorruptLines)
+	}
 	if len(payload.JournalPaths) == 0 {
 		fmt.Fprintf(stdout, "  (no journal: %s)\n", guardrsi.DiagnoseAuditGap(root))
 	}
@@ -91,9 +94,10 @@ func runGuardVerdictRSIFold(stdout, stderr io.Writer, argv []string) int {
 func runGuardVerdictRSIRun(stdout, stderr io.Writer, argv []string) int {
 	fs := flag.NewFlagSet("fak guard-verdict-rsi run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	audit := fs.String("audit", "", "explicit guard-audit.jsonl to fold")
+	audit := fs.String("audit", "", "explicit guard-audit.jsonl to fold (baseline)")
+	afterAudit := fs.String("after-audit", "", "independently captured post-edit guard-audit.jsonl to compare against baseline")
 	workspace := fs.String("workspace", "", "workspace root (default: repo root)")
-	witnessJSON := fs.String("witness", "", "JSON witness object not authored by the loop, e.g. {\"ok\":true}")
+	witnessJSON := fs.String("witness", "", "structured JSON witness object not authored by the loop, e.g. {\"ok\":true,\"command\":\"go test ./...\",\"exit_code\":0}")
 	outPath := fs.String("out", "", "write iteration JSON to this file")
 	asJSON := fs.Bool("json", false, "emit JSON")
 	if !parseFlags(fs, argv) {
@@ -114,7 +118,7 @@ func runGuardVerdictRSIRun(stdout, stderr io.Writer, argv []string) int {
 			return 2
 		}
 	}
-	it := guardrsi.RunIteration(root, *audit, witness)
+	it := guardrsi.RunIterationWithAfter(root, *audit, *afterAudit, witness)
 	if *outPath != "" {
 		b, _ := json.MarshalIndent(it, "", "  ")
 		if err := os.WriteFile(*outPath, append(b, '\n'), 0o644); err != nil {
@@ -400,7 +404,7 @@ func guardVerdictRSIUsage(w io.Writer) {
 	fmt.Fprint(w, `fak guard-verdict-rsi - RSI loop over the real guard decision journal
 
   fak guard-verdict-rsi fold     [--audit FILE] [--json]
-  fak guard-verdict-rsi run      [--audit FILE] [--witness JSON] [--json] [--out FILE]
+  fak guard-verdict-rsi run      [--audit FILE] [--after-audit FILE] [--witness JSON] [--json] [--out FILE]
   fak guard-verdict-rsi route    [--source ID] [--threshold N] [--no-issues] [--dry-run] [--repo R] [--json]
   fak guard-verdict-rsi recovery [--audit FILE] [--json]
   fak guard-verdict-rsi --check ITER.json

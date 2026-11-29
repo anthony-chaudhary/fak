@@ -130,7 +130,11 @@ func scanFile(path string) ([]Row, []Issue, []Issue, error) {
 		return nil, nil, nil, err
 	}
 	if got := stringAt(root, "schema"); got != scoreSchema {
-		return nil, nil, nil, nil
+		return nil, nil, []Issue{{
+			Path:    filepath.ToSlash(path),
+			Field:   "schema",
+			Message: fmt.Sprintf("skipped score.json with schema %q (expected %q)", got, scoreSchema),
+		}}, nil
 	}
 	c := collector{meta: extractMeta(path, root)}
 	c.checkAcceptedVerification()

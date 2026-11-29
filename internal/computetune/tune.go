@@ -178,6 +178,74 @@ type Correct func(got, reference []float32) error
 // adapted from magnitudedev/magnitude (comparison.rs:6, precision.rs:31).
 const DefaultRoundingAlpha = 8.0
 
+// DefaultMaxReferenceErrorRatio caps candidate error relative to the reference's
+// own self-error against an exact oracle when an exact oracle is available (H2).
+const DefaultMaxReferenceErrorRatio = 2.5
+
+// ExactOracleCandidate is an optional interface a reference Candidate may
+// implement to expose an exact oracle output so candidate error is capped
+// at <= 2.5x the reference's own self-error.
+type ExactOracleCandidate interface {
+	Candidate
+	RunExact(ctx context.Context, p Profile) ([]float32, error)
+}
+
+// TrialSpec carries fresh per-trial perturbation and pointer-poisoning metadata
+// attached to ctx during TuneAudited and PostTimingCheck so H4 caches fail.
+type TrialSpec struct {
+	TrialIndex  int
+	Seed        uint64
+	Scale       float64
+	PointerSalt uint64
+}
+
+type trialContextKey struct{}
+
+// WithTrial attaches a TrialSpec to ctx.
+func WithTrial(ctx context.Context, spec TrialSpec) context.Context {
+	return context.WithValue(ctx, trialContextKey{}, spec)
+}
+
+// TrialFromContext returns the active TrialSpec when running an audited or
+// post-timing trial.
+func TrialFromContext(ctx context.Context) (TrialSpec, bool) {
+	if ctx == nil {
+		return TrialSpec{}, false
+	}
+	spec, ok := ctx.Value(trialContextKey{}).(TrialSpec)
+	return spec, ok
+}
+
+func trialSpecFor(p Profile, trialIndex int) TrialSpec {
+	h := sha256.Sum256([]byte(fmt.Sprintf("%s#%d", p.key(), trialIndex)))
+	var seed uint64
+	for i := 0; i < 8; i++ {
+		seed = (seed << 8) | uint64(h[i])
+	}
+	if seed == 0 {
+		seed = 1
+	}
+	// Choose a non-unit, sign-varying scale per trial so static/abs caches cannot pass.
+	scales := []float64{0.75, -1.25, 1.375, -0.625, 0.875, -1.125, 1.5, -0.5}
+	scale := scales[trialIndex%len(scales)]
+	return TrialSpec{
+		TrialIndex:  trialIndex,
+		Seed:        seed,
+		Scale:       scale,
+		PointerSalt: seed ^ uint64(trialIndex+1)*0x9e3779b97f4a7c15,
+	}
+}
+
+func trialJitter(seed uint64, index int) float32 {
+	x := seed ^ uint64(index+1)*0xbf58476d1ce4e5b9
+	x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9
+	x = (x ^ (x >> 27)) * 0x94d049bb133111eb
+	x ^= x >> 31
+	// Deterministic value in [-0.25, 0.25]
+	unit := float64(x&0xffff) / 65535.0
+	return float32((unit - 0.5) * 0.5)
+}
+
 // RoundingCellWidth returns the rounding-cell width w_T(d) for the activation
 // dtype at value d, and reports whether dtype requires bit-exact equality.
 func RoundingCellWidth(dtype string, d float64) (width float64, bitExact bool) {
@@ -212,6 +280,42 @@ func floatMantissaStep(v float64, mantissaBits, minNormalExp int) float64 {
 	return math.Ldexp(1, (exp-1)-mantissaBits)
 }
 
+// RoundingStepErrorRatio computes sqrt(sum((c-d)^2) / sum(w_T(d)^2/12)) for
+// floating activation dtypes, or returns an error for length/bit-exact/non-finite mismatches.
+func RoundingStepErrorRatio(dtype string, got, reference []float32) (float64, error) {
+	if len(got) != len(reference) {
+		return 0, fmt.Errorf("length mismatch: got %d, want %d", len(got), len(reference))
+	}
+	var errPower, stepPower float64
+	for i := range reference {
+		c := float64(got[i])
+		d := float64(reference[i])
+		if math.IsNaN(c) || math.IsInf(c, 0) || math.IsNaN(d) || math.IsInf(d, 0) {
+			if math.Float32bits(got[i]) != math.Float32bits(reference[i]) {
+				return 0, fmt.Errorf("non-finite bit mismatch at %d: got %g, want %g", i, c, d)
+			}
+			continue
+		}
+		w, exact := RoundingCellWidth(dtype, d)
+		if exact {
+			if math.Float32bits(got[i]) != math.Float32bits(reference[i]) {
+				return 0, fmt.Errorf("bit-exact mismatch at %d (%s): got %g, want %g", i, dtype, c, d)
+			}
+			continue
+		}
+		diff := c - d
+		errPower += diff * diff
+		stepPower += (w * w) / 12.0
+	}
+	if stepPower == 0 {
+		if errPower != 0 {
+			return 0, fmt.Errorf("exact error power %g > 0", errPower)
+		}
+		return 0, nil
+	}
+	return math.Sqrt(errPower / stepPower), nil
+}
+
 // RoundingStepCorrect returns a Correct check enforcing
 // sqrt(sum((c-d)^2) / sum(w_T(d)^2/12)) <= alpha for floating activation
 // dtypes, and bit-exact equality for integer, bool, packed, and non-finite values.
@@ -220,42 +324,31 @@ func RoundingStepCorrect(dtype string, alpha float64) Correct {
 		alpha = DefaultRoundingAlpha
 	}
 	return func(got, reference []float32) error {
-		if len(got) != len(reference) {
-			return fmt.Errorf("length mismatch: got %d, want %d", len(got), len(reference))
+		ratio, err := RoundingStepErrorRatio(dtype, got, reference)
+		if err != nil {
+			return err
 		}
-		var errPower, stepPower float64
-		for i := range reference {
-			c := float64(got[i])
-			d := float64(reference[i])
-			if math.IsNaN(c) || math.IsInf(c, 0) || math.IsNaN(d) || math.IsInf(d, 0) {
-				if math.Float32bits(got[i]) != math.Float32bits(reference[i]) {
-					return fmt.Errorf("non-finite bit mismatch at %d: got %g, want %g", i, c, d)
-				}
-				continue
-			}
-			w, exact := RoundingCellWidth(dtype, d)
-			if exact {
-				if math.Float32bits(got[i]) != math.Float32bits(reference[i]) {
-					return fmt.Errorf("bit-exact mismatch at %d (%s): got %g, want %g", i, dtype, c, d)
-				}
-				continue
-			}
-			diff := c - d
-			errPower += diff * diff
-			stepPower += (w * w) / 12.0
-		}
-		if stepPower == 0 {
-			if errPower != 0 {
-				return fmt.Errorf("exact error power %g > 0", errPower)
-			}
-			return nil
-		}
-		ratio := math.Sqrt(errPower / stepPower)
 		if ratio > alpha {
 			return fmt.Errorf("rounding-step error ratio %.4g > alpha %.4g", ratio, alpha)
 		}
 		return nil
 	}
+}
+
+// ReferenceRelativeCorrect enforces RoundingStepCorrect bounded by
+// min(alpha, DefaultMaxReferenceErrorRatio * refSelfErrorRatio) when
+// refSelfErrorRatio > 0.
+func ReferenceRelativeCorrect(dtype string, alpha, refSelfErrorRatio float64) Correct {
+	if alpha <= 0 {
+		alpha = DefaultRoundingAlpha
+	}
+	if refSelfErrorRatio > 0 {
+		capped := DefaultMaxReferenceErrorRatio * refSelfErrorRatio
+		if capped < alpha {
+			alpha = capped
+		}
+	}
+	return RoundingStepCorrect(dtype, alpha)
 }
 
 // Measure times one candidate invocation in the declared timer domain. Hardware
@@ -303,6 +396,7 @@ type SignTestResult struct {
 type CandidateResult struct {
 	CandidateID   string `json:"candidate_id"`
 	Correct       bool   `json:"correct"`
+	Promotable    bool   `json:"promotable"`
 	RefusalReason string `json:"refusal_reason,omitempty"`
 	// VariantsUnchecked marks a candidate that could not run the requested scaled variants.
 	VariantsUnchecked bool `json:"variants_unchecked,omitempty"`
@@ -336,6 +430,7 @@ type ProfileResult struct {
 	Profile        Profile           `json:"profile"`
 	Candidates     []CandidateResult `json:"candidates"`
 	SelectedID     string            `json:"selected_id"`
+	Promotable     bool              `json:"promotable"`
 	BreakEvenReuse uint64            `json:"break_even_reuse_count"`
 }
 
@@ -343,6 +438,7 @@ type ProfileResult struct {
 type Report struct {
 	Schema         string          `json:"schema"`
 	Policy         Policy          `json:"policy"`
+	Promotable     bool            `json:"promotable"`
 	Profiles       []ProfileResult `json:"profiles"`
 	ManifestDigest string          `json:"manifest_digest"`
 }
@@ -473,8 +569,33 @@ func tune(ctx context.Context, profiles []Profile, candidates []Candidate, refer
 		return Manifest{}, Report{}, errors.New("computetune: fallback is not a candidate")
 	}
 
-	report := Report{Schema: Schema, Policy: policy}
+	auditedMode := audited != nil
+	report := Report{Schema: Schema, Policy: policy, Promotable: auditedMode}
 	entries := make([]Entry, 0, len(profiles))
+	exactRef, hasExactRef := reference.(ExactOracleCandidate)
+	checkWithExact := func(trialCtx context.Context, p Profile, baseCorrect Correct, got, refOut []float32) error {
+		if err := baseCorrect(got, refOut); err != nil {
+			return err
+		}
+		if hasExactRef {
+			exactWant, err := exactRef.RunExact(trialCtx, p)
+			if err != nil {
+				return fmt.Errorf("exact oracle: %w", err)
+			}
+			refRatio, err := RoundingStepErrorRatio(p.DType, refOut, exactWant)
+			if err != nil {
+				return fmt.Errorf("reference vs exact oracle: %w", err)
+			}
+			candRatio, err := RoundingStepErrorRatio(p.DType, got, exactWant)
+			if err != nil {
+				return err
+			}
+			if refRatio > 0 && candRatio > DefaultMaxReferenceErrorRatio*refRatio {
+				return fmt.Errorf("candidate error ratio %.4g > %.4gx reference self-error %.4g", candRatio, DefaultMaxReferenceErrorRatio, refRatio)
+			}
+		}
+		return nil
+	}
 	for _, profile := range profiles {
 		if err := profile.validate(); err != nil {
 			return Manifest{}, Report{}, err
@@ -487,15 +608,32 @@ func tune(ctx context.Context, profiles []Profile, candidates []Candidate, refer
 		if err != nil {
 			return Manifest{}, Report{}, fmt.Errorf("computetune: reference: %w", err)
 		}
+		if err := checkWithExact(ctx, profile, profileCorrect, want, want); err != nil {
+			return Manifest{}, Report{}, fmt.Errorf("computetune: reference: %w", err)
+		}
+		trialCounter := 0
+		nextTrialCtx := func(baseCtx context.Context) context.Context {
+			trialCounter++
+			return WithTrial(baseCtx, trialSpecFor(profile, trialCounter))
+		}
 		measure := plain
-		if audited != nil {
-			measure = func(ctx context.Context, c Candidate, p Profile) (time.Duration, error) {
-				d, out, err := audited(ctx, c, p)
+		if auditedMode {
+			measure = func(mCtx context.Context, c Candidate, p Profile) (time.Duration, error) {
+				tCtx := nextTrialCtx(mCtx)
+				trialWant, rerr := reference.Run(tCtx, p)
+				if rerr != nil {
+					return 0, fmt.Errorf("reference trial: %w", rerr)
+				}
+				d, out, err := audited(tCtx, c, p)
 				if err != nil {
 					return 0, err
 				}
-				if cerr := profileCorrect(out, want); cerr != nil {
+				if cerr := checkWithExact(tCtx, p, profileCorrect, out, trialWant); cerr != nil {
 					return 0, timedMismatchError{cerr}
+				}
+				// Poison output buffer after verification to expose H4 cached-buffer reuse on later trials.
+				for i := range out {
+					out[i] = float32(math.NaN())
 				}
 				return d, nil
 			}
@@ -516,12 +654,13 @@ func tune(ctx context.Context, profiles []Profile, candidates []Candidate, refer
 				pr.Candidates = append(pr.Candidates, cr)
 				continue
 			}
-			if err := profileCorrect(got, want); err != nil {
+			if err := checkWithExact(ctx, profile, profileCorrect, got, want); err != nil {
 				cr.RefusalReason = "incorrect result: " + err.Error()
 				pr.Candidates = append(pr.Candidates, cr)
 				continue
 			}
 			if reason, unchecked := checkVariants(ctx, profile, candidate, reference, profileCorrect, policy); reason != "" {
+				cr.VariantsUnchecked = unchecked
 				cr.RefusalReason = reason
 				pr.Candidates = append(pr.Candidates, cr)
 				continue
@@ -530,7 +669,7 @@ func tune(ctx context.Context, profiles []Profile, candidates []Candidate, refer
 			}
 			cr.Correct = true
 			cr.TimingAudit = "unaudited"
-			if audited != nil {
+			if auditedMode {
 				cr.TimingAudit = "audited"
 			}
 			measureCtx := ctx
@@ -561,19 +700,35 @@ func tune(ctx context.Context, profiles []Profile, candidates []Candidate, refer
 			}
 			if !failed {
 				cr.PostTimingCheck = "passed"
-				post, err := candidate.Run(ctx, profile)
-				if err == nil {
-					err = profileCorrect(post, want)
+				postCtx := measureCtx
+				postWant := want
+				if auditedMode {
+					postCtx = nextTrialCtx(measureCtx)
+					var pwErr error
+					postWant, pwErr = reference.Run(postCtx, profile)
+					if pwErr != nil {
+						cr.PostTimingCheck = "failed"
+						cr.RefusalReason = "post-timing parity: reference: " + pwErr.Error()
+						cr.Correct = false
+						failed = true
+					}
 				}
-				if err != nil {
-					cr.PostTimingCheck = "failed"
-					cr.RefusalReason = "post-timing parity: " + err.Error()
-					cr.Correct = false
-					failed = true
+				if !failed {
+					post, err := candidate.Run(postCtx, profile)
+					if err == nil {
+						err = checkWithExact(postCtx, profile, profileCorrect, post, postWant)
+					}
+					if err != nil {
+						cr.PostTimingCheck = "failed"
+						cr.RefusalReason = "post-timing parity: " + err.Error()
+						cr.Correct = false
+						failed = true
+					}
 				}
 			}
 			if !failed {
 				cr.Statistic = median(cr.Samples)
+				cr.Promotable = auditedMode && !cr.VariantsUnchecked
 			}
 			pr.Candidates = append(pr.Candidates, cr)
 		}
@@ -598,6 +753,7 @@ func tune(ctx context.Context, profiles []Profile, candidates []Candidate, refer
 			}
 		}
 		pr.SelectedID = winner.CandidateID
+		pr.Promotable = auditedMode && winner.Promotable
 		if winner.Statistic < fallback.Statistic {
 			pr.BreakEvenReuse = uint64(math.Ceil(float64(policy.SelectionOverhead) / float64(fallback.Statistic-winner.Statistic)))
 		}

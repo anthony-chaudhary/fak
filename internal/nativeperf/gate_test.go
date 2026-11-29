@@ -1,6 +1,7 @@
 package nativeperf
 
 import (
+	"math"
 	"strings"
 	"testing"
 
@@ -287,5 +288,15 @@ func TestGateUsesCleanOnlyStatisticsAndRefusesTooFewClean(t *testing.T) {
 	r.Policy.MinimumCleanRepetitions = 3
 	if _, err := Gate(r); err == nil || !strings.Contains(err.Error(), "rerun with clean ambient attestations") {
 		t.Fatalf("insufficient clean samples err=%v", err)
+	}
+}
+
+func TestValidateGatePolicyRejectsZeroOrNonFiniteQualityFloor(t *testing.T) {
+	for _, score := range []float64{0, -0.5, math.NaN(), math.Inf(1)} {
+		r := gateRequest(t)
+		r.Policy.MinimumQualityScore = score
+		if err := validateGatePolicy(r.Policy); err == nil {
+			t.Fatalf("validateGatePolicy accepted MinimumQualityScore=%v", score)
+		}
 	}
 }

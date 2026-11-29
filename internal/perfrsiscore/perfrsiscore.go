@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -222,6 +223,8 @@ type Improvement struct {
 	Engine            string             `json:"engine"`
 	Hypothesis        string             `json:"hypothesis"`
 	ChangedModule     string             `json:"changed_module"`
+	ReceiptDigest     string             `json:"receipt_digest"`
+	ReceiptArtifact   string             `json:"receipt_artifact"`
 	Baseline          ImprovementMeasure `json:"baseline"`
 	Candidate         ImprovementMeasure `json:"candidate"`
 	Quality           ImprovementQuality `json:"quality"`
@@ -651,6 +654,23 @@ func evidenceSections(e Evidence) []string {
 	return sections
 }
 
+func hasSection(e *Evidence, section string) bool {
+	switch section {
+	case "cycle":
+		return e.Cycle != nil
+	case "improvement":
+		return e.Improvement != nil
+	case "provenance":
+		return e.Provenance != nil
+	case "learning":
+		return e.Learning != nil
+	case "hardware":
+		return e.Hardware != nil
+	default:
+		return false
+	}
+}
+
 func owningSection(id string) string {
 	switch id {
 	case "cycle_time", "evaluation_latency", "experiment_throughput", "automation_coverage":
@@ -751,6 +771,12 @@ func validate(e *Evidence) error {
 	for _, id := range dimensionIDs {
 		if !seen[id] {
 			return fmt.Errorf("missing dimension %q; fix: include canonical dimension %q in dimensions", id, id)
+		}
+	}
+	for _, d := range e.Dimensions {
+		owner := owningSection(d.ID)
+		if d.Current != nil && !hasSection(e, owner) {
+			return fmt.Errorf("dimension %q has pre-populated current without owning %s section; fix: provide a valid %s receipt or omit current", d.ID, owner, owner)
 		}
 	}
 	if e.Cycle != nil {
@@ -1109,6 +1135,12 @@ func applyImprovement(e *Evidence) error {
 	if !strings.Contains(module, "@r") || !strings.Contains(module, "+g") {
 		return errors.New("improvement changed_module must name module@rev; fix: specify changed_module in format module@rN+g<sha>")
 	}
+	if !sha256DigestRE.MatchString(strings.TrimSpace(r.ReceiptDigest)) {
+		return errors.New("improvement receipt_digest must be a sha256:<64-hex> digest; fix: bind improvement to a verified perf-receipt sha256 digest")
+	}
+	if err := validateArtifactPath(r.ReceiptArtifact); err != nil {
+		return fmt.Errorf("improvement receipt_artifact invalid (%v); fix: provide a valid repository-relative receipt_artifact path", err)
+	}
 	if r.Baseline.Unit != "milliseconds" || r.Candidate.Unit != "milliseconds" ||
 		!finite(r.Baseline.Value) || !finite(r.Candidate.Value) || r.Baseline.Value <= 0 || r.Candidate.Value <= 0 {
 		return errors.New("improvement baseline and candidate require positive finite milliseconds; fix: specify positive finite values with unit \"milliseconds\" for baseline and candidate")
@@ -1122,8 +1154,8 @@ func applyImprovement(e *Evidence) error {
 	}
 	if r.NetTrueGain.Unit != "percent" || r.NetTrueGain.OverheadUnit != "milliseconds" ||
 		r.NetTrueGain.IncludesOverhead == nil || !*r.NetTrueGain.IncludesOverhead ||
-		!finite(r.NetTrueGain.OverheadValue) || r.NetTrueGain.OverheadValue < 0 || !finite(r.NetTrueGain.Value) {
-		return errors.New("improvement net_true_gain must be percent and explicitly include nonnegative millisecond overhead; fix: set net_true_gain unit to \"percent\", overhead_unit to \"milliseconds\", and includes_overhead to true")
+		!finite(r.NetTrueGain.OverheadValue) || r.NetTrueGain.OverheadValue <= 0 || !finite(r.NetTrueGain.Value) {
+		return errors.New("improvement net_true_gain must be percent and explicitly include positive millisecond overhead; fix: set net_true_gain unit to \"percent\", overhead_unit to \"milliseconds\", overhead_value > 0, and includes_overhead to true")
 	}
 	wantGain := (r.Baseline.Value - (r.Candidate.Value + r.NetTrueGain.OverheadValue)) / r.Baseline.Value * 100
 	if wantGain <= 0 || math.Abs(wantGain-r.NetTrueGain.Value) > 1e-9 {
@@ -1158,9 +1190,34 @@ func applyImprovement(e *Evidence) error {
 }
 
 var (
-	lowerHex40 = regexp.MustCompile(`^[0-9a-f]{40}$`)
-	moduleRev  = regexp.MustCompile(`^.+@r[1-9][0-9]*\+g([0-9a-f]{7,40})$`)
+	lowerHex40     = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	sha256DigestRE = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	moduleRev      = regexp.MustCompile(`^.+@r[1-9][0-9]*\+g([0-9a-f]{7,40})$`)
 )
+
+func validateArtifactPath(raw string) error {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return errors.New("artifact path is empty")
+	}
+	if strings.HasPrefix(p, "FILL_") {
+		return errors.New("artifact path is a placeholder")
+	}
+	if strings.ContainsAny(p, "\x00\r\n\t") {
+		return errors.New("artifact path contains control or whitespace characters")
+	}
+	if strings.HasPrefix(p, "/") || strings.HasPrefix(p, `\`) || filepath.IsAbs(p) {
+		return errors.New("artifact path must be repository-relative, not absolute")
+	}
+	if len(p) >= 2 && p[1] == ':' && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')) {
+		return errors.New("artifact path must be repository-relative, not drive-qualified")
+	}
+	clean := filepath.ToSlash(filepath.Clean(p))
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+		return errors.New("artifact path escapes repository root")
+	}
+	return nil
+}
 
 // attributionQuality derives attribution quality from how many launch-context
 // axes the improvement actually witnesses. An absent launch context earns no
@@ -1195,8 +1252,8 @@ func applyProvenance(e *Evidence) error {
 	if !r.AdaptationStartExplicit {
 		return errors.New("provenance adaptation start must be explicit; fix: set adaptation_start_explicit to true")
 	}
-	if !r.Experiment.Linked || strings.TrimSpace(r.Experiment.Artifact) == "" {
-		return errors.New("provenance experiment must be linked and name a nonempty artifact; fix: set experiment.linked to true and provide an artifact path")
+	if !r.Experiment.Linked || validateArtifactPath(r.Experiment.Artifact) != nil {
+		return errors.New("provenance experiment must be linked and name a valid repository-relative artifact; fix: set experiment.linked to true and provide a valid relative artifact path")
 	}
 	if r.Reuse.Classification != "adapted_known_art" {
 		return errors.New("provenance reuse classification must be adapted_known_art; fix: set reuse classification to \"adapted_known_art\"")
@@ -1218,8 +1275,8 @@ func applyProvenance(e *Evidence) error {
 	if r.Production.Engine != "fak-native" {
 		return errors.New("provenance production engine must be fak-native; fix: set production engine to fak-native")
 	}
-	if strings.TrimSpace(r.Production.Artifact) == "" {
-		return errors.New("provenance production artifact is required; fix: provide a non-empty production artifact path")
+	if err := validateArtifactPath(r.Production.Artifact); err != nil {
+		return fmt.Errorf("provenance production artifact is invalid (%v); fix: provide a valid repository-relative production artifact path", err)
 	}
 
 	names := []string{"source.published_at", "discovery_at", "adaptation_started_at", "production.landed_at"}

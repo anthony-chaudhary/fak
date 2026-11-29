@@ -430,8 +430,133 @@ func TestTuneRefusesTimedOutputDrift(t *testing.T) {
 	if r.Correct || !strings.HasPrefix(r.RefusalReason, "timed output mismatch") {
 		t.Fatalf("drift result: %+v", r)
 	}
-	if h := resultByID(report.Profiles[0].Candidates, "honest"); h.TimingAudit != "audited" {
+	if h := resultByID(report.Profiles[0].Candidates, "honest"); h.TimingAudit != "audited" || !h.Promotable {
 		t.Fatalf("honest: %+v", h)
+	}
+	if !report.Promotable || !report.Profiles[0].Promotable {
+		t.Fatalf("audited report/profile must be promotable: report=%v profile=%v", report.Promotable, report.Profiles[0].Promotable)
+	}
+}
+
+type exactRefCandidate struct {
+	id      string
+	result  func(context.Context, Profile) ([]float32, error)
+	exactFn func(context.Context, Profile) ([]float32, error)
+}
+
+func (c exactRefCandidate) ID() string { return c.id }
+func (c exactRefCandidate) Run(ctx context.Context, p Profile) ([]float32, error) {
+	return c.result(ctx, p)
+}
+func (c exactRefCandidate) RunExact(ctx context.Context, p Profile) ([]float32, error) {
+	return c.exactFn(ctx, p)
+}
+
+func TestTuneAuditedRefusesH4PointerAndProfileCachesAndMarksUnauditedNonPromotable(t *testing.T) {
+	p := profile(2, 2, 2)
+	// Reference computes a trial-dependent output whenever TrialFromContext is set.
+	ref := fakeCandidate{id: "reference", result: func(Profile) ([]float32, error) { return nil, nil }}
+	trialAwareRef := exactRefCandidate{
+		id: "reference",
+		result: func(ctx context.Context, p Profile) ([]float32, error) {
+			if tr, ok := TrialFromContext(ctx); ok {
+				return []float32{float32(p.M) * float32(tr.Scale)}, nil
+			}
+			return []float32{float32(p.M)}, nil
+		},
+		exactFn: func(ctx context.Context, p Profile) ([]float32, error) {
+			if tr, ok := TrialFromContext(ctx); ok {
+				return []float32{float32(p.M) * float32(tr.Scale)}, nil
+			}
+			return []float32{float32(p.M)}, nil
+		},
+	}
+	_ = ref
+	fallback := exactRefCandidate{id: "fallback", result: trialAwareRef.result}
+
+	// H4 cache candidate ignores TrialSpec and caches its trial-0 slice pointer/value.
+	cachedBuf := []float32{float32(p.M)}
+	h4Cache := fakeCandidate{
+		id: "h4-cache",
+		result: func(Profile) ([]float32, error) {
+			return cachedBuf, nil
+		},
+	}
+	measureAudited := func(ctx context.Context, c Candidate, p Profile) (time.Duration, []float32, error) {
+		out, err := c.Run(ctx, p)
+		if err != nil {
+			return 0, nil, err
+		}
+		if c.ID() == "h4-cache" {
+			return time.Microsecond, out, nil
+		}
+		return 10 * time.Microsecond, out, nil
+	}
+	pol := Policy{Warmup: 1, Repeats: 3, Statistic: "median", TimerDomain: "host-monotonic", FallbackCandidate: "fallback"}
+
+	// Unaudited Tune must mark Report/Profile/Candidate non-promotable.
+	_, unaudReport, err := Tune(context.Background(), []Profile{p}, []Candidate{fallback, h4Cache}, trialAwareRef, exact, func(ctx context.Context, c Candidate, p Profile) (time.Duration, error) {
+		d, _, err := measureAudited(ctx, c, p)
+		return d, err
+	}, pol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unaudReport.Promotable || unaudReport.Profiles[0].Promotable {
+		t.Fatalf("unaudited Tune report must not be promotable: %+v", unaudReport)
+	}
+	for _, cr := range unaudReport.Profiles[0].Candidates {
+		if cr.Promotable {
+			t.Fatalf("unaudited candidate %q marked promotable", cr.CandidateID)
+		}
+	}
+
+	// Audited TuneAudited must refuse H4 cache candidate on fresh trial inputs.
+	manifest, audReport, err := TuneAudited(context.Background(), []Profile{p}, []Candidate{fallback, h4Cache}, trialAwareRef, exact, measureAudited, pol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := manifest.Lookup(p); got != "fallback" {
+		t.Fatalf("selected %q, want fallback", got)
+	}
+	h4Res := resultByID(audReport.Profiles[0].Candidates, "h4-cache")
+	if h4Res == nil || h4Res.Correct || h4Res.Promotable || !strings.Contains(h4Res.RefusalReason, "mismatch") {
+		t.Fatalf("h4-cache result = %+v, want refusal", h4Res)
+	}
+}
+
+func TestTuneEnforcesReferenceRelativeErrorCap(t *testing.T) {
+	p := Profile{Operation: OpMatMul, M: 3, N: 3, K: 1, DType: "f16", Compat: Compatibility{Backend: "cpu", Device: "test", SoftwareRevision: "r1", KernelRevision: "k1"}, Frequency: 1, Weight: 1}
+	step, _ := RoundingCellWidth("f16", 1.0)
+	exactVec := []float32{1, 1, 1, 1, 1, 1, 1, 1, 1}
+	// Reference has 1 element off by 1 f16 step: refRatio = sqrt(12/9) ~= 1.155.
+	refVec := []float32{1 + float32(step), 1, 1, 1, 1, 1, 1, 1, 1}
+	// Candidate has all 9 elements off by 1 f16 step: candRatio = sqrt(12) ~= 3.464 (<= DefaultRoundingAlpha 8.0),
+	// yet 3.464 > 2.5 * 1.155 (= 2.887), so it must fail the 2.5x reference-relative H2 cap.
+	candVec := make([]float32, len(exactVec))
+	for i := range candVec {
+		candVec[i] = 1 + float32(step)
+	}
+
+	ref := exactRefCandidate{
+		id:      "ref",
+		result:  func(context.Context, Profile) ([]float32, error) { return slices.Clone(refVec), nil },
+		exactFn: func(context.Context, Profile) ([]float32, error) { return slices.Clone(exactVec), nil },
+	}
+	looser := fakeCandidate{id: "looser", result: func(Profile) ([]float32, error) { return slices.Clone(candVec), nil }}
+	pol := Policy{Repeats: 2, Statistic: "median", TimerDomain: "host", FallbackCandidate: "ref"}
+	_, rep, err := Tune(context.Background(), []Profile{p}, []Candidate{ref, looser}, ref, nil, func(context.Context, Candidate, Profile) (time.Duration, error) {
+		return time.Millisecond, nil
+	}, pol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Profiles[0].SelectedID != "ref" {
+		t.Fatalf("selected %q, want ref", rep.Profiles[0].SelectedID)
+	}
+	got := resultByID(rep.Profiles[0].Candidates, "looser")
+	if got == nil || got.Correct || !strings.Contains(got.RefusalReason, "reference self-error") {
+		t.Fatalf("looser candidate = %+v, want reference self-error refusal", got)
 	}
 }
 

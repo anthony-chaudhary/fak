@@ -99,7 +99,7 @@ func validateComparisonIdentity(r ExperimentReceipt) error {
 
 func validateComparisonCriterion(c ComparisonCriterion) error {
 	finite := func(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
-	if c.Schema != ComparisonCriterionSchema || c.ID == "" || c.Version <= 0 || c.OutputClass == "" || c.MinimumRepetitions < 2 || !finite(c.MaximumNoisePercent) || c.MaximumNoisePercent < 0 || !finite(c.InvestigateDropPercent) || c.InvestigateDropPercent < 0 || !finite(c.RegressionDropPercent) || c.RegressionDropPercent <= c.InvestigateDropPercent || !finite(c.MinimumThroughput) || c.MinimumThroughput <= 0 || c.QualityMetric == "" || !finite(c.MinimumQualityScore) {
+	if c.Schema != ComparisonCriterionSchema || c.ID == "" || c.Version <= 0 || c.OutputClass == "" || c.MinimumRepetitions < 2 || !finite(c.MaximumNoisePercent) || c.MaximumNoisePercent < 0 || !finite(c.InvestigateDropPercent) || c.InvestigateDropPercent < 0 || !finite(c.RegressionDropPercent) || c.RegressionDropPercent <= c.InvestigateDropPercent || !finite(c.MinimumThroughput) || c.MinimumThroughput <= 0 || c.QualityMetric == "" || !finite(c.MinimumQualityScore) || c.MinimumQualityScore <= 0 {
 		return fmt.Errorf("invalid comparison criterion")
 	}
 	return nil

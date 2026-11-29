@@ -3,6 +3,7 @@ package computetune
 import (
 	"context"
 	"errors"
+	"runtime"
 
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
@@ -23,8 +24,10 @@ type MatMulImplementation struct {
 func (c MatMulImplementation) ID() string { return c.CandidateID }
 
 // Run executes the adapted backend GEMM for one profile and frees the output
-// buffer when it returns.
-func (c MatMulImplementation) Run(_ context.Context, profile Profile) ([]float32, error) {
+// buffer when it returns. When ctx carries a TrialSpec (via TuneAudited /
+// PostTimingCheck), it allocates a fresh pointer-poisoned input tensor with
+// deterministic per-trial content variation so H4 pointer/profile caches fail.
+func (c MatMulImplementation) Run(ctx context.Context, profile Profile) ([]float32, error) {
 	if profile.Operation != OpMatMul {
 		return nil, errors.New("computetune: candidate only supports matmul")
 	}
@@ -35,9 +38,27 @@ func (c MatMulImplementation) Run(_ context.Context, profile Profile) ([]float32
 	if err != nil {
 		return nil, err
 	}
+	if trial, ok := TrialFromContext(ctx); ok {
+		vals := c.Backend.Read(input)
+		decoy := make([]float32, len(vals)+int(trial.PointerSalt%17)+1)
+		if len(decoy) > 0 {
+			decoy[0] = float32(trial.TrialIndex + 1)
+		}
+		perturbed := make([]float32, len(vals))
+		for i, v := range vals {
+			perturbed[i] = v*float32(trial.Scale) + trialJitter(trial.Seed, i)
+		}
+		freshIn := compute.NewF32(c.Backend, input.Shape, perturbed)
+		defer c.Backend.Free(freshIn)
+		output := c.Backend.MatMul(weight, freshIn)
+		defer c.Backend.Free(output)
+		res := append([]float32(nil), c.Backend.Read(output)...)
+		runtime.KeepAlive(decoy)
+		return res, nil
+	}
 	output := c.Backend.MatMul(weight, input)
 	defer c.Backend.Free(output)
-	return c.Backend.Read(output), nil
+	return append([]float32(nil), c.Backend.Read(output)...), nil
 }
 
 // RunScaled executes the GEMM with the activations multiplied by scale; the

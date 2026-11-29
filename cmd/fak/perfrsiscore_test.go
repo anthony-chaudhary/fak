@@ -34,6 +34,77 @@ func performanceRSICommittedReceiptPaths() []string {
 	}
 }
 
+func hardenLegacyPerfRSIReceipt(t *testing.T, srcPath string, stripUnbackedCurrent bool) string {
+	t.Helper()
+	b, err := os.ReadFile(srcPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if imp, ok := doc["improvement"].(map[string]any); ok {
+		if _, has := imp["receipt_digest"]; !has {
+			imp["receipt_digest"] = "sha256:" + strings.Repeat("a", 64)
+		}
+		if _, has := imp["receipt_artifact"]; !has {
+			imp["receipt_artifact"] = "docs/_witnesses/issue-9781-performance-rsi-improvement.json"
+		}
+	}
+	if stripUnbackedCurrent {
+		hasSection := func(sec string) bool {
+			_, ok := doc[sec]
+			return ok
+		}
+		ownerOf := func(id string) string {
+			switch id {
+			case "cycle_time", "evaluation_latency", "experiment_throughput", "automation_coverage":
+				return "cycle"
+			case "improvement_yield", "receipt_coverage", "quality_gate_coverage", "attribution_quality":
+				return "improvement"
+			case "discovery_freshness", "adaptation_speed", "reuse_ratio", "production_transfer":
+				return "provenance"
+			case "hypothesis_calibration", "learning_retention", "compounding_rate":
+				return "learning"
+			case "hardware_utilization":
+				return "hardware"
+			default:
+				return ""
+			}
+		}
+		if dims, ok := doc["dimensions"].([]any); ok {
+			for _, raw := range dims {
+				if d, ok := raw.(map[string]any); ok {
+					id, _ := d["id"].(string)
+					if !hasSection(ownerOf(id)) {
+						delete(d, "current")
+					}
+				}
+			}
+		}
+	}
+	out, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(t.TempDir(), filepath.Base(srcPath))
+	if err := os.WriteFile(dst, out, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dst
+}
+
+func hardenedLegacyPerfRSIComposePaths(t *testing.T) []string {
+	t.Helper()
+	raw := performanceRSICommittedReceiptPaths()
+	out := make([]string, 0, len(raw))
+	for _, p := range raw {
+		out = append(out, hardenLegacyPerfRSIReceipt(t, p, true))
+	}
+	return out
+}
+
 func performanceRSILearningTestReceipt(t *testing.T) []byte {
 	t.Helper()
 	b, err := os.ReadFile(fixturePath())
@@ -106,7 +177,11 @@ func TestPerformanceRSILearningAcceptance(t *testing.T) {
 }
 
 func TestPerformanceRSICommittedLearningReceiptSourceLabels(t *testing.T) {
-	witness := filepath.Join("..", "..", "docs", "_witnesses", "issue-9783-performance-rsi-learning.json")
+	rawWitness := filepath.Join("..", "..", "docs", "_witnesses", "issue-9783-performance-rsi-learning.json")
+	if code, _, _ := runPerfRSI(t, "--input", rawWitness, "--json"); code == 0 {
+		t.Fatalf("expected raw legacy witness with unbacked pre-populated current to be refused")
+	}
+	witness := hardenLegacyPerfRSIReceipt(t, rawWitness, true)
 	code, out, errText := runPerfRSI(t, "--input", witness, "--json")
 	if code != 0 {
 		t.Fatalf("code=%d err=%s", code, errText)
@@ -203,7 +278,10 @@ func TestPerformanceRSIRenderers(t *testing.T) {
 }
 
 func TestPerformanceRSIDogfoodJSONReportsPoorNamedLoopHealthDebt(t *testing.T) {
-	code, out, errText := runPerfRSI(t, "--input", performanceRSIDogfoodPath(), "--json")
+	if code, _, _ := runPerfRSI(t, "--input", performanceRSIDogfoodPath(), "--json"); code == 0 {
+		t.Fatalf("expected raw legacy dogfood without improvement receipt_digest to be refused")
+	}
+	code, out, errText := runPerfRSI(t, "--input", hardenLegacyPerfRSIReceipt(t, performanceRSIDogfoodPath(), false), "--json")
 	if code != 0 {
 		t.Fatalf("code=%d err=%s", code, errText)
 	}
@@ -254,7 +332,8 @@ func TestPerformanceRSIDogfoodJSONReportsPoorNamedLoopHealthDebt(t *testing.T) {
 }
 
 func TestPerformanceRSIComposeFeedsExistingScorecard(t *testing.T) {
-	args := append([]string{"compose", "--snapshot", "issue-9823-cli-regression"}, performanceRSICommittedReceiptPaths()...)
+	paths := hardenedLegacyPerfRSIComposePaths(t)
+	args := append([]string{"compose", "--snapshot", "issue-9823-cli-regression"}, paths...)
 	code, composed, errText := runPerfRSI(t, args...)
 	if code != 0 {
 		t.Fatalf("compose code=%d err=%s", code, errText)
@@ -301,7 +380,7 @@ func TestPerformanceRSIComposeFeedsExistingScorecard(t *testing.T) {
 		t.Fatalf("UNKNOWN dimensions=%v, want only hardware_utilization", unknown)
 	}
 
-	reversed := performanceRSICommittedReceiptPaths()
+	reversed := append([]string(nil), paths...)
 	for i, j := 0, len(reversed)-1; i < j; i, j = i+1, j-1 {
 		reversed[i], reversed[j] = reversed[j], reversed[i]
 	}
@@ -352,7 +431,7 @@ func TestPerformanceRSIRequiresInput(t *testing.T) {
 }
 
 func TestPerformanceRSICycleWitness(t *testing.T) {
-	witness := filepath.Join("..", "..", "docs", "_witnesses", "issue-9780-performance-rsi-cycle.json")
+	witness := hardenLegacyPerfRSIReceipt(t, filepath.Join("..", "..", "docs", "_witnesses", "issue-9780-performance-rsi-cycle.json"), true)
 	code, out, err := runPerfRSI(t, "--input", witness, "--json")
 	if code != 0 {
 		t.Fatalf("code=%d err=%s", code, err)
@@ -387,7 +466,7 @@ func TestPerformanceRSICycleWitness(t *testing.T) {
 }
 
 func TestPerformanceRSIImprovementReceiptAcceptance(t *testing.T) {
-	witness := filepath.Join("..", "..", "docs", "_witnesses", "issue-9781-performance-rsi-improvement.json")
+	witness := hardenLegacyPerfRSIReceipt(t, filepath.Join("..", "..", "docs", "_witnesses", "issue-9781-performance-rsi-improvement.json"), true)
 	code, out, errText := runPerfRSI(t, "--input", witness, "--json")
 	if code != 0 {
 		t.Fatalf("code=%d err=%s", code, errText)
@@ -397,13 +476,29 @@ func TestPerformanceRSIImprovementReceiptAcceptance(t *testing.T) {
 			t.Errorf("missing %s", id)
 		}
 	}
-	if strings.Count(out, `"status": "UNKNOWN"`) > 8 {
-		t.Fatalf("receipt dimensions remained unknown: %s", out)
+	var report struct {
+		UnknownDebt int `json:"unknown_debt"`
+		Dimensions  []struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+		} `json:"dimensions"`
+	}
+	if err := json.Unmarshal([]byte(out), &report); err != nil {
+		t.Fatal(err)
+	}
+	gotUnknown := 0
+	for _, d := range report.Dimensions {
+		if d.Status == "UNKNOWN" {
+			gotUnknown++
+		}
+	}
+	if gotUnknown != 12 || report.UnknownDebt != 12 {
+		t.Fatalf("expected 12 unbacked non-improvement dimensions to remain UNKNOWN, got count=%d unknown_debt=%d: %s", gotUnknown, report.UnknownDebt, out)
 	}
 }
 
 func TestPerformanceRSIImprovementReceiptRefusals(t *testing.T) {
-	witness := filepath.Join("..", "..", "docs", "_witnesses", "issue-9781-performance-rsi-improvement.json")
+	witness := hardenLegacyPerfRSIReceipt(t, filepath.Join("..", "..", "docs", "_witnesses", "issue-9781-performance-rsi-improvement.json"), true)
 	original, err := os.ReadFile(witness)
 	if err != nil {
 		t.Fatal(err)
@@ -445,7 +540,7 @@ func TestPerformanceRSIImprovementReceiptRefusals(t *testing.T) {
 }
 
 func TestPerformanceRSIProvenanceAcceptance(t *testing.T) {
-	witness := filepath.Join("..", "..", "docs", "_witnesses", "issue-9782-performance-rsi-provenance.json")
+	witness := hardenLegacyPerfRSIReceipt(t, filepath.Join("..", "..", "docs", "_witnesses", "issue-9782-performance-rsi-provenance.json"), true)
 	code, out, errText := runPerfRSI(t, "--input", witness, "--json")
 	if code != 0 {
 		t.Fatalf("code=%d err=%s", code, errText)
@@ -486,7 +581,7 @@ func TestPerformanceRSIProvenanceAcceptance(t *testing.T) {
 }
 
 func TestPerformanceRSIProvenanceRefusals(t *testing.T) {
-	witness := filepath.Join("..", "..", "docs", "_witnesses", "issue-9782-performance-rsi-provenance.json")
+	witness := hardenLegacyPerfRSIReceipt(t, filepath.Join("..", "..", "docs", "_witnesses", "issue-9782-performance-rsi-provenance.json"), true)
 	original, err := os.ReadFile(witness)
 	if err != nil {
 		t.Fatal(err)
@@ -764,7 +859,7 @@ func TestPerformanceRSIScorecard(t *testing.T) {
 	}
 
 	// Compose subcommand valid execution
-	composeArgs := append([]string{"compose", "-snapshot", "test-snapshot"}, performanceRSICommittedReceiptPaths()...)
+	composeArgs := append([]string{"compose", "-snapshot", "test-snapshot"}, hardenedLegacyPerfRSIComposePaths(t)...)
 	code, composedOut, errText := runPerfRSI(t, composeArgs...)
 	if code != 0 {
 		t.Fatalf("expected compose success, got code=%d err=%s", code, errText)

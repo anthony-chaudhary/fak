@@ -292,7 +292,7 @@ func validateGatePolicy(p GatePolicy) error {
 	if err != nil || envelope.ID != p.EnvelopeID {
 		return fmt.Errorf("gate policy lever must belong to its exact envelope")
 	}
-	if (p.Schema != GatePolicySchemaV1 && p.Schema != GatePolicySchemaV2) || p.EnvelopeID == "" || p.ChangedLeverID == "" || p.AcceptedRevision == "" || p.MinimumRepetitions < 2 || p.MaximumNoisePercent < 0 || p.InvestigateDropPercent < 0 || p.RegressionDropPercent <= p.InvestigateDropPercent || p.MinimumThroughput <= 0 || p.MaximumPeakBytes == 0 || p.QualityMetric == "" || p.RequiredEngine != "fak-native" || p.RequiredForwardPath == "" {
+	if (p.Schema != GatePolicySchemaV1 && p.Schema != GatePolicySchemaV2) || p.EnvelopeID == "" || p.ChangedLeverID == "" || p.AcceptedRevision == "" || p.MinimumRepetitions < 2 || p.MaximumNoisePercent < 0 || p.InvestigateDropPercent < 0 || p.RegressionDropPercent <= p.InvestigateDropPercent || p.MinimumThroughput <= 0 || p.MaximumPeakBytes == 0 || p.QualityMetric == "" || math.IsNaN(p.MinimumQualityScore) || math.IsInf(p.MinimumQualityScore, 0) || p.MinimumQualityScore <= 0 || p.RequiredEngine != "fak-native" || p.RequiredForwardPath == "" {
 		return fmt.Errorf("invalid envelope-scoped gate policy")
 	}
 	if p.Schema == GatePolicySchemaV1 && (p.RequireSystemBaseline || p.AllowSampledSystemBaseline) {

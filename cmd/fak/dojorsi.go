@@ -605,11 +605,7 @@ func carriedBreaker(rows []dojocal.JournalRow) int {
 }
 
 func witnessOKForDojoRSI(w map[string]any) bool {
-	if w == nil {
-		return false
-	}
-	v, ok := w["ok"].(bool)
-	return ok && v
+	return dojocal.WitnessOK(w)
 }
 
 func renderDojoRSIPlan(w io.Writer, p dojoRSIPlan) {
@@ -664,7 +660,7 @@ func dojoRSIRowToObserverRow(row dojocal.JournalRow, it dojocal.Iteration, score
 		LowerBetter:  true,
 		Improved:     it.MeasuredDelta > 0,
 		SuiteGreen:   suiteGreen,
-		TruthClean:   true,
+		TruthClean:   len(dojocal.CheckIteration(it)) == 0,
 		Decision:     row.Decision,
 		Kept:         row.Kept,
 		BreakerCount: row.BreakerCount,

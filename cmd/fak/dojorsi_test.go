@@ -24,7 +24,7 @@ func TestRunDojoRSILoopKeepsThenFloorEscalates(t *testing.T) {
 		"loop",
 		"--report", reportPath,
 		"--journal", journal,
-		"--witness", `{"ok":true}`,
+		"--witness", `{"ok":true,"command":"go test ./internal/dojocal","exit_code":0}`,
 		"--ticks", "2",
 		"--k", "1",
 		"--now", "2026-06-29T00:00:00Z",
@@ -106,10 +106,20 @@ func TestDojoRSIScorecardObserverAndNarration(t *testing.T) {
 	if !ok {
 		t.Fatal("fixture produced no dojo-RSI candidate")
 	}
-	it := dojocal.RunIteration(report, scored.Candidate, dojocal.DefaultMinSample, map[string]any{"ok": true})
+	it := dojocal.RunIteration(report, scored.Candidate, dojocal.DefaultMinSample, map[string]any{"ok": true, "command": "go test ./internal/dojocal", "exit_code": 0})
 	row := dojocal.NewJournalRow(1, it, "KEEP", 0, now, "abc123", dojocal.Wakeup{})
 
 	obs := dojoRSIRowToObserverRow(row, it, scored, true)
+	if !obs.TruthClean {
+		t.Fatal("honest kept iteration must have TruthClean=true")
+	}
+	// Negative control: fabricated kept=true with trivial witness must set TruthClean=false.
+	badIt := it
+	badIt.Witness = map[string]any{"ok": true}
+	badObs := dojoRSIRowToObserverRow(row, badIt, scored, true)
+	if badObs.TruthClean {
+		t.Fatal("fabricated kept iteration with bare {\"ok\":true} must set TruthClean=false")
+	}
 	if obs.Score == nil {
 		t.Fatal("observer row missing scorecard")
 	}
