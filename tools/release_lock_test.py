@@ -258,6 +258,26 @@ class LockTest(unittest.TestCase):
         self.assertTrue(recovered["lock"]["takeover"]["stale"])
         self.assertEqual(recovered["lock"]["takeover"]["previous_lease_id"], first["lock"]["lease_id"])
 
+    def test_fak_release_lock_owner_env_recognized_by_spawned_child(self) -> None:
+        import subprocess
+        out, code = rl.acquire(self.root, ttl=60, owner="parent-cut-owner-123", snapshot=[],
+                               note=None, steal_stale=True, force=False)
+        self.assertEqual(code, rl.EXIT_OK)
+        self.assertTrue(out["ok"])
+        env = os.environ.copy()
+        env.pop("FAK_RELEASE_OWNER", None)
+        env.pop("CLAUDE_CODE_SESSION_ID", None)
+        env["FAK_RELEASE_LOCK_ROOT"] = str(self.root)
+        env["FAK_RELEASE_LOCK_OWNER"] = "parent-cut-owner-123"
+        proc = subprocess.run(
+            [sys.executable, str(Path(rl.__file__)), "verify"],
+            cwd=str(self.root), env=env, capture_output=True, text=True,
+        )
+        self.assertEqual(proc.returncode, rl.EXIT_OK, proc.stdout + proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["owner"], "parent-cut-owner-123")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

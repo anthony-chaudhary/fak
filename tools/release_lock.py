@@ -31,10 +31,11 @@ This helper is that lock. It is deliberately small and host-agnostic:
   status    print the current lock (held / stale / free) for humans.
   release   remove the lock iff owned by --owner (or --force).
 
-**Owner identity.** `--owner` defaults to `$FAK_RELEASE_OWNER`, else
-`$CLAUDE_CODE_SESSION_ID` (the harness sets one per session — stable across Bash
-calls, unique per session), else a host+user+pid fallback. So within one session
-acquire → bump → release auto-share an owner with no token to thread by hand.
+**Owner identity.** `--owner` defaults to `$FAK_RELEASE_LOCK_OWNER`, else
+`$FAK_RELEASE_OWNER`, else `$CLAUDE_CODE_SESSION_ID` (the harness sets one per
+session — stable across Bash calls, unique per session), else a host+user+pid
+fallback. So within one session acquire → bump → release auto-share an owner
+with no token to thread by hand.
 
 **Staleness is TTL-based, not PID-based — on purpose.** `os.kill(pid, 0)` is a
 liveness probe on POSIX but *terminates* the process on Windows (this is a Windows
@@ -109,7 +110,11 @@ def git(root: Path, *args: str) -> str:
 
 def default_owner() -> str:
     """A token that is stable across this session's separate `python` invocations."""
-    sid = os.environ.get("FAK_RELEASE_OWNER") or os.environ.get("CLAUDE_CODE_SESSION_ID")
+    sid = (
+        os.environ.get("FAK_RELEASE_LOCK_OWNER")
+        or os.environ.get("FAK_RELEASE_OWNER")
+        or os.environ.get("CLAUDE_CODE_SESSION_ID")
+    )
     if sid:
         return sid.strip()
     # Last resort: unique per host+user but NOT stable across calls (pid varies).

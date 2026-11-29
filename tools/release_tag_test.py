@@ -904,7 +904,12 @@ class CIFastRequiredJobsTest(unittest.TestCase):
     def test_required_jobs_match_ci_fast_workflow_matrix(self):
         rt = load()
         workflow = (ROOT / rt.CI_FAST_WORKFLOW_PATH).read_text(encoding="utf-8")
-        counts = {int(n) for n in re.findall(r'range\((\d+)\) \| "go-test-shard-', workflow)}
+        shards_m = re.search(r'^\s*CI_FAST_SHARDS:\s*"?(\d+)"?', workflow, re.MULTILINE)
+        buckets_m = re.search(r'^\s*CI_FAST_BUCKETS:\s*"?(\d+)"?', workflow, re.MULTILINE)
+        if shards_m and buckets_m and 'range($njobs) | "go-test-shard-' in workflow:
+            counts = {int(shards_m.group(1)) + int(buckets_m.group(1))}
+        else:
+            counts = {int(n) for n in re.findall(r'range\((\d+)\) \| "go-test-shard-', workflow)}
         self.assertEqual(counts, {rt.CI_FAST_GO_TEST_JOBS},
                          "ci-fast.yml go-test-shard job count drifted from release_tag.CI_FAST_GO_TEST_JOBS")
 

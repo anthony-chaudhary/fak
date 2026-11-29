@@ -36,9 +36,23 @@ Runner = Callable[[list[str]], tuple[int, str]]
 # is admitted only when its aggregate provenance binds this sha and the run
 # executed the same ci-fast workflow bytes as the tested commit.
 CI_FAST_WORKFLOW_PATH = ".github/workflows/ci-fast.yml"
-# Must equal the matrix size ci-fast.yml seals into its provenance; release_tag_test
-# checks the two agree so a new split bucket cannot silently refuse every release run.
-CI_FAST_GO_TEST_JOBS = 17
+# Must equal the matrix size ci-fast.yml seals into its provenance; derive it from
+# the workflow so a new split bucket cannot silently drift and refuse every release run.
+def _ci_fast_go_test_jobs(default: int = 7) -> int:
+    workflow_path = Path(__file__).resolve().parent.parent / CI_FAST_WORKFLOW_PATH
+    try:
+        workflow = workflow_path.read_text(encoding="utf-8")
+    except OSError:
+        return default
+    shards_m = re.search(r'^\s*CI_FAST_SHARDS:\s*"?(\d+)"?', workflow, re.MULTILINE)
+    buckets_m = re.search(r'^\s*CI_FAST_BUCKETS:\s*"?(\d+)"?', workflow, re.MULTILINE)
+    if shards_m and buckets_m and 'range($njobs) | "go-test-shard-' in workflow:
+        return int(shards_m.group(1)) + int(buckets_m.group(1))
+    counts = {int(n) for n in re.findall(r'range\((\d+)\) \| "go-test-shard-', workflow)}
+    return next(iter(counts)) if len(counts) == 1 else default
+
+
+CI_FAST_GO_TEST_JOBS = _ci_fast_go_test_jobs()
 CI_FAST_REQUIRED_JOBS = ["build-vet-fast"] + [f"go-test-shard-{index}" for index in range(CI_FAST_GO_TEST_JOBS)]
 RELEASE_CI_CLASS = "release"
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")

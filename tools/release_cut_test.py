@@ -641,6 +641,60 @@ class ReleaseCutTest(unittest.TestCase):
         self.assertEqual(self._git(root, "rev-parse", "HEAD"), seed)
         self.assertNotIn("v0.2.0", self._git(root, "log", "--oneline"))
 
+    def test_execute_propagates_lock_owner_to_spawned_child_without_session_env(self) -> None:
+        rc = load()
+        root = self.tmp / "childlock"
+        root.mkdir()
+        self._git(root, "init", "-b", "master")
+        self._write(root / "VERSION", "0.1.0\n")
+        self._git(root, "add", "VERSION")
+        self._git(root, "commit", "-m", "seed")
+        tools = root / "tools"
+        tools.mkdir()
+        shutil.copy2(ROOT / "tools" / "release_lock.py", tools / "release_lock.py")
+        shutil.copy2(ROOT / "tools" / "dispatch_worker.py", tools / "dispatch_worker.py")
+        self._write(tools / "release_bump.py", (
+            "import json, pathlib, sys\n"
+            "import release_lock\n"
+            "owner = release_lock.default_owner()\n"
+            "held, why = release_lock.held_by(pathlib.Path.cwd(), owner)\n"
+            "if not held:\n"
+            "    print(json.dumps({'ok': False, 'reason': f'release lock not held ({why})', 'owner': owner}))\n"
+            "    sys.exit(4)\n"
+            "pathlib.Path('VERSION').write_text(sys.argv[1] + '\\n', encoding='utf-8')\n"
+            "print(json.dumps({'targets': {'version': {'path': 'VERSION', 'ok': True}}}))\n"
+        ))
+        self._git(root, "add", "tools")
+        self._git(root, "commit", "-m", "real release_lock with child bump")
+        saved = {k: os.environ.pop(k, None) for k in (
+            "FAK_RELEASE_LOCK_ROOT", "FAK_RELEASE_LOCK_OWNER", "FAK_RELEASE_OWNER", "CLAUDE_CODE_SESSION_ID",
+        )}
+        self.addCleanup(lambda: [os.environ.__setitem__(k, v) if v is not None else os.environ.pop(k, None) for k, v in saved.items()])
+        plan = {
+            "ok": True,
+            "version": "0.2.0",
+            "tag": "v0.2.0",
+            "date": "2026-09-08",
+            "headline": "propagated lock owner",
+            "paths": ["VERSION", "docs/releases/v0.2.0.md"],
+            "notes_file": "docs/releases/v0.2.0.md",
+            "notes_preview": "release notes\n",
+        }
+
+        result = rc.execute_plan(
+            root,
+            plan,
+            includes=[],
+            overwrite_notes=False,
+            skip_dry_run=True,
+            ttl=1800,
+            allow_stale_upstream=False,
+        )
+
+        self.assertTrue(result["ok"], result)
+        self.assertEqual((root / "VERSION").read_text(encoding="utf-8"), "0.2.0\n")
+        self.assertFalse((root / ".release.lock").exists())
+
     def test_unwind_failed_release_commit_refuses_when_head_changed(self) -> None:
         rc = load()
         root = self.tmp / "headmoved"

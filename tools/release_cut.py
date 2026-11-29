@@ -23,6 +23,7 @@ import datetime as dt
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -33,11 +34,13 @@ CC_RE = re.compile(r"^(?P<type>[a-zA-Z]+)(?:\((?P<scope>[^)]*)\))?!?:\s*(?P<rest
 GENERATION_ORDER = ("gen/now", "gen/next", "gen/second-next", "gen/future")
 
 
-def run(cmd: list[str], *, cwd: Path | None = None, timeout: int = 600) -> tuple[int, str]:
+def run(cmd: list[str], *, cwd: Path | None = None, timeout: int = 600,
+        env: dict[str, str] | None = None) -> tuple[int, str]:
     try:
         proc = subprocess.run(
             cmd,
             cwd=str(cwd) if cwd else None,
+            env=env,
             text=True,
             encoding="utf-8",
             errors="replace",
@@ -57,8 +60,9 @@ def repo_root() -> Path:
     return Path(out.strip()) if code == 0 and out.strip() else Path(__file__).resolve().parent.parent
 
 
-def load_json(cmd: list[str], *, root: Path, timeout: int = 600) -> tuple[dict | None, str, int]:
-    code, out = run(cmd, cwd=root, timeout=timeout)
+def load_json(cmd: list[str], *, root: Path, timeout: int = 600,
+              env: dict[str, str] | None = None) -> tuple[dict | None, str, int]:
+    code, out = run(cmd, cwd=root, timeout=timeout, env=env)
     try:
         return json.loads(out), out, code
     except json.JSONDecodeError:
@@ -827,8 +831,28 @@ def build_plan(root: Path, *, version: str | None, level: str | None,
     }
 
 
-def verify_release_lock(root: Path) -> tuple[int, str]:
-    return run([sys.executable, str(root / "tools" / "release_lock.py"), "verify"], cwd=root)
+def _release_lock_env() -> dict[str, str]:
+    """Return a child environment with a stable FAK_RELEASE_LOCK_OWNER."""
+    env = os.environ.copy()
+    owner = (
+        env.get("FAK_RELEASE_LOCK_OWNER")
+        or env.get("FAK_RELEASE_OWNER")
+        or env.get("CLAUDE_CODE_SESSION_ID")
+        or ""
+    ).strip()
+    if not owner:
+        user = env.get("USERNAME") or env.get("USER") or "user"
+        try:
+            hostname = socket.gethostname()
+        except OSError:
+            hostname = "?"
+        owner = f"{user}@{hostname}:{os.getpid()}"
+    env["FAK_RELEASE_LOCK_OWNER"] = owner
+    return env
+
+
+def verify_release_lock(root: Path, *, env: dict[str, str] | None = None) -> tuple[int, str]:
+    return run([sys.executable, str(root / "tools" / "release_lock.py"), "verify"], cwd=root, env=env)
 
 
 def execute_plan(root: Path, plan: dict, *, includes: list[str], overwrite_notes: bool,
@@ -855,10 +879,11 @@ def execute_plan(root: Path, plan: dict, *, includes: list[str], overwrite_notes
         plan.update(ok=False, aborted="dirty paths outside release cut", foreign_dirty=foreign_dirty)
         return plan
 
+    child_env = _release_lock_env()
     lock_acquired = False
     try:
         if lock_already_held:
-            code, out = verify_release_lock(root)
+            code, out = verify_release_lock(root, env=child_env)
             if code != 0:
                 plan.update(ok=False, aborted="parent release lock not held", detail=out[-500:])
                 return plan
@@ -867,7 +892,7 @@ def execute_plan(root: Path, plan: dict, *, includes: list[str], overwrite_notes
             lock_cmd = [sys.executable, str(root / "tools" / "release_lock.py"), "acquire", "--ttl", str(ttl)]
             for path in paths:
                 lock_cmd.extend(["--snapshot", path])
-            code, out = run(lock_cmd, cwd=root)
+            code, out = run(lock_cmd, cwd=root, env=child_env)
             if code != 0:
                 plan.update(ok=False, aborted="could not acquire release lock", detail=out[-500:])
                 return plan
@@ -876,7 +901,7 @@ def execute_plan(root: Path, plan: dict, *, includes: list[str], overwrite_notes
         bump, raw_bump, bump_code = load_json([
             sys.executable, str(root / "tools" / "release_bump.py"), plan["version"],
             "--date", plan["date"],
-        ], root=root)
+        ], root=root, env=child_env)
         if bump is None or bump_code != 0:
             plan.update(ok=False, aborted="release_bump failed", detail=raw_bump[-500:])
             return plan
@@ -908,7 +933,7 @@ def execute_plan(root: Path, plan: dict, *, includes: list[str], overwrite_notes
         guard_cmd = [sys.executable, str(root / "tools" / "release_lock.py"), "guard"]
         for path in paths:
             guard_cmd.extend(["--allow", path])
-        code, out = run(guard_cmd, cwd=root)
+        code, out = run(guard_cmd, cwd=root, env=child_env)
         if code != 0:
             plan.update(ok=False, aborted="release guard failed", detail=out[-500:])
             return plan
@@ -925,7 +950,7 @@ def execute_plan(root: Path, plan: dict, *, includes: list[str], overwrite_notes
             verdict, raw, dry_code = load_json([
                 sys.executable, str(root / "tools" / "release_dry_run.py"),
                 "--json", "HEAD",
-            ], root=root, timeout=1200)
+            ], root=root, timeout=1200, env=child_env)
             plan["dry_run_verdict"] = verdict
             if verdict is None or dry_code != 0 or not verdict.get("ok"):
                 unwind = unwind_failed_release_commit(root, plan.get("commit_sha"))
@@ -943,7 +968,7 @@ def execute_plan(root: Path, plan: dict, *, includes: list[str], overwrite_notes
         return plan
     finally:
         if lock_acquired:
-            run([sys.executable, str(root / "tools" / "release_lock.py"), "release"], cwd=root)
+            run([sys.executable, str(root / "tools" / "release_lock.py"), "release"], cwd=root, env=child_env)
 
 
 MAX_RECUTS = 2
