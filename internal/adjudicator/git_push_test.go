@@ -165,7 +165,7 @@ func TestGitPushAdjudicatorPolicy(t *testing.T) {
 				`grep -rn "git push" docs/`,
 				`git stash push`,
 			} {
-				v := a.Adjudicate(context.Background(), inlineCall(tc.name, `{"`+tc.arg+`":"`+cmd+`"}`))
+				v := a.Adjudicate(context.Background(), inlineCall(tc.name, `{"`+tc.arg+`":"`+jsonEscape(cmd)+`"}`))
 				if v.Kind != abi.VerdictAllow {
 					t.Errorf("%s %q = %v/%s, want Allow", tc.name, cmd, v.Kind, abi.ReasonName(v.Reason))
 				}
@@ -192,7 +192,7 @@ func TestGitPushSelfRefutingRemedyIsAdmitted(t *testing.T) {
 	} {
 		a := gitPushAdj(tool.name, tool.arg, tool.re)
 		for _, cmd := range testCmds {
-			v := a.Adjudicate(context.Background(), inlineCall(tool.name, `{"`+tool.arg+`":"`+cmd+`"}`))
+			v := a.Adjudicate(context.Background(), inlineCall(tool.name, `{"`+tool.arg+`":"`+jsonEscape(cmd)+`"}`))
 			if v.Kind != abi.VerdictAllow {
 				t.Errorf("%s quoting remedy %q: got %v/%s, want Allow", tool.name, cmd, v.Kind, abi.ReasonName(v.Reason))
 			}

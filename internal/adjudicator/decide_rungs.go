@@ -3,6 +3,7 @@ package adjudicator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"strings"
 
@@ -11,6 +12,36 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/egresslist"
 )
 
+// decodeArgsFailureVerdict fails closed when c.Args could not be resolved or
+// decoded as a JSON object (#14559). It runs on the nil-args path before any
+// argument-inspecting rung so unreadable or malformed arguments can never be
+// treated as empty args and bypass arg rungs into VerdictAllow (even when
+// Adjudicator is invoked without preflight.Default or a RungProfile elides
+// optional rungs). Bounded disclosure: the witness never echoes raw arg bytes.
+func decodeArgsFailureVerdict(ctx context.Context, c *abi.ToolCall) (abi.Verdict, bool) {
+	if c == nil || (c.Args.Kind == abi.RefInline && len(c.Args.Inline) == 0) {
+		return abi.Verdict{}, false
+	}
+	_, err := decodeArgsErr(ctx, c)
+	if err == nil {
+		return abi.Verdict{}, false
+	}
+	if errors.Is(err, errArgJSONDecode) {
+		return abi.Verdict{
+			Kind:    abi.VerdictDeny,
+			Reason:  abi.ReasonMalformed,
+			By:      "monitor/args",
+			Payload: abi.WitnessPayload{Claim: "tool args could not be decoded as JSON object"},
+		}, true
+	}
+	return abi.Verdict{
+		Kind:    abi.VerdictDeny,
+		Reason:  abi.ReasonPolicyBlock,
+		By:      "monitor/args",
+		Payload: abi.WitnessPayload{Claim: "tool args ref could not be resolved"},
+	}, true
+}
+
 // selfModifyPathVerdict is the SELF_MODIFY rung for write-shaped calls carrying a
 // path ARG: a target matching a protected glob is a PROVABLE refusal. Bounded
 // disclosure: the witness carries ONLY the offending glob, never the whole policy
@@ -18,6 +49,11 @@ import (
 // of the rung stay inline in Adjudicate, where the architest wiring gates pin
 // their calls. Returns the resolved verdict and whether it decided this call.
 func (a *Adjudicator) selfModifyPathVerdict(ctx context.Context, p Policy, c *abi.ToolCall, lowerTool string, args map[string]any, cl class, pr *RungProfile) (abi.Verdict, bool) {
+	if args == nil {
+		if v, ok := decodeArgsFailureVerdict(ctx, c); ok {
+			return v, true
+		}
+	}
 	if !pr.runs(cl, rungSelfModify) {
 		return abi.Verdict{}, false
 	}
@@ -387,6 +423,14 @@ func (a *Adjudicator) admitOrDefaultDeny(ctx context.Context, p Policy, c *abi.T
 				v.Meta = map[string]string{"advisory_violations": strings.Join(advisoryNotes, "; ")}
 			}
 			return v
+		}
+		// Fail closed (#14559): never fall through to affirmativeAllowVerdict
+		// or PostureDefaultOpen with unredacted secrets or unattenuated args.
+		return abi.Verdict{
+			Kind:    abi.VerdictDeny,
+			Reason:  abi.ReasonPolicyBlock,
+			By:      "monitor/redact",
+			Payload: abi.WitnessPayload{Claim: "redacted args could not be persisted"},
 		}
 	}
 	if v, ok := affirmativeAllowVerdict(ctx, p, c.Tool, args, confirmedWithToken, advisoryNotes); ok {

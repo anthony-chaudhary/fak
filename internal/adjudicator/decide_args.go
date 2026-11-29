@@ -3,36 +3,64 @@ package adjudicator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
 )
 
+var (
+	errNoActiveResolver = errors.New("no active abi resolver")
+	errArgRefResolve    = errors.New("tool args ref resolution failed")
+	errArgJSONDecode    = errors.New("tool args JSON decode failed")
+)
+
 func decodeArgs(ctx context.Context, c *abi.ToolCall) map[string]any {
-	b := refBytes(ctx, c.Args)
-	if len(b) == 0 {
-		return nil
-	}
-	var m map[string]any
-	if err := json.Unmarshal(b, &m); err != nil {
-		return nil
-	}
+	m, _ := decodeArgsErr(ctx, c)
 	return m
 }
 
+// decodeArgsErr resolves and decodes c.Args as a JSON object. An empty inline
+// or resolved payload returns (nil, nil). Non-inline ref-resolution failures
+// wrap errArgRefResolve and malformed/non-object JSON payloads wrap
+// errArgJSONDecode so callers can fail closed rather than treating unreadable
+// arguments as empty (#14559).
+func decodeArgsErr(ctx context.Context, c *abi.ToolCall) (map[string]any, error) {
+	if c == nil {
+		return nil, nil
+	}
+	b, err := refBytesErr(ctx, c.Args)
+	if err != nil {
+		return nil, err
+	}
+	if len(b) == 0 {
+		return nil, nil
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, errors.Join(errArgJSONDecode, err)
+	}
+	return m, nil
+}
+
 func refBytes(ctx context.Context, r abi.Ref) []byte {
+	b, _ := refBytesErr(ctx, r)
+	return b
+}
+
+func refBytesErr(ctx context.Context, r abi.Ref) ([]byte, error) {
 	if r.Kind == abi.RefInline {
-		return r.Inline
+		return r.Inline, nil
 	}
 	res := abi.ActiveResolver()
 	if res == nil {
-		return nil
+		return nil, errors.Join(errArgRefResolve, errNoActiveResolver)
 	}
 	b, err := res.Resolve(ctx, r)
 	if err != nil {
-		return nil
+		return nil, errors.Join(errArgRefResolve, err)
 	}
-	return b
+	return b, nil
 }
 
 func putJSON(ctx context.Context, m map[string]any) (abi.Ref, bool) {

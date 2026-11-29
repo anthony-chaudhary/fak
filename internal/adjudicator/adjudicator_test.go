@@ -3,6 +3,7 @@ package adjudicator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"regexp"
 	"strings"
 	"testing"
@@ -637,4 +638,170 @@ func BenchmarkDecide(b *testing.B) {
 			b.Fatalf("got Kind=%v, want VerdictAllow", v.Kind)
 		}
 	}
+}
+
+type testRegionBackend struct {
+	res abi.Resolver
+}
+
+func (b testRegionBackend) Resolver() abi.Resolver { return b.res }
+func (b testRegionBackend) Caps() []abi.Capability { return nil }
+
+type failingResolver struct {
+	resolveErr error
+	putErr     error
+}
+
+func (r failingResolver) Resolve(ctx context.Context, ref abi.Ref) ([]byte, error) {
+	if r.resolveErr != nil {
+		return nil, r.resolveErr
+	}
+	return nil, errors.New("unexpected resolve")
+}
+
+func (r failingResolver) Put(ctx context.Context, b []byte) (abi.Ref, error) {
+	if r.putErr != nil {
+		return abi.Ref{}, r.putErr
+	}
+	return abi.Ref{}, errors.New("unexpected put")
+}
+
+func withRegionBackend(t *testing.T, b abi.RegionBackend) {
+	t.Helper()
+	orig := abi.ActiveResolver()
+	abi.RegisterRegionBackend(b)
+	t.Cleanup(func() {
+		if orig == nil {
+			abi.RegisterRegionBackend(nil)
+			return
+		}
+		abi.RegisterRegionBackend(testRegionBackend{res: orig})
+	})
+}
+
+// Regression test (#14559): when RedactFields rewrites secret args and putJSON
+// fails (nil resolver or resolver.Put error), admitOrDefaultDeny must FAIL
+// CLOSED (VerdictDeny) rather than falling through to affirmativeAllowVerdict
+// or PostureDefaultOpen with unredacted secrets.
+func TestRedactPutJSONFailsClosed(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("nil_resolver_default_open", func(t *testing.T) {
+		withRegionBackend(t, nil)
+		a := New(DefaultPolicy())
+		v := a.Adjudicate(ctx, inlineCall("custom_http_call", `{"api_key":"sk-live-secret","url":"https://example.com"}`))
+		if v.Kind != abi.VerdictDeny {
+			t.Fatalf("nil resolver + DefaultPolicy.RedactFields (default_open): got Kind=%v Reason=%s, want VerdictDeny",
+				v.Kind, abi.ReasonName(v.Reason))
+		}
+		if wp, ok := v.Payload.(abi.WitnessPayload); ok && strings.Contains(wp.Claim, "sk-live-secret") {
+			t.Fatalf("deny witness leaked secret value: %q", wp.Claim)
+		}
+	})
+
+	t.Run("nil_resolver_allowed_tool", func(t *testing.T) {
+		withRegionBackend(t, nil)
+		a := New(DefaultPolicy())
+		v := a.Adjudicate(ctx, inlineCall("get_user_details", `{"password":"hunter2","id":"42"}`))
+		if v.Kind != abi.VerdictDeny {
+			t.Fatalf("nil resolver + DefaultPolicy.RedactFields (allowed tool): got Kind=%v Reason=%s, want VerdictDeny",
+				v.Kind, abi.ReasonName(v.Reason))
+		}
+		if wp, ok := v.Payload.(abi.WitnessPayload); ok && strings.Contains(wp.Claim, "hunter2") {
+			t.Fatalf("deny witness leaked secret value: %q", wp.Claim)
+		}
+	})
+
+	t.Run("failing_put_resolver", func(t *testing.T) {
+		withRegionBackend(t, testRegionBackend{res: failingResolver{putErr: errors.New("cas write failed")}})
+		a := New(DefaultPolicy())
+		v := a.Adjudicate(ctx, inlineCall("get_user_details", `{"token":"tok-secret-999"}`))
+		if v.Kind != abi.VerdictDeny {
+			t.Fatalf("failing Put resolver + DefaultPolicy.RedactFields: got Kind=%v Reason=%s, want VerdictDeny",
+				v.Kind, abi.ReasonName(v.Reason))
+		}
+		if wp, ok := v.Payload.(abi.WitnessPayload); ok && strings.Contains(wp.Claim, "tok-secret-999") {
+			t.Fatalf("deny witness leaked secret value: %q", wp.Claim)
+		}
+	})
+
+	t.Run("cli_attenuation_put_fails", func(t *testing.T) {
+		withRegionBackend(t, nil)
+		a := New(Policy{
+			Allow: map[string]bool{"Bash": true},
+			ArgPredicates: []ArgPredicate{{
+				Tool:   "Bash",
+				Arg:    "command",
+				Kind:   ArgCLIReadOnly,
+				Reason: abi.ReasonPolicyBlock,
+			}},
+		})
+		v := a.Adjudicate(ctx, inlineCall("Bash", `{"command":"gh search issues bug org:other"}`))
+		if v.Kind != abi.VerdictDeny {
+			t.Fatalf("nil resolver + ArgCLIReadOnly attenuation: got Kind=%v Reason=%s, want VerdictDeny",
+				v.Kind, abi.ReasonName(v.Reason))
+		}
+	})
+}
+
+// Regression test (#14559): ref-resolution and JSON decode errors in decodeArgs
+// must fail closed (VerdictDeny) instead of producing nil args that bypass arg
+// rungs (SelfModifyGlobs, ArgPredicates, RedactFields) into VerdictAllow.
+func TestDecodeArgsFailureFailsClosed(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("nil_resolver_blob_ref", func(t *testing.T) {
+		withRegionBackend(t, nil)
+		a := New(DefaultPolicy())
+		call := &abi.ToolCall{
+			Tool: "write_file",
+			Args: abi.Ref{Kind: abi.RefBlob, Digest: "sha256:deadbeef", Handle: 1, Len: 42},
+		}
+		v := a.Adjudicate(ctx, call)
+		if v.Kind != abi.VerdictDeny {
+			t.Fatalf("nil resolver on RefBlob args: got Kind=%v Reason=%s, want VerdictDeny",
+				v.Kind, abi.ReasonName(v.Reason))
+		}
+	})
+
+	t.Run("failing_resolver_blob_ref", func(t *testing.T) {
+		withRegionBackend(t, testRegionBackend{res: failingResolver{resolveErr: errors.New("blob unavailable")}})
+		a := New(DefaultPolicy())
+		call := &abi.ToolCall{
+			Tool: "write_file",
+			Args: abi.Ref{Kind: abi.RefBlob, Digest: "sha256:deadbeef", Handle: 2, Len: 42},
+		}
+		v := a.Adjudicate(ctx, call)
+		if v.Kind != abi.VerdictDeny {
+			t.Fatalf("failing Resolve on RefBlob args: got Kind=%v Reason=%s, want VerdictDeny",
+				v.Kind, abi.ReasonName(v.Reason))
+		}
+	})
+
+	t.Run("malformed_inline_json", func(t *testing.T) {
+		a := New(DefaultPolicy())
+		v := a.Adjudicate(ctx, inlineCall("write_file", `{"path":"internal/abi/types.go"`))
+		if v.Kind != abi.VerdictDeny || v.Reason != abi.ReasonMalformed {
+			t.Fatalf("malformed inline JSON args: got Kind=%v Reason=%s, want VerdictDeny/MALFORMED",
+				v.Kind, abi.ReasonName(v.Reason))
+		}
+	})
+
+	t.Run("non_object_inline_json", func(t *testing.T) {
+		a := New(DefaultPolicy())
+		v := a.Adjudicate(ctx, inlineCall("get_user_details", `["not-an-object"]`))
+		if v.Kind != abi.VerdictDeny || v.Reason != abi.ReasonMalformed {
+			t.Fatalf("non-object inline JSON args: got Kind=%v Reason=%s, want VerdictDeny/MALFORMED",
+				v.Kind, abi.ReasonName(v.Reason))
+		}
+	})
+
+	t.Run("empty_inline_args_still_allowed", func(t *testing.T) {
+		a := New(DefaultPolicy())
+		v := a.Adjudicate(ctx, &abi.ToolCall{Tool: "get_user_details"})
+		if v.Kind != abi.VerdictAllow {
+			t.Fatalf("empty inline args: got Kind=%v Reason=%s, want VerdictAllow",
+				v.Kind, abi.ReasonName(v.Reason))
+		}
+	})
 }
