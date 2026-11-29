@@ -73,3 +73,97 @@ func TestNativeClientRequiresInjectedTransport(t *testing.T) {
 		t.Fatalf("err=%v", err)
 	}
 }
+
+func TestLoadTimeHistoryLearnsPerRecipeEstimate(t *testing.T) {
+	h := NewLoadTimeHistory()
+	fallback := 30 * time.Second
+	if got := h.Estimate("qwen3.8-q4km", fallback); got != fallback {
+		t.Fatalf("initial estimate=%s, want %s", got, fallback)
+	}
+	h.Record("qwen3.8-q4km", 4200*time.Millisecond)
+	if got := h.Estimate("qwen3.8-q4km", fallback); got != 4200*time.Millisecond {
+		t.Fatalf("learned estimate=%s, want 4.2s", got)
+	}
+	h.Record("qwen3.8-q4km", 3100*time.Millisecond)
+	if got := h.Estimate("qwen3.8-q4km", fallback); got != 3100*time.Millisecond {
+		t.Fatalf("updated estimate=%s, want 3.1s", got)
+	}
+	if got := h.Estimate("other-recipe", fallback); got != fallback {
+		t.Fatalf("other recipe estimate=%s, want %s", got, fallback)
+	}
+}
+
+func TestReadinessTrackerBehavioralAssertionsAndDemotion(t *testing.T) {
+	tr := NewReadinessTracker()
+	if tr.State() != ReadinessUnverified {
+		t.Fatalf("initial state=%s, want unverified", tr.State())
+	}
+
+	// Unauthenticated request accepted -> error, never ready.
+	st, _ := tr.Evaluate(ReadinessCheck{
+		UnauthenticatedRefused: false,
+		KeyedReply:             "ok",
+		ObservedTPS:            95,
+		MinGPUTPS:              30,
+	})
+	if st != ReadinessError {
+		t.Fatalf("unauthenticated accepted state=%s, want error", st)
+	}
+
+	// Throughput below GPU floor -> stays non-ready.
+	tr = NewReadinessTracker()
+	st, _ = tr.Evaluate(ReadinessCheck{
+		UnauthenticatedRefused: true,
+		KeyedReply:             "ok",
+		ObservedTPS:            8,
+		MinGPUTPS:              30,
+	})
+	if st == ReadinessReady {
+		t.Fatalf("cpu-speed fallback should not declare ready")
+	}
+
+	// Behavioral assertions pass -> ready.
+	st, _ = tr.Evaluate(ReadinessCheck{
+		UnauthenticatedRefused: true,
+		KeyedReply:             "ok",
+		ObservedTPS:            80,
+		MinGPUTPS:              30,
+	})
+	if st != ReadinessReady {
+		t.Fatalf("valid check state=%s, want ready", st)
+	}
+
+	// Merely slow reply must NOT demote stale ready to error.
+	st, _ = tr.Evaluate(ReadinessCheck{
+		UnauthenticatedRefused: true,
+		KeyedReply:             "ok",
+		ObservedTPS:            12,
+		MinGPUTPS:              30,
+	})
+	if st != ReadinessReady {
+		t.Fatalf("slow reply demoted ready to %s", st)
+	}
+
+	// Empty reply demotes stale ready to error.
+	st, _ = tr.Evaluate(ReadinessCheck{
+		UnauthenticatedRefused: true,
+		KeyedReply:             "   ",
+		ObservedTPS:            80,
+		MinGPUTPS:              30,
+	})
+	if st != ReadinessError {
+		t.Fatalf("empty reply state=%s, want error", st)
+	}
+
+	// Re-ready, then refused keyed reply demotes to error.
+	tr.Evaluate(ReadinessCheck{UnauthenticatedRefused: true, KeyedReply: "ok", ObservedTPS: 80, MinGPUTPS: 30})
+	st, _ = tr.Evaluate(ReadinessCheck{
+		UnauthenticatedRefused: true,
+		KeyedRefused:           true,
+		ObservedTPS:            0,
+		MinGPUTPS:              30,
+	})
+	if st != ReadinessError {
+		t.Fatalf("refused keyed reply state=%s, want error", st)
+	}
+}
