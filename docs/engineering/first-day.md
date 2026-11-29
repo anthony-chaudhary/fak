@@ -7,7 +7,7 @@ description: "The engineer's day-one guide for a fresh clone of the fak kernel: 
 
 > **Audience:** an engineer who cloned this repository to *change* code or docs — not a
 > product user. If you want to run fak rather than build it, start at
-> [`GETTING-STARTED.md`](../GETTING-STARTED.md) instead. Everything below assumes the
+> [`GETTING-STARTED.md`](../../GETTING-STARTED.md) instead. Everything below assumes the
 > repository root is your working directory.
 
 ## 0. Prerequisites
@@ -24,7 +24,7 @@ description: "The engineer's day-one guide for a fresh clone of the fak kernel: 
 The external dependency set is deliberately tiny: four pinned `golang.org/x` modules
 (`x/image`, `x/sys`, `x/term`, `x/text`) in an 8-line `go.sum`. Adding a new root-module
 dependency requires the dependency-budget review described in
-[CONTRIBUTING.md](../CONTRIBUTING.md) ("Go sub-modules, applications, and tooling
+[CONTRIBUTING.md](../../CONTRIBUTING.md) ("Go sub-modules, applications, and tooling
 preference") — the trunk guard pins the require set and `go.sum`, so an intentional
 change updates the allowlist in the same reviewed change.
 
@@ -87,7 +87,7 @@ Every verb is listed in [`docs/generated/verb-surface.md`](docs/generated/verb-s
 - **One-time setup (optional):** `go run ./cmd/fak-dev windows-setup --apply` enables
   native `go test` plus the other local-machine exceptions; dry-run without `--apply`
   first. Details:
-  [CONTRIBUTING.md, "One-time Windows developer setup"](../CONTRIBUTING.md#one-time-windows-developer-setup).
+  [CONTRIBUTING.md, "One-time Windows developer setup"](../../CONTRIBUTING.md#one-time-windows-developer-setup).
 - **No long-lived local serves** on the shared box — use the fleet/GPU nodes for real
   model serves, and kill any temporary serve when done.
 
@@ -100,7 +100,7 @@ seconds); the full gate is `make ci` before you commit.
 
 | You are… | Mechanics |
 |---|---|
-| **Outside contributor** (fork → branch → PR) | Branch freely on your fork; no trunk guard, no `fak sync`; CI runs the full gate on the PR. See [CONTRIBUTING.md, "Fork and open a pull request"](../CONTRIBUTING.md#fork-and-open-a-pull-request). |
+| **Outside contributor** (fork → branch → PR) | Branch freely on your fork; no trunk guard, no `fak sync`; CI runs the full gate on the PR. See [CONTRIBUTING.md, "Fork and open a pull request"](../../CONTRIBUTING.md#fork-and-open-a-pull-request). |
 | **Maintainer / in-repo agent** (shared `main` checkout) | Work directly on `main`; install the guards once; commit by explicit path; push with `fak sync push`. |
 
 For the shared-checkout row, the one-time setup:
@@ -114,8 +114,8 @@ fak sync check                        # confirm you can converge with origin/mai
 
 Trunk law in one breath: work on `main` (side branches trip `OFF_TRUNK`), never
 `git add -A`, never stage a peer's uncommitted files, and a dirty shared tree is normal —
-not a reason to branch. Full rules: [CONTRIBUTING.md](../CONTRIBUTING.md) and
-[AGENTS.md](../AGENTS.md).
+not a reason to branch. Full rules: [CONTRIBUTING.md](../../CONTRIBUTING.md) and
+[AGENTS.md](../../AGENTS.md).
 
 ## 5. Test conventions (90 seconds)
 
@@ -137,7 +137,7 @@ func TestSomethingExpensive(t *testing.T) { ... }
 `<class>` is `fast | medium | slow | integration`; `lane` defaults to `default`
 (`short | optin | race` also exist). The companion `fak-testruntime` gate refuses a
 cost-shaped test without the marker — full contract in
-[AGENTS.md](../AGENTS.md) ("Calibrate test breadth").
+[AGENTS.md](../../AGENTS.md) ("Calibrate test breadth").
 
 ## 6. Pick your first task
 
@@ -164,7 +164,7 @@ cost-shaped test without the marker — full contract in
 
 ## 8. Learn next
 
-- [`LEARNING-PATH.md`](../LEARNING-PATH.md) — the prerequisite-ordered course; the
+- [`LEARNING-PATH.md`](../../LEARNING-PATH.md) — the prerequisite-ordered course; the
   contributor route starts at FAK 207.
-- [`EXTENDING.md`](../EXTENDING.md) — plug in a leaf, prove it correct, prove it faster.
+- [`EXTENDING.md`](../../EXTENDING.md) — plug in a leaf, prove it correct, prove it faster.
 - [`ARCHITECTURE.md`](../ARCHITECTURE.md) — the kernel subsystem contracts.

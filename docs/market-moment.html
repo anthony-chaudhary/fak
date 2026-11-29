@@ -420,25 +420,25 @@
         <div class="bin">Human runs every tool ↔ model calls anything</div>
         <div class="mid"><b>A default-deny capability floor.</b> You enumerate what the agent may do;
         everything else refuses <em>by structure</em>, without a recognizer that can fail open.
-        (<a href="explainers/default-deny-vs-classifier.md">why default-deny beats a classifier</a>)</div>
+        (<a href="explainers/default-deny-vs-classifier.html">why default-deny beats a classifier</a>)</div>
       </div>
       <div class="mm-row">
         <div class="bin">Human verifies every done-claim ↔ believe the agent's summary</div>
         <div class="mid"><b>The kernel re-checks the claim against evidence.</b> A done-claim is
         graded against git — the subject is forgeable, the diff is not.
-        (<a href="explainers/verify-dont-trust.md">verify, don't trust</a>)</div>
+        (<a href="explainers/verify-dont-trust.html">verify, don't trust</a>)</div>
       </div>
       <div class="mm-row">
         <div class="bin">Human coordinates who touches what ↔ hope parallel agents don't collide</div>
         <div class="mid"><b>Lane leases and arbitration.</b> The kernel decides whether two agents
         may run at once on the same files, and refuses with a structured reason a peer can act on.
-        (<a href="agentic-issue-dispatch.md">lane leases</a>, <a href="cli/sync.md">lane arbiter</a>)</div>
+        (<a href="agentic-issue-dispatch.html">lane leases</a>, <a href="cli/sync.html">lane arbiter</a>)</div>
       </div>
       <div class="mm-row">
         <div class="bin">Human approves every exception forever ↔ silent override</div>
         <div class="mid"><b>Graduated exceptions.</b> An attending operator can approve <em>one
         exact refused call</em> — the agent cannot approve itself
-        (<a href="notes/GUARD-OPERATOR-APPROVAL-2026-10-23.md">operator approval</a>); blocked gates
+        (<a href="https://github.com/anthony-chaudhary/fak/blob/main/docs/notes/GUARD-OPERATOR-APPROVAL-2026-10-23.md">operator approval</a>); blocked gates
         have recorded, expiring, scope-bound waiver paths instead of a permanent lock or a silent
         bypass.</div>
       </div>
@@ -446,13 +446,13 @@
         <div class="bin">Human triages every failure ↔ agent retries blindly</div>
         <div class="mid"><b>Structured refusals from a closed vocabulary</b> — a machine-checkable
         reason token, not free-text "I couldn't do it."
-        (<a href="explainers/verify-dont-trust.md">verify, don't trust</a>)</div>
+        (<a href="explainers/verify-dont-trust.html">verify, don't trust</a>)</div>
       </div>
       <div class="mm-row">
         <div class="bin">Trust the model's word about what ran ↔ read raw logs yourself</div>
         <div class="mid"><b>The verdict fold at the boundary.</b> Proposed call → verdict → only an
         allowed call executes; suspicious results are quarantined.
-        (<a href="explainers/tool-call-is-a-syscall.md">the tool call is a syscall</a>)</div>
+        (<a href="explainers/tool-call-is-a-syscall.html">the tool call is a syscall</a>)</div>
       </div>
     </div>
 
@@ -506,18 +506,18 @@
       <div class="scar-row">
         <div class="fail">Long sessions drowned in their own accumulated context</div>
         <div class="mech">Context management that sheds stale history instead of hoarding it
-        (<a href="explainers/cache.md">context</a>)</div>
+        (<a href="explainers/cache.html">context</a>)</div>
       </div>
       <div class="scar-row">
         <div class="fail">One paused model provider stopped every worker at once</div>
         <div class="mech">Router failover across providers
-        (<a href="gateway-governance-parity-audit.md">provider failover audit</a>)</div>
+        (<a href="gateway-governance-parity-audit.html">provider failover audit</a>)</div>
       </div>
       <div class="scar-row">
         <div class="fail">A serial server turned a multi-turn agent into a waiting queue</div>
         <div class="mech">Batching, prefix reuse, and capacity admission with backpressure
-        (<a href="supported/features.md">continuous batching</a>,
-        <a href="explainers/kv-cache-agentic-context.md">KV cache for agentic context</a>)</div>
+        (<a href="supported/features.html">continuous batching</a>,
+        <a href="explainers/kv-cache-agentic-context.html">KV cache for agentic context</a>)</div>
       </div>
     </div>
 
@@ -544,8 +544,8 @@
       starves.</p>
       <p>fak's serving runtime exists because those are the observed failure modes of agent
       serving, not speculative ones; see the
-      <a href="supported/features.md" style="color:var(--fak)">capability floor</a> and the
-      <a href="explainers/what-fak-is-not.md" style="color:var(--fak)">honest boundary</a> for what
+      <a href="supported/features.html" style="color:var(--fak)">capability floor</a> and the
+      <a href="explainers/what-fak-is-not.html" style="color:var(--fak)">honest boundary</a> for what
       is measured today versus what is not. Running the loop on your own machine keeps it fast and
       keeps the code local — the same trust argument applied to data.</p>
     </div>
@@ -576,8 +576,8 @@
       <div class="not-item">
         <div class="n-h">not "every layer is finished"</div>
         <p>What is measured, limited, or planned is tracked in
-        <a href="../CLAIMS.md" style="color:var(--fak)">CLAIMS</a> and the
-        <a href="../STATUS.md" style="color:var(--fak)">status page</a>; the motivation frame does
+        <a href="https://github.com/anthony-chaudhary/fak/blob/main/CLAIMS.md" style="color:var(--fak)">CLAIMS</a> and the
+        <a href="https://github.com/anthony-chaudhary/fak/blob/main/STATUS.md" style="color:var(--fak)">status page</a>; the motivation frame does
         not upgrade any claim tier.</p>
       </div>
     </div>
@@ -592,7 +592,7 @@
         <span style="font-size:13px">the market-moment narrative · 2026-11-10</span>
       </div>
       <div class="foot-links">
-        <a href="explainers/why-fak-the-market-moment.md">the text source</a>
+        <a href="explainers/why-fak-the-market-moment.html">the text source</a>
         <a href="showcase.html">the showcase</a>
         <a href="demos.html">live demos</a>
         <a href="https://github.com/anthony-chaudhary/fak" rel="noopener">GitHub ↗</a>
@@ -600,11 +600,11 @@
     </div>
     <p class="foot-note">
       Where to go deeper:
-      <a href="explainers/tool-call-is-a-syscall.md">the tool call is a syscall</a> ·
-      <a href="explainers/verify-dont-trust.md">verify, don't trust</a> ·
-      <a href="explainers/default-deny-vs-classifier.md">why default-deny beats a classifier</a> ·
-      <a href="explainers/what-fak-is-not.md">what fak is not</a> ·
-      <a href="../README.md">the README</a>.
+      <a href="explainers/tool-call-is-a-syscall.html">the tool call is a syscall</a> ·
+      <a href="explainers/verify-dont-trust.html">verify, don't trust</a> ·
+      <a href="explainers/default-deny-vs-classifier.html">why default-deny beats a classifier</a> ·
+      <a href="explainers/what-fak-is-not.html">what fak is not</a> ·
+      <a href="https://github.com/anthony-chaudhary/fak/blob/main/README.md">the README</a>.
     </p>
   </div>
 </footer>

@@ -12,10 +12,10 @@
   URLs — the same convention docs/index.md uses. (A page itself cannot be hosted that way:
   raw.githubusercontent serves .html as text/plain, so the page must live under /docs.)
 
-  The benchmark chart numbers are HAND-PORTED from visuals/hero-benchmark.html; their
-  canonical source is tools/hero_benchmark.data.json (cost_collapse.arms = [78, 19] and
-  headline.cards). If those change, run tools/hero_benchmark_gen.py and sync the literals
-  in the <script> at the bottom of this file.
+  The benchmark chart numbers are HAND-PORTED from the v0.60.0 RTX 5080 receipt
+  docs/benchmarks/published/rtx5080-inkling2-v060/RESULTS.md (section 3, cell C4_p2048_d256)
+  and the 512K row of the README Benchmarks section. If those receipts change, sync the
+  literals in the <script> at the bottom of this file.
 -->
 <html lang="en">
 <head>
@@ -26,21 +26,21 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='7'%20fill='%23070a10'/%3E%3Ccircle%20cx='16'%20cy='16'%20r='8'%20fill='%2338bdf8'/%3E%3C/svg%3E" />
 
 <!-- ---- SEO / AEO (hand-written; this page opts out of the Jekyll theme + jekyll-seo-tag) ---- -->
-<title>fak — the agent kernel | a live showcase</title>
-<meta name="description" content="fak is one Go binary you put in front of the AI agent you already run — Claude Code, Codex, Cursor, or any OpenAI / Anthropic / MCP client. Cheaper long sessions, the right model per call, fewer wasted turns, and an auditable verdict for every tool call. An agent kernel with an addressable, bit-exact KV cache, in Go." />
+<title>fak — a local coding runtime | a live showcase</title>
+<meta name="description" content="fak is a local coding runtime: run a model on your own computer, keep your prompts local, and connect your coding agent (Claude Code, Codex, Cursor, any OpenAI / Anthropic / MCP client) through fak's gateway, which allows reads and blocks writes. One Go binary; start with fak up." />
 <link rel="canonical" href="https://anthony-chaudhary.github.io/fak/showcase.html" />
 <meta name="author" content="Anthony Chaudhary" />
 
 <!-- Open Graph / Twitter card — image is the same /visuals social preview _config.yml uses -->
 <meta property="og:type" content="website" />
 <meta property="og:site_name" content="fak — the agent kernel" />
-<meta property="og:title" content="fak — the agent kernel | a live showcase" />
-<meta property="og:description" content="Put one Go binary in front of the agent you already run: cheaper long sessions, the right model per call, fewer wasted turns, and auditable tool-call control." />
+<meta property="og:title" content="fak — a local coding runtime | a live showcase" />
+<meta property="og:description" content="Run a coding model on your own computer with one Go binary, and route your agent through a gateway that allows reads and blocks writes. Start with fak up." />
 <meta property="og:url" content="https://anthony-chaudhary.github.io/fak/showcase.html" />
 <meta property="og:image" content="https://raw.githubusercontent.com/anthony-chaudhary/fak/main/visuals/social-preview.png" />
 <meta name="twitter:card" content="summary_large_image" />
-<meta name="twitter:title" content="fak — the agent kernel | a live showcase" />
-<meta name="twitter:description" content="One Go binary in front of your agent: cheaper long sessions, the right model per call, fewer wasted turns, and auditable tool-call control." />
+<meta name="twitter:title" content="fak — a local coding runtime | a live showcase" />
+<meta name="twitter:description" content="One Go binary: run a coding model locally and route your agent through a gateway that allows reads and blocks writes. Start with fak up." />
 <meta name="twitter:image" content="https://raw.githubusercontent.com/anthony-chaudhary/fak/main/visuals/social-preview.png" />
 
 <style>
@@ -122,6 +122,7 @@
   }
   .lede{max-width:64ch;margin:24px auto 0;font-size:clamp(1.05rem,2.1vw,1.28rem);color:var(--ink-soft)}
   .lede .k{color:var(--ink);font-weight:600}
+  .lede code{font-family:var(--mono);font-size:.86em;color:var(--ink);background:rgba(255,255,255,.05);padding:1px 6px;border-radius:5px}
   .syscall-line{
     margin:36px auto 0;max-width:760px;display:flex;align-items:center;justify-content:center;
     gap:10px;flex-wrap:wrap;font-family:var(--mono);font-size:14px;color:var(--ink-soft);
@@ -174,20 +175,6 @@
   .flip p{margin:0;color:var(--ink-soft);font-size:.96rem}
   .flip code{font-family:var(--mono);font-size:.86em;color:var(--ink);background:rgba(255,255,255,.05);padding:1px 6px;border-radius:5px}
 
-  /* microcontext video */
-  .hero-video-block{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(280px,.8fr);gap:24px;padding:22px;border:1px solid var(--line);border-radius:18px;background:linear-gradient(145deg,rgba(37,99,235,.08),rgba(15,23,42,.82));box-shadow:0 24px 80px rgba(0,0,0,.28)}
-  .hero-player{position:relative;overflow:hidden;border:1px solid rgba(148,163,184,.24);border-radius:13px;background:#020817;box-shadow:0 16px 55px rgba(0,0,0,.42)}
-  .hero-player video{display:block;width:100%;aspect-ratio:16/10;object-fit:contain;background:#020817}
-  .chapter-count{position:absolute;right:12px;bottom:12px;padding:6px 9px;border:1px solid rgba(148,163,184,.28);border-radius:999px;background:rgba(2,8,23,.88);color:var(--muted);font:11px var(--mono);letter-spacing:.06em;text-transform:uppercase}
-  .hero-video-copy{display:flex;flex-direction:column;justify-content:center}
-  .hero-video-copy h3{margin:10px 0 12px;font-size:clamp(24px,3vw,36px);line-height:1.08;letter-spacing:-.03em}
-  .hero-video-copy p{color:var(--muted);line-height:1.72}
-  .hero-video-copy code{color:var(--violet-2);font-family:var(--mono)}
-  .hero-video-links{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px}
-  .hero-video-links .btn{padding:10px 14px;font-size:13px}
-  .hero-video-links .btn-primary{background:linear-gradient(180deg,var(--fak),var(--fak-2));color:#04111f}
-  .hero-video-links .btn-ghost{border-color:var(--line);background:var(--panel);color:var(--ink)}
-  @media (max-width:760px){.hero-video-block{grid-template-columns:1fr;padding:14px}}
   /* worked examples — each idea shrunk to one readable example */
   .examples{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:26px}
   .ex{border:1px solid var(--line);border-radius:14px;padding:18px 18px 16px;background:var(--panel);display:flex;flex-direction:column}
@@ -220,6 +207,7 @@
   .chartcard .ch-box{position:relative;height:210px;margin-top:14px}
   .chartcard .ch-note{margin:12px 0 0;font-size:12.5px;color:var(--ink-dim)}
   .chartcard .ch-note code{font-family:var(--mono);color:var(--ink-soft)}
+  .sec-sub code,.metric .l code{font-family:var(--mono);font-size:.86em;color:var(--ink)}
   .chartcard noscript{display:block;margin-top:12px;color:var(--ink-soft);font-size:.95rem}
 
   .scorecard{margin-top:22px;border:1px dashed var(--line);border-radius:14px;padding:16px 18px;background:rgba(245,158,11,.04)}
@@ -285,13 +273,19 @@
 <a id="top"></a>
 <header class="hero">
   <div class="wrap">
-    <span class="eyebrow"><b>●</b> the agent kernel · one Go binary · drop-in</span>
-    <h1 class="title">Run your agent for less. Keep control.</h1>
+    <span class="eyebrow"><b>●</b> a local coding runtime · one Go binary · v0.61.1</span>
+    <h1 class="title">Run your coding model locally. Keep control.</h1>
     <p class="lede">
-      Put <span class="k">fak</span> in front of the AI agent you already run — Claude Code, Codex,
-      Cursor, any OpenAI / Anthropic / MCP client. Long sessions get cheaper, each call routes to the
-      right model, wasted turns get cut, and every tool call gets an auditable verdict. One binary,
-      no rewrite, no key to start.
+      <span class="k">fak</span> is a local coding runtime. Run a model on your own computer and keep
+      your prompts local. Connect your coding agent — Claude Code, Codex, Cursor, any OpenAI /
+      Anthropic / MCP client — through fak’s gateway to allow reads while blocking writes. Start with
+      <code>fak up</code>: it picks a model tier that fits your memory and the available accelerator
+      (Metal, CUDA, Vulkan, or CPU) and opens a local <code>you&gt;</code> prompt.
+      <br>As of v0.60.0, <code>fak run inkling2-mini</code> runs Inkling-2-Mini on the Metal GPU of an
+      M3-or-later Mac with 24 GB or more and macOS 26.4 or later; since v0.59.0, Inkling-2 can reuse a
+      bounded prefix cache across requests when enabled; and the CUDA engine leads both a tuned
+      <code>llama.cpp</code> fork and stock <code>llama.cpp</code> on time to first token at 16K context on one RTX 5080
+      (<a href="#benchmark">benchmark below</a>).
       <br><strong>Direction: “don’t make me think.”</strong> One boundary absorbs context,
       measurement, ecosystem change, and operations while keeping decisions inspectable.
       <a href="problems-we-solve.html">See the four problems →</a>
@@ -300,7 +294,7 @@
     <div class="syscall-line">
       <span class="chip">model / agent</span>
       <span class="arrow">→</span>
-      <span class="chip k">the kernel ·&nbsp;verdicts + reuse</span>
+      <span class="chip k">the gateway ·&nbsp;reads allowed, writes blocked</span>
       <span class="arrow">→</span>
       <span class="chip">the outside world</span>
     </div>
@@ -326,30 +320,11 @@
            alt="Animated terminal explainer walking through fak's performance gate, security floor, and witnessed offline proof" style="width:100%;border-radius:9px"/>
     </video>
     <figcaption style="font-size:13px;color:var(--ink-dim);margin-top:9px;text-align:center">
-      The value walk: one checkpoint reuses setup, routes models, serves repeats locally, sheds stale turns, enforces capability policy, and captures proof.
+      The value walk (recorded August 2026, before v0.60.0): one checkpoint reuses setup, routes models, serves repeats locally, sheds stale turns, enforces capability policy, and captures proof.
       <a href="https://github.com/anthony-chaudhary/fak/tree/main/tools/videogen/projects/hero-values">Source and reproducible timeline</a>.
     </figcaption>
   </figure>
 </div>
-<div class="wrap" style="margin-top:-6px">
-  <figure style="margin:0 0 6px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:10px;box-shadow:0 24px 60px rgba(0,0,0,.45)">
-    <video src="https://raw.githubusercontent.com/anthony-chaudhary/fak/main/visuals/hero-video.mp4"
-           poster="https://raw.githubusercontent.com/anthony-chaudhary/fak/main/visuals/hero-video-poster.png"
-           autoplay loop muted playsinline preload="metadata"
-           style="width:100%;display:block;border-radius:9px;background:#fbfcfd"
-           aria-label="fak — the agent kernel: a ~40 second model-card reveal of the headline benchmarks">
-      <img src="https://raw.githubusercontent.com/anthony-chaudhary/fak/main/visuals/hero-video.gif"
-           alt="fak headline benchmarks — an animated ~40-second reveal" style="width:100%;border-radius:9px"/>
-    </video>
-    <figcaption style="font-size:13px;color:var(--ink-dim);margin-top:9px;text-align:center">
-      The headline benchmarks as a ~40-second reveal — the performance spectrum, the turn-tax curves
-      (modeled 9.7× vs the naive floor), the capability matrix, the three-pillar stat card with its honest single-stream
-      fence, and the eight-axis sweep.
-      <a href="https://raw.githubusercontent.com/anthony-chaudhary/fak/main/visuals/hero-video.mp4" style="color:var(--fak)">full-resolution MP4 ↗</a>
-    </figcaption>
-  </figure>
-</div>
-
 <!-- ===================== AGENT-KERNEL EXPLAINER VIDEO ===================== -->
 <!-- The boundary / how-it-works story (P1) — a companion to the benchmark reveal above.
      Built by tools/hero_video_gen.py from the in-repo deterministic diagrams; nothing generated. -->
@@ -364,7 +339,7 @@
            alt="fak agent kernel — an animated ~44-second explainer" style="width:100%;border-radius:9px"/>
     </video>
     <figcaption style="font-size:13px;color:var(--ink-dim);margin-top:9px;text-align:center">
-      How the boundary works as a ~44-second reveal — the agent-kernel card, the tool call as a syscall,
+      How the boundary works as a ~44-second reveal (recorded June 2026) — the agent-kernel card, the tool call as a syscall,
       the five-gate flow through the kernel, the two-gate security model, the Context MMU, shared-prefix
       KV, and the 2-D scheduler. Every frame is a real in-repo diagram, nothing generated.
       <a href="https://raw.githubusercontent.com/anthony-chaudhary/fak/main/visuals/agent-kernel-video.mp4" style="color:var(--fak)">full-resolution MP4 ↗</a>
@@ -373,37 +348,6 @@
 </div>
 
 <!-- ============================ THE KERNEL ============================ -->
-<!-- ==================== MICROCONTEXT VIDEO ==================== -->
-<section id="microcontext-video" style="padding-top:8px">
-  <div class="section-head">
-    <span class="sec-num">01</span>
-    <div>
-      <h2>Microcontext: end to end</h2>
-      <p>99-second claim-linked preproduction master · 20-second best-hits cutdown</p>
-    </div>
-  </div>
-  <div class="hero-video-block">
-    <div class="hero-player">
-      <video controls preload="metadata"
-        poster="https://raw.githubusercontent.com/anthony-chaudhary/fak/main/visuals/fak-microcontext-e2e-preproduction-poster.png"
-        aria-label="fak microcontext end-to-end preproduction walkthrough">
-        <source src="https://raw.githubusercontent.com/anthony-chaudhary/fak/main/visuals/fak-microcontext-e2e-preproduction.mp4" type="video/mp4">
-        Your browser does not support video. <a href="https://raw.githubusercontent.com/anthony-chaudhary/fak/main/visuals/fak-microcontext-e2e-preproduction.mp4">Download the MP4</a>.
-      </video>
-      <span class="chapter-count">15 chapters · 99 sec · preproduction</span>
-    </div>
-    <div class="hero-video-copy">
-      <span class="eyebrow">BEST HITS → INSTALL → RUN → INSPECT</span>
-      <h3>See the full value chain—and the evidence boundary.</h3>
-      <p>The exact Qwen3.8-27B campaign shown here is witnessed on A100/vLLM. The master deliberately displays <code>CAPTURE REQUIRED</code> where the requested fak-native Apple Metal recording belongs; <a href="https://github.com/anthony-chaudhary/fak/issues/8795">#8795 tracks that capture</a>.</p>
-      <div class="hero-video-links">
-        <a class="btn btn-primary" href="https://raw.githubusercontent.com/anthony-chaudhary/fak/main/visuals/fak-microcontext-e2e-preproduction.mp4">Download master <span>→</span></a>
-        <a class="btn btn-ghost" href="https://raw.githubusercontent.com/anthony-chaudhary/fak/main/visuals/fak-microcontext-best-hits.mp4">20-second cutdown <span>→</span></a>
-        <a class="btn btn-ghost" href="https://github.com/anthony-chaudhary/fak/blob/main/docs/launch/microcontext-e2e-video.md">Production brief <span>→</span></a>
-      </div>
-    </div>
-  </div>
-</section>
 <section id="kernel">
   <div class="wrap reveal">
     <div class="sec-head">
@@ -451,7 +395,7 @@
             <h4><span class="ix">flip 1</span> Policy in the kernel</h4>
             <p>
               The permission check rides the <em>same call path</em> as the tool call — one address
-              space, no IPC, built-in <code>default_open</code> posture with configurable <code>default-deny</code> policy. Refusing an irreversible action doesn't depend
+              space, no IPC, built-in <code>default_open</code> posture, or <code>fail_closed</code> (<code>fak guard --posture fail_closed</code>) where only allow-listed tools run. Refusing an irreversible action doesn't depend
               on <em>catching</em> an attack; the lever was simply never wired up. When the check
               would crash or time out, the call doesn't run anyway — it fails <em>closed</em>.
             </p>
@@ -469,12 +413,12 @@
 
         <div class="metrics">
           <div class="metric">
-            <div class="v">~4×</div>
-            <div class="l">cheaper than a <b>tuned warm-cache stack</b> on a 50-turn × 5-agent run (apples-to-apples vs SOTA reuse)</div>
+            <div class="v">4.1×</div>
+            <div class="l">less serving work than a <b>tuned warm-cache stack</b> on a 50-turn × 5-agent run (Qwen2.5-1.5B Q8, June 2026)</div>
           </div>
           <div class="metric">
-            <div class="v">8.8–9.7×</div>
-            <div class="l">modeled prefill elimination vs the naive floor on real <b>WebVoyager</b> (643 tasks), 1→8 workers</div>
+            <div class="v">1.10×</div>
+            <div class="l">modeled prefill-token cut vs <b>tuned per-agent KV</b> on the <b>WebVoyager</b> 643-task geometry at 8 workers (9.7× vs the naive re-prefill floor; no model, not wall-clock)</div>
           </div>
           <div class="metric">
             <div class="v">122.34 tok/s</div>
@@ -491,8 +435,8 @@
           </ul>
         </div>
 
-        <div class="cmd"><span class="c"># Start the coding model after installing fak</span>
-fak up --model 3B
+        <div class="cmd"><span class="c"># Start a local coding model after installing fak (auto-picks the model tier)</span>
+fak up
 <span class="c"># At the you&gt; prompt, ask which input would break a line of code.</span></div>
 
         <div class="p-foot">
@@ -540,7 +484,7 @@ fak up --model 3B
              alt="fak four worked examples — an animated ~25-second reveal" style="width:100%;border-radius:9px"/>
       </video>
       <figcaption style="font-size:13px;color:var(--ink-dim);margin-top:9px;text-align:center">
-        The four worked examples as a ~25-second reveal — each card below, animated.
+        The four worked examples as a ~25-second reveal (recorded June 2026) — each card below, animated.
         <a href="https://raw.githubusercontent.com/anthony-chaudhary/fak/main/visuals/worked-examples-video.mp4" style="color:var(--fak)">full-resolution MP4 ↗</a>
       </figcaption>
     </figure>
@@ -624,35 +568,53 @@ evict  <span class="d">[ system ][ query ]</span>            <span class="k">que
 </section>
 
 <!-- ============================ HERO BENCHMARK ============================ -->
-<!-- Chart numbers hand-ported from visuals/hero-benchmark.html; canonical source is
-     tools/hero_benchmark.data.json (cost_collapse.arms = [78, 19]). -->
+<!-- Chart numbers hand-ported from docs/benchmarks/published/rtx5080-inkling2-v060/RESULTS.md
+     (section 3, cell C4_p2048_d256, median TTFT) and the README Benchmarks section. -->
 <section id="benchmark" style="padding-top:8px">
   <div class="wrap reveal">
     <div class="sec-head">
       <span class="sec-num">03 — the hero benchmark</span>
     </div>
-    <h2 class="sec-head" style="margin:0">Serving a 50 × 5 agent fleet — the cost collapse</h2>
+    <h2 class="sec-head" style="margin:0">Inkling-2-Mini on one RTX 5080 — fak v0.60.0</h2>
     <p class="sec-sub">
-      Total wall-clock to serve a 50-turn × 5-agent fleet: a tuned SOTA prefix cache (per-agent warm
-      KV) vs. fak fused. Same workload, log scale.
+      <code>fak</code>’s own CUDA engine serving <code>Inkling-2-Mini-UD-Q3_K_XL</code> over HTTP at 16K
+      context with four concurrent requests (<code>C4_p2048_d256</code>), against the
+      <code>realugbun/llama.cpp</code> fork and stock <code>llama.cpp</code> on the same RTX 5080 16 GB.
     </p>
 
     <div class="chartcard">
       <div class="ch-h">
-        <h3>Time to serve the fleet</h3>
-        <span class="ch-sub">lower is better · minutes (log)</span>
+        <h3>Median time to first token</h3>
+        <span class="ch-sub">lower is better · milliseconds</span>
       </div>
-      <div class="ch-box"><canvas id="hero" aria-label="Total time to serve the 50 by 5 agent fleet: tuned SOTA prefix cache 78 minutes vs fak fused 19 minutes"></canvas></div>
-      <noscript>Tuned SOTA prefix cache: <b>78 min</b> · fak fused: <b>19 min</b> (≈4× faster). Enable JavaScript to see the chart.</noscript>
-      <p class="ch-note">Generated from <code>tools/hero_benchmark.data.json</code> · <code>fak v0.61.1</code> · single-stream decode, 7B. Every number traces to a commit + artifact in <a href="https://github.com/anthony-chaudhary/fak/blob/main/BENCHMARK-AUTHORITY.md" style="color:var(--fak)">BENCHMARK-AUTHORITY.md</a>.</p>
+      <div class="ch-box"><canvas id="hero" aria-label="Median time to first token at C4, 2048-token prompts, 16K context on an RTX 5080: fak 2,017.61 ms, realugbun llama.cpp fork 3,718.34 ms, stock llama.cpp 4,683.83 ms"></canvas></div>
+      <noscript>fak: <b>2,017.61 ms</b> · realugbun llama.cpp fork: <b>3,718.34 ms</b> · stock llama.cpp: <b>4,683.83 ms</b>. Enable JavaScript to see the chart.</noscript>
+      <p class="ch-note">Source: <a href="benchmarks/published/rtx5080-inkling2-v060/RESULTS.html" style="color:var(--fak)">RTX 5080 v0.60.0 release witness</a> (hardware-witnessed receipt, <code>fak serve --engine inkernel --backend cuda</code>, <code>kv=f16</code>). Where fak trails: single-stream served decode, <code>C1_p512_d128</code> 102.45 vs 118.63 tok/s for the fork.</p>
     </div>
 
     <div class="metrics">
-      <div class="metric"><div class="v">19.0 min</div><div class="l"><b>fak fused</b> fleet serving time</div></div>
-      <div class="metric"><div class="v">78 min</div><div class="l">tuned <b>SOTA cache</b> floor</div></div>
-      <div class="metric"><div class="v">86.7%</div><div class="l">KV-cache <b>hit rate</b></div></div>
-      <div class="metric"><div class="v">8.7 tok/s</div><div class="l"><b>single-stream</b> decode, 7B</div></div>
+      <div class="metric"><div class="v">122.34 tok/s</div><div class="l">in-process <b>decode</b>, RTX 5080 (<code>kv=f16</code>)</div></div>
+      <div class="metric"><div class="v">130.44 tok/s</div><div class="l"><b>aggregate</b> e2e at C4 16K vs 122.47 realugbun fork / 115.69 stock llama.cpp</div></div>
+      <div class="metric"><div class="v">1.84×</div><div class="l">lower <b>TTFT</b> than the realugbun llama.cpp fork at C4 16K (2,017 vs 3,718 ms; 2.32× vs stock 4,683 ms)</div></div>
+      <div class="metric"><div class="v">59.28 tok/s</div><div class="l">decode at <b>512K</b> context, RTX PRO 6000, FP8 KV (vs 34.39 stock)</div></div>
     </div>
+
+    <figure style="margin:22px 0 0;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:10px">
+      <img src="https://raw.githubusercontent.com/anthony-chaudhary/fak/main/visuals/61-hero-benchmark-sweep.png"
+           alt="fak benchmark sweep: Inkling-2-Mini on RTX 5080 and kernel checks, sorted from largest leads to where fak trails"
+           style="width:100%;display:block;border-radius:9px" loading="lazy" />
+      <figcaption style="font-size:13px;color:var(--ink-dim);margin-top:9px;text-align:center">
+        The full sweep, sorted from largest leads to where fak trails.
+        <a href="benchmarks/published/rtx6000-inkling2-512k-20261128/RESULTS.html" style="color:var(--fak)">512K Blackwell results</a> ·
+        <a href="benchmarks/" style="color:var(--fak)">benchmark index</a>
+      </figcaption>
+    </figure>
+
+    <p class="ch-note" style="margin-top:14px;font-size:12.5px;color:var(--ink-dim)">
+      Historical result (June 2026, fak 0.30.0, Apple M3 Pro, Qwen2.5-1.5B Q8): a 50-turn × 5-agent
+      fleet served in 19.0 min vs 78 min for a tuned warm-KV cache (4.1× less work). See
+      <a href="https://github.com/anthony-chaudhary/fak/blob/main/BENCHMARK-AUTHORITY.md" style="color:var(--fak)">BENCHMARK-AUTHORITY.md</a>.
+    </p>
   </div>
 </section>
 
@@ -703,34 +665,31 @@ evict  <span class="d">[ system ][ query ]</span>            <span class="k">que
         integrity="sha512-ZwR1/gSZM3ai6vCdI+LVF1zSq/5HznD3ZSTk7kajkaj4D292NLuduDCO1c/NT8Id+jE58KYLKT7hXnbtryGmMg=="
         crossorigin="anonymous" referrerpolicy="no-referrer"></script>
 <script>
-  // Hero benchmark — values hand-ported from tools/hero_benchmark.data.json (cost_collapse.arms).
+  // Hero benchmark — median TTFT (ms) hand-ported from
+  // docs/benchmarks/published/rtx5080-inkling2-v060/RESULTS.md, cell C4_p2048_d256.
   (function(){
     var el = document.getElementById('hero');
     if(!el || typeof Chart === 'undefined') return;  // SRI block / offline → noscript fallback shows numbers
     new Chart(el, {
       type:'bar',
       data:{
-        labels:['Tuned SOTA cache','fak fused'],
+        labels:['fak v0.60.0','realugbun llama.cpp','stock llama.cpp'],
         datasets:[{
-          data:[78, 19],
-          backgroundColor:['#33415580','#38bdf8'],
-          borderColor:['#475569','#7dd3fc'],
-          borderWidth:1, borderRadius:6, barThickness:46
+          data:[2017.61, 3718.34, 4683.83],
+          backgroundColor:['#38bdf8','#33415580','#33415580'],
+          borderColor:['#7dd3fc','#475569','#475569'],
+          borderWidth:1, borderRadius:6, barThickness:38
         }]
       },
       options:{
         indexAxis:'y', responsive:true, maintainAspectRatio:false,
         plugins:{
           legend:{display:false},
-          tooltip:{callbacks:{label:function(c){return c.parsed.x + ' min';}}}
+          tooltip:{callbacks:{label:function(c){return c.parsed.x.toLocaleString() + ' ms';}}}
         },
         scales:{
-          // log axis, but pin a sparse tick set — the default log scale emits a tick at
-          // every integer in the first decade (10,11,12…20), which collide at desktop width.
-          x:{type:'logarithmic', min:10, max:90, grid:{color:'#1c2636'},
-             afterBuildTicks:function(axis){ axis.ticks = [10,20,30,50,80].map(function(v){return {value:v};}); },
-             ticks:{color:'#aab8cb', autoSkip:false,
-                    callback:function(v){ return [10,20,30,50,80].indexOf(v) >= 0 ? v + ' min' : ''; }}},
+          x:{min:0, grid:{color:'#1c2636'},
+             ticks:{color:'#aab8cb', callback:function(v){ return v.toLocaleString() + ' ms'; }}},
           y:{grid:{display:false}, ticks:{color:'#e6edf6', font:{weight:'600'}}}
         }
       }

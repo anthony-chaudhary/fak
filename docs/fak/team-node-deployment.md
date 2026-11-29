@@ -53,8 +53,8 @@ person is individually attributable.
 ### Tier B — team tier: per-person keys (`--key-principal`)
 
 Run `fak serve` directly under the hardened unit
-[`deploy/systemd/fak.service`](../deploy/systemd/fak.service) with the root-only env
-file [`deploy/systemd/fak.env.example`](../deploy/systemd/fak.env.example):
+[`deploy/systemd/fak.service`](https://github.com/anthony-chaudhary/fak/blob/main/deploy/systemd/fak.service) with the root-only env
+file [`deploy/systemd/fak.env.example`](https://github.com/anthony-chaudhary/fak/blob/main/deploy/systemd/fak.env.example):
 
 ```bash
 sudo cp deploy/systemd/fak.service /etc/systemd/system/fak.service
@@ -162,7 +162,7 @@ gateway / fleet / cachevalue dashboards (§5).
 
 ## 5. Dashboards
 
-The repo ships a ready-to-run stack ([`tools/grafana/`](../tools/grafana/README.md)):
+The repo ships a ready-to-run stack ([`tools/grafana/`](https://github.com/anthony-chaudhary/fak/blob/main/tools/grafana/README.md)):
 
 ```bash
 tools/grafana/up.sh       # Prometheus :9091 + Grafana :3000 (anonymous Viewer) + Alertmanager :9093

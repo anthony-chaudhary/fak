@@ -9,14 +9,14 @@ description: "fak is an agent runtime: one operator-controlled boundary for cach
 
 FAK coordinates the whole agent path, not isolated components. Start with the [canonical architecture map](architecture.md#whole-path-coordination-target) for the five-layer observation → constrained-plan → typed-effect contract, then use the [glossary](glossary.md#whole-path-decision-terms) to keep coordination, orchestration, scheduling, routing, and serving distinct.
 
-**To get started,** [run a local model](../README.md#try-fak) and ask it a question.
+**To get started,** [run a local model](https://github.com/anthony-chaudhary/fak/blob/main/README.md#try-fak) and ask it a question.
 
 ## Choose your route
 
 | You are… | Start here | Use this route to… |
 |---|---|---|
 | Evaluating fak | [Reproducibility packet](repro-packet.md) | Review the policy examples and reproduce the published results. |
-| Learning the whole system | [8-module flagship course](courses/end-to-end-inference-agent-harness-memory.md) | Follow one request across native inference, the agent harness, policy, context, memory, observability, and proof; use the [99-course learning path](../LEARNING-PATH.md) for prerequisite ordering and deeper study. |
+| Learning the whole system | [8-module flagship course](courses/end-to-end-inference-agent-harness-memory.md) | Follow one request across native inference, the agent harness, policy, context, memory, observability, and proof; use the [99-course learning path](https://github.com/anthony-chaudhary/fak/blob/main/LEARNING-PATH.md) for prerequisite ordering and deeper study. |
 | Learning how inference uses memory, from the ground up | [The memory-hierarchy ladder](explainers/memory-hierarchy/README.md) | Start at Level 1 (what is a buffer?) with no math, then climb through SRAM, HBM/VRAM, and host DRAM to the offload frontier — each rung citing the real `internal/compute` and `internal/model` sources. |
 | Not sure which explainer to read | [The explainers index](explainers/README.md) | Pick your starting point by what you already know, not by topic — eight question-driven ladders (each written five or six times, once per reader) plus the single-page explainers, with a suggested order. |
 | Building or integrating an agent or client | [Agent runtime](explainers/agent-runtime.md) | Understand the category and ownership boundary, choose an interface, and follow the proposal-to-continuation flow. |
@@ -25,16 +25,16 @@ FAK coordinates the whole agent path, not isolated components. Start with the [c
 | Designing or verifying multi-platform OS/GPU support | [First-class multi-platform doctrine](multi-platform-doctrine.md) | Keep macOS, Linux, and Windows co-equal and keep Metal, NVIDIA CUDA, and AMD ROCm/Vulkan first-class behind `internal/compute.Backend`. |
 | Deploying or operating | [Deployment guide](fak/deployment-guide.md) | Choose an operating envelope, then configure and observe the service. |
 | Serving multiple tenants with billing | [Billing quickstart](billing/quickstart.md) | Arm the billing chain on `fak serve`, provision tenant keys and balances, and walk a billed request through to the exhausted-budget refusal. |
-| Contributing | [Contributor guide](../CONTRIBUTING.md) and [developer tooling](dev-tooling.md) | Find the owning document first, then build, test, change, and prove the repository under its current contracts. |
-| Extending the kernel (a new kernel, backend, or policy rung) | [Kernel development ladder](explainers/kernel-development/README.md) | Learn the three-gate leaf pattern question by question — where your code attaches, how correctness is witnessed, how a speed win is proven — then read the reference in [`EXTENDING.md`](../EXTENDING.md). |
+| Contributing | [Contributor guide](https://github.com/anthony-chaudhary/fak/blob/main/CONTRIBUTING.md) and [developer tooling](dev-tooling.md) | Find the owning document first, then build, test, change, and prove the repository under its current contracts. |
+| Extending the kernel (a new kernel, backend, or policy rung) | [Kernel development ladder](explainers/kernel-development/README.md) | Learn the three-gate leaf pattern question by question — where your code attaches, how correctness is witnessed, how a speed win is proven — then read the reference in [`EXTENDING.md`](https://github.com/anthony-chaudhary/fak/blob/main/EXTENDING.md). |
 | Understanding how a GPU backend works (Vulkan, ROCm) | [Accelerator ladder](explainers/accelerators/README.md) | Climb from "why not just the CPU?" to the Vulkan-versus-ROCm head-to-head, question by question, with every claim tied to a real code path. |
-| Researching design or history | [Notes archive](notes/) | Find rationale and dated evidence, then check current code and tests before relying on it. |
+| Researching design or history | [Notes archive](https://github.com/anthony-chaudhary/fak/tree/main/docs/notes/) | Find rationale and dated evidence, then check current code and tests before relying on it. |
 
-For a human role map, use [`START-HERE.md`](../START-HERE.md). Agents that need a compact authority map should use [`llms.txt`](../llms.txt). The exhaustive audience, task, and lifecycle catalog is [`INDEX.md`](../INDEX.md).
+For a human role map, use [`START-HERE.md`](https://github.com/anthony-chaudhary/fak/blob/main/START-HERE.md). Agents that need a compact authority map should use [`llms.txt`](https://github.com/anthony-chaudhary/fak/blob/main/llms.txt). The exhaustive audience, task, and lifecycle catalog is [`INDEX.md`](https://github.com/anthony-chaudhary/fak/blob/main/INDEX.md).
 
 ## Authority and lifecycle
 
-This page is the **current, public documentation landing page** for the current generation. Runtime behavior is authoritative in code and tests; operational pages link to their owning commands and proofs. Pages marked experimental, simulated, stubbed, superseded, or historical describe a narrower lifecycle and do not override current authorities. Dated material under [`notes/`](notes/) provides provenance rather than the default product contract.
+This page is the **current, public documentation landing page** for the current generation. Runtime behavior is authoritative in code and tests; operational pages link to their owning commands and proofs. Pages marked experimental, simulated, stubbed, superseded, or historical describe a narrower lifecycle and do not override current authorities. Dated material under [`notes/`](https://github.com/anthony-chaudhary/fak/tree/main/docs/notes/) provides provenance rather than the default product contract.
 
 This landing page supports route selection for local inference, the managed runtime, integrations, HTTP service, policy floor, deployment, and contribution workflow. It does not establish availability for accelerator hardware or private control channels; those environment-specific routes state their own prerequisites and support boundary. Start with the guide for your hardware.
 
@@ -147,7 +147,7 @@ untrusted bytes have to pass a gate before they become model context. Read
 
 ## Run a local model
 
-Follow the [first-run instructions](../README.md#try-fak) to ask a model a question
+Follow the [first-run instructions](https://github.com/anthony-chaudhary/fak/blob/main/README.md#try-fak) to ask a model a question
 in your terminal. To use the local server from your editor or coding agent, choose
 your [integration guide](integrations/README.md).
 
@@ -163,11 +163,11 @@ your [integration guide](integrations/README.md).
 | **Prior art + threat model for a centrally-administered org policy plane (epic #5315)** | [Research note](https://github.com/anthony-chaudhary/fak/blob/main/docs/notes/RESEARCH-org-policy-plane-prior-art-2026-07-20.md) |
 | **Org-policy precedence lattice: compiled-in FROZEN floor > central > operator > agent-self (R3 / #5318)** | [Research note](https://github.com/anthony-chaudhary/fak/blob/main/docs/notes/RESEARCH-org-policy-precedence-2026-07-20.md) |
 | **Keeping a stable core as models × backends × features multiply** | [Combinatorial-growth epic](https://github.com/anthony-chaudhary/fak/blob/main/docs/notes/COMBINATORIAL-GROWTH-EPIC-2026-06-27.md) |
-| **Current performance borrow map for agentic and model-runtime sources** | [Research note](notes/CONCEPT-PERFORMANCE-BORROW-MAP-2026-08-25.md) |
-| **Performance-RSI loop doctrine: accelerating toward the 100x target** | [Operational doctrine](notes/PERFORMANCE-RSI-LOOP-DOCTRINE.md) — 16 canonical dimensions, dominant bottleneck derivation, empirical evidence rules, scorecard CLI, and loop turn telemetry |
-| **Related-system inventory contract for deep `study-repo` passes** | [Research note](notes/CONCEPT-RELATED-SYSTEM-INVENTORY-2026-08-25.md) |
-| **Qwen4 experimental support rollback watch and cutover evidence** | [Operational note](notes/QWEN4EXP-SUPPORT-ROLLBACK-WATCH-2026-08-26.md) |
-| **Choosing repository indexes for exhaustive study inventories** | [Decision matrix](notes/REPO-INDEX-BACKEND-DECISION-2026-08-25.md) |
+| **Current performance borrow map for agentic and model-runtime sources** | [Research note](https://github.com/anthony-chaudhary/fak/blob/main/docs/notes/CONCEPT-PERFORMANCE-BORROW-MAP-2026-08-25.md) |
+| **Performance-RSI loop doctrine: accelerating toward the 100x target** | [Operational doctrine](https://github.com/anthony-chaudhary/fak/blob/main/docs/notes/PERFORMANCE-RSI-LOOP-DOCTRINE.md) — 16 canonical dimensions, dominant bottleneck derivation, empirical evidence rules, scorecard CLI, and loop turn telemetry |
+| **Related-system inventory contract for deep `study-repo` passes** | [Research note](https://github.com/anthony-chaudhary/fak/blob/main/docs/notes/CONCEPT-RELATED-SYSTEM-INVENTORY-2026-08-25.md) |
+| **Qwen4 experimental support rollback watch and cutover evidence** | [Operational note](https://github.com/anthony-chaudhary/fak/blob/main/docs/notes/QWEN4EXP-SUPPORT-ROLLBACK-WATCH-2026-08-26.md) |
+| **Choosing repository indexes for exhaustive study inventories** | [Decision matrix](https://github.com/anthony-chaudhary/fak/blob/main/docs/notes/REPO-INDEX-BACKEND-DECISION-2026-08-25.md) |
 | **Constructing many on-demand "views" of the token history at marginal cost (attention/KV side-cars, re-attend tiers)** | [Research note](https://github.com/anthony-chaudhary/fak/blob/main/docs/notes/CONTEXT-VIEWS-AT-MARGINAL-COST-2026-07-04.md) |
 | **The quick answers** | [FAQ](FAQ.md) |
 | **A guided first run** | [Tutorial](fak/tutorial.md) |
@@ -180,21 +180,21 @@ your [integration guide](integrations/README.md).
 | **Why positive workspace management beats punitive default-deny** | [Positive workspace management](positive-workspace-management.md) — immutable FROZEN safety floor vs permissive convenience surface, avoiding capability laundering and doom-loops |
 | **How new work becomes readable and dispatchable** (outcome, leaf, attempt, witness; explicit scope, dependencies, acceptance, and placement) | [Shift-left task organization](shift-left-task-organization.md) |
 | **How every new unit of work is scoped and shipped** (applied spine first, then exhaustive proof, measured optimization, and backlog fan-out) | [Spine-first + fan-out defaults](spine-first-defaults.md) |
-| **How agents discover fak features and memory tools** | [Self-feature query spine](notes/SELF-FEATURE-QUERY-SPINE-2026-06-30.md) |
+| **How agents discover fak features and memory tools** | [Self-feature query spine](https://github.com/anthony-chaudhary/fak/blob/main/docs/notes/SELF-FEATURE-QUERY-SPINE-2026-06-30.md) |
 | **How a model turns your prompt into the next token** (five rungs, from "what is a token?" to what changes at scale) | [The inference ladder](explainers/inference/README.md) — the forward pass end to end, prefill vs decode, and why decode is memory-bound; every claim pinned to a real file in this repository |
-| **The questions a newcomer asks about how inference works** (and the ones the repo cannot answer yet) | [Inference — the questions](questions/inference.md) — the questions a newcomer asks the first time they try to follow a token through the model, labeled CONTRARIAN / AFRAID / UNASKED / STEELMAN, each routed to the rung that answers it |
+| **The questions a newcomer asks about how inference works** (and the ones the repo cannot answer yet) | [Inference — the questions](https://github.com/anthony-chaudhary/fak/blob/main/docs/questions/inference.md) — the questions a newcomer asks the first time they try to follow a token through the model, labeled CONTRARIAN / AFRAID / UNASKED / STEELMAN, each routed to the rung that answers it |
 | **What a model's numbers are stored in, and what that costs** (five rungs, from "what is a bit?" to the evidence boundary) | [The mixed-precision ladder](explainers/mixed-precision/README.md) — the format zoo, why sensitivity is about decision margins rather than magnitude, the precision contract and support tensor, and the honest split between measured, modeled, and designed-but-not-wired |
 | **How your text becomes the numbers a model reads** (five rungs, from "what is a tokenizer?" to the tokenizer frontier) | [The tokenization ladder](explainers/tokenization/README.md) — the three stages, the merge loop written out twice (a naive oracle and the fast twin that must match it bit for bit), why a long indented code block is the quadratic worst case, and how correctness is proven against HuggingFace and llama.cpp |
 | **The two core ideas** | [Policy in the kernel](explainers/policy-in-the-kernel.md) · [Addressable KV cache](explainers/addressable-kv-cache.md) |
 | **How to add a kernel, backend, or policy rung without forking the core** | [Kernel development ladder](explainers/kernel-development/README.md) — six rungs from "what is kernel development" to the frontier, each with a lab and a checkpoint |
-| **The questions a newcomer asks about changing the kernel** (and the four the repo cannot answer yet) | [Kernel development — the questions](questions/kernel-development.md) — 13 questions labeled CONTRARIAN / AFRAID / UNASKED / STEELMAN, each routed to the rung that answers it |
-| **The questions a newcomer asks about where a model's numbers live** (and the four the repo cannot answer yet) | [The memory hierarchy — the questions](questions/memory-hierarchy.md) — 13 questions labeled CONTRARIAN / AFRAID / UNASKED / STEELMAN, each routed to the rung that answers it |
+| **The questions a newcomer asks about changing the kernel** (and the four the repo cannot answer yet) | [Kernel development — the questions](https://github.com/anthony-chaudhary/fak/blob/main/docs/questions/kernel-development.md) — 13 questions labeled CONTRARIAN / AFRAID / UNASKED / STEELMAN, each routed to the rung that answers it |
+| **The questions a newcomer asks about where a model's numbers live** (and the four the repo cannot answer yet) | [The memory hierarchy — the questions](https://github.com/anthony-chaudhary/fak/blob/main/docs/questions/memory-hierarchy.md) — 13 questions labeled CONTRARIAN / AFRAID / UNASKED / STEELMAN, each routed to the rung that answers it |
 | **How named context is loaded, filtered, cached, and backed by call snapshots** | [Context as a variable](explainers/context-as-a-variable.md) |
 | **Why a cache-hit % isn't the whole story** | [Context signal-to-noise](explainers/context-signal-to-noise.md) |
 | **How fak runs the agent as nested loops** | [Engineering is building loops](explainers/engineering-is-building-loops.md) |
-| **How agent lifecycle, model, and fleet scale differ** | [Agent scale hierarchy](concepts/agent-scale-hierarchy.md) — macro, baseline, sub-agent, and micro |
-| **What a micro agent is, and when to use one** | [Micro agents](concepts/micro-agents.md) — definition, lifecycle, limits, and a no-key example |
-| **How agent fleets coordinate workers safely** | [Fleet concepts](concepts/fleet.md) — workers, lanes, leases, seats, monitoring, and independent witnesses |
+| **How agent lifecycle, model, and fleet scale differ** | [Agent scale hierarchy](https://github.com/anthony-chaudhary/fak/blob/main/docs/concepts/agent-scale-hierarchy.md) — macro, baseline, sub-agent, and micro |
+| **What a micro agent is, and when to use one** | [Micro agents](https://github.com/anthony-chaudhary/fak/blob/main/docs/concepts/micro-agents.md) — definition, lifecycle, limits, and a no-key example |
+| **How agent fleets coordinate workers safely** | [Fleet concepts](https://github.com/anthony-chaudhary/fak/blob/main/docs/concepts/fleet.md) — workers, lanes, leases, seats, monitoring, and independent witnesses |
 | **Why a loader can pass every shape/dtype check and still be wrong** | [Semantic transform contracts](explainers/loader-semantic-transform-contracts.md) — the tensor-meaning defect class and the contract that catches it |
 | **How inference actually works, and how you split one across workers** | [The inference ladder](explainers/inference-parallelism/README.md) — five rungs from "what is a forward pass" to pipeline, tensor, and expert parallelism, every claim grounded in a real `file.go:line` or `Test*` name |
 | **Every benchmark number** | [Benchmark authority](https://github.com/anthony-chaudhary/fak/blob/main/BENCHMARK-AUTHORITY.md) |
@@ -211,13 +211,13 @@ your [integration guide](integrations/README.md).
 ## Additional documentation routes
 
 - **Documentation maintenance:** [Indexed document sets](document-sets.md) defines the bounded-page and reciprocal-index contract for maintained long-form Markdown.
-- **Commercial serving:** [Commercial serving touchpoint](gtm/commercial-serving.md) — a managed, metered inference route for one repetitive repo workload, proven against your baseline on your acceptance criteria before ongoing operation.
+- **Commercial serving:** [Commercial serving touchpoint](https://github.com/anthony-chaudhary/fak/blob/main/docs/gtm/commercial-serving.md) — a managed, metered inference route for one repetitive repo workload, proven against your baseline on your acceptance criteria before ongoing operation.
 
 - **Session control and trajectory:** [Child-agent registration and lineage](session-child-registration.md), [Session lifecycle reconciliation](session-lifecycle-reconciliation.md), [Trajectory assurance receipt](trajectory-assurance.md), and [Workflow concepts: the operator's middle layer](workflow-concepts.md).
 - **Local application runtime:** [Local-app compute layer](local-app-compute-layer.md) explains the browser-to-daemon boundary, loopback security, offline behavior, and accelerator ownership; [job-apply migration runbook](local-app-job-apply-runbook.md) gives the shortest supported signed-desktop-app integration path.
 - **Tool-result and work accounting:** [Operate tool-result budgets safely](tool-result-budget-operations.md), [Work-accounting coverage](work-accounting-coverage.md), [Work delivery: recording is not readiness](work-delivery.md), [Work-done baselines](work-done-baselines.md), [Work-done history](work-done-history.md), [Work-done query contract](work-done-query.md), and [Work-done source provenance](work-done-sources.md).
 - **Native Apple GPU runtime:** [The native Inkling Metal path](inkling-metal-runtime.md) describes fak's own resident Metal path for Inkling-2-Mini, the CUDA contrast, the backend-neutral seam, and lessons; [the vendored-runtime retirement record](inkling-metal-vendored-retirement.md) records why the vendored Splash runtime moved out of public fak and the comparison receipts it is measured against.
-- **Captured read-backs and witnesses:** [Current task queue read-back](witnesses/task-queue-current.md) and [Issue 9020 — owned Metal session profile](https://github.com/anthony-chaudhary/fak/blob/main/docs/_witnesses/issue-9020-metal-profile.md).
+- **Captured read-backs and witnesses:** [Current task queue read-back](https://github.com/anthony-chaudhary/fak/blob/main/docs/witnesses/task-queue-current.md) and [Issue 9020 — owned Metal session profile](https://github.com/anthony-chaudhary/fak/blob/main/docs/_witnesses/issue-9020-metal-profile.md).
 
 ---
 
@@ -266,22 +266,22 @@ These links expose captured evidence and maintained scorecard/research clusters 
 - [issue-9044-q8-metal-residency](https://github.com/anthony-chaudhary/fak/blob/main/docs/_witnesses/issue-9044-q8-metal-residency/README.md)
 - [issue-CHILD-qwen38-startup-bisect](https://github.com/anthony-chaudhary/fak/blob/main/docs/_witnesses/issue-CHILD-qwen38-startup-bisect/README.md)
 - [qwen38-27b-2026-08-19](https://github.com/anthony-chaudhary/fak/blob/main/docs/_witnesses/qwen38-27b-2026-08-19/README.md)
-- [lightgap-scorecard](lightgap-scorecard/README.md)
-- [ceilings](lightgap-scorecard/ceilings.md)
-- [dents](lightgap-scorecard/dents.md)
-- [model](lightgap-scorecard/model.md)
-- [segment-fleet-operator](lightgap-scorecard/segment-fleet-operator.md)
-- [segment-framework-builder](lightgap-scorecard/segment-framework-builder.md)
-- [segment-local-first](lightgap-scorecard/segment-local-first.md)
-- [segment-platform-team](lightgap-scorecard/segment-platform-team.md)
-- [segment-regulated](lightgap-scorecard/segment-regulated.md)
-- [segment-researcher](lightgap-scorecard/segment-researcher.md)
-- [segment-solo-max](lightgap-scorecard/segment-solo-max.md)
-- [unrun](lightgap-scorecard/unrun.md)
-- [contract](portability/contract/README.md)
-- [inventory](research/inventory/README.md)
-- [langchain-ai-open-swe](research/inventory/langchain-ai-open-swe.md)
-- [obra-superpowers](research/inventory/obra-superpowers.md)
+- [lightgap-scorecard](https://github.com/anthony-chaudhary/fak/blob/main/docs/lightgap-scorecard/README.md)
+- [ceilings](https://github.com/anthony-chaudhary/fak/blob/main/docs/lightgap-scorecard/ceilings.md)
+- [dents](https://github.com/anthony-chaudhary/fak/blob/main/docs/lightgap-scorecard/dents.md)
+- [model](https://github.com/anthony-chaudhary/fak/blob/main/docs/lightgap-scorecard/model.md)
+- [segment-fleet-operator](https://github.com/anthony-chaudhary/fak/blob/main/docs/lightgap-scorecard/segment-fleet-operator.md)
+- [segment-framework-builder](https://github.com/anthony-chaudhary/fak/blob/main/docs/lightgap-scorecard/segment-framework-builder.md)
+- [segment-local-first](https://github.com/anthony-chaudhary/fak/blob/main/docs/lightgap-scorecard/segment-local-first.md)
+- [segment-platform-team](https://github.com/anthony-chaudhary/fak/blob/main/docs/lightgap-scorecard/segment-platform-team.md)
+- [segment-regulated](https://github.com/anthony-chaudhary/fak/blob/main/docs/lightgap-scorecard/segment-regulated.md)
+- [segment-researcher](https://github.com/anthony-chaudhary/fak/blob/main/docs/lightgap-scorecard/segment-researcher.md)
+- [segment-solo-max](https://github.com/anthony-chaudhary/fak/blob/main/docs/lightgap-scorecard/segment-solo-max.md)
+- [unrun](https://github.com/anthony-chaudhary/fak/blob/main/docs/lightgap-scorecard/unrun.md)
+- [contract](https://github.com/anthony-chaudhary/fak/blob/main/docs/portability/contract/README.md)
+- [inventory](https://github.com/anthony-chaudhary/fak/blob/main/docs/research/inventory/README.md)
+- [langchain-ai-open-swe](https://github.com/anthony-chaudhary/fak/blob/main/docs/research/inventory/langchain-ai-open-swe.md)
+- [obra-superpowers](https://github.com/anthony-chaudhary/fak/blob/main/docs/research/inventory/obra-superpowers.md)
 
 <!-- BREADCRUMB-JSONLD:BEGIN (generated by tools/gen_structured_data.py — do not edit by hand) -->
 <script type="application/ld+json">

@@ -168,3 +168,35 @@ These reader-facing references complement the curated paths above. They are grou
 ### internal / providerjobaccounting
 
 - [`internal/providerjobaccounting`](../internal/providerjobaccounting) — schema and fixture contract tests for provider job accounting.
+
+## Runtime, serving, and architecture references
+
+Reader-facing references for the native runtime, serving configuration, CUDA paths, and architecture specs.
+
+- [fak benchmark conformance invariants](BENCHMARK-CONFORMANCE.md)
+- [Adding the next protocol to fak's skill loader](adding-the-next-protocol.md)
+- [Grant one exact command to the native agent](agent-exact-commands.md)
+- [Cold-Agent Navigation, MCP Auto-Configuration, and Public-Only Context Audit](agent-public-only-audit.md)
+- [Backend composability: source-pinned semantic inventory](architecture/backend-composability/INVENTORY.md)
+- [AMD, Vulkan and Halo to multi-backend composability](architecture/backend-composability/README.md)
+- [Sandbox tiering ladder and gym lifecycle spec](architecture/sandbox-tiering-and-gym-spec.md)
+- [Tiered inference caps: L1/L2/L3 KV-cache slots, elastic borrowing, and agentic capacity awareness](architecture/tiered-inference-caps.md)
+- [CUDA capture-once: required-device witness](cuda-capture-once-required-device.md)
+- [CUDA selected-row primitives: source and qualification boundary](cuda-v41-embedding-port.md)
+- [Declarative Agent Descriptors](declarative-agents.md)
+- [Evaluate and replay native performance decisions](experiment-decisions.md)
+- [Runtime concepts: pools, sessions, and cache](fak/concept-runtime-burndown-20261102.md)
+- [fak request feature activation headers and trailer](fak/feature-activation.md)
+- [Declared multi-device model fit](model-fit.md)
+- [Native context windows in fak serve](native-long-context.md)
+- [Structured output in native linear speculation](native-structured-speculation.md)
+- [OOM as a Memory-Safety Bug](oom-as-memory-safety.md)
+- [Unsticking Fak Ops — what the naive headless path gets right](ops-unsticking.md)
+- [fak-dev papers: local research-paper index](papers.md)
+- [Follow Q4_K bytes through a computation](quantization-tracing.md)
+- [Security fleet governance with fak](security-fleet-governance.md)
+- [Durable research-arm leases](serve-arm-leases.md)
+- [fak serve config: hot-capability burndown plan](serve-config-hot-burndown.md)
+- [fak serve config: hot-capability inventory (all 149 flags)](serve-config-hot-inventory.md)
+- [Serve launch evidence](serve-launch-evidence.md)
+- [Super workstream cost model: many workstreams are cheap, navigation must stay linear](super-workstream-navigation-cost.md)
