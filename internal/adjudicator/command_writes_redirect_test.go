@@ -1,6 +1,9 @@
 package adjudicator
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 // TestHasFileWriteRedirect pins the redirect classifier: a `>`/`>>` to a real file
 // is a write; an fd-duplication (`2>&1`, `>&2`, `1>&2`) or a redirect to the null
@@ -111,5 +114,27 @@ func TestCommandSelfModifyUsesWriteTargetsOnly(t *testing.T) {
 		if g := commandSelfModify(map[string]any{"command": c}, globs); g == "" {
 			t.Errorf("real guarded write was NOT refused SELF_MODIFY:\n  %s", c)
 		}
+	}
+}
+
+func TestResolveShellWriteTargetsTracksCwdAndRefusesUnresolved(t *testing.T) {
+	targets, err := ResolveShellWriteTargets("cd sub && echo x > out.txt; cd - && echo y > back.txt; cd && echo z > home.txt", "/repo", "/home/u")
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	want := []string{"/repo/sub/out.txt", "/repo/back.txt", "/home/u/home.txt"}
+	if len(targets) != len(want) {
+		t.Fatalf("targets = %v, want %v", targets, want)
+	}
+	for i := range want {
+		if targets[i] != want[i] {
+			t.Fatalf("targets[%d] = %q, want %q", i, targets[i], want[i])
+		}
+	}
+	if _, err := ResolveShellWriteTargets("cd $UNKNOWN && echo x > out.txt", "/repo", "/home/u"); !errors.Is(err, ErrUnresolvedCwd) {
+		t.Fatalf("expected ErrUnresolvedCwd for dynamic cd, got %v", err)
+	}
+	if _, err := ResolveShellWriteTargets("cd - && echo x > out.txt", "/repo", "/home/u"); !errors.Is(err, ErrUnresolvedCwd) {
+		t.Fatalf("expected ErrUnresolvedCwd for cd - without prev, got %v", err)
 	}
 }

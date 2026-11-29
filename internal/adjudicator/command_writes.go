@@ -1347,3 +1347,102 @@ func pathMatchesWriteSet(p string, writeSet []string) bool {
 	}
 	return false
 }
+
+// ErrUnresolvedCwd is returned when shell write containment cannot resolve the
+// effective working directory across cd transitions.
+var ErrUnresolvedCwd = fmt.Errorf("adjudicator: unresolved shell working directory")
+
+// ResolveShellWriteTargets tracks the effective working directory through cd,
+// cd -, and bare cd across && / || / ; segments and resolves each segment's
+// write targets against the active cwd, refusing unresolved cwds.
+func ResolveShellWriteTargets(cmd, initialCwd, homeDir string) ([]string, error) {
+	cwd := strings.TrimSpace(initialCwd)
+	prevCwd := ""
+	var out []string
+	for _, seg := range splitShellChain(cmd) {
+		trimmed := strings.TrimSpace(seg)
+		if trimmed == "" {
+			continue
+		}
+		fields := strings.Fields(trimmed)
+		if len(fields) > 0 && fields[0] == "cd" {
+			var next string
+			switch {
+			case len(fields) == 1 || fields[1] == "~":
+				if strings.TrimSpace(homeDir) == "" {
+					return nil, ErrUnresolvedCwd
+				}
+				next = filepath.Clean(homeDir)
+			case fields[1] == "-":
+				if prevCwd == "" {
+					return nil, ErrUnresolvedCwd
+				}
+				next = prevCwd
+			default:
+				arg := strings.Trim(fields[1], `"'`)
+				if arg == "" || strings.ContainsAny(arg, "$`") {
+					return nil, ErrUnresolvedCwd
+				}
+				if filepath.IsAbs(arg) {
+					next = filepath.Clean(arg)
+				} else {
+					if cwd == "" {
+						return nil, ErrUnresolvedCwd
+					}
+					next = filepath.Clean(filepath.Join(cwd, arg))
+				}
+			}
+			prevCwd = cwd
+			cwd = next
+			continue
+		}
+		for _, target := range commandWriteTargets(trimmed) {
+			if filepath.IsAbs(target) {
+				out = append(out, filepath.ToSlash(filepath.Clean(target)))
+				continue
+			}
+			if cwd == "" {
+				return nil, ErrUnresolvedCwd
+			}
+			out = append(out, filepath.ToSlash(filepath.Clean(filepath.Join(cwd, target))))
+		}
+	}
+	return out, nil
+}
+
+func splitShellChain(cmd string) []string {
+	var segs []string
+	var cur strings.Builder
+	var quote byte
+	for i := 0; i < len(cmd); i++ {
+		ch := cmd[i]
+		if quote != 0 {
+			if ch == quote {
+				quote = 0
+			}
+			cur.WriteByte(ch)
+			continue
+		}
+		if ch == '\'' || ch == '"' {
+			quote = ch
+			cur.WriteByte(ch)
+			continue
+		}
+		if ch == ';' {
+			segs = append(segs, cur.String())
+			cur.Reset()
+			continue
+		}
+		if (ch == '&' || ch == '|') && i+1 < len(cmd) && cmd[i+1] == ch {
+			segs = append(segs, cur.String())
+			cur.Reset()
+			i++
+			continue
+		}
+		cur.WriteByte(ch)
+	}
+	if cur.Len() > 0 {
+		segs = append(segs, cur.String())
+	}
+	return segs
+}
