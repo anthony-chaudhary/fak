@@ -1,6 +1,6 @@
 ---
 title: "The fak Learning Path — a prerequisite-ordered course"
-description: "A linear, prerequisite-based curriculum across every fak concept: 99 courses in six levels, from \"what is fak\" to landing an optimization in the kernel. Join at the level that matches your background and walk straight through."
+description: "A linear, prerequisite-based curriculum across every fak concept: 106 courses in six levels, from \"what is fak\" to landing an optimization in the kernel. Join at the level that matches your background and walk straight through."
 ---
 
 # The fak learning path
@@ -13,7 +13,7 @@ a page up by name ([INDEX](INDEX.md)). Nothing here is required to run fak.*
 fak is a lot of ideas stacked into one binary: an addressable KV cache that keeps long
 sessions cheap to hold warm, right-model-per-call routing, and a pure-Go in-kernel model
 (preferring Qwen3.8 for native-performance work per AGENTS.md) —
-and, riding along on the same write-time checkpoint, a default-deny capability floor, a
+and, riding along on the same write-time checkpoint, a capability floor (`default_open` + FROZEN safety floor by default, with opt-in `fail_closed` / `--profile strict`), a
 write-time result quarantine, and the honesty discipline that keeps every claim checkable.
 This page turns all of it into one **linear, prerequisite-ordered curriculum** — a course
 catalog, not a doc dump.
@@ -24,7 +24,7 @@ Each course points at the doc that already teaches it; the value added here is t
 > **Want the integrated system story first?** Take the
 > [8-module flagship course](docs/courses/end-to-end-inference-agent-harness-memory.md) to
 > follow one request across native inference, the agent harness, policy, context control,
-> durable memory, observability, and proof. Then use this 99-course catalog to enter at the
+> durable memory, observability, and proof. Then use this 106-course catalog to enter at the
 > right prerequisite level or deepen a subsystem. The course is a guided end-to-end route;
 > this page remains the prerequisite-ordered concept front door.
 
@@ -34,7 +34,7 @@ at that course, and walk forward. The catalog is a strict prerequisite order —
 course's *hard* prerequisites are lower-numbered courses — so reading top-to-bottom never
 lands you on a concept whose prerequisite you have not met yet.
 
-99 courses, six levels (100 → 600), from "what is fak" to landing an optimization into
+106 courses, six levels (100 → 600), from "what is fak" to landing an optimization into
 the kernel. The readings are the docs you would read anyway; the path is what stops you
 reading them in the wrong order.
 
@@ -187,7 +187,7 @@ L100  Orientation .................. what fak is, the one idea, the two gates   
   |
 L200  Foundations .................. KV cache, context != memory, content addressing,
   |                                  the frozen ABI, the proofs method
-  +--> L300  Security Core ......... the in-process default-deny floor + the write-time wall
+  +--> L300  Security Core ......... the in-process capability floor (default_open + safety floor; opt-in fail_closed) + write-time wall
   +--> L400  Performance Core ...... cache reuse, addressable eviction, the scaling laws
             |
             +--> L500  Serving / Integration / In-Kernel Model
@@ -264,18 +264,18 @@ go run ./cmd/fak version modules -top 10  # version-everything: per-module rev+d
 
 **You'll be able to:**
 - Reframe the model as an untrusted program and each tool call as a syscall on a controlled path
-- Explain why an in-process default-deny check differs structurally from a pre-tool hook or a second 'is this safe?' model
+- Explain why an in-process capability-floor check (such as `fail_closed` default-deny) differs structurally from a pre-tool hook or a second 'is this safe?' model
 - Pin the recurring vocabulary: preflight (before-gates) vs inflight (during-state) vs prefill (KV economics), plus adjudicator/fold/rung/monitor/admit
-- Run a denied call and read the DEFAULT_DENY verdict
+- Run a denied call under a `fail_closed` policy and read the `DEFAULT_DENY` verdict
 
 **Read:** [`docs/concepts-and-story.md`](docs/concepts-and-story.md), [`docs/fak/faq.md`](docs/fak/faq.md), [`docs/glossary.md`](docs/glossary.md), [`README.md`](README.md)
 
 **Lab:**
 ```bash
-go run ./cmd/fak preflight --tool create_user --args '{"_positional":["alice"]}'  # adjudicated as a syscall -> DENY DEFAULT_DENY
+go run ./cmd/fak preflight --policy examples/customer-support-readonly-policy.json --tool create_user --args '{}'  # adjudicated under fail_closed -> DENY DEFAULT_DENY
 ```
 
-**Checkpoint:** Explain why putting the check ON the same in-process call path (default-deny) is structurally different from a pre-tool hook or an LLM judge. Then disambiguate preflight vs inflight vs prefill, and say what 'the lever was never wired up' means concretely.
+**Checkpoint:** Explain why putting the check ON the same in-process call path (with opt-in `fail_closed` default-deny or the default `default_open` structural floor) is structurally different from a pre-tool hook or an LLM judge. Then disambiguate preflight vs inflight vs prefill, and say what 'the lever was never wired up' means concretely.
 
 ### FAK 103 — The Parable and the Two Gates
 

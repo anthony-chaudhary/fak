@@ -48,9 +48,9 @@ failure — two runs, ~52 turns, 0 commits).
   resolved. An issue is resolved only when a witnessed commit carrying `Fixes #N`
   lands on the trunk (`dos commit-audit`, `dos verify`) — ground truth the launcher
   cannot fake.
-- **The cap is the no-DoS guarantee.** Every spawn passes `dispatch_preflight.py`
-  (`SPAWN_OK`) — `issue_dispatch.py` re-checks it per spawn, and
-  `launch_goal_detached.ps1` (the spawn point the single AND multi-account wave
+- **The cap is the no-DoS guarantee.** Every spawn passes `tools/dispatch_preflight.py`
+  (`SPAWN_OK`) — `tools/issue_dispatch.py` re-checks it per spawn, and
+  `tools/launch_goal_detached.ps1` (the spawn point the single AND multi-account wave
   paths share) refuses on any non-`SPAWN_OK` verdict. A `REFUSE_*` is the safety
   floor doing its job — surface it, do not route around it (`-SkipPreflight` is an
   operator-only override; never pass it in a wave). One honest caveat: a just-spawned

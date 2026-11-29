@@ -247,12 +247,9 @@ This close-out is what keeps an unattended fleet's tree **clean and well-organiz
 across runs**: each loop commits its own lane and confirms it left nothing behind, so
 the trunk never accumulates anonymous WIP from a loop that stopped mid-write.
 
-> **DOS-repo note (not part of the generic skill):** when this loop runs *in the DOS
-> kernel repo itself*, that repo ships an advisory `scripts/git_hygiene.py --strict`
-> that mechanizes the "is my lane clean?" check above (exit 1 on stranded durable
-> work, lease-aware). It is a DOS-repo convenience, not a `dos` verb — a foreign
-> workspace uses the generic `git status` form above. Both express the same
-> discipline.
+> **Repo-hygiene check:** Run `git status --porcelain -- <lane paths>` (and
+> `fak git daily --selfcheck` for stale lock detection) at lane close-out to verify no
+> stranded durable work remains in the leased lane.
 
 ## What this skill deliberately does NOT do (no silent gap, `CLAUDE.md` heavy tier)
 

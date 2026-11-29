@@ -102,7 +102,7 @@ count reaches the client.
 fak-dogfood --smoke                           # then, from ANY directory:
 fak-dogfood --probe "hi"                      #   one witnessable live turn
 fak-dogfood                                   #   interactive
-fak-qwen36-claude --probe "hi"                #   Qwen3.6 local preset
+fak-qwen36-claude --probe "hi"                #   compatibility/historical Qwen3.6 local preset (new perf work prefers Qwen3.8 per AGENTS.md)
 fak serve --help                              #   repo CLI from PATH
 ```
 
@@ -129,11 +129,12 @@ graduates on enthusiasm alone:
 
 The rule and its per-launcher verdicts live in one manifest inside
 `scripts/dogfood-claude.sh` (and the `.ps1` twin); `--graduation` prints it, and
-`--install` gates on it. Today the two keyless **local** presets clear the bar —
-`fak-dogfood` and `fak-qwen36-claude` (witnessed by the committed probe transcripts and
-the bounded-wait regression, and a local route that is always reachable). The external
+`--install` gates on it. Today the keyless **local** `fak-dogfood` preset clears the bar
+(and `fak-qwen36-claude` is retained strictly under the `AGENTS.md` historical/compatibility
+exception for Qwen3.6 local OpenAI-compatible smoke presets; new native-performance work
+prefers Qwen3.8). The external
 cloud / self-hosted presets (`claude-nim-kimi`, `claude-nim-deepseek`,
-`claude-groq-qwen36`, `claude-groq-compound`, `claude-gemini-gcp`, `claude-glm-gcp`,
+`claude-groq-qwen36` [historical/compatibility exception], `claude-groq-compound`, `claude-gemini-gcp`, `claude-glm-gcp`,
 `claude-mac`) stay **opt-in**: their keys and routes are per-operator and can expire, so
 they are not installed by default (route-health classification for them is tracked under
 #3035).
@@ -212,9 +213,10 @@ merged into upstream requests), `FAK_DOGFOOD_PRESET` (`qwen36-local` | `glm-gcp`
 ### Large local OpenAI-compatible model
 
 For a large local model already served by `llama-server`, LM Studio, vLLM, or SGLang,
-point the dogfood launcher at that endpoint instead of Ollama. The focused Qwen3.6
-Claude Code playbook is
-[`docs/qwen36-claude-dogfood-playbook.md`](docs/qwen36-claude-dogfood-playbook.md):
+point the dogfood launcher at that endpoint instead of Ollama. Per `AGENTS.md`, new
+native-performance work prefers Qwen3.8; the Qwen3.6 Claude Code preset below is
+retained solely as a historical/compatibility local OpenAI-compatible smoke route
+([`docs/qwen36-claude-dogfood-playbook.md`](docs/qwen36-claude-dogfood-playbook.md)):
 
 ```bash
 fak-qwen36-claude --probe "Reply with exactly the word: pong"

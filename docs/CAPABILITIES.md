@@ -47,9 +47,9 @@ universal workload claim.
 
 | Capability | What it changes | Try or inspect it |
 |---|---|---|
-| Stable-prefix reuse (vDSO) | Keeps shared setup/provider-cache-compatible prefixes reusable across turns. | [vDSO cache quickstart](explainers/cache.md) |
-| Managed context (ctxmmu) | Sheds stale turns while preserving a stable prefix and the information needed to continue. | [managed context](managed-context-continuous-usage.md) |
-| Tool-output compression | Compresses large tool results before they consume model-window tokens; benchmark the built-in corpus or your own captured outputs. | `fak headroom bench --json`; `fak headroom bench --dir <captures> --json`; [live witness](notes/CONTEXT-COMPRESSION-LIVE-2026-08-09.md) |
+| Stable-prefix reuse (vDSO) | Keeps shared setup/provider-cache-compatible prefixes reusable across turns (`fak guard` and in-kernel paths default-on; `--vdso-proxy-fill` opt-in on proxy). | [vDSO cache quickstart](explainers/cache.md) |
+| Managed context (ctxmmu) | Sheds stale turns while preserving a stable prefix and the information needed to continue. **Default-on in `fak guard`** (`--ctx-paging auto`, `--compact-history-budget 96000` resolved via `resolveGuardCompactBudget`, `--elide-result-bytes 16384`, `--elide-stale-reads`, `--vcache-anchor`, `--defer-cold-tools`); **opt-in (OFF/0/false by default) in `fak serve`** (`internal/gateway/context_plane.go`). | [managed context](managed-context-continuous-usage.md) |
+| Tool-output compression | Compresses large tool results before they consume model-window tokens (`--compress` is **opt-in**, default `false`, in `fak guard` unless `FAK_COMPRESSOR` is set); benchmark the built-in corpus or your own captured outputs. | `fak headroom bench --json`; `fak headroom bench --dir <captures> --json`; [live witness](notes/CONTEXT-COMPRESSION-LIVE-2026-08-09.md) |
 | Resume pricing | Prices full replay versus cut/reset after cache TTL expiry instead of blindly replaying a large session. | `fak resume plan --resident-tokens 250000 --idle-seconds 7200 --json` |
 | Portable session state | Persists, moves, and demand-pages a long-running session instead of forcing a restart or full transcript replay. | `fak snapshot demo`; `fak snapshot query --file <image.faksession> --query <question>`; [session image](notes/PORTABLE-SESSION-IMAGE-AND-SNAPSHOT-2026-06-24.md) |
 | Cache-value accounting | Reports reused tokens, effective cost, and attributable savings in operator terms. | `fak info --once`; [cache-value rollup](cache-value-rollup.md) |
@@ -73,7 +73,7 @@ universal workload claim.
 
 ## Supporting floor: keep optimization bounded
 
-The same checkpoint also enforces a default-deny capability floor and records decisions. That
+The same checkpoint also enforces a capability floor (`default_open` with the FROZEN structural safety floor by default, and opt-in `fail_closed` / `--profile strict` for strict default-deny) and records decisions. That
 matters because a faster or cheaper agent that can silently widen its authority is not a
 net-true improvement. Security details remain fully discoverable in the
 [security and policy guide](fak/security.md), but new readers should begin with the efficiency paths above.

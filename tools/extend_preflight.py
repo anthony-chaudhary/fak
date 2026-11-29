@@ -77,17 +77,17 @@ def run_checks() -> list[dict]:
     hooks = _git("config", "--get", "core.hooksPath")
     checks.append(_check(
         "git-guards-installed", ERROR,
-        hooks == "tools/githooks",
-        f"core.hooksPath = {hooks!r} (want 'tools/githooks': trunk guard + leak scan)",
-        "python tools/install_trunk_guard.py",
+        hooks in (".githooks", "tools/githooks"),
+        f"core.hooksPath = {hooks!r} (want '.githooks': trunk guard + leak scan)",
+        "git config core.hooksPath .githooks",
     ))
 
     branch = _git("rev-parse", "--abbrev-ref", "HEAD")
     checks.append(_check(
         "on-master", WARN,
-        branch == "master",
-        f"on branch {branch!r} (the stay-on-master operator law; off-master is OFF_TRUNK)",
-        "git switch master  # commit directly to master; never branch to dodge a dirty tree",
+        branch == "main",
+        f"on branch {branch!r} (the stay-on-main operator law; off-trunk is OFF_TRUNK)",
+        "git switch main  # commit directly to main; never branch to dodge a dirty tree",
     ))
 
     subjects = _git("log", "-20", "--format=%s").splitlines()
@@ -189,7 +189,7 @@ GOLDEN_PATH = [
     "./internal/<pkg>/",
     "Gate 3 - Prove faster:  go run ./cmd/rsicycle ...  (KEEP only on a measured strict gain; "
     "trace the number to BENCHMARK-AUTHORITY.md)",
-    "Land it:  stay on master | git commit -- <paths> | stamp 'type(scope): ... (fak <leaf>)' | "
+    "Land it:  stay on main | fak commit --path <p> -m 'type(scope): ... (fak <leaf>)' | "
     "DCO + CLA on an external PR (CONTRIBUTING.md)",
 ]
 

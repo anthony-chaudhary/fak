@@ -1,22 +1,23 @@
-# STATUS — historical 2026-06-18 snapshot (fak v0.2.1-era evidence)
+# STATUS — ARCHIVED 2026-06-18 snapshot (fak v0.2.1-era evidence)
 
-> **Historical snapshot, not current authority.** This page records evidence as it stood on
-> 2026-06-18; it does not declare the repository's current release or operational status.
-> Current product standing lives in [`docs/PRODUCT-STATUS.md`](docs/PRODUCT-STATUS.md), current
-> version identity in [`VERSION`](VERSION), and benchmark authority in
-> [`BENCHMARK-AUTHORITY.md`](BENCHMARK-AUTHORITY.md).
+> **[ARCHIVAL SNAPSHOT — SUPERSEDED]** This page is a frozen historical snapshot from
+> **2026-06-18** (`v0.2.1`-era evidence) and **does not represent current `v0.60.0` product
+> or CI status**. Current authoritative surfaces:
+> - Version: [`VERSION`](VERSION) (`0.60.0`)
+> - Capability & gate status: [`docs/supported/features.md`](docs/supported/features.md) and [`docs/PRODUCT-STATUS.md`](docs/PRODUCT-STATUS.md)
+> - Benchmarks & hardware receipts: [`BENCHMARK-AUTHORITY.md`](BENCHMARK-AUTHORITY.md)
 >
-> The deliverable's whole point: this status is **not a self-report**. Every line
-> below is closed by a witness the author did not write — a `go` exit code, a
+> The deliverable's whole point at snapshot time: this status is **not a self-report**. Every line
+> below was closed by a witness the author did not write — a `go` exit code, a
 > benchmark field, a git tag, or the DOS truth syscall reading git ancestry.
 
 ## 0. 2026-06-18 benchmark/status refresh
 
 The benchmark front door for this snapshot was
-[`../VISUALS-benchmarking-status-2026-06-18.md`](docs/notes/VISUALS-benchmarking-status-2026-06-18.md):
-it collects the refreshed plot deck plus the overall read captured on that date. The plots were
-regenerated from checked-in CSV/JSON with `tools/fanout_plot.py`,
-`tools/fleet_heatmap.py`, `tools/fleet_compare.py`, and `tools/fleet_eraser.py`.
+[`docs/notes/VISUALS-benchmarking-status-2026-06-18.md`](docs/notes/VISUALS-benchmarking-status-2026-06-18.md):
+it collects the refreshed plot deck plus the overall read captured on that date. The historical plots were
+regenerated from checked-in CSV/JSON using the 2026-06-18 plot scripts (`tools/fanout_plot.py`,
+`tools/fleet_heatmap.py`, `tools/fleet_eraser.py`, and the now-retired `fleet_compare.py`).
 
 Benchmark read captured on 2026-06-18:
 

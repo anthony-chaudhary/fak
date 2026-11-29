@@ -1,6 +1,6 @@
 ---
 name: modularize
-description: "One focused, repeatable pass that retires the code-quality scorecard's `architecture` debt — the god-files (>1500 lines) and god-functions (>200 lines) that /quality-score flags as RISKY and explicitly defers to \"a focused pass\". Splits a monolith along REAL concern seams via behavior-preserving code motion (hazard-check → plan with tools/godsplit_plan.py → extract → goimports/gofmt → prove no decl dropped with tools/refactor_verify.py → verify → commit by explicit path), and extracts long functions into named helpers. Use when this named workflow matches the task."
+description: "One focused, repeatable pass that retires the code-quality scorecard's `architecture` debt — the god-files (>1500 lines) and god-functions (>200 lines) that /quality-score flags as RISKY and explicitly defers to \"a focused pass\". Splits a monolith along REAL concern seams via behavior-preserving code motion (hazard-check → plan → extract → goimports/gofmt → verify with go build/vet/test and git diff decl checks → commit by explicit path), and extracts long functions into named helpers. Use when this named workflow matches the task."
 disable-model-invocation: false
 user-invocable: true
 allowed-tools: Read, Bash, Write, Edit, Grep, Glob
@@ -32,10 +32,10 @@ Moving a top-level declaration to another file **in the same package** is a *sem
 no-op in Go* — package, not file, is the scope. So a god-file split can't change
 behavior, and `go build` + `go vet` + `go test` is a *near*-complete gate. The residual
 `go build` cannot cover — a top-level decl **dropped** by an incomplete cut that happens
-to be unreferenced in-module (so no `undefined:`) — is what closes it from *near* to
-complete: `tools/refactor_verify.py` proves the declaration set was preserved (Step 4).
-There are exactly **three exceptions** that make code motion NOT a no-op;
-`tools/godsplit_plan.py` flags all three:
+to be unreferenced in-module (so no `undefined:`) — is closed by comparing the package's
+top-level declaration list (`git show HEAD:<file>` vs working tree) before finishing (Step 4).
+There are exactly **three exceptions** that make code motion NOT a no-op; check all three
+before cutting:
 
 1. **per-file build tags** (`//go:build …`) — moving a decl changes which file carries the constraint;
 2. **`func init()`** — init order is **filename-alphabetical** across a package, so moving an `init()` between files can silently reorder initialization;
@@ -59,28 +59,21 @@ baseline: `architecture defects = K`, `code_debt = N`, `score = S`.
 ## Step 2 — Plan the cut (boundaries + hazards, computed not guessed)
 
 The error-prone part of a clean split is cutting at the right line: a decl's doc comment
-sits ABOVE its keyword, so a naive cut at `func`/`type` orphans the comment. Let the
-planner compute the doc-comment-aware ranges and the three hazards:
+sits ABOVE its keyword, so a naive cut at `func`/`type` orphans the comment. Inspect the
+file's declarations and check the three hazards (`//go:build` tags, `func init()`, and
+aliased imports) plus multi-line backtick strings before slicing:
 
 ```bash
-python tools/godsplit_plan.py internal/model/kv.go            # human table
-python tools/godsplit_plan.py internal/model/kv.go --json     # machine payload
+grep -nE '^(func|type|var|const) ' internal/model/kv.go
 ```
 
-Each decl row is `block_start..block_end <kind> <name>` — `block_start..block_end` is the
-exact `sed -n 'A,Bp'` range that carries the decl **with its doc comment** (func `[NL]` sizes
-are advisory; the Step 1 scorecard is the authority on what's a god-function). Group adjacent
-decls into **cohesive concerns** (e.g. kv.go → `kvcache.go` for the KVCache type +
-eviction, `rope.go` for rotary embedding, leaving the Session/forward core). Splitting on
-real seams is the whole point — see the anti-gaming laws.
-
-**Sanity-check the plan before trusting it** — `godsplit_plan.py` is a LINE parser, not a Go
-tokenizer. Fall back to a hand cut if ANY of these hold: a decl row prints `!! INVERTED
-RANGE`; the `raw_strings` hazard is > 0 (a multi-line backtick string can hide or shift a
-column-0 decl — eyeball those ranges); or the plan's decl count disagrees with the truth:
+Group adjacent declarations (including their preceding doc comments) into **cohesive concerns**
+(e.g. `kv.go` → `kvcache.go` for the KVCache type + eviction, `rope.go` for rotary embedding,
+leaving the Session/forward core). Splitting on real seams is the whole point — see the
+anti-gaming laws. Check the declaration count before and after the split:
 
 ```bash
-grep -cE '^(func|type|var|const) ' <file>   # must equal the number of rows the plan printed
+grep -cE '^(func|type|var|const) ' <file>   # before vs sum across split files
 ```
 
 `goimports` is the engine of the file split and is **not preinstalled** — install it and
@@ -108,18 +101,16 @@ package:
 ```bash
 F=internal/model/kv.go
 D=$(dirname "$F")
-PKG=$(python tools/godsplit_plan.py "$F" --json | python -c 'import sys,json;print(json.load(sys.stdin)["package"])')
+PKG=$(grep -m1 '^package ' "$F" | awk '{print $2}')
 mk(){ { echo "package $PKG"; echo; sed -n "$2,$3p" "$F"; } > "$D/$1"; }
-mk kvcache.go 10 272          # ranges = block_start..block_end from godsplit_plan.py
+mk kvcache.go 10 272          # doc-comment-inclusive line ranges
 mk rope.go    389 577
 sed -i '389,577d' "$F"; sed -i '10,272d' "$F"      # BOTTOM-UP: highest range first
 goimports -w "$F" "$D/kvcache.go" "$D/rope.go"     # auto-fix imports
 gofmt -w     "$F" "$D/kvcache.go" "$D/rope.go"
 ```
 
-Then **re-add any aliased import by hand** to the new file (`godsplit_plan.py` lists them —
-`goimports` won't re-derive a local alias, and the build fails `undefined: <alias>` without
-it). If the source file leads with a license/SPDX header above `package`, copy it to each new
+Then **re-add any aliased import by hand** to the new file (`goimports` won't re-derive a local alias, and the build fails `undefined: <alias>` without it). If the source file leads with a license/SPDX header above `package`, copy it to each new
 file too. The `sed -n 'A,Bp' > newfile` and `sed -i` here are the right tool for line-range
 code motion; redirect only to **in-tree** paths — the repo-guard PreToolUse hook
 (`tools/repo_guard.py`; AGENTS.md `OUT_OF_TREE_WRITE`) refuses a `> /dev/null` or `../` escape.
@@ -149,23 +140,22 @@ definition is missing" failure. Close it mechanically **first** — it is fast a
 the toolchain structurally cannot:
 
 ```bash
-python tools/refactor_verify.py --expect-motion <orig.go> <your new files>   # exit 1 on any drop
+# Compare top-level decls before (HEAD) vs after (orig + split files)
+diff -u <(git show HEAD:"$F" | grep -E '^(func|type|var|const) ' | sort) \
+        <(grep -hE '^(func|type|var|const) ' "$F" "$D/kvcache.go" "$D/rope.go" | sort)
 ```
 
-It diffs the package's decl multiset **before** (`HEAD`) vs **after** (working tree). For a
-pure in-package split the correct verdict is `clean`; `--expect-motion` makes **any** decl
-that left the package a hard failure. Read each finding:
+Read any diff carefully:
 
-- **`DROPPED`** — a definition that exists **nowhere** after the cut. Either you missed a
+- **`DROPPED`** — a definition present in `HEAD` that exists **nowhere** after the cut. Either you missed a
   `sed -n` range (the split is INCOMPLETE — go add it) or it is a genuine deletion, which does
   **not** belong in a commit labelled "pure code motion" — split it into its own honest
   `refactor(x): remove dead <name>` commit with the reason in the body.
 - **`RELOCATED`** — a decl moved to another package (a cross-package consolidation, not an
-  in-package split). Drop `--expect-motion`, include the destination package in scope, and
-  confirm each move is intended.
+  in-package split). Include the destination package in scope and confirm each move is intended.
 - **`OVER-SPLIT`** — a new file carrying a single decl (see anti-gaming law #2).
 
-(Scope note: it is DECL-level — it proves no whole decl was dropped, not that a struct's
+(Scope note: this check is DECL-level — it proves no whole decl was dropped, not that a struct's
 FIELDS survived a `type Local = pkg.Remote` alias consolidation. For that, read the aliased
 type's fields by hand.)
 
@@ -240,16 +230,15 @@ check the delegated diffs for behaviour-preservation before committing.
    concern (the loader, the rotary embedding, the eviction path) — not "lines 1–700 / 701–1400". A
    split that just chops a file in half to beat 1500 is gaming, not modularity.
 2. **Never create a file-per-function.** Over-splitting is its own debt; group related decls.
-   `refactor_verify.py` flags this mechanically as **`OVER-SPLIT`** — a *new* file carrying a
-   single top-level decl (per-OS build-tagged stubs and `func main` entrypoints excepted, since
-   those are one-decl by design). If it fires, your seams are too fine: merge the fragments into
-   one cohesive concern file.
+   Avoid a *new* file carrying a single top-level decl (per-OS build-tagged stubs and `func main`
+   entrypoints excepted, since those are one-decl by design). If a split looks one-decl-per-file,
+   your seams are too fine: merge the fragments into one cohesive concern file.
 3. **Behaviour MUST be preserved — verify, don't assume.** Pure code motion is safe *only* once the
    three hazards (build tags, init order, aliases) are cleared; an extraction can silently change a
    captured variable. Build + vet + test (+ review for delegated work) is non-negotiable.
 4. **Never touch the frozen ABI** (`internal/abi`) and never add a dependency to move a number.
 5. **`goimports` will not re-add a local import alias** — copy it by hand, or the build breaks
-   (`undefined: <alias>`); `godsplit_plan.py` lists the aliases to re-add.
+   (`undefined: <alias>`).
 
 ## When to run this
 
@@ -258,7 +247,6 @@ check the delegated diffs for behaviour-preservation before committing.
 - After a feature lands a 1500+-line file or a 200+-line function in a critical package.
 - On a `/loop` cadence to keep the kernel from re-accreting monoliths between releases.
 
-The scorecard, `godsplit_plan.py`, and `refactor_verify.py` are read-only; this skill's only
-writes are your genuine splits and the new concern files. It never edits the frozen ABI, never
-games a seam, and never commits a behaviour change it didn't verify — or a split it didn't prove
-declaration-complete.
+The scorecard is read-only; this skill's only writes are your genuine splits and the new concern
+files. It never edits the frozen ABI, never games a seam, and never commits a behaviour change it
+didn't verify — or a split it didn't prove declaration-complete.

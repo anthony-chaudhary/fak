@@ -120,8 +120,8 @@ fak-dev issue contract --from-issues issue.json --json
 fak issue-queue --from-issues issue.json --json
 ```
 
-Use `tools/issue_contract.py` or `tools/issue_lane_router.py` only to debug a discrepancy
-with those commands; do not teach them as the default operator path.
+Use `fak-dev issue contract` and `fak issue-queue` as the canonical Go surfaces
+(use `tools/issue_lane_router.py` only to debug a routing discrepancy).
 
 For every model-proposed candidate, the independent reconciliation pass must:
 

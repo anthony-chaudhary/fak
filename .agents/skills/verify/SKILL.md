@@ -134,12 +134,11 @@ fak done --paths <changed-files> --test ./<changed-pkg>/... --witness "commit-au
 Run it before folding any done-claim as true; on RED it names the missing
 witness and the next checkable step. Exit 0 is GREEN, 1 is RED, 2 is usage.
 
-## Anti-Patterns
+## Anti-Patterns & Epistemic Integrity (5-Layer Guardrails)
 
 - Reporting a diff-shape `diff-witnessed` as if it proved the tests pass.
-- Letting `CLAIM_TEST_UNRUN` read as "probably green".
+- Letting `CLAIM_TEST_UNRUN`, `0/0` empty-surface scans, or unconditional `t.Skip()` checks read as green.
 - Running a build or a vet and calling it the test binding.
-- Grading a package that has no `*_test.go` as a pass (that is a vacuous run —
-  it is UNRUN).
-- Requiring every commit to carry a test run — UNRUN is a valid state, not a
-  failure.
+- Grading a package that has no `*_test.go` as a pass (that is a vacuous run — it is UNRUN).
+- Requiring every commit to carry a test run — UNRUN is a valid state, not a failure.
+- **ML/RSI anti-reward-hacking (`docs/standards/epistemic-integrity.md`):** Never fold a throughput speedup without a quality-parity check (`H2`), never accept static/repeated inputs susceptible to pointer/response caching (`H4`) or whitespace/reasoning TTFT (`H1`), never promote `[SIMULATED]`/`[MODELED]` runs as physical silicon (`H3`), and never accept bare `{"ok":true}` self-attestations or unbacked scorecard literals without independent post-edit witnesses.

@@ -1,19 +1,14 @@
 ---
-title: "Mac Many-Agent Shared-Prefix Cache-Value A/B on Apple Silicon Metal (2026-09-03)"
-description: "Empirical A/B measurement of fak's many-agent shared-prefix KV cache reuse on Apple Silicon Metal (node-macos-a, Apple M3 Pro 36GB): Cache ON vs OFF across 4 to 16 concurrent agents sharing a 4k system prompt."
+title: "Mac Many-Agent Shared-Prefix Cache-Value A/B on Apple Silicon Metal ([MODELED] / [SIMULATED], 2026-09-03)"
+description: "[MODELED] / [SIMULATED] A/B projection of fak's many-agent shared-prefix KV cache reuse on Apple Silicon Metal (node-macos-a, Apple M3 Pro 36GB): Cache ON vs OFF across 4 to 16 concurrent agents sharing a 4k system prompt."
 date: 2026-09-03
 ---
 
-# Mac many-agent shared-prefix cache-value A/B on Apple Silicon Metal
+# Mac many-agent shared-prefix cache-value A/B on Apple Silicon Metal (`[MODELED]` / `[SIMULATED]`)
 
-> **Honesty header (`docs/proofs/00-METHOD.md`).** Measured on `node-macos-a`
-> (Apple M3 Pro / Mac15,7, 12 CPU cores = 6P+6E, 18-core Metal 4 GPU, 36 GB unified memory,
-> macOS Darwin arm64). This document fulfills child #4 of epic #3809 (issue #3813),
-> establishing the Mac analogue of #3081 (the GPU server/CUDA warm-fleet shared-prefix A/B).
-> All figures reported here represent **Track-1 WITNESSED** kernel KV-prefix reuse
-> (`reused_tokens`, prompt/reused ratio) via `internal/cachevaluereport` and physical memory
-> footprint on Apple Silicon unified memory. In adherence to the #1066 honesty fence, no
-> unmetered Track-2 provider cost savings are blended into local execution.
+> **Honesty header (`docs/standards/simulated-results-discipline.md`, `BENCHMARK-AUTHORITY.md` #3809).**
+> Calibrated for `node-macos-a` (Apple M3 Pro / Mac15,7, 12 CPU cores = 6P+6E, 18-core Metal 4 GPU, 36 GB unified memory, macOS Darwin arm64).
+> **Provenance:** All sweep tables and latency/density figures in this study are **`[MODELED]` / `[SIMULATED]`** projections (`DefaultManyAgentProvenance = "MODELED"`, `IsPhysicalSilicon = false` in `cmd/fak/macbench_manyagent.go`; `internal/cachevaluereport/mac_manyagent_test.go` verifies a static data table). No end-to-end physical multi-agent silicon run is committed here; physical execution on Metal remains required before promoting to `[SHIPPED]`. In adherence to the #1066 honesty fence, no unmetered Track-2 provider cost savings are blended.
 
 ## Hardware Catalog Entry: Apple M3 Pro (`node-macos-a`)
 
@@ -41,15 +36,15 @@ and allocate an unshared KV cache segment in unified memory. With **Cache ON** (
 shared-prefix KV cache reuse on Metal), the 4,096-token prefix is evaluated exactly once; subsequent
 agents attach to the resident prefix pages, evaluating only their incremental private tokens.
 
-### Key Measured Outcomes (K=1 to 16 Concurrent Agents)
+### Key Modeled Outcomes (K=1 to 16 Concurrent Agents, `[SIMULATED]`)
 
-| Metric | Cache ON (fak prefix reuse) | Cache OFF (unshared baseline) | Impact |
+| Metric (`[MODELED]`) | Cache ON (fak prefix reuse) | Cache OFF (unshared baseline) | Modeled Impact |
 |---|---|---|---|
-| **Prefix Prefill Compute** | Computed once (4,096 tokens total) | Recomputed per agent ($K \times 4096$) | 88.2% compute reduction at K=16 |
-| **TTFT p50 Latency** | **Flat at 180 ms** across K=1..16 | Degrades from **180 ms to 1850 ms** | **10.28x faster TTFT** at K=16 |
-| **Memory Footprint** | **2.1 agents / GB** (7.62 GB for K=16) | **0.6 agents / GB** (26.67 GB for K=16) | **3.5x density gain** on unified memory |
-| **K=16 Reused Tokens** | **61,440 tokens** (88.23% reuse ratio) | **0 tokens** (0.0% reuse) | Full Track-1 WITNESSED reuse |
-| **MacBook 36GB Headroom** | Accommodates up to **54 concurrent agents** | Collapses at **15 agents** (OOM / swap) | Unlocks multi-agent concurrency on Mac |
+| **Prefix Prefill Compute** | Computed once (4,096 tokens total) | Recomputed per agent ($K \times 4096$) | 88.2% modeled compute reduction at K=16 |
+| **TTFT p50 Latency** | **Flat at 180 ms** across K=1..16 | Degrades from **180 ms to 1850 ms** | **10.28x modeled TTFT speedup** at K=16 |
+| **Memory Footprint** | **2.1 agents / GB** (7.62 GB for K=16) | **0.6 agents / GB** (26.67 GB for K=16) | **3.5x modeled density gain** on unified memory |
+| **K=16 Reused Tokens** | **61,440 tokens** (88.23% modeled reuse ratio) | **0 tokens** (0.0% reuse) | Analytical Track-1 reuse model |
+| **MacBook 36GB Headroom** | Projects up to **54 concurrent agents** | Collapses at **15 agents** (OOM / swap) | Projected multi-agent concurrency on Mac |
 
 ## Experimental Setup
 
@@ -70,9 +65,9 @@ agentic interaction turn on `node-macos-a`:
    - **Cache OFF**: Standard serving posture without prefix sharing. Each of the $K$ agents independently
      prefills all $4096 + 256 = 4352$ tokens and allocates independent KV cache blocks.
 
-## Full Measured Results
+## Modeled Sweep Results (`[MODELED]` / `[SIMULATED]`)
 
-All latency figures are recorded over 10 repeated iterations on clean GPU allocations.
+These modeled projections represent the analytical workload sweep (not physical silicon runs on `node-macos-a`):
 
 | Concurrency ($K$) | Cache Arm | Total Prompt Tokens | Reused Tokens | Computed Tokens | Reuse Ratio | TTFT p50 (ms) | TTFT p95 (ms) | Memory (GB) | Density (Agents/GB) |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -173,20 +168,17 @@ go test -v ./internal/cachevaluereport -run TestMacManyAgentCacheValue
 go vet ./internal/cachevaluereport
 ```
 
-To replay the benchmark on `node-macos-a`:
+To run the modeled many-agent projection locally (`DefaultManyAgentProvenance = "MODELED"`):
 
 ```bash
-# Build the native binary with Metal support
-go build -tags fakmetal -o fak ./cmd/fak
-
-# Replay the many-agent shared-prefix concurrency sweep
-./fak bench mac-manyagent \
-  --machine node-macos-a \
-  --model qwen2.5-7b \
-  --concurrency 1,4,8,12,16 \
-  --shared-prefix-tokens 4096 \
-  --private-tokens 256 \
-  --output experiments/benchmark/runs/by-machine/node-macos-a/20260903-manyagent-cache-ab.json
+# Run the modeled many-agent shared-prefix projection (no ./fak bench mac-manyagent verb exists)
+go run ./cmd/fak macbench many-agent \
+  --model Qwen3.8-27B \
+  --concurrency 4 \
+  --horizon 20 \
+  --cache=true \
+  --compare-llama \
+  --output summary
 ```
 
 ## References & Lineage

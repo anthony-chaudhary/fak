@@ -21,8 +21,10 @@ the *same* binary.
 # 1. Dump the built-in default as a starting point.
 fak policy --dump > policy.json
 
-# 2. Edit policy.json — add the tools your agent legitimately needs,
-#    deny the irreversible ones, keep everything else default-denied.
+# 2. Edit policy.json — `fak policy --dump` starts in `"posture": "default_open"`
+#    (admitting unlisted benign tools past the structural floor). Set
+#    `"posture": "fail_closed"` (or pass `--posture fail_closed` / `--profile strict`)
+#    to keep unlisted tools default-denied (`DEFAULT_DENY`), and list allowed/denied tools.
 
 # 3. Validate BEFORE it gates a run: every deny must cite a closed-vocabulary
 #    reason, no unknown keys, a known schema version.
@@ -184,7 +186,7 @@ unknown code as `REASON_<n>` rather than failing.)
 
 ## What the floor does and does NOT bound (honest scope)
 
-- It bounds **which tools** run — deny-by-default on the tool *name*. An
+- It bounds **which tools** run — under `posture: "fail_closed"`, it is deny-by-default on the tool *name* (under the default `default_open` posture, unlisted benign tools are admitted past explicit `deny` rules, `arg_rules`, `self_modify_globs`, egress restrictions, and the Dangerous Gotchas catalog). Under `fail_closed`, an
   irreversible tool you do not allow-list is refused *regardless of what is in
   context*, including an injection that talks the model into calling it. This is
   the structural guarantee.

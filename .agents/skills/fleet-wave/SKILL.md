@@ -29,10 +29,10 @@ metadata:
 |---|---|
 | [`super-loop`](../super-loop/SKILL.md) | the raw bulk launcher and its regimes. `/fleet-wave` is the **goal-shaped** door over it: one wave, one closing target, one deadline. |
 | [`wave-harvest`](../wave-harvest/SKILL.md) | the reconcile half. Phase 5 **calls it**; it is not copied here. |
-| [`refusals.md`](refusals.md) | the worker refusal + park rules — the one canonical copy, read by every worker **by path**. |
-| [`fuel-wave.md`](fuel-wave.md) | the per-wave **operator receipt** template — records target, deadline, and ownership rules; native dispatch renders bounded child fuel from each live issue. |
-| [`monitor.md`](monitor.md) | the read-only watcher preamble. |
-| [`RATIONALE.md`](RATIONALE.md) | the evidence behind every rule here. **No worker loads it** — keep it that way. |
+| [`refusals.md`](../../../.claude/skills/fleet-wave/refusals.md) | the worker refusal + park rules — the one canonical copy, read by every worker **by path**. |
+| [`fuel-wave.md`](../../../.claude/skills/fleet-wave/fuel-wave.md) | the per-wave **operator receipt** template — records target, deadline, and ownership rules; native dispatch renders bounded child fuel from each live issue. |
+| [`monitor.md`](../../../.claude/skills/fleet-wave/monitor.md) | the read-only watcher preamble. |
+| [`RATIONALE.md`](../../../.claude/skills/fleet-wave/RATIONALE.md) | the evidence behind every rule here. **No worker loads it** — keep it that way. |
 
 ---
 
@@ -276,7 +276,7 @@ indicts the CUMULATIVE drain ceiling (`--context-budget-tokens`), a different kn
 different scale from the per-turn shed-line. A worker reads a comfortable
 `ctx:83.2k/96.0k` on the turn its cumulative budget dies. Never compare the two numbers.
 
-Spawn 2–3 **independent read-only** monitor sessions with [`monitor.md`](monitor.md).
+Spawn 2–3 **independent read-only** monitor sessions with [`monitor.md`](../../../.claude/skills/fleet-wave/monitor.md).
 Their job is the three things no worker can see from inside: a **committed-red trunk**, a
 **ticket with two owners**, and a **silent death**.
 

@@ -1,6 +1,6 @@
 ---
-title: "fak adjudication: in-process default-deny reference monitor"
-description: "How fak folds adjudicators into Deny, Defer, or Transform verdicts with closed refusal reasons, runtime policy manifests, and a default-deny empty policy."
+title: "fak adjudication: in-process DOS reference monitor"
+description: "How fak folds adjudicators into Deny, Defer, or Transform verdicts with closed refusal reasons, runtime policy manifests, default_open with opt-in fail_closed, and a fail-closed empty kernel chain."
 ---
 
 # Adjudication (the in-process DOS reference monitor)
@@ -8,7 +8,7 @@ description: "How fak folds adjudicators into Deny, Defer, or Transform verdicts
 [← Claims index](../../CLAIMS.md)
 
 
-- [SHIPPED] Provable refusal ⇒ `Deny`, unprovable ⇒ `Defer` (mirrors dos-preflake `decide.go`); default-deny on empty policy. Witness: `TestFoldDefaultDenyEmptyPolicy` (unit 15).
+- [SHIPPED] Provable refusal ⇒ `Deny`, unprovable ⇒ `Defer` (mirrors dos-preflake `decide.go`); `kernel.Fold` fails closed (`VerdictDeny`) on an empty adjudicator chain or an all-`Defer` chain unless `abi.PostureDefaultOpen` is active (pinned by `TestFoldDefaultDenyEmptyPolicy` and `TestFoldDefaultOpenOnAllDefer` in `internal/kernel/kernel_test.go`, unit 15). At the policy/CLI layer, `adjudicator.DefaultPolicy()` and `fak guard` default to `default_open` (admitting unlisted benign tools past the structural floor), with opt-in `fail_closed` (`--posture fail_closed` / `--profile strict`) for strict default-deny (`DEFAULT_DENY`). [exposure: default-on]
 - [SHIPPED] Structured refusal from a closed 17-reason vocabulary + a bounded-disclosure witness (SELF_MODIFY returns only the offending glob). Witness: adjudicator tests (units 19, 20). Prior art: DOS `dos_refuse_reasons`; SMT unsat-core.
 - [SHIPPED] Deny-as-value: a refusal carries a derived disposition (RETRYABLE/WAIT/ESCALATE/TERMINAL) the loop consumes (unit 74). Prior art: eBPF verdict, deny-loopback design.
 - [SHIPPED] Batch adjudication (set shape) equals serial, in one pass (unit 75). Prior art: `dos-plan-price` generalized; speculative-decoding inverted.

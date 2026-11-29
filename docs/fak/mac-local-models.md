@@ -5,7 +5,7 @@ description: "How to run local models (Inkling-2-Mini, Qwen3.8-27B and peers) na
 
 # Run local models on Mac (Apple Silicon Metal) and interactive chat
 
-**fak** runs open models directly on Apple Silicon unified memory using native Metal compute kernels. No Python, no PyTorch, and no separate runtime daemon required — one native binary runs the model, accelerates KV-cache prefix reuse, and secures tool execution behind a default-deny capability floor. On an M3 or later Mac with 24 GB or more, start with [`fak run inkling2-mini`](#inkling-2-mini-the-first-run-default), which is in v0.58.0 and later.
+**fak** runs open models directly on Apple Silicon unified memory using native Metal compute kernels. No Python, no PyTorch, and no separate runtime daemon required — one native binary runs the model, accelerates KV-cache prefix reuse, and secures tool execution behind a capability floor (`default_open` + structural safety floor by default, or opt-in `fail_closed` via `--posture fail_closed` / `--profile strict`). On an M3 or later Mac with 24 GB or more, start with [`fak run inkling2-mini`](#inkling-2-mini-the-first-run-default), which is in v0.58.0 and later.
 
 > **TL;DR — Two ways to chat with Qwen3.8 on macOS:**
 >
@@ -43,9 +43,9 @@ fak run inkling2-mini --max-tokens 256 "What is 2 + 2? Reply with the number onl
 
 **Requirements.**
 
-- A `darwin/arm64` build with CGo. The v0.59.0 installer supplies the
+- A `darwin/arm64` build with CGo. The v0.61.1 installer supplies the
   prebuilt Metal archive on Apple Silicon. To build that release locally, run
-  `go install github.com/anthony-chaudhary/fak/cmd/fak@v0.59.0` with CGo
+  `go install github.com/anthony-chaudhary/fak/cmd/fak@v0.61.1` with CGo
   enabled and the Xcode command line tools installed. A clone of `main` also works:
   `git clone --depth 1 https://github.com/anthony-chaudhary/fak.git`, then
   `cd fak && go build -o fak ./cmd/fak`.
@@ -376,7 +376,7 @@ Flags:
 
 ## 6. Option D: Protect coding agents with local Qwen3.8 (`fak guard`)
 
-Wrap existing coding agents (Claude Code, Codex, OpenCode) with your local Qwen3.8 model. The kernel provides in-memory model execution while enforcing a default-deny capability floor:
+Wrap existing coding agents (Claude Code, Codex, OpenCode) with your local Qwen3.8 model. The kernel provides in-memory model execution while enforcing a capability floor (`default_open` + structural safety floor by default; pass `--posture fail_closed` or `--profile strict` for strict default-deny):
 
 ```bash
 # Guard Claude Code using local Qwen3.8 GGUF

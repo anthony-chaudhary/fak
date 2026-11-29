@@ -39,10 +39,9 @@ witnessed signal proves the fault is fak's.**
 
 ## The pass (the shared five-step loop)
 
-1. **Run it** - `fak conflation-scorecard` (work-list), `--json` (payload),
+1. **Run it** - `fak score conflation` (or legacy alias `fak conflation-scorecard`) for the work-list, `--json` (payload),
    `--compare baseline.json` (prove the drop), `--markdown` (regenerate the committed
-   snapshot). The card is a Go verb now (`internal/conflationscore`); the old
-   `python tools/conflation_scorecard.py` was removed when the card was ported to Go.
+   snapshot). The card is a native Go verb (`internal/conflationscore`); no Python script exists.
 2. **Retire conflation_debt worst-first** - fix the heaviest KPI by **editing the prose**:
    add the OBSERVED label to an external value, or rewrite an attribution sentence so it
    names the provider-side cause and the single fak-fault signal. This pass changes only

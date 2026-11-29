@@ -20,14 +20,14 @@ fak tags every capability with exactly one of three honest states:
 | One statically-linked `fak` binary | Shipped | Runs an agentic tool loop where every tool call crosses one in-process syscall boundary. |
 | Process-level fusion | Shipped | Harness, reference monitor, vDSO, pre-flight, and context-MMU collapsed into one Go address space. No spawned hook, no IPC on the decide path (`TestNoOsExecOnHotPath`). |
 | Frozen, additive-only ABI | Shipped | A machine-checked contract over the syscall envelope and the discriminated-union Verdict (`TestABIGoldenFreeze`). |
-| Zero data races | Shipped | The whole module passes the Go race detector in the `race-detector` CI job; the Windows build box has no cgo, so it runs via WSL/Linux/CI. |
+| Zero data races | Shipped | The `race-detector` CI gate (`go test -race -count=1 -timeout=25m ./...`) is shipped; Windows hosts lack cgo so it runs via WSL/Linux/CI. Current full-module race qualification remains open (`67e01ad`, `10989c`, `5db875bd` race jobs cancelled 2026-10-17; see `docs/claims/the-product.md`). |
 | In-process adjudication latency check | Shipped | A subsystem regression sentinel timing the in-process fold against a spawned-hook baseline on the same machine. Deliberately not a production-readiness or throughput headline. |
 
 ## Adjudication and the capability floor
 
 | Feature | Status | What it does |
 |---|---|---|
-| Provable-deny / unprovable-defer | Shipped | Provable refusal returns Deny, anything unprovable returns Defer; default-deny on an empty policy. |
+| Provable-deny / unprovable-defer | Shipped | Provable refusal returns Deny, anything unprovable returns Defer; `default_open` by default (`adjudicator.DefaultPolicy()` / `fak guard`), with opt-in `fail_closed` (`--posture fail_closed` / `--profile strict`) or empty `kernel.Fold` failing closed (`DEFAULT_DENY`). |
 | Structured 17-reason refusal | Shipped | Refusals come from a closed 17-reason vocabulary with a bounded-disclosure witness (a SELF_MODIFY deny returns only the offending glob). |
 | Deny-as-value | Shipped | A refusal carries a derived disposition (RETRYABLE / WAIT / ESCALATE / TERMINAL) the loop consumes. |
 | Batch adjudication | Shipped | Adjudicating a set of calls in one pass equals the serial result. |
@@ -171,7 +171,7 @@ The gateway fronts any OpenAI-compatible upstream (a local engine or a cloud pro
 |---|---|---|
 | Native harness subagents by default | Shipped | Child task tools (`task_spawn`, `task_wait`, `task_status`, `task_cancel`) are enabled by default across `fak agent` and `fak harness` (#11414, #11840). |
 | Unified subagent effort slider | Shipped | 4-tier scale (`low/fast`, `med/standard`, `high/rigor`, `ultra/ultracode`) synchronizing model thinking tokens (0 to 4096) with subagent concurrency (1 to 16 tasks) and lane lease constraints. |
-| RadixKV subagent prefix sharing | Shipped | Subagents share root coordinator prefix via radix trie; eliminates $N \times P$ prompt prefill, achieving $\ge 97\%$ prompt cache reuse and $<13\text{ ms}$ TTFT. |
+| RadixKV subagent prefix sharing | Simulated | `[MODELED]` / `[SIMULATED]` workload projection (`BENCHMARK-AUTHORITY.md` #3809): subagents share root coordinator prefix via radix trie, estimating $\ge 97\%$ prompt cache reuse and $12.6\text{ ms}$ p50 TTFT; physical multi-agent execution on silicon remains pending. |
 | Context MMU zero-copy context sharing | Shipped | Child subagent context branches share parent memory pages via copy-on-write page table aliasing under UMA. |
 | Co-located continuous batching | Shipped | Stationary KV cache during tool I/O yields execution compute without reprefills or memory swaps upon tool completion. |
 

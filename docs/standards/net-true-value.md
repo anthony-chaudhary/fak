@@ -19,7 +19,7 @@ deploy — not the worst thing they could have done instead.
 This is not a new gate. It is the *name* for a discipline the repo already runs in pieces
 ([`CLAIMS.md`](https://github.com/anthony-chaudhary/fak/blob/main/CLAIMS.md) tags, the baseline-letter convention in
 [`BENCHMARK-AUTHORITY.md`](https://github.com/anthony-chaudhary/fak/blob/main/BENCHMARK-AUTHORITY.md), the conflation and default-value
-scorecards, the salience register). The table at the end binds each rubric question to the
+scorecards, the salience register), and fits inside the five-layer [epistemic integrity standard](epistemic-integrity.md). The table at the end binds each rubric question to the
 stick that mechanizes it, so this page is a lens over evidence, not prose on top of it.
 
 ## The rubric — six questions a gain must answer

@@ -110,7 +110,7 @@ For transient locks (`MERGE_IN_PROGRESS`, `COLLISION_RISK`, `LOCK_BUSY`), run `g
 
 ## Releasing, planning, and doc map
 
-Use `/release` ([`docs/releases-channel.md`](docs/releases-channel.md), [`docs/on-demand-releases.md`](docs/on-demand-releases.md)); rollback: [`docs/ROLLBACK.md`](docs/ROLLBACK.md). Keep plans accurate ([`docs/progress-state-defaults.md`](docs/progress-state-defaults.md), `fak plan-audit`) in the same commit.
+Use `/release` ([`docs/releases-channel.md`](docs/releases-channel.md), [`docs/on-demand-releases.md`](docs/on-demand-releases.md)); rollback: [`docs/ROLLBACK.md`](docs/ROLLBACK.md). Keep plans accurate ([`docs/progress-state-defaults.md`](docs/progress-state-defaults.md), `fak-dev plan-audit`) in the same commit. Enforce 5-layer [epistemic integrity](docs/standards/epistemic-integrity.md) (`fak score epistemic`): never extrapolate baselines or `0/0` passes, require quality-parity + anti-caching checks beside ML speedups, and surface opt-in/modeled/caveat bounds inline.
 
 | Need | Read |
 |---|---|

@@ -133,9 +133,10 @@ integration, and network failures and verify the actual remote result.
 > [Licensing](#licensing--read-this-before-your-first-pr).
 
 1. **Maintainers and in-repo agents only — once per clone.** Work from the repository root
-   on `main`; this repository does not use contributor feature branches. Install the
-   repository hooks with `python tools/install_trunk_guard.py` if
-   `git config --get core.hooksPath` does not report `tools/githooks`. The guard polices
+   on `main`; this repository does not use contributor feature branches. Ensure the
+   repository hooks are pointed at `.githooks` (`git config core.hooksPath .githooks`;
+   legacy clones may still point to `tools/githooks` via `python tools/install_trunk_guard.py`) if
+   `git config --get core.hooksPath` does not report `.githooks`. The guard polices
    direct commits to *this* shared `main`; it has no role in a fork, so skip it entirely if
    you are opening a pull request.
 2. **Everyone — the compile check.** If `fak-dev` is not already on your `PATH`, install it

@@ -94,7 +94,7 @@ fak debt-lanes --lane <lane-name> --json
 1. **Dual-Repo Companion**:
    - If working in `fak` (`internal/<lane>`), check `Related.CompanionUnitOfWork` for counterpart in `fak-private` (`platform/<lane>`).
    - If working in `fak-private`, check counterpart in `fak` (`internal/<lane>` or `pkg/<lane>`).
-   - Run `go run ./cmd/fak-boundary explain <unit_of_work>` before making cross-repo edits to ensure 5-gate compliance.
+   - Run `go -C ../fak-private run ./cmd/fak-boundary explain <unit_of_work>` (from `fak`; in `fak-private` run `go run ./cmd/fak-boundary explain <unit_of_work>`) before making cross-repo edits to ensure 5-gate compliance.
 2. **Blast Radius & Inbound Dependents**:
    - Inspect `Related.Dependents` (packages importing this lane). Core leaves with >10 dependents require non-breaking public APIs.
    - Inspect `Related.Dependencies` (packages imported by this lane).

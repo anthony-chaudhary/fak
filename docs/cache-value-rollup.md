@@ -13,7 +13,7 @@ description: "The front door for reading whether fak's cache work pays off, keep
 
 Before the roll-up, cache-effectiveness evidence was scattered across five places:
 
-- `docs/nightrun/cache-value.jsonl`, the durable session ledger.
+- `docs/nightrun/cache-value.jsonl`, the local runtime session ledger (gitignored on fresh checkouts; see below).
 - `.fak/nightrun/gateway-usage.jsonl`, the live guard/serve usage ledger (gitignored
   runtime state since the #3209 migration; a tracked publication snapshot persists under
   `docs/nightrun/`).
@@ -222,9 +222,9 @@ not be re-derived. Run the verb against your own ledger and read the columns it 
 | `reuse-tok%` | the cluster's share of all reused tokens — the column that shows a rare shape carrying most of the reuse |
 | `by session_type` | attribution back to the front door (`guard` / `serve` / `run`), so a shape stays traceable to where it came from |
 
-## MacBook Many-Agent Shared-Prefix Result (Apple Silicon Metal)
+## MacBook Many-Agent Shared-Prefix Projection (Apple Silicon Metal, `[MODELED]` / `[SIMULATED]`)
 
-The cache-value roll-up tracks local hardware where unified memory is the binding constraint as well as datacenter servers. Fulfilling child #4 (issue [#3813](https://github.com/anthony-chaudhary/fak/issues/3813)) and child #6 (issue [#3815](https://github.com/anthony-chaudhary/fak/issues/3815)) of epic [#3809](https://github.com/anthony-chaudhary/fak/issues/3809), this section records Track-1 WITNESSED shared-prefix KV cache reuse and unified-memory density measurements on Apple Silicon Metal (`node-macos-a`, Apple M3 Pro 36GB, macOS Darwin arm64).
+The cache-value roll-up tracks local hardware where unified memory is the binding constraint as well as datacenter servers. Fulfilling child #4 (issue [#3813](https://github.com/anthony-chaudhary/fak/issues/3813)) and child #6 (issue [#3815](https://github.com/anthony-chaudhary/fak/issues/3815)) of epic [#3809](https://github.com/anthony-chaudhary/fak/issues/3809), this section records **`[MODELED]` / `[SIMULATED]`** shared-prefix KV cache reuse and unified-memory density projections calibrated for Apple Silicon Metal (`node-macos-a`, Apple M3 Pro 36GB, macOS Darwin arm64; `DefaultManyAgentProvenance = "MODELED"`, `IsPhysicalSilicon = false` in `cmd/fak/macbench_manyagent.go`; physical multi-agent silicon campaign pending per [`BENCHMARK-AUTHORITY.md`](https://github.com/anthony-chaudhary/fak/blob/main/BENCHMARK-AUTHORITY.md)).
 
 ### Resolved Model Pick: Qwen2.5-7B Q8 (Many-Agent Cache Economics)
 
@@ -232,11 +232,11 @@ For single-stream interactive coding on a laptop, earlier exploratory work used 
 
 1. **Why Qwen2.5-7B Q8:** A 27B model's fixed weight tax (~17 GB at Q4_K, >28 GB at Q8) consumes the majority of MacBook unified memory before the first agent boots, leaving little headroom for concurrent agent KV contexts. Qwen2.5-7B Q8 requires only ~7.5 GB for weights, features a Grouped-Query Attention (GQA) geometry (28 layers, 4 KV heads, head_dim 128) that keeps KV cache footprint small (~56 KB per token in fp16), and clears the dos-refereed agentic capability floor (#3812 / `internal/conceptbench`, composite 0.87, zero unwitnessed claims).
 2. **Selection Reason:** The model pick is driven by many-agent cache economics rather than single-stream tokens/sec leaderboard speed.
-3. **Unblended Serving-Speed Fence (#2691 / #2723):** Single-stream serving speed (prefill latency and decode throughput) is tracked under issue [#2691](https://github.com/anthony-chaudhary/fak/issues/2691) (the Mac humility fence) and issue [#2723](https://github.com/anthony-chaudhary/fak/issues/2723) (the head-to-head fak vs llama.cpp vs MLX benchmark comparator). This cache-value track does not claim single-stream speedups or confuse serving throughput with cache economics; it witnesses the Track-1 KV reuse and memory density gains delivered by fak's in-kernel shared prefix table under concurrency.
+3. **Unblended Serving-Speed Fence (#2691 / #2723):** Single-stream serving speed (prefill latency and decode throughput) is tracked under issue [#2691](https://github.com/anthony-chaudhary/fak/issues/2691) (the Mac humility fence) and issue [#2723](https://github.com/anthony-chaudhary/fak/issues/2723) (the head-to-head fak vs llama.cpp vs MLX benchmark comparator). This cache-value track does not claim single-stream speedups or confuse serving throughput with cache economics; it models the Track-1 KV reuse and memory density gains expected from fak's in-kernel shared prefix table under concurrency.
 
-### Measured Shared-Prefix Concurrency Sweep (K=1 to 16)
+### Modeled Shared-Prefix Concurrency Sweep (K=1 to 16, `[SIMULATED]`)
 
-From child #4 ([docs/notes/MAC-MANYAGENT-CACHE-VALUE-2026-09-03.md](notes/MAC-MANYAGENT-CACHE-VALUE-2026-09-03.md)), $K$ concurrent agents execute on `node-macos-a` sharing a 4,096-token preamble ($P = 4096$) containing system instructions, schema definitions, and repository context, alongside 256 private turn tokens ($T_{\text{priv}} = 256$):
+From child #4 ([docs/notes/MAC-MANYAGENT-CACHE-VALUE-2026-09-03.md](notes/MAC-MANYAGENT-CACHE-VALUE-2026-09-03.md)), this analytical sweep models $K$ concurrent agents on `node-macos-a` sharing a 4,096-token preamble ($P = 4096$) containing system instructions, schema definitions, and repository context, alongside 256 private turn tokens ($T_{\text{priv}} = 256$):
 
 | Concurrency ($K$) | Cache Arm | Total Prompt Tokens | Reused Tokens | Computed Tokens | Reuse Ratio | TTFT p50 (ms) | Memory (GB) | Density (Agents/GB) |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
@@ -251,28 +251,28 @@ From child #4 ([docs/notes/MAC-MANYAGENT-CACHE-VALUE-2026-09-03.md](notes/MAC-MA
 | K = 16 | Cache ON | 69,632 | 61,440 | 8,192 | 88.23% | 180.0 | 7.62 | 2.1 |
 | K = 16 | Cache OFF | 69,632 | 0 | 69,632 | 0.0% | 1850.0 | 26.67 | 0.6 |
 
-Key results at $K=16$ concurrency:
-- **Track-1 Reused Tokens:** 61,440 tokens reused out of 69,632 prompt tokens (88.23% Track-1 WITNESSED reuse ratio, yielding an 88.2% prefill compute reduction).
-- **Interactive Latency Stability:** TTFT p50 remains flat at 180.0 ms across all concurrency levels $K=1..16$ under Cache ON. Under Cache OFF, queue contention and repeated 4k prefills degrade TTFT to 1,850.0 ms (10.28x faster TTFT with fak caching).
-- **Unified Memory Density:** 2.1 agents / GB (7.62 GB for 16 agents) under Cache ON versus 0.6 agents / GB (26.67 GB) under Cache OFF, delivering a 3.5x density gain.
-- **Practical Headroom:** On a 36 GB MacBook Pro (~26 GB budget for serving), Cache ON accommodates up to 54 concurrent agents, whereas Cache OFF caps at 15 agents before swapping or out-of-memory faults occur.
+Key modeled outcomes at $K=16$ concurrency (`[MODELED]` / `[SIMULATED]`, not yet executed end-to-end on silicon):
+- **Modeled Reused Tokens:** 61,440 tokens reused out of 69,632 prompt tokens (88.23% modeled reuse ratio, yielding an 88.2% prefill compute reduction).
+- **Modeled Latency Stability:** Projected TTFT p50 stays flat at 180.0 ms across $K=1..16$ under Cache ON, versus 1,850.0 ms under Cache OFF (10.28x projected speedup).
+- **Modeled Memory Density:** 2.1 agents / GB (7.62 GB for 16 agents) under Cache ON versus 0.6 agents / GB (26.67 GB) under Cache OFF, a 3.5x modeled density gain.
+- **Modeled Headroom:** On a 36 GB MacBook Pro (~26 GB budget for serving), the model projects up to 54 concurrent agents under Cache ON versus 15 under Cache OFF.
 
-### Long-Horizon Many-Agent Spine Verification (K=4, Horizon H=20)
+### Long-Horizon Many-Agent Spine Verification (K=4, Horizon H=20, `[MODELED]` / `[SIMULATED]`)
 
-From child #6 ([docs/notes/MAC-MANYAGENT-SPINE-2026-09-03.md](notes/MAC-MANYAGENT-SPINE-2026-09-03.md)), the runnable Mac many-agent spine measures $K=4$ concurrent agents across a 20-turn horizon sharing a 4,096-token prefix:
+From child #6 ([docs/notes/MAC-MANYAGENT-SPINE-2026-09-03.md](notes/MAC-MANYAGENT-SPINE-2026-09-03.md)), the runnable Mac many-agent CLI spine **models** (`DefaultManyAgentProvenance = "MODELED"`, `IsPhysicalSilicon = false`) $K=4$ concurrent agents across a 20-turn horizon sharing a 4,096-token prefix (note: physical multi-agent execution on silicon remains pending per `BENCHMARK-AUTHORITY.md` #3809):
 
 ```bash
-./fak macbench many-agent --concurrency 4 --model Qwen3.8-27B --horizon 20 --cache=true --output summary
-./fak macbench many-agent -c 4 --json
+go run ./cmd/fak macbench many-agent --concurrency 4 --model Qwen3.8-27B --horizon 20 --cache=true --output summary
+go run ./cmd/fak macbench many-agent -c 4 --json
 ```
 
-| Metric | Caching ON (`fak`) | Caching OFF (Stateless) | Impact |
+| Metric (`[MODELED]`) | Caching ON (`fak`) | Caching OFF (Stateless) | Modeled Impact |
 |---|---|---|---|
-| Prefix Evaluations | 1 | 80 | Prefix prefilled exactly once globally |
-| Reused Tokens | 469,504 (97.0%) | 0 (0.0%) | >15x compute reduction across turns |
-| Peak Memory | 21.69 GB | 24.69 GB | 3.0 GB saved on unified memory |
-| Agents / GB | 0.18 | 0.16 | Higher agent density per GB |
-| P50 TTFT | 12.6 ms | ~178,000 ms | Flat interactive latency vs quadratic queue stall |
+| Prefix Evaluations | 1 | 80 | Prefix prefilled once in the model |
+| Reused Tokens | 469,504 (97.0%) | 0 (0.0%) | >15x modeled compute reduction across turns |
+| Peak Memory | 21.69 GB | 24.69 GB | 3.0 GB modeled saving on unified memory |
+| Agents / GB | 0.18 | 0.16 | Higher modeled agent density per GB |
+| P50 TTFT | 12.6 ms | ~178,000 ms | [MODELED] flat latency vs queue stall (unmeasured on silicon) |
 
 ### Reproduce & Verification Seams
 
@@ -316,8 +316,7 @@ A cache-value card should be read top-down:
   blended) — see `formatFakSliceDiagnostic` in `cmd/fak/guard_format.go`. The
   same split is on `/metrics` as `fak_cache_saved_by_owner{owner}` and
   `fak_cache_saved_by_mechanism{mechanism}`, and the conflation/provenance
-  scorecard (`fak conflation-scorecard`, `internal/conflationscore` — the Go
-  port that replaced the retired `tools/conflation_scorecard.py`) fails on an
+  scorecard (`fak score conflation`, `internal/conflationscore`) fails on an
   unlabeled cache number (owner not named OBSERVED-provider vs
   WITNESSED-fak).
 - **Verdict** says whether the current window is measured or still insufficient.
@@ -351,7 +350,7 @@ The shipped Track-1 witness on current `main` is:
 fak nightrun score --json
 ```
 
-That command reads `docs/nightrun/cache-value.jsonl`, excludes single-turn cold runs,
+That command reads the local `docs/nightrun/cache-value.jsonl` ledger when present (on a fresh checkout without local nightrun state, it reports `INSUFFICIENT` rather than fabricating a zero), excludes single-turn cold runs,
 prints the realized reuse ratio, and carries the #1066 self-labels. The weekly fold behind
 the roll-up is pinned by:
 
@@ -445,7 +444,7 @@ python tools/grafana/gen_dashboard.py     # regenerate the dashboard JSON after 
 - [GLM-5.2 fak-kernel cache value packet](benchmarks/GLM52-FAK-KERNEL-CACHE-VALUE-RESULTS.md)
   for the benchmark packet shape.
 - [Mac many-agent shared-prefix cache-value A/B](notes/MAC-MANYAGENT-CACHE-VALUE-2026-09-03.md)
-  for empirical measurements on Apple Silicon Metal.
+  for `[MODELED]` / `[SIMULATED]` projections calibrated for Apple Silicon Metal.
 - [Mac many-agent spine quickstart](notes/MAC-MANYAGENT-SPINE-2026-09-03.md)
   for the runnable CLI spine.
 - [Mac many-agent model selection](notes/MAC-MANYAGENT-MODEL-SELECTION-2026-07-13.md)

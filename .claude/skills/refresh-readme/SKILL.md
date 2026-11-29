@@ -205,11 +205,10 @@ half runs on a fixed cadence, and this skill is the acting half it hands work to
    `enabled` entry in [`tools/control_pane.loops.json`](../../../tools/control_pane.loops.json),
    wired to `python tools/readme_freshness_audit.py --json`. It sits alongside the
    other front-door checking layers (`memory-recall-audit`, `docs-scorecard`, …).
-2. **It runs daily, unattended.** [`.github/workflows/garden.yml`](../../../.github/workflows/garden.yml)
-   runs `fak garden` on a daily `cron` (06:23 UTC), and `fak garden` folds the
+2. **It runs on a recurring cadence.** `fak garden` folds the
    fleet **loop-audit** — which runs every enabled gardening loop once, this one
-   included. So the README is re-checked against the filesystem, `VERSION`, and
-   `BENCHMARK-AUTHORITY` every day, whether or not anyone asked.
+   included — so the README is re-checked against the filesystem, `VERSION`, and
+   `BENCHMARK-AUTHORITY` routinely, whether or not anyone asked.
 3. **The loop itself is watched.** The `gardening-loops-audit` meta-loop flags
    `readme-freshness` as BROKEN if its status command ever stops running — the
    loop can't silently rot into a no-op.
