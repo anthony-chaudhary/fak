@@ -11,6 +11,7 @@
 namespace ink2pa {
 
 constexpr int kHD = 128, kRL = 16, kG = 3, kKS = kHD + 8; // padded smem row: conflict-free ldmatrix
+constexpr int kFastQW = 2, kFastKT = 16, kFastREL = 1, kFastPIPE = 1;
 
 __device__ __forceinline__ void mma16816(float c[4], const uint32_t a[4], uint32_t b0, uint32_t b1) {
   asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, "
@@ -527,17 +528,34 @@ static int ink2p_attend_v2_launch(const float *q, const float *r, const float *s
   return ink2_last_error();
 }
 
+static bool ink2p_attend_v2_shape(int heads, int kvHeads, int headDim, int relLen, int T) {
+  return headDim == kHD && relLen == kRL && kvHeads >= 1 && heads == kG * kvHeads && T >= 1;
+}
+
 } // namespace ink2pa
 
 extern "C" int fcuda_ink2p_attend_v2(const float *q, const float *r, const float *sinks, const float *relBias,
                                      const float *kcache, const float *vcache, float *out, int heads, int kvHeads,
                                      int headDim, int relLen, int extent, int window, int cap, float scale, int pos0,
                                      int T) {
-  if (headDim != ink2pa::kHD || relLen != ink2pa::kRL || kvHeads < 1 || heads != ink2pa::kG * kvHeads || T < 1)
+  if (!ink2pa::ink2p_attend_v2_shape(heads, kvHeads, headDim, relLen, T))
     return fcuda_ink2p_attend(q, r, sinks, relBias, kcache, vcache, out, heads, kvHeads, headDim, relLen, extent,
                               window, cap, scale, pos0, T);
-  return ink2pa::ink2p_attend_v2_launch<2, 16, 1, 1>(q, r, sinks, relBias, kcache, vcache, out, heads, kvHeads, extent,
-                                               window, cap, scale, pos0, T);
+  using namespace ink2pa;
+  return ink2p_attend_v2_launch<kFastQW, kFastKT, kFastREL, kFastPIPE>(
+      q, r, sinks, relBias, kcache, vcache, out, heads, kvHeads, extent, window, cap, scale, pos0, T);
+}
+
+extern "C" int fcuda_ink2p_attend_v2_posdev(const float *q, const float *r, const float *sinks, const float *relBias,
+                                            const float *kcache, const float *vcache, float *out, int heads, int kvHeads,
+                                            int headDim, int relLen, int extent, int window, int cap, float scale,
+                                            const int *posDev, int T) {
+  using namespace ink2pa;
+  if (!posDev || cap < 1 || !ink2p_attend_v2_shape(heads, kvHeads, headDim, relLen, T))
+    return (int)cudaErrorInvalidValue;
+  return ink2p_attend_v2_launch<kFastQW, kFastKT, kFastREL, kFastPIPE>(
+      q, r, sinks, relBias, kcache, vcache, out, heads, kvHeads, extent, window, cap, scale, 0, T, nullptr, nullptr,
+      posDev);
 }
 
 // fcuda_ink2p_attend_v2 over f16 caches (cap * kvDim halves per row). The float scalar
@@ -546,11 +564,12 @@ extern "C" int fcuda_ink2p_attend_v2_h(const float *q, const float *r, const flo
                                        const void *kcache, const void *vcache, float *out, int heads, int kvHeads,
                                        int headDim, int relLen, int extent, int window, int cap, float scale, int pos0,
                                        int T) {
-  if (headDim != ink2pa::kHD || relLen != ink2pa::kRL || kvHeads < 1 || heads != ink2pa::kG * kvHeads || T < 1)
+  if (!ink2pa::ink2p_attend_v2_shape(heads, kvHeads, headDim, relLen, T))
     return (int)cudaErrorInvalidValue;
-  return ink2pa::ink2p_attend_v2_launch<2, 16, 1, 1, __half>(q, r, sinks, relBias, (const __half *)kcache,
-                                                            (const __half *)vcache, out, heads, kvHeads, extent,
-                                                            window, cap, scale, pos0, T);
+  using namespace ink2pa;
+  return ink2p_attend_v2_launch<kFastQW, kFastKT, kFastREL, kFastPIPE, __half>(
+      q, r, sinks, relBias, (const __half *)kcache, (const __half *)vcache, out, heads, kvHeads, extent,
+      window, cap, scale, pos0, T);
 }
 
 // fcuda_ink2p_attend_v2 over OCP E4M3FN caches with per-(token, kvHead) F32 scales.

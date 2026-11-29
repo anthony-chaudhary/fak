@@ -1119,7 +1119,13 @@ __global__ void k_ink2_qkv_post(float *q, float *r, const float *k, const float 
 // denominator serially in key order, the output thread-per-dim in key order.
 #define INK2_ATT_THREADS 512
 #define INK2_ATT_GROUPS 4
-template <class T, bool NVFP4 = false, bool AsymK8V4 = false>
+template <bool Packed>
+static __device__ __forceinline__ int ink2_attend_cache_lane(const float *meta, int seq) {
+  if constexpr (Packed) return ink2_pos(meta + 1);
+  return seq;
+}
+
+template <class T, bool NVFP4 = false, bool AsymK8V4 = false, bool Packed = false>
 __global__ void __launch_bounds__(INK2_ATT_THREADS) k_ink2_attend(const float *q, const float *r, const float *sinks, const float *relBias,
                               const T *kcache, const T *vcache, double *scores, float *out,
                               const float *meta, int heads, int kvHeads, int headDim, int relLen,
@@ -1132,11 +1138,12 @@ __global__ void __launch_bounds__(INK2_ATT_THREADS) k_ink2_attend(const float *q
   q = ink2_row(q, sq.q, seq);
   r = ink2_row(r, sq.r, seq);
   sinks = ink2_row(sinks, sq.sinks, seq);
-  kcache = ink2_row(kcache, sq.kc, seq);
-  vcache = ink2_row(vcache, sq.vc, seq);
+  meta = ink2_row(meta, sq.meta, seq);
+  const int cache_lane = ink2_attend_cache_lane<Packed>(meta, seq);
+  kcache = ink2_row(kcache, sq.kc, cache_lane);
+  vcache = ink2_row(vcache, sq.vc, cache_lane);
   scores = ink2_row(scores, sq.scores, seq);
   out = ink2_row(out, sq.out, seq);
-  meta = ink2_row(meta, sq.meta, seq);
   const int kvh = h / (heads / kvHeads);
   const int kvDim = kvHeads * headDim;
   const int pos = ink2_pos(meta);
@@ -2006,25 +2013,25 @@ extern "C" int fcuda_ink2_attend(const float *q, const float *r, const float *si
 // scores holds st's scores stride (floats) per sequence, so sequences never share it.
 // The split/reference choice is made once for every row by the same rule a single
 // sequence applies, and the two are bit-identical anyway.
-template <class T, bool NVFP4 = false, bool AsymK8V4 = false>
+template <class T, bool NVFP4 = false, bool AsymK8V4 = false, bool Packed = false>
 static int ink2_attend_seq(const float *q, const float *r, const float *sinks, const float *relBias, const T *kcache,
                            const T *vcache, double *scores, float *out, const float *meta, int heads, int kvHeads,
                            int headDim, int relLen, int extent, int window, int cap, float scale, const Ink2Seq &sq,
-                           int C, const void *kscale = nullptr, const void *vscale = nullptr) {
-  if (ink2_attend_split<T, NVFP4, AsymK8V4>(q, r, sinks, relBias, kcache, vcache, scores, out, meta, heads, kvHeads,
-                                            headDim, relLen, extent, window, cap, scale, sq, C, kscale, vscale))
+                           int C, const void *kscale = nullptr, const void *vscale = nullptr, bool packed_tree = false) {
+  if (ink2_attend_split<T, NVFP4, AsymK8V4, Packed>(q, r, sinks, relBias, kcache, vcache, scores, out, meta, heads, kvHeads,
+                                                    headDim, relLen, extent, window, cap, scale, sq, C, kscale, vscale, packed_tree))
     return ink2_last_error();
   const size_t smem = (size_t)cap * sizeof(float);
   if (smem + INK2_SMEM_STATIC_ALLOWANCE > 48 * 1024) {
     const cudaError_t oe =
-        cudaFuncSetAttribute(k_ink2_attend<T, NVFP4, AsymK8V4>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
+        cudaFuncSetAttribute(k_ink2_attend<T, NVFP4, AsymK8V4, Packed>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
     if (oe != cudaSuccess) {
       cudaGetLastError();
       return (int)oe;
     }
   }
   const dim3 g(heads, C);
-  FCUDA_TS("k_ink2_attend", g, (k_ink2_attend<T, NVFP4, AsymK8V4><<<g, INK2_ATT_THREADS, smem, g_stream>>>(
+  FCUDA_TS("k_ink2_attend", g, (k_ink2_attend<T, NVFP4, AsymK8V4, Packed><<<g, INK2_ATT_THREADS, smem, g_stream>>>(
       q, r, sinks, relBias, kcache, vcache, scores, out, meta, heads, kvHeads, headDim, relLen, extent, window, cap,
       scale, sq, kscale, vscale)));
   return ink2_last_error();
@@ -2083,6 +2090,20 @@ extern "C" int fcuda_ink2_attend_asym(const float *q, const float *r, const floa
     return (int)cudaErrorInvalidValue;
   return ink2_attend_seq<uint8_t, false, true>(q, r, sinks, relBias, kcache, vcache, scores, out, meta, heads, kvHeads,
                                                headDim, relLen, extent, window, cap, scale, Ink2Seq{}, 1, kscale, vscale);
+}
+
+// Packed query metadata is [position, cache-lane] in integer bits, one pair per query.
+extern "C" int fcuda_ink2_attend_packed(const float *q, const float *r, const float *sinks, const float *relBias,
+                                        const float *kcache, const float *vcache, double *scores, float *out,
+                                        const float *meta, int heads, int kvHeads, int headDim, int relLen, int extent,
+                                        int window, int cap, float scale, const long long *st, int n, int packed_tree) {
+  if (!st || !meta || headDim < 1 || headDim > 256 || INK2_ATT_THREADS / headDim > INK2_ATT_GROUPS ||
+      n < 1 || n > 56 || (st[10] & 1) != 0 || st[12] != 2)
+    return (int)cudaErrorInvalidValue;
+  const Ink2Seq sq = ink2_seq_strides(st);
+  return ink2_attend_seq<float, false, false, true>(q, r, sinks, relBias, kcache, vcache, scores, out, meta, heads,
+                                                    kvHeads, headDim, relLen, extent, window, cap, scale, sq, n,
+                                                    nullptr, nullptr, packed_tree != 0);
 }
 
 extern "C" int fcuda_ink2_sigmoid_mul(float *x, const float *gate, int n) {
@@ -2267,7 +2288,7 @@ extern "C" int fcuda_ink2_graph_launch(void) {
 
 // Extra capture slots beside the decode graph (slot 0): a speculative session keeps
 // its draft graph and a verify and a commit graph per chunk width here.
-#define INK2_GRAPH_SLOTS 24
+#define INK2_GRAPH_SLOTS 64
 static cudaGraphExec_t g_ink2_slot_exec[INK2_GRAPH_SLOTS] = {};
 
 extern "C" int fcuda_ink2_graph_end_slot(int slot) {

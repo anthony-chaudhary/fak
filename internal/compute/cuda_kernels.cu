@@ -244,6 +244,8 @@ static int g_qwen35_gdn_test_fault_stage = 0;
 #include "cuda/q4k_shared_input.cuh"
 #include "cuda/q4k_shared_input_qualification.cuh"
 #include "cuda/q56k_mmq.cuh"
+#include "cuda/certified_q5_probe.cuh"
+#include "cuda/certified_q5_prepared.cuh"
 #include "cuda/quant_matmul.cuh"
 #include "cuda/q3k_matmul.cuh"
 #include "cuda/q3k_mmvq.cuh"
@@ -297,7 +299,15 @@ static int g_qwen35_gdn_test_fault_stage = 0;
 #include "cuda/inkling2_dspark.cuh"
 #include "cuda/inkling2_dspark_markov.cuh"
 #include "cuda/inkling2_verify_rows.cuh"
+#include "cuda/certified_q5_filter.cuh"
+#include "cuda/certified_q5_filter_tiled.cuh"
+#include "cuda/certified_q5_rescore.cuh"
+#include "cuda/certified_q5_dense_fallback.cuh"
+#include "cuda/inkling2_kquant_packed.cuh"
+#include "cuda/inkling2_q8_packed.cuh"
+#include "cuda/inkling2_verify_f32_packed.cuh"
 #include "cuda/inkling2_prefill_misc.cuh"
+#include "cuda/inkling2_conv_fast_log_batch.cuh"
 #include "cuda/inkling2_prefill_dense.cuh"
 #include "cuda/inkling2_prefill_nvfp4.cuh"
 #include "cuda/inkling2_prefill_attn.cuh"
@@ -324,3 +334,12 @@ static int g_qwen35_gdn_test_fault_stage = 0;
 #include "cuda/megakernel_taskgraph.cuh"
 #endif
 #include "cuda/dfly2_dsa.cuh"
+
+#include "cuda/inkling2_dflash_conv.cuh"
+
+#include "cuda/inkling2_dflash_linear.cuh"
+#include "cuda/inkling2_dflash_linear_pair.cuh"
+#include "cuda/inkling2_dflash_linear_quad.cuh"
+#include "cuda/inkling2_dflash_linear_tc.cuh"
+
+#include "cuda/inkling2_dflash_select.cuh"

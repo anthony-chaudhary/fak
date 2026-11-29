@@ -384,12 +384,11 @@ extern "C" int fcuda_ink2p_ctrl_batch_v2(const float *const *ptrs, int nj, float
 #define INK2M_CV_CH 32
 #define INK2M_CV_TOK 32
 
-template <int KN>
-__global__ void __launch_bounds__(256) k_ink2m_conv(const float *x, const float *w, const float *dyn, float *hist,
-                                                    float *out, const float *resid, int n, int heads, float norm,
-                                                    int T) {
+template <int KN, bool JOURNAL>
+__device__ __forceinline__ void ink2m_conv_body(const float *x, const float *w, const float *dyn, float *hist,
+                                               float *out, const float *resid, int n, int heads, float norm, int T,
+                                               float (*xs)[INK2M_CV_CH], float *journal) {
   constexpr int kn = KN;
-  __shared__ float xs[INK2M_CV_TOK + INK2P_MAX_KN][INK2M_CV_CH];
   const int lc = threadIdx.x & 31, row = threadIdx.x >> 5;
   const int c = blockIdx.x * INK2M_CV_CH + lc, t0 = blockIdx.y * INK2M_CV_TOK;
   const int past = kn - 1;
@@ -397,7 +396,14 @@ __global__ void __launch_bounds__(256) k_ink2m_conv(const float *x, const float 
   for (int r = row; r < INK2M_CV_TOK + past; r += 8) {
     const int tok = t0 - past + r;
     float v = 0.f;
-    if (cok && tok < T) v = tok >= 0 ? x[(size_t)tok * n + c] : hist[(size_t)c * past + (tok + past)];
+    if (cok && tok < T) {
+      v = tok >= 0 ? x[(size_t)tok * n + c] : hist[(size_t)c * past + (tok + past)];
+      if constexpr (JOURNAL) {
+        // The first tile owns the entry history. Each tile owns its new inputs,
+        // excluding overlap read from the preceding tile.
+        if (t0 == 0 || tok >= t0) journal[(size_t)c * (past + T) + (past + tok)] = v;
+      }
+    }
     xs[r][lc] = v;
   }
   __syncthreads();
@@ -434,12 +440,44 @@ __global__ void __launch_bounds__(256) k_ink2m_conv(const float *x, const float 
   }
 }
 
-extern "C" int fcuda_ink2p_conv_v2(const float *x, const float *w, const float *dyn, float *hist, float *out,
-                                   const float *resid, int n, int heads, int kn, float norm, int T) {
+template <int KN>
+__global__ void __launch_bounds__(256) k_ink2m_conv(const float *x, const float *w, const float *dyn, float *hist,
+                                                   float *out, const float *resid, int n, int heads, float norm,
+                                                   int T) {
+  __shared__ float xs[INK2M_CV_TOK + INK2P_MAX_KN][INK2M_CV_CH];
+  ink2m_conv_body<KN, false>(x, w, dyn, hist, out, resid, n, heads, norm, T, xs, nullptr);
+}
+
+template <int KN>
+__global__ void __launch_bounds__(256) k_ink2m_conv_log(const float *x, const float *w, const float *dyn, float *hist,
+                                                       float *out, const float *resid, int n, int heads, float norm,
+                                                       int T, float *journal) {
+  __shared__ float xs[INK2M_CV_TOK + INK2P_MAX_KN][INK2M_CV_CH];
+  ink2m_conv_body<KN, true>(x, w, dyn, hist, out, resid, n, heads, norm, T, xs, journal);
+}
+
+template <int KN, bool JOURNAL>
+static void ink2m_conv_launch(dim3 grid, const float *x, const float *w, const float *dyn, float *hist, float *out,
+                              const float *resid, int n, int heads, float norm, int T, float *journal) {
+  if constexpr (JOURNAL) {
+    FCUDA_TS("k_ink2m_conv_log", grid, k_ink2m_conv_log<KN><<<grid, 256, 0, g_stream>>>(
+        x, w, dyn, hist, out, resid, n, heads, norm, T, journal));
+  } else {
+    FCUDA_TS("k_ink2m_conv", grid, k_ink2m_conv<KN><<<grid, 256, 0, g_stream>>>(
+        x, w, dyn, hist, out, resid, n, heads, norm, T));
+  }
+}
+
+template <bool JOURNAL>
+static int ink2m_conv_v2(const float *x, const float *w, const float *dyn, float *hist, float *out,
+                         const float *resid, int n, int heads, int kn, float norm, int T, float *journal) {
   if (kn < 1 || kn > INK2P_MAX_KN) return (int)cudaErrorInvalidValue;
   const dim3 grid((n + INK2M_CV_CH - 1) / INK2M_CV_CH, (T + INK2M_CV_TOK - 1) / INK2M_CV_TOK);
   switch (kn) {
-#define INK2M_CONV_CASE(K)                                                                                         case K:                                                                                                           FCUDA_TS("k_ink2m_conv", grid, k_ink2m_conv<K><<<grid, 256, 0, g_stream>>>(x, w, dyn, hist, out, resid, n, heads,                                                                               norm, T));                            break;
+#define INK2M_CONV_CASE(K)                                                                        \
+  case K:                                                                                        \
+    ink2m_conv_launch<K, JOURNAL>(grid, x, w, dyn, hist, out, resid, n, heads, norm, T, journal);    \
+    break;
     INK2M_CONV_CASE(1)
     INK2M_CONV_CASE(2)
     INK2M_CONV_CASE(3)
@@ -451,6 +489,17 @@ extern "C" int fcuda_ink2p_conv_v2(const float *x, const float *w, const float *
 #undef INK2M_CONV_CASE
   }
   return ink2_last_error();
+}
+
+extern "C" int fcuda_ink2p_conv_v2(const float *x, const float *w, const float *dyn, float *hist, float *out,
+                                   const float *resid, int n, int heads, int kn, float norm, int T) {
+  return ink2m_conv_v2<false>(x, w, dyn, hist, out, resid, n, heads, kn, norm, T, nullptr);
+}
+
+extern "C" int fcuda_ink2p_conv_v2_log(const float *x, const float *w, const float *dyn, float *hist, float *out,
+                                       const float *resid, int n, int heads, int kn, float norm, int T, float *journal) {
+  if (!journal || n < 1 || T < 1 || (dyn && (heads < 1 || n % heads != 0))) return (int)cudaErrorInvalidValue;
+  return ink2m_conv_v2<true>(x, w, dyn, hist, out, resid, n, heads, kn, norm, T, journal);
 }
 
 // ---------------------------------------------------------------- depth mix

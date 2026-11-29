@@ -33,6 +33,13 @@ func (c *cudaBackend) Ink2PMatMul(w Tensor, x, y Ink2Ref, T int) error {
 	wb := c.cudaBufForSubmit(w)
 	xp, yp := c.ink2F(x), c.ink2F(y)
 	P := C.int(T)
+	if (T == 10 || T == 14) && (w.Dtype == Q5_K || w.Dtype == Q6_K) && os.Getenv("FAK_INKLING2_C2_WIDE_KQUANT") == "1" {
+		kind := C.int(5)
+		if w.Dtype == Q6_K {
+			kind = 6
+		}
+		return ink2Status("prefill matmul wide kquant", C.fcuda_ink2p_kquant_wide((*C.uint8_t)(wb.ptr), xp, yp, C.int(out), C.int(in), P, kind))
+	}
 	// Prompt panels run the int8 tensor-core MMQ GEMM for all T >= 1 so multi-chunk cohort
 	// prefill tails never cross a T < 16 precision boundary; Ink2PDenseMMQKind retains T >= 16
 	// for generic throughput heuristics while P still passes the true token count T.
@@ -144,6 +151,13 @@ func (c *cudaBackend) Ink2PConv(x, w, dyn, hist, out, resid Ink2Ref, n, heads, k
 		C.int(n), C.int(heads), C.int(kn), C.float(norm), C.int(T)))
 }
 
+func (c *cudaBackend) Ink2PConvFastLog(x, w, dyn, hist, log, out, resid Ink2Ref, n, heads, kn int, norm float32, T int) error {
+	cudaMu.Lock()
+	defer cudaMu.Unlock()
+	return ink2Status("fast prefill conv with journal", C.fcuda_ink2p_conv_v2_log(c.ink2F(x), c.ink2F(w), c.ink2F(dyn), c.ink2F(hist),
+		c.ink2F(out), c.ink2F(resid), C.int(n), C.int(heads), C.int(kn), C.float(norm), C.int(T), c.ink2F(log)))
+}
+
 // Ink2PRMS is Ink2RMS over the T rows of a chunk with an fp32 reduction; the decode
 // path keeps its float64 row sum.
 func (c *cudaBackend) Ink2PRMS(x, w, y Ink2Ref, rows, n int, eps float32) error {
@@ -185,6 +199,14 @@ func (c *cudaBackend) Ink2PAttend(q, r, sinks, relBias, kcache, vcache, out Ink2
 	return ink2Status("prefill attend", C.fcuda_ink2p_attend(c.ink2F(q), c.ink2F(r), c.ink2F(sinks), c.ink2F(relBias), c.ink2F(kcache),
 		c.ink2F(vcache), c.ink2F(out), C.int(p.Heads), C.int(p.KVHeads), C.int(p.HeadDim), C.int(p.RelLen), C.int(extent),
 		C.int(window), C.int(cap), C.float(p.Scale), C.int(pos0), C.int(T)))
+}
+
+func (c *cudaBackend) Ink2PAttendFastPosDev(q, r, sinks, relBias, kcache, vcache, out, posDev Ink2Ref, p Ink2AttnParams, extent, window, cap, T int) error {
+	cudaMu.Lock()
+	defer cudaMu.Unlock()
+	return ink2Status("fast prefill attend with device position", C.fcuda_ink2p_attend_v2_posdev(c.ink2F(q), c.ink2F(r), c.ink2F(sinks),
+		c.ink2F(relBias), c.ink2F(kcache), c.ink2F(vcache), c.ink2F(out), C.int(p.Heads), C.int(p.KVHeads),
+		C.int(p.HeadDim), C.int(p.RelLen), C.int(extent), C.int(window), C.int(cap), C.float(p.Scale), c.ink2I(posDev), C.int(T)))
 }
 
 func (c *cudaBackend) Ink2PQKVPostHalf(q, r, k, v, qclip, rclip, kcache, vcache Ink2Ref, p Ink2AttnParams, cap, pos0, T int) error {
@@ -309,6 +331,10 @@ func ink2NVFP4SlabEnabled() bool {
 
 // CUDAInk2PNVFP4W4A4Env set to "0" keeps NVFP4 grouped prefill on int8 activations;
 // otherwise an image with the native SM120 kernels runs W4A4 activations.
+func ink2NVFP4SlabEnabled() bool {
+	return os.Getenv(CUDAInk2PNVFP4SlabEnv) == "1"
+}
+
 const CUDAInk2PNVFP4W4A4Env = "FAK_INKLING2_PREFILL_NVFP4_W4A4"
 
 // initCUDAInk2PNVFP4W4A4 probes the image at backend init unless W4A4 is opted out, so
@@ -496,6 +522,55 @@ func (c *cudaBackend) Ink2VQ8MMQ(w Tensor, x, q, y Ink2Ref, rows int, quantize b
 	return true, ink2Status("verify q8 mmq", rc)
 }
 
+// Ink2VKQuantMMQ runs Q5_K/Q6_K dense projection on SM120 int8 Tensor Cores
+// (k_ink2d_mmq<Q5_K/Q6_K, 64>) with caller-owned cached quantized activation scratch q
+// (Tpad*(in/4 + in/16) float32 words). Zero allocations or cudaFuncSetAttribute inside
+// call, so it is 100% CUDA-graph-capture-safe.
+func (c *cudaBackend) Ink2VKQuantMMQ(w Tensor, x, q, y Ink2Ref, rows int, quantize bool) (bool, error) {
+	if (w.Dtype != Q5_K && w.Dtype != Q6_K) || w.Buf() == nil || len(w.Shape) != 2 || rows < 8 {
+		return false, nil
+	}
+	out, in := w.Shape[0], w.Shape[1]
+	if out < 1 || out > math.MaxInt32/rows || in < 256 || in%256 != 0 {
+		return false, nil
+	}
+	tpad := ((rows + 63) / 64) * 64
+	if tpad > math.MaxInt32/(in/4+in/16) || in > math.MaxInt32/tpad {
+		return false, nil
+	}
+	qWords := tpad * (in/4 + in/16)
+	valid := func(ref Ink2Ref, count int) bool {
+		return ref.T.Buf() != nil && ref.T.Dtype == F32 && ref.Off >= 0 && ref.Off <= ref.T.Numel()-count
+	}
+	if (quantize && !valid(x, rows*in)) || !valid(q, qWords) || !valid(y, rows*out) {
+		return false, nil
+	}
+	kind := C.int(5)
+	if w.Dtype == Q6_K {
+		kind = 6
+	}
+	cudaMu.Lock()
+	defer cudaMu.Unlock()
+	wb := c.cudaBufForSubmit(w)
+	if wb == nil || wb.ptr == nil {
+		return false, nil
+	}
+	qBase := unsafe.Pointer(c.ink2F(q))
+	qx := (*C.int8_t)(qBase)
+	xs := unsafe.Add(qBase, tpad*in)
+	var xp *C.float
+	qFlag := C.int(0)
+	if quantize {
+		xp = c.ink2F(x)
+		qFlag = 1
+	}
+	rc := C.fcuda_ink2p_dense_mmq_kquant_cached(wb.ptr, xp, qx, xs, c.ink2F(y),
+		C.int(out), C.int(in), C.int(rows), kind, qFlag)
+	if rc == 1 {
+		return false, nil
+	}
+	return true, ink2Status("verify kquant mmq", rc)
+}
 func (c *cudaBackend) Ink2GraphLaunchSlot(slot int) error {
 	cudaMu.Lock()
 	defer cudaMu.Unlock()
@@ -539,6 +614,26 @@ func (c *cudaBackend) Ink2DRingStore(src, ring, posDev Ink2Ref, rows, width, cap
 		c.ink2I(posDev), C.int(cap)))
 }
 
+func (c *cudaBackend) Ink2DFQKRope(x, w, dst, posDev Ink2Ref, rows, heads, dim, cap, base int, ring bool, eps float32, theta float64) error {
+	if base < -1<<31 || base > 1<<31-1 {
+		return fmt.Errorf("cuda inkling2 draft qk: base %d outside int32", base)
+	}
+	cudaMu.Lock()
+	defer cudaMu.Unlock()
+	return ink2Status("draft qk with base", C.fcuda_ink2d_qk_base(c.ink2F(x), c.ink2F(w), c.ink2F(dst), C.int(rows), C.int(heads), C.int(dim),
+		c.ink2I(posDev), C.int(cap), ink2Bool(ring), C.float(eps), C.double(theta), C.int(base)))
+}
+
+func (c *cudaBackend) Ink2DFRingStore(src, ring, posDev Ink2Ref, rows, width, cap, base int) error {
+	if base < -1<<31 || base > 1<<31-1 {
+		return fmt.Errorf("cuda inkling2 draft ring store: base %d outside int32", base)
+	}
+	cudaMu.Lock()
+	defer cudaMu.Unlock()
+	return ink2Status("draft ring store with base", C.fcuda_ink2d_ring_store_base(c.ink2F(src), c.ink2F(ring), C.int(rows), C.int(width),
+		c.ink2I(posDev), C.int(cap), C.int(base)))
+}
+
 func (c *cudaBackend) Ink2DAttend(q, kb, vb, kc, vc, out, posDev Ink2Ref, rows, heads, kvHeads, dim, window, cap int) error {
 	cudaMu.Lock()
 	defer cudaMu.Unlock()
@@ -567,6 +662,13 @@ func (c *cudaBackend) Ink2DAttendFP8(q, kb, vb, kc, vc, ks, vs, out, posDev Ink2
 	return ink2Status("draft attend fp8", C.fcuda_ink2d_attend_fp8(c.ink2F(q), c.ink2F(kb), c.ink2F(vb),
 		(*C.uint8_t)(c.ink2Ptr(kc)), (*C.uint8_t)(c.ink2Ptr(vc)), c.ink2F(ks), c.ink2F(vs), c.ink2F(out),
 		C.int(rows), C.int(heads), C.int(kvHeads), C.int(dim), c.ink2I(posDev), C.int(window), C.int(cap)))
+}
+
+func (c *cudaBackend) Ink2DFAttend(q, kb, vb, kc, vc, out, posDev Ink2Ref, rows, heads, kvHeads, dim, window, cap int) error {
+	cudaMu.Lock()
+	defer cudaMu.Unlock()
+	return ink2Status("dflash2 draft attend", C.fcuda_ink2df_attend(c.ink2F(q), c.ink2F(kb), c.ink2F(vb), c.ink2F(kc), c.ink2F(vc),
+		c.ink2F(out), C.int(rows), C.int(heads), C.int(kvHeads), C.int(dim), c.ink2I(posDev), C.int(window), C.int(cap)))
 }
 
 func (c *cudaBackend) Ink2DSiluMul(g, u, out Ink2Ref, n int) error {

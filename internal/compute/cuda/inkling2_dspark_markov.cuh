@@ -46,8 +46,9 @@ static __device__ __forceinline__ void ink2d_topm_block_best(float &v, int &i, f
 // order. A thread owns every 256th logit of the slice and caches the best it still
 // holds; only the thread whose logit was taken rescans. The slice is at most 64 * 256
 // logits (taken is one bit per owned logit).
+template <bool CheckFinite>
 __global__ void __launch_bounds__(256) k_ink2d_topm_slice(const float *logits, int rowStride, int vocab, int S,
-                                                          float *candV, int *candI) {
+                                                        float *candV, int *candI, int *badSlices) {
   ink2_pdl_enter();
   __shared__ float bufV[2][8];
   __shared__ int bufI[2][8];
@@ -59,15 +60,26 @@ __global__ void __launch_bounds__(256) k_ink2d_topm_slice(const float *logits, i
   float mine = -INFINITY;
   int minei = -1;
   for (int m = 0; m < S; ++m) {
+    bool bad = false;
     if (minei < 0) {
       int j = 0;
       for (int t = lo + threadIdx.x; t < hi; t += 256, ++j) {
         const float v = l[t];
+        if (CheckFinite && !isfinite(v)) {
+          bad = true;
+          continue;
+        }
         if (!((taken >> j) & 1ull) && (minei < 0 || v > mine)) {
           mine = v;
           minei = t;
         }
       }
+    }
+    // At round zero each thread visits every logit it owns, including entries
+    // outside the shortlist. DSpark's unchecked specialization is unchanged.
+    if (CheckFinite && m == 0) {
+      const int rejected = __syncthreads_or(bad);
+      if (threadIdx.x == 0) badSlices[(size_t)row * INK2D_TOPM_SLICES + slice] = rejected;
     }
     float best = mine;
     int besti = minei;
@@ -237,7 +249,7 @@ extern "C" int fcuda_ink2d_topm(const float *logits, int rows, int rowStride, in
   const dim3 g1(INK2D_TOPM_SLICES, rows);
   const int S = M < INK2D_TOPM_SLICE_KEEP ? M : INK2D_TOPM_SLICE_KEEP;
   FCUDA_TS("k_ink2d_topm_slice", g1,
-           k_ink2d_topm_slice<<<g1, 256, 0, g_stream>>>(logits, rowStride, vocab, S, candV, candI));
+           k_ink2d_topm_slice<false><<<g1, 256, 0, g_stream>>>(logits, rowStride, vocab, S, candV, candI, nullptr));
   FCUDA_TS("k_ink2d_topm_merge", rows, k_ink2d_topm_merge<<<rows, 256, 0, g_stream>>>(candV, candI, S, M, out));
   return ink2_last_error();
 }

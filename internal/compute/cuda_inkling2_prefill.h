@@ -19,7 +19,10 @@ int fcuda_ink2p_ctrl_apply_v2(const float *cur, const float *msg, const float *g
 int fcuda_ink2p_ctrl_batch_v2(const float *const *ptrs, int nj, float *g, float *out, int n, int rank, int T);
 int fcuda_ink2p_conv_v2(const float *x, const float *w, const float *dyn, float *hist, float *out,
                         const float *resid, int n, int heads, int kn, float norm, int T);
+int fcuda_ink2p_conv_v2_log(const float *x, const float *w, const float *dyn, float *hist, float *out,
+    const float *resid, int n, int heads, int kn, float norm, int T, float *journal);
 int fcuda_ink2p_gemm_f32(const float *W, const float *X, float *Y, int rows, int cols, int T);
+int fcuda_ink2p_kquant_wide(const uint8_t *w, const float *x, float *y, int out, int in, int rows, int kind);
 int fcuda_ink2p_ctrl_down(const float *cur, const float *msg, const float *W, float *g, int n, int rank, int T);
 int fcuda_ink2p_ctrl_apply(const float *cur, const float *msg, const float *g, const float *gainW,
     const float *forgetW, float *out, int n, int rank, int T);
@@ -43,8 +46,13 @@ int fcuda_ink2d_fuse(const float *const *f, const float *a, int taps, const floa
     float eps);
 int fcuda_ink2d_qk(const float *x, const float *w, float *dst, int rows, int heads, int dim, const int *posDev,
     int cap, int ring, float eps, double theta);
+int fcuda_ink2d_qk_base(const float *x, const float *w, float *dst, int rows, int heads, int dim, const int *posDev,
+    int cap, int ring, float eps, double theta, int base);
 int fcuda_ink2d_ring_store(const float *src, float *ring, int rows, int width, const int *posDev, int cap);
+int fcuda_ink2d_ring_store_base(const float *src, float *ring, int rows, int width, const int *posDev, int cap, int base);
 int fcuda_ink2d_attend(const float *q, const float *kb, const float *vb, const float *kc, const float *vc, float *out,
+    int rows, int heads, int kvHeads, int dim, const int *posDev, int window, int cap);
+int fcuda_ink2df_attend(const float *q, const float *kb, const float *vb, const float *kc, const float *vc, float *out,
     int rows, int heads, int kvHeads, int dim, const int *posDev, int window, int cap);
 int fcuda_ink2d_silu_mul(const float *g, const float *u, float *out, int n);
 int fcuda_ink2d_qk_fp8(const float *x, const float *w, uint8_t *dst, float *scale, int *overflow, int rows, int heads,
@@ -83,6 +91,9 @@ int fcuda_ink2p_qkv_post(float *q, float *r, const float *k, const float *v, con
 int fcuda_ink2p_attend_v2(const float *q, const float *r, const float *sinks, const float *relBias,
     const float *kcache, const float *vcache, float *out, int heads, int kvHeads, int headDim, int relLen,
     int extent, int window, int cap, float scale, int pos0, int T);
+int fcuda_ink2p_attend_v2_posdev(const float *q, const float *r, const float *sinks, const float *relBias,
+    const float *kcache, const float *vcache, float *out, int heads, int kvHeads, int headDim, int relLen,
+    int extent, int window, int cap, float scale, const int *posDev, int T);
 int fcuda_ink2p_attend(const float *q, const float *r, const float *sinks, const float *relBias,
     const float *kcache, const float *vcache, float *out, int heads, int kvHeads, int headDim, int relLen,
     int extent, int window, int cap, float scale, int pos0, int T);
@@ -116,6 +127,10 @@ int fcuda_ink2p_expert_nvfp4_v2(const uint8_t *W, const uint8_t *scales, const i
     const int *tiles, const int *ntiles, int maxTiles, const float *X, int xDiv, int xStride, float *Y, int rows,
     int in, const float *escale);
 int fcuda_ink2p_nvfp4_ensure_slab128(uint8_t *W, uint8_t *scales, int nexp, int rows, int in);
+int fcuda_ink2p_dense_mmq_q8_cached(const void *W, const float *S, const float *X,
+    int8_t *qx, void *xs, float *Y, int out, int in, int T, int quantize);
+int fcuda_ink2p_dense_mmq_kquant_cached(const void *W, const float *X,
+    int8_t *qx, void *xs, float *Y, int out, int in, int T, int kind, int quantize);
 /* 1 when the loaded image has the native SM120 NVFP4 W4A4 kernels fcuda_ink2p_expert_nvfp4_v2 selects. */
 int fcuda_ink2p_nvfp4_w4a4_available(void);
 /* Test readback of the last W4A4 activation quantize: nrows rows of in/2 nibble bytes, in/16 codes, one scale. */

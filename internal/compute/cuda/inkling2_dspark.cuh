@@ -94,7 +94,7 @@ __device__ __forceinline__ void ink2d_quantize_fp8_head(int i, int dim, float va
 // when not ring. Block (head, row), dim threads.
 template <bool FP8>
 __device__ __forceinline__ void ink2d_qk_body(const float *x, const float *w, void *dstVoid, float *scaleDst,
-                                              int *overflow, int heads, int dim, const int *posDev, int cap,
+                                              int *overflow, int heads, int dim, int pos, int cap,
                                               int ring, float eps, double theta) {
   __shared__ double sh[32];
   __shared__ float v[256];
@@ -102,7 +102,6 @@ __device__ __forceinline__ void ink2d_qk_body(const float *x, const float *w, vo
   __shared__ int shBad;
   const int h = blockIdx.x, row = blockIdx.y, i = threadIdx.x;
   const int width = heads * dim;
-  const int pos = *posDev + row;
   const float xi = x[(size_t)row * width + (size_t)h * dim + i];
   const double ss = ink2d_block_sum((double)xi * (double)xi, sh);
   const float s = (float)(1.0 / sqrt(ss / (double)dim + (double)eps));
@@ -127,22 +126,45 @@ __device__ __forceinline__ void ink2d_qk_body(const float *x, const float *w, vo
 __global__ void k_ink2d_qk(const float *x, const float *w, float *dst, int heads, int dim, const int *posDev, int cap,
                            int ring, float eps, double theta) {
   ink2_pdl_enter();
-  ink2d_qk_body<false>(x, w, dst, nullptr, nullptr, heads, dim, posDev, cap, ring, eps, theta);
+  ink2d_qk_body<false>(x, w, dst, nullptr, nullptr, heads, dim, *posDev + (int)blockIdx.y, cap, ring, eps, theta);
 }
 
 __global__ void k_ink2d_qk_fp8(const float *x, const float *w, uint8_t *dst, float *scale, int *overflow, int heads,
                                int dim, const int *posDev, int cap, int ring, float eps, double theta) {
   ink2_pdl_enter();
-  ink2d_qk_body<true>(x, w, dst, scale, overflow, heads, dim, posDev, cap, ring, eps, theta);
+  ink2d_qk_body<true>(x, w, dst, scale, overflow, heads, dim, *posDev + (int)blockIdx.y, cap, ring, eps, theta);
+}
+
+// DFlash2 writes subchunks at signed base offsets from the same captured cursor.
+__device__ __forceinline__ int ink2d_based_position(const int *posDev, int base) {
+  const int64_t pos = (int64_t)*posDev + base + (int)blockIdx.y;
+  return pos >= 0 && pos <= INT_MAX ? (int)pos : -1;
+}
+
+__global__ void k_ink2d_qk_base(const float *x, const float *w, float *dst, int heads, int dim, const int *posDev,
+                                int cap, int ring, float eps, double theta, int base) {
+  ink2_pdl_enter();
+  const int pos = ink2d_based_position(posDev, base);
+  if (pos < 0) return;
+  ink2d_qk_body<false>(x, w, dst, nullptr, nullptr, heads, dim, pos, cap, ring, eps, theta);
 }
 
 // ring[(pos + row) % cap] = src[row] for rows rows of width floats.
-__global__ void k_ink2d_ring_store(const float *src, float *ring, int width, const int *posDev, int cap) {
-  ink2_pdl_enter();
+__device__ __forceinline__ void ink2d_ring_store_at(const float *src, float *ring, int width, int pos, int cap) {
   const int row = blockIdx.y;
-  const int pos = *posDev + row;
   for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < width; i += gridDim.x * blockDim.x)
     ring[(size_t)(pos % cap) * width + i] = src[(size_t)row * width + i];
+}
+
+__global__ void k_ink2d_ring_store(const float *src, float *ring, int width, const int *posDev, int cap) {
+  ink2_pdl_enter();
+  ink2d_ring_store_at(src, ring, width, *posDev + (int)blockIdx.y, cap);
+}
+
+__global__ void k_ink2d_ring_store_base(const float *src, float *ring, int width, const int *posDev, int cap, int base) {
+  ink2_pdl_enter();
+  const int pos = ink2d_based_position(posDev, base);
+  if (pos >= 0) ink2d_ring_store_at(src, ring, width, pos, cap);
 }
 
 // ring[(pos + row) % cap] = fp8(src[row]) per (row, kvHead), scale[(pos + row) % cap, kvHead] = absmax / 448.
@@ -169,17 +191,12 @@ __global__ void k_ink2d_ring_store_fp8(const float *src, uint8_t *ring, float *s
 template <bool FP8>
 __device__ __forceinline__ void ink2d_attend_body(const float *q, const float *kb, const float *vb, const void *kcVoid,
                                                   const void *vcVoid, const float *ks, const float *vs, float *out,
-                                                  int heads, int kvHeads, int dim, const int *posDev, int window,
-                                                  int cap) {
+                                                  int heads, int kvHeads, int dim, int pos, int lo, int cap) {
   extern __shared__ float sc[];
   __shared__ float red[32];
   const int h = blockIdx.x, r = blockIdx.y;
   const int kvh = h / (heads / kvHeads);
   const int kvDim = kvHeads * dim;
-  const int pos = *posDev;
-  int lo = 0;
-  if (window > 0 && pos - window > lo) lo = pos - window;
-  if (pos - cap > lo) lo = pos - cap;
   const int nctx = pos - lo;
   const int n = nctx + gridDim.y;
   const float *qh = q + (size_t)r * heads * dim + (size_t)h * dim;
@@ -257,14 +274,42 @@ __global__ void k_ink2d_attend(const float *q, const float *kb, const float *vb,
                                float *out, int heads, int kvHeads, int dim, int rows, const int *posDev, int window,
                                int cap) {
   ink2_pdl_enter();
-  ink2d_attend_body<false>(q, kb, vb, kc, vc, nullptr, nullptr, out, heads, kvHeads, dim, posDev, window, cap);
+  const int pos = *posDev;
+  int lo = 0;
+  if (window > 0 && pos - window > lo) lo = pos - window;
+  if (pos - cap > lo) lo = pos - cap;
+  ink2d_attend_body<false>(q, kb, vb, kc, vc, nullptr, nullptr, out, heads, kvHeads, dim, pos, lo, cap);
 }
 
 __global__ void k_ink2d_attend_fp8(const float *q, const float *kb, const float *vb, const uint8_t *kc,
                                    const uint8_t *vc, const float *ks, const float *vs, float *out, int heads,
                                    int kvHeads, int dim, const int *posDev, int window, int cap) {
   ink2_pdl_enter();
-  ink2d_attend_body<true>(q, kb, vb, kc, vc, ks, vs, out, heads, kvHeads, dim, posDev, window, cap);
+  const int pos = *posDev;
+  int lo = 0;
+  if (window > 0 && pos - window > lo) lo = pos - window;
+  if (pos - cap > lo) lo = pos - cap;
+  ink2d_attend_body<true>(q, kb, vb, kc, vc, ks, vs, out, heads, kvHeads, dim, pos, lo, cap);
+}
+
+// DFlash2's query at pos+row keeps the window-1 context positions before it.
+// The committed context still ends at pos, and block keys need no causal mask.
+__device__ __forceinline__ int ink2df_attend_context_lo(int pos, int row, int window, int cap) {
+  const int ringLo = pos > cap ? pos - cap : 0;
+  if (window == 0) return ringLo;
+  const int preceding = window - 1 > row ? window - 1 - row : 0;
+  const int windowLo = pos - preceding;
+  return windowLo > ringLo ? windowLo : ringLo;
+}
+
+__global__ void k_ink2df_attend(const float *q, const float *kb, const float *vb, const float *kc, const float *vc,
+                                float *out, int heads, int kvHeads, int dim, int rows, const int *posDev,
+                                int window, int cap) {
+  ink2_pdl_enter();
+  const int pos = *posDev;
+  if (pos < 0) return;
+  const int lo = ink2df_attend_context_lo(pos, (int)blockIdx.y, window, cap);
+  ink2d_attend_body<false>(q, kb, vb, kc, vc, nullptr, nullptr, out, heads, kvHeads, dim, pos, lo, cap);
 }
 
 __global__ void k_ink2d_silu_mul(const float *g, const float *u, float *out, int n) {
@@ -295,9 +340,29 @@ extern "C" int fcuda_ink2d_qk(const float *x, const float *w, float *dst, int ro
   return ink2_last_error();
 }
 
+extern "C" int fcuda_ink2d_qk_base(const float *x, const float *w, float *dst, int rows, int heads, int dim,
+                                   const int *posDev, int cap, int ring, float eps, double theta, int base) {
+  if (!x || !w || !dst || !posDev || rows < 1 || rows > 65535 || heads < 1 || dim < 64 || dim > 256 ||
+      dim % 64 != 0 || heads > INT_MAX / dim || (ring && cap < rows)) return (int)cudaErrorInvalidValue;
+  const dim3 grid(heads, rows);
+  FCUDA_TS("k_ink2d_qk_base", grid, k_ink2d_qk_base<<<grid, dim, 0, g_stream>>>(
+      x, w, dst, heads, dim, posDev, cap, ring, eps, theta, base));
+  return ink2_last_error();
+}
+
 extern "C" int fcuda_ink2d_ring_store(const float *src, float *ring, int rows, int width, const int *posDev, int cap) {
   const dim3 grid((width + 255) / 256, rows);
   FCUDA_TS("k_ink2d_ring_store", grid, k_ink2d_ring_store<<<grid, 256, 0, g_stream>>>(src, ring, width, posDev, cap));
+  return ink2_last_error();
+}
+
+extern "C" int fcuda_ink2d_ring_store_base(const float *src, float *ring, int rows, int width, const int *posDev,
+                                           int cap, int base) {
+  if (!src || !ring || !posDev || rows < 1 || rows > 65535 || width < 1 || cap < rows)
+    return (int)cudaErrorInvalidValue;
+  const dim3 grid(1 + (width - 1) / 256, rows);
+  FCUDA_TS("k_ink2d_ring_store_base", grid,
+           k_ink2d_ring_store_base<<<grid, 256, 0, g_stream>>>(src, ring, width, posDev, cap, base));
   return ink2_last_error();
 }
 
@@ -312,6 +377,24 @@ extern "C" int fcuda_ink2d_attend(const float *q, const float *kb, const float *
   const dim3 grid(heads, rows);
   FCUDA_TS("k_ink2d_attend", grid, k_ink2d_attend<<<grid, 128, smem, g_stream>>>(q, kb, vb, kc, vc, out, heads, kvHeads,
                                                                                 dim, rows, posDev, window, cap));
+  return ink2_last_error();
+}
+
+extern "C" int fcuda_ink2df_attend(const float *q, const float *kb, const float *vb, const float *kc, const float *vc,
+                                   float *out, int rows, int heads, int kvHeads, int dim, const int *posDev,
+                                   int window, int cap) {
+  constexpr int maxRows = 8, maxKeys = 2047 + maxRows;
+  if (!q || !kb || !vb || !kc || !vc || !out || !posDev || rows < 1 || rows > maxRows || heads < 1 ||
+      kvHeads < 1 || heads % kvHeads != 0 || dim < 4 || dim > 128 || dim % 4 != 0 || heads > INT_MAX / dim ||
+      window < 0 || cap < 1 || cap > INT_MAX / (kvHeads * dim)) return (int)cudaErrorInvalidValue;
+  const int span = window > 0 ? min(cap, window - 1) : cap;
+  if (span > maxKeys - rows) return (int)cudaErrorInvalidValue;
+  const size_t smem = (size_t)(span + rows) * sizeof(float);
+  const int oe = ink2p_smem_optin((const void *)k_ink2df_attend, smem);
+  if (oe) return oe;
+  const dim3 grid(heads, rows);
+  FCUDA_TS("k_ink2df_attend", grid, k_ink2df_attend<<<grid, 128, smem, g_stream>>>(q, kb, vb, kc, vc, out, heads,
+                                                                                kvHeads, dim, rows, posDev, window, cap));
   return ink2_last_error();
 }
 

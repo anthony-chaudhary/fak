@@ -6,6 +6,24 @@
 // output rows per block: the staged X is reused across them
 #define INK2V_BLOCK_ROWS 128
 
+// Wide cohorts use the exact global-X panel to avoid staging R*in floats per CTA.
+extern "C" int fcuda_ink2p_kquant_wide(const uint8_t *w, const float *x, float *y, int out, int in,
+                                     int rows, int kind) {
+  if (out <= 0 || in <= 0 || in % 256 != 0 || (rows != 10 && rows != 14) || (kind != 5 && kind != 6))
+    return (int)cudaErrorInvalidValue;
+  const int blocks = 1 + (out - 1) / 8;
+  if (kind == 5 && rows == 10) {
+    FCUDA_TS("k_q5k_gemm_wide10", blocks, k_q5k_gemm<10><<<blocks, 256, 0, g_stream>>>(w, x, y, out, in, rows));
+  } else if (kind == 5) {
+    FCUDA_TS("k_q5k_gemm_wide14", blocks, k_q5k_gemm<14><<<blocks, 256, 0, g_stream>>>(w, x, y, out, in, rows));
+  } else if (rows == 10) {
+    FCUDA_TS("k_q6k_gemm_wide10", blocks, k_q6k_gemm<10><<<blocks, 256, 0, g_stream>>>(w, x, y, out, in, rows));
+  } else {
+    FCUDA_TS("k_q6k_gemm_wide14", blocks, k_q6k_gemm<14><<<blocks, 256, 0, g_stream>>>(w, x, y, out, in, rows));
+  }
+  return ink2_last_error();
+}
+
 // Scale and min of group g from a Q5_K super-block's 12 packed scale bytes held as three
 // words (getScaleMinK4_dev on registers).
 static __device__ __forceinline__ unsigned int ink2v_k4_byte(const uint4 &h, int i) {

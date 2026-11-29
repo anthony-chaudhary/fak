@@ -38,7 +38,7 @@ static __device__ __forceinline__ int ink2_ats_keys(const float *meta, int windo
   return n;
 }
 
-template <class T, bool NVFP4 = false, bool AsymK8V4 = false>
+template <class T, bool NVFP4 = false, bool AsymK8V4 = false, bool Packed = false>
 __global__ void __launch_bounds__(INK2_ATS_WARPS * 32)
     k_ink2_attend_scores(const float *q, const float *r, const float *sinks, const float *relBias,
                          const T *kcache, double *scores, float *out, const float *meta, int heads, int kvHeads,
@@ -49,10 +49,10 @@ __global__ void __launch_bounds__(INK2_ATS_WARPS * 32)
   q = ink2_row(q, sq.q, seq);
   r = ink2_row(r, sq.r, seq);
   sinks = ink2_row(sinks, sq.sinks, seq);
-  kcache = ink2_row(kcache, sq.kc, seq);
   scores = ink2_row(scores, sq.scores, seq);
   out = ink2_row(out, sq.out, seq);
   meta = ink2_row(meta, sq.meta, seq);
+  kcache = ink2_row(kcache, sq.kc, ink2_attend_cache_lane<Packed>(meta, seq));
   const int kvh = h / (heads / kvHeads);
   const int kvDim = kvHeads * headDim;
   int first;
@@ -161,7 +161,7 @@ static __device__ __forceinline__ float ink2_ats_vval(const T *vcache, const voi
   }
 }
 
-template <bool STAGED, class T, bool NVFP4 = false, bool AsymK8V4 = false>
+template <bool STAGED, class T, bool NVFP4 = false, bool AsymK8V4 = false, bool Packed = false>
 __global__ void __launch_bounds__(INK2_ATT_THREADS)
     k_ink2_attend_out(const double *scores, const T *vcache, const float *r, float *out, const float *meta,
                       int heads, int kvHeads, int headDim, int relLen, int window, int cap, Ink2Seq sq,
@@ -169,10 +169,10 @@ __global__ void __launch_bounds__(INK2_ATT_THREADS)
   ink2_pdl_enter();
   const int h = blockIdx.x, seq = blockIdx.z;
   scores = ink2_row(scores, sq.scores, seq);
-  vcache = ink2_row(vcache, sq.vc, seq);
   r = ink2_row(r, sq.r, seq);
   out = ink2_row(out, sq.out, seq);
   meta = ink2_row(meta, sq.meta, seq);
+  vcache = ink2_row(vcache, sq.vc, ink2_attend_cache_lane<Packed>(meta, seq));
   const int kvh = h / (heads / kvHeads);
   int first;
   const int n = ink2_ats_keys(meta, window, cap, &first);
@@ -242,7 +242,7 @@ __global__ void __launch_bounds__(INK2_ATT_THREADS)
 // thread sums a key-strided slice of the exps, warps reduce by a fixed xor pattern and
 // thread 0 adds the sink term and the warp partials in warp order. STAGED keeps the
 // weights in shared memory; unstaged recomputes them from global, giving the same bits.
-template <bool STAGED, class T, bool NVFP4 = false, bool AsymK8V4 = false>
+template <bool STAGED, class T, bool NVFP4 = false, bool AsymK8V4 = false, bool Packed = false>
 __global__ void __launch_bounds__(INK2_ATS_TREE_GROUPS * 32)
     k_ink2_attend_out_tree(const double *scores, const T *vcache, const float *r, float *out, const float *meta,
                            int heads, int kvHeads, int headDim, int relLen, int window, int cap, Ink2Seq sq,
@@ -250,10 +250,10 @@ __global__ void __launch_bounds__(INK2_ATS_TREE_GROUPS * 32)
   ink2_pdl_enter();
   const int h = blockIdx.x, seq = blockIdx.z;
   scores = ink2_row(scores, sq.scores, seq);
-  vcache = ink2_row(vcache, sq.vc, seq);
   r = ink2_row(r, sq.r, seq);
   out = ink2_row(out, sq.out, seq);
   meta = ink2_row(meta, sq.meta, seq);
+  vcache = ink2_row(vcache, sq.vc, ink2_attend_cache_lane<Packed>(meta, seq));
   const int kvh = h / (heads / kvHeads);
   int first;
   const int n = ink2_ats_keys(meta, window, cap, &first);
@@ -321,7 +321,7 @@ __global__ void __launch_bounds__(INK2_ATS_TREE_GROUPS * 32)
 // the live keys, one fp32 reciprocal per head, and the weights are staged a tile at a
 // time. It matches the staged form to rounding, not bit for bit, and scales strictly
 // with live key count n rather than cap.
-template <class T, bool NVFP4 = false, bool AsymK8V4 = false>
+template <class T, bool NVFP4 = false, bool AsymK8V4 = false, bool Packed = false>
 __global__ void __launch_bounds__(INK2_ATT_THREADS)
     k_ink2_attend_out_tiled(const double *scores, const T *vcache, const float *r, float *out, const float *meta,
                             int heads, int kvHeads, int headDim, int relLen, int window, int cap, Ink2Seq sq,
@@ -329,10 +329,10 @@ __global__ void __launch_bounds__(INK2_ATT_THREADS)
   ink2_pdl_enter();
   const int h = blockIdx.x, seq = blockIdx.z;
   scores = ink2_row(scores, sq.scores, seq);
-  vcache = ink2_row(vcache, sq.vc, seq);
   r = ink2_row(r, sq.r, seq);
   out = ink2_row(out, sq.out, seq);
   meta = ink2_row(meta, sq.meta, seq);
+  vcache = ink2_row(vcache, sq.vc, ink2_attend_cache_lane<Packed>(meta, seq));
   const int kvh = h / (heads / kvHeads);
   int first;
   const int n = ink2_ats_keys(meta, window, cap, &first);
@@ -395,7 +395,7 @@ __global__ void __launch_bounds__(INK2_ATT_THREADS)
 // Past the staging limit in the tree mode (>24576 cap): same fixed INK2_ATS_TILE
 // shared-memory weight staging and single fp32 reciprocal as k_ink2_attend_out_tiled,
 // keeping the tree mode's 16 key groups and avoiding unstaged global fp64 divides.
-template <class T, bool NVFP4 = false, bool AsymK8V4 = false>
+template <class T, bool NVFP4 = false, bool AsymK8V4 = false, bool Packed = false>
 __global__ void __launch_bounds__(INK2_ATS_TREE_GROUPS * 32)
     k_ink2_attend_out_tree_tiled(const double *scores, const T *vcache, const float *r, float *out, const float *meta,
                                  int heads, int kvHeads, int headDim, int relLen, int window, int cap, Ink2Seq sq,
@@ -403,10 +403,10 @@ __global__ void __launch_bounds__(INK2_ATS_TREE_GROUPS * 32)
   ink2_pdl_enter();
   const int h = blockIdx.x, seq = blockIdx.z;
   scores = ink2_row(scores, sq.scores, seq);
-  vcache = ink2_row(vcache, sq.vc, seq);
   r = ink2_row(r, sq.r, seq);
   out = ink2_row(out, sq.out, seq);
   meta = ink2_row(meta, sq.meta, seq);
+  vcache = ink2_row(vcache, sq.vc, ink2_attend_cache_lane<Packed>(meta, seq));
   const int kvh = h / (heads / kvHeads);
   int first;
   const int n = ink2_ats_keys(meta, window, cap, &first);
@@ -1010,12 +1010,12 @@ extern "C" int fcuda_ink2_attend_split_select(int mode) {
 // sequence of sq; every sequence's r and out rows must keep that alignment. T is the
 // cache element; each instantiation keeps its own shared-memory opt-in state, as the
 // attribute is per kernel.
-template <class T, bool NVFP4 = false, bool AsymK8V4 = false>
+template <class T, bool NVFP4 = false, bool AsymK8V4 = false, bool Packed = false>
 static bool ink2_attend_split(const float *q, const float *r, const float *sinks, const float *relBias,
                               const T *kcache, const T *vcache, double *scores, float *out, const float *meta,
                               int heads, int kvHeads, int headDim, int relLen, int extent, int window, int cap,
                               float scale, const Ink2Seq &sq, int C, const void *kscale = nullptr,
-                              const void *vscale = nullptr) {
+                              const void *vscale = nullptr, bool packed_tree = false) {
   constexpr bool kVNVFP4 = NVFP4 || AsymK8V4;
   // Size chunk count to the layer's maximum live key span: local sliding-window
   // layers (window=128) and small/medium global caches (cap<=4096) keep 8 chunks
@@ -1030,7 +1030,7 @@ static bool ink2_attend_split(const float *q, const float *r, const float *sinks
     return false;
   // the opt-in is per kernel and per staging footprint: exact stages exps and weights,
   // the tree only weights
-  const bool exact = ink2_ats_exact();
+  const bool exact = Packed ? !packed_tree : ink2_ats_exact();
   size_t osmem = (size_t)cap * (exact ? sizeof(double) + sizeof(float) : sizeof(float));
   static size_t optin[2] = {0, 0}, refused[2] = {0, 0};
   const int k = exact ? 0 : 1;
@@ -1038,8 +1038,8 @@ static bool ink2_attend_split(const float *q, const float *r, const float *sinks
   if (osmem > optin[k]) {
     const cudaError_t e =
         refused[k] != 0 && osmem >= refused[k] ? cudaErrorInvalidValue
-        : exact ? cudaFuncSetAttribute(k_ink2_attend_out<true, T, kVNVFP4, AsymK8V4>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)osmem)
-                : cudaFuncSetAttribute(k_ink2_attend_out_tree<true, T, kVNVFP4, AsymK8V4>, cudaFuncAttributeMaxDynamicSharedMemorySize,
+        : exact ? cudaFuncSetAttribute(k_ink2_attend_out<true, T, kVNVFP4, AsymK8V4, Packed>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)osmem)
+                : cudaFuncSetAttribute(k_ink2_attend_out_tree<true, T, kVNVFP4, AsymK8V4, Packed>, cudaFuncAttributeMaxDynamicSharedMemorySize,
                                        (int)osmem);
     if (e != cudaSuccess) {
       cudaGetLastError();
@@ -1050,7 +1050,7 @@ static bool ink2_attend_split(const float *q, const float *r, const float *sinks
     }
   }
   if (!staged) osmem = 0;
-  if (!AsymK8V4 && ink2_ats_flash() && ink2_ats_swa_flash() && headDim == 128 && window > 0 && window <= 256 &&
+  if (!Packed && !AsymK8V4 && ink2_ats_flash() && ink2_ats_swa_flash() && headDim == 128 && window > 0 && window <= 256 &&
       heads == kvHeads * 3) {
     const dim3 gf(kvHeads, 1, C);
     FCUDA_TS("k_ink2_attend_flash_gqa_split", gf,
@@ -1059,7 +1059,7 @@ static bool ink2_attend_split(const float *q, const float *r, const float *sinks
                  extent, window, cap, scale, 1, sq, kscale, vscale)));
     return true;
   }
-  if (!AsymK8V4 && ink2_ats_flash() && headDim == 128 && window == 0 && maxKeys >= 256 && heads == kvHeads * 3) {
+  if (!Packed && !AsymK8V4 && ink2_ats_flash() && headDim == 128 && window == 0 && maxKeys >= 256 && heads == kvHeads * 3) {
     // NVFP4 uses 128 regs/thread (max 4 blocks/SM on 188-SM sm_120 -> 752 blocks = 94 splits);
     // FP8/FP16 use 95-96 regs/thread (5 blocks/SM -> 940 blocks -> 117 splits).
     int splits = maxKeys >= 131072 ? (NVFP4 ? 94 : 117)
@@ -1087,7 +1087,7 @@ static bool ink2_attend_split(const float *q, const float *r, const float *sinks
     }
   }
   const dim3 g1(heads, chunks, C), g3(heads, headDim / 32, C);
-  FCUDA_TS("k_ink2_attend_scores", g1, (k_ink2_attend_scores<T, NVFP4, AsymK8V4><<<g1, INK2_ATS_WARPS * 32, 0, g_stream>>>(
+  FCUDA_TS("k_ink2_attend_scores", g1, (k_ink2_attend_scores<T, NVFP4, AsymK8V4, Packed><<<g1, INK2_ATS_WARPS * 32, 0, g_stream>>>(
                                            q, r, sinks, relBias, kcache, scores, out, meta, heads, kvHeads, headDim,
                                            relLen, extent, window, cap, scale, sq, kscale)));
   FCUDA_TS("k_ink2_attend_exp", g1, k_ink2_attend_exp<<<g1, 256, 0, g_stream>>>(scores, out, (float *)r, meta, headDim,
@@ -1095,18 +1095,18 @@ static bool ink2_attend_split(const float *q, const float *r, const float *sinks
   const int othreads = (INK2_ATT_THREADS / headDim) * 32;
   if (!exact) {
     if (staged) {
-      FCUDA_TS("k_ink2_attend_out_tree", g3, (k_ink2_attend_out_tree<true, T, kVNVFP4, AsymK8V4><<<g3, INK2_ATS_TREE_GROUPS * 32, osmem, g_stream>>>(
+      FCUDA_TS("k_ink2_attend_out_tree", g3, (k_ink2_attend_out_tree<true, T, kVNVFP4, AsymK8V4, Packed><<<g3, INK2_ATS_TREE_GROUPS * 32, osmem, g_stream>>>(
                                                  scores, vcache, r, out, meta, heads, kvHeads, headDim, relLen, window, cap, sq, vscale)));
     } else {
       FCUDA_TS("k_ink2_attend_out_tree_tiled", g3,
-               (k_ink2_attend_out_tree_tiled<T, kVNVFP4, AsymK8V4><<<g3, INK2_ATS_TREE_GROUPS * 32, 0, g_stream>>>(
+               (k_ink2_attend_out_tree_tiled<T, kVNVFP4, AsymK8V4, Packed><<<g3, INK2_ATS_TREE_GROUPS * 32, 0, g_stream>>>(
                    scores, vcache, r, out, meta, heads, kvHeads, headDim, relLen, window, cap, sq, vscale)));
     }
   } else if (staged) {
-    FCUDA_TS("k_ink2_attend_out", g3, (k_ink2_attend_out<true, T, kVNVFP4, AsymK8V4><<<g3, othreads, osmem, g_stream>>>(
+    FCUDA_TS("k_ink2_attend_out", g3, (k_ink2_attend_out<true, T, kVNVFP4, AsymK8V4, Packed><<<g3, othreads, osmem, g_stream>>>(
                                           scores, vcache, r, out, meta, heads, kvHeads, headDim, relLen, window, cap, sq, vscale)));
   } else {
-    FCUDA_TS("k_ink2_attend_out_tiled", g3, (k_ink2_attend_out_tiled<T, kVNVFP4, AsymK8V4><<<g3, othreads, 0, g_stream>>>(
+    FCUDA_TS("k_ink2_attend_out_tiled", g3, (k_ink2_attend_out_tiled<T, kVNVFP4, AsymK8V4, Packed><<<g3, othreads, 0, g_stream>>>(
                                                 scores, vcache, r, out, meta, heads, kvHeads, headDim, relLen, window,
                                                 cap, sq, vscale)));
   }
