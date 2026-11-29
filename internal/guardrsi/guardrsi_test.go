@@ -460,3 +460,47 @@ func mustWrite(t *testing.T, path string, b []byte) {
 		t.Fatalf("write %s: %v", path, err)
 	}
 }
+
+func kpiDefectCount(t *testing.T, p scorecard.Payload, key string) int {
+	t.Helper()
+	for _, k := range p.KPIs {
+		if k.Key == key {
+			return len(k.Defects)
+		}
+	}
+	t.Fatalf("kpi %s missing", key)
+	return 0
+}
+
+// loop_reads_real_journal measures rows folded from the workspace's journals, not
+// the presence of the verb source (that is verdict_loop_present): an empty journal
+// fails it even with every source file in place, and one real row passes it.
+// fak-test:runtime fast est=20ms lane=default
+func TestLoopReadsRealJournalMeasuresFoldedRows(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir()) // no host user journal
+	empty := t.TempDir()
+	writeGuardRSITree(t, empty, false)
+	p := BuildScorecard(empty)
+	if kpiDefectCount(t, p, "loop_reads_real_journal") == 0 {
+		t.Fatal("an empty journal must fail loop_reads_real_journal")
+	}
+	if kpiDefectCount(t, p, "kept_iteration_on_real_rows") == 0 {
+		t.Fatal("an empty journal must fail kept_iteration_on_real_rows")
+	}
+	if kpiDefectCount(t, p, "verdict_loop_present") != 0 {
+		t.Fatal("verdict_loop_present still reads the verb source and must pass here")
+	}
+	if p.Corpus["journal_rows_folded"] != 0 {
+		t.Fatalf("journal_rows_folded = %v, want 0", p.Corpus["journal_rows_folded"])
+	}
+
+	one := t.TempDir()
+	writeGuardRSITree(t, one, true)
+	p = BuildScorecard(one)
+	if kpiDefectCount(t, p, "loop_reads_real_journal") != 0 {
+		t.Fatal("one folded row must pass loop_reads_real_journal")
+	}
+	if p.Corpus["journal_rows_folded"] != 1 {
+		t.Fatalf("journal_rows_folded = %v, want 1", p.Corpus["journal_rows_folded"])
+	}
+}

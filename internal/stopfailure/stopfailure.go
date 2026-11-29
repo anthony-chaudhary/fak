@@ -22,6 +22,35 @@ const (
 	DefaultTranscriptNamespace   = "C--work-fak"
 )
 
+// ClaudeProjectSlug is the Claude Code projects/<slug> directory name for an
+// absolute workspace root: every rune outside [A-Za-z0-9] becomes '-'
+// (C:\work\fak -> C--work-fak). An empty root yields DefaultTranscriptNamespace.
+func ClaudeProjectSlug(absRoot string) string {
+	absRoot = strings.TrimSpace(absRoot)
+	if absRoot == "" {
+		return DefaultTranscriptNamespace
+	}
+	var b strings.Builder
+	for _, r := range absRoot {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('-')
+		}
+	}
+	return b.String()
+}
+
+// NamespaceMatches reports whether a projects/<dir> name belongs to the
+// workspace slug: the slug itself or one of its .worktrees lanes. It is never a
+// bare prefix test, so the slug for .../fak does not claim .../fak-private.
+func NamespaceMatches(dir, slug string) bool {
+	if dir == "" || slug == "" {
+		return false
+	}
+	return dir == slug || strings.HasPrefix(dir, slug+"--worktrees-")
+}
+
 type Options struct {
 	Root                string
 	Now                 time.Time

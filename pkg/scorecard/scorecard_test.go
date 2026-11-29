@@ -146,6 +146,43 @@ func TestFoldWeightedMean(t *testing.T) {
 	}
 }
 
+// Fold emits kpi_weights so a consumer can recompute the composite over the same
+// weights: WeightedMean over corpus.kpi_weights reproduces corpus.score exactly, for
+// a weighted and a nil-weights (every KPI weighs 1) fold, through a JSON round trip.
+func TestFoldEmitsKPIWeightsThatReproduceScore(t *testing.T) {
+	kpis := []KPI{{Key: "a", Group: "heavy", Score: 61}, {Key: "b", Group: "light", Score: 100}, {Key: "c", Score: 7}}
+	for _, weights := range []map[string]float64{{"heavy": 3, "light": 1, "c": 0.5}, nil} {
+		p := Fold("fak-x/1", kpis, "x_debt", weights, Messages{})
+		raw, err := json.Marshal(p.Corpus)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var corpus struct {
+			Score      float64            `json:"score"`
+			KPIWeights map[string]float64 `json:"kpi_weights"`
+		}
+		if err := json.Unmarshal(raw, &corpus); err != nil {
+			t.Fatal(err)
+		}
+		if corpus.KPIWeights == nil {
+			t.Fatalf("weights %v: corpus lacks kpi_weights: %s", weights, raw)
+		}
+		if len(corpus.KPIWeights) != len(weights) {
+			t.Fatalf("kpi_weights %v, want a copy of %v", corpus.KPIWeights, weights)
+		}
+		if got := Round1(WeightedMean(kpis, corpus.KPIWeights)); got != corpus.Score {
+			t.Fatalf("weights %v: WeightedMean over kpi_weights = %v, payload score %v", weights, got, corpus.Score)
+		}
+	}
+	// The emitted map is a copy: mutating the caller's weights does not edit the payload.
+	w := map[string]float64{"heavy": 3}
+	p := Fold("fak-x/1", kpis, "x_debt", w, Messages{})
+	w["heavy"] = 99
+	if p.Corpus["kpi_weights"].(map[string]float64)["heavy"] != 3 {
+		t.Fatal("kpi_weights aliases the caller's map")
+	}
+}
+
 func TestFoldKPIsMarshalEmptyNotNull(t *testing.T) {
 	p := Fold("fak-x/1", []KPI{{Key: "a", Score: 100}}, "x_debt", nil, Messages{})
 	b, err := json.Marshal(p)

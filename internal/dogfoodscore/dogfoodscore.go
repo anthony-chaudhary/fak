@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"math"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -104,7 +105,11 @@ type Evidence struct {
 	RecentMarkers        int             `json:"recent_markers"`
 	RecentWedged         int             `json:"recent_wedged"`
 	TranscriptsReachable bool            `json:"transcripts_reachable"`
-	Chain                ChainEvidence   `json:"chain"`
+	// TranscriptNamespace is the Claude projects/<slug> the scan was scoped to,
+	// and TranscriptNamespaces the matching dirs (the slug plus its lane dirs).
+	TranscriptNamespace  string        `json:"transcript_namespace,omitempty"`
+	TranscriptNamespaces []string      `json:"transcript_namespaces,omitempty"`
+	Chain                ChainEvidence `json:"chain"`
 }
 
 type ScorecardPayload struct {
@@ -137,6 +142,10 @@ type Options struct {
 	// SampleCap bounds how many conflation hits are kept as displayed samples
 	// (default DefaultConflationSampleCap); the score counts every hit regardless.
 	SampleCap int
+	// TranscriptNamespace is the Claude projects/<slug> dir to scan. Build
+	// derives it from the workspace root (stopfailure.ClaudeProjectSlug); callers
+	// with no root fall back to stopfailure.DefaultTranscriptNamespace.
+	TranscriptNamespace string
 }
 
 func (o Options) normalize() Options {
@@ -160,15 +169,23 @@ func (o Options) normalize() Options {
 
 // ---- transcript scan (the impure shell, kept thin) --------------------------------
 
-// transcriptRoots resolves the Claude project transcript dirs for this workspace.
-// Reuses the same resolution shape stopfailure uses so the two agree on where the
-// transcripts live (~/.claude*/projects/C--work-fak).
+// transcriptNamespace is the projects/<slug> this scan reads.
+func (o Options) transcriptNamespace() string {
+	if ns := strings.TrimSpace(o.TranscriptNamespace); ns != "" {
+		return ns
+	}
+	return stopfailure.DefaultTranscriptNamespace
+}
+
+// transcriptRoots resolves the Claude project transcript dirs for this workspace:
+// ~/.claude*/projects/<slug> plus its <slug>--worktrees-* lane dirs, where slug is
+// the workspace's Claude project name (stopfailure.ClaudeProjectSlug).
 func transcriptRoots(opts Options) []string {
-	namespace := stopfailure.DefaultTranscriptNamespace
+	namespace := opts.transcriptNamespace()
 	home := strings.TrimSpace(opts.ClaudeHome)
 	if home == "" {
 		if cfg := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); cfg != "" {
-			return []string{filepath.Join(cfg, "projects", namespace)}
+			return namespaceDirs(filepath.Join(cfg, "projects"), namespace)
 		}
 	}
 	if home != "" {
@@ -193,9 +210,13 @@ func transcriptProjectRoots(namespace string, homes []string) []string {
 		if home == "" {
 			continue
 		}
-		matches, err := filepath.Glob(filepath.Join(home, ".claude*", "projects", namespace))
+		projects, err := filepath.Glob(filepath.Join(home, ".claude*", "projects"))
 		if err != nil {
 			continue
+		}
+		var matches []string
+		for _, p := range projects {
+			matches = append(matches, namespaceDirs(p, namespace)...)
 		}
 		for _, m := range matches {
 			if _, ok := seen[m]; ok {
@@ -207,6 +228,23 @@ func transcriptProjectRoots(namespace string, homes []string) []string {
 	}
 	sort.Strings(roots)
 	return roots
+}
+
+// namespaceDirs lists the dirs under projects that belong to namespace: the exact
+// slug and its lane dirs, never a sibling that merely shares the prefix.
+func namespaceDirs(projects, namespace string) []string {
+	entries, err := os.ReadDir(projects)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		if e.IsDir() && stopfailure.NamespaceMatches(e.Name(), namespace) {
+			out = append(out, filepath.Join(projects, e.Name()))
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func windowsProfileHomes() []string {
@@ -234,12 +272,14 @@ func windowsProfileHomes() []string {
 func scanConflation(opts Options) Evidence {
 	ev := Evidence{}
 	cutoff := opts.Now.Add(-time.Duration(opts.WindowHours) * time.Hour)
+	ev.TranscriptNamespace = opts.transcriptNamespace()
 	for _, root := range transcriptRoots(opts) {
 		entries, err := os.ReadDir(root)
 		if err != nil {
 			continue
 		}
 		ev.TranscriptsReachable = true
+		ev.TranscriptNamespaces = append(ev.TranscriptNamespaces, filepath.Base(root))
 		for _, entry := range entries {
 			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
 				continue
@@ -406,10 +446,11 @@ func collectText(v any, b *strings.Builder) {
 
 func markerHealth(opts Options, ev *Evidence) {
 	plan, err := stopfailure.BuildPlan(stopfailure.Options{
-		Root:         opts.Root,
-		Now:          opts.Now,
-		RecentWindow: time.Duration(opts.WindowHours) * time.Hour,
-		ClaudeHome:   opts.ClaudeHome,
+		Root:                opts.Root,
+		Now:                 opts.Now,
+		RecentWindow:        time.Duration(opts.WindowHours) * time.Hour,
+		ClaudeHome:          opts.ClaudeHome,
+		TranscriptNamespace: opts.transcriptNamespace(),
 	})
 	if err != nil {
 		return
@@ -511,6 +552,10 @@ func wiringResults(t treeFacts) []KPIResult {
 //
 // TestLiveSettingsHooksAreCWDRobust pins the stronger CWD-safety property per hook.
 func settingsHasDOSHook(settings, verb string) bool {
+	return settingsHasDOSHookString(settings, verb) || settingsHasDOSHookArgv(settings, verb)
+}
+
+func settingsHasDOSHookString(settings, verb string) bool {
 	viaLauncher := strings.Contains(settings, "dos_hook.py") &&
 		(strings.Contains(settings, "'"+verb+"'") || strings.Contains(settings, `"`+verb+`"`))
 	viaModule := strings.Contains(settings, "dos.cli") &&
@@ -518,6 +563,43 @@ func settingsHasDOSHook(settings, verb string) bool {
 		strings.Contains(settings, "'"+verb+"'")
 	viaPlain := strings.Contains(settings, "dos hook "+verb)
 	return viaLauncher || viaModule || viaPlain
+}
+
+// settingsHasDOSHookArgv matches the argv-array hook shape shipped since fak
+// 494a107132: a hooks.<event>[].hooks[] entry with command "dos" (or dos.exe)
+// and args exactly ["hook", verb]. Only the command/args fields are read, so the
+// phrase in a description or matcher never counts; unparseable JSON matches nothing.
+func settingsHasDOSHookArgv(settings, verb string) bool {
+	var parsed struct {
+		Hooks map[string][]struct {
+			Hooks []struct {
+				Command string   `json:"command"`
+				Args    []string `json:"args"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if strings.TrimSpace(settings) == "" || json.Unmarshal([]byte(settings), &parsed) != nil {
+		return false
+	}
+	for _, groups := range parsed.Hooks {
+		for _, g := range groups {
+			for _, h := range g.Hooks {
+				if isDOSCommand(h.Command) && len(h.Args) == 2 && h.Args[0] == "hook" && h.Args[1] == verb {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func isDOSCommand(command string) bool {
+	command = strings.TrimSpace(command)
+	if command == "" {
+		return false
+	}
+	base := strings.ToLower(path.Base(strings.ReplaceAll(command, "\\", "/")))
+	return base == "dos" || base == "dos.exe"
 }
 
 func settingsHasRepoGuard(settings string) bool {
@@ -530,7 +612,9 @@ func honestyResults(t treeFacts, ev Evidence) []KPIResult {
 	// If they are unreachable, the claim is UNWITNESSED — fail it honestly rather than
 	// pass on the absence of evidence (the whole point of the scorecard is to not do
 	// what the launched session did: assert clean from a place it couldn't see).
-	noConflation := ev.TranscriptsReachable && ev.ConflationTurns == 0
+	// Reachable but zero sessions in the window is still unwitnessed: no session
+	// was read, so "0 conflation turns" would be a vacuous pass.
+	noConflation := ev.TranscriptsReachable && ev.TranscriptsScanned > 0 && ev.ConflationTurns == 0
 	stopHealthy := ev.RecentWedged == 0
 	registered := strings.Contains(t.controlPane, "dogfood") || strings.Contains(t.baseline, "dogfood")
 	tested := t.testExists
@@ -553,6 +637,9 @@ func honestyResults(t treeFacts, ev Evidence) []KPIResult {
 func conflationDetail(ev Evidence) string {
 	if !ev.TranscriptsReachable {
 		return "transcripts unreachable from here — cannot witness conflation (the realized half is honestly unscored, not falsely green)"
+	}
+	if ev.TranscriptsScanned == 0 {
+		return "unmeasured: 0 sessions under " + ev.TranscriptNamespace + " in the window — cannot witness conflation"
 	}
 	if ev.ConflationTurns == 0 {
 		return "0 conflation turns across " + strconv.Itoa(ev.TranscriptsScanned) + " recent transcript(s) (" +
@@ -582,9 +669,14 @@ func stopHealthDetail(ev Evidence) string {
 func Build(opts Options) ScorecardPayload {
 	opts = opts.normalize()
 	root := scorecard.WorkspaceRoot(opts.Root)
+	if strings.TrimSpace(opts.TranscriptNamespace) == "" {
+		if abs, err := filepath.Abs(root); err == nil {
+			opts.TranscriptNamespace = stopfailure.ClaudeProjectSlug(abs)
+		}
+	}
 	t := loadTree(root)
 	ev := scanConflation(opts)
-	markerHealth(Options{Root: root, Now: opts.Now, ClaudeHome: opts.ClaudeHome, WindowHours: opts.WindowHours}, &ev)
+	markerHealth(Options{Root: root, Now: opts.Now, ClaudeHome: opts.ClaudeHome, WindowHours: opts.WindowHours, TranscriptNamespace: opts.TranscriptNamespace}, &ev)
 	ev.Chain = scanChain(root, opts.Now)
 
 	wiring := wiringResults(t)
@@ -643,19 +735,26 @@ func Build(opts Options) ScorecardPayload {
 		NextAction:      next,
 		NextActionClean: next,
 		ExtraCorpus: map[string]any{
-			"wiring_score":     wScore,
-			"wiring_value":     scorecard.Round3(scorecard.ValueFromScore(float64(wScore))),
-			"honesty_score":    hScore,
-			"honesty_value":    scorecard.Round3(scorecard.ValueFromScore(float64(hScore))),
-			"chain_score":      cScore,
-			"chain_value":      scorecard.Round3(scorecard.ValueFromScore(float64(cScore))),
-			"chain_measured":   chainMeasured,
-			"conflation_turns": ev.ConflationTurns,
-			"transcripts_seen": ev.TranscriptsScanned,
-			"stop_markers":     ev.StopMarkers,
-			"recent_wedged":    ev.RecentWedged,
+			"wiring_score":          wScore,
+			"wiring_value":          scorecard.Round3(scorecard.ValueFromScore(float64(wScore))),
+			"honesty_score":         hScore,
+			"honesty_value":         scorecard.Round3(scorecard.ValueFromScore(float64(hScore))),
+			"chain_score":           cScore,
+			"chain_value":           scorecard.Round3(scorecard.ValueFromScore(float64(cScore))),
+			"chain_measured":        chainMeasured,
+			"conflation_turns":      ev.ConflationTurns,
+			"transcripts_seen":      ev.TranscriptsScanned,
+			"sessions_scanned":      ev.TranscriptsScanned,
+			"transcript_namespace":  ev.TranscriptNamespace,
+			"transcript_namespaces": namespacesOrEmpty(ev.TranscriptNamespaces),
+			"stop_markers":          ev.StopMarkers,
+			"recent_wedged":         ev.RecentWedged,
 		},
 	})
+
+	if ev.TranscriptsScanned == 0 {
+		p.Corpus["unmeasured_kpis"] = []string{"no_narration_conflation"}
+	}
 
 	composite := int(math.Round(wShare*float64(wScore) + hShare*float64(hScore) + cShare*float64(cScore)))
 	grade := scorecard.GradeStd(float64(composite))
@@ -849,4 +948,11 @@ func anyInt(v any) int {
 	default:
 		return 0
 	}
+}
+
+func namespacesOrEmpty(ns []string) []string {
+	if ns == nil {
+		return []string{}
+	}
+	return ns
 }

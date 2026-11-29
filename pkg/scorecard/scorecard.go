@@ -108,7 +108,7 @@ type Messages struct {
 // a KPI with no entry weighs 1. This covers both the equal-weight cards (weights nil) and
 // the GROUP_WEIGHTS cards without forcing a second fold.
 func Fold(schema string, kpis []KPI, debtKey string, weights map[string]float64, msgs Messages) Payload {
-	composite := weightedMean(kpis, weights)
+	composite := WeightedMean(kpis, weights)
 	value := ValueFromScore(composite)
 	debt := 0
 	for _, k := range kpis {
@@ -152,6 +152,9 @@ func Fold(schema string, kpis []KPI, debtKey string, weights map[string]float64,
 		"pressure_unit":      "weighted_score_deficit",
 		"slack":              slack,
 		debtKey:              debt,
+		// kpi_weights lets a consumer that drops KPIs (a private applicability
+		// refold) recompute the composite with WeightedMean over the same weights.
+		"kpi_weights": copyWeights(weights),
 	}
 	for k, v := range msgs.ExtraCorpus {
 		corpus[k] = v
@@ -174,8 +177,18 @@ func Fold(schema string, kpis []KPI, debtKey string, weights map[string]float64,
 	}
 }
 
-// weightedMean averages kpi.Score by Group/Key weight (mean when weights is nil/empty).
-func weightedMean(kpis []KPI, weights map[string]float64) float64 {
+// copyWeights returns a fresh weights map ({} for nil: every KPI weighs 1).
+func copyWeights(weights map[string]float64) map[string]float64 {
+	out := make(map[string]float64, len(weights))
+	for k, v := range weights {
+		out[k] = v
+	}
+	return out
+}
+
+// WeightedMean averages kpi.Score by Group/Key weight (mean when weights is nil/empty).
+// Fold's composite is exactly this, so a refold over a KPI subset stays comparable.
+func WeightedMean(kpis []KPI, weights map[string]float64) float64 {
 	if len(kpis) == 0 {
 		return 0
 	}

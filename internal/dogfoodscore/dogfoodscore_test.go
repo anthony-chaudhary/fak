@@ -563,7 +563,7 @@ func repoRootFromTest(t *testing.T) string {
 func fixtureClaudeHome(t *testing.T, names ...string) string {
 	t.Helper()
 	home := t.TempDir()
-	project := filepath.Join(home, ".claude-fixture", "projects", stopfailure.DefaultTranscriptNamespace)
+	project := filepath.Join(home, ".claude-fixture", "projects", stopfailure.ClaudeProjectSlug(scorecard.WorkspaceRoot(repoRootFromTest(t))))
 	if err := os.MkdirAll(project, 0o755); err != nil {
 		t.Fatalf("mkdir fixture project: %v", err)
 	}
@@ -608,4 +608,142 @@ func fixtureLines(t *testing.T, path string) []string {
 		t.Fatalf("fixture %s has no non-comment lines", path)
 	}
 	return lines
+}
+
+// The argv-array hook shape (fak 494a107132): command "dos", args ["hook", verb].
+// Only the exact verb counts, and only the command/args fields are read.
+// fak-test:runtime fast est=5ms lane=default
+func TestSettingsHookDetectionAcceptsArgvArray(t *testing.T) {
+	argv := func(event, command string, args ...string) string {
+		raw, _ := json.Marshal(map[string]any{"hooks": map[string]any{event: []any{map[string]any{
+			"matcher": "Bash", "hooks": []any{map[string]any{"type": "command", "command": command, "args": args}},
+		}}}})
+		return string(raw)
+	}
+	if !settingsHasDOSHook(argv("PreToolUse", "dos", "hook", "pretool"), "pretool") {
+		t.Fatal("argv-array dos hook pretool must count as wired")
+	}
+	if !settingsHasDOSHook(argv("Stop", "dos.exe", "hook", "stop"), "stop") {
+		t.Fatal("argv-array dos.exe hook stop must count as wired")
+	}
+	if !settingsHasDOSHookArgv(argv("Stop", "/usr/local/bin/dos", "hook", "stop"), "stop") {
+		t.Fatal("an absolute dos binary path must count")
+	}
+	for name, settings := range map[string]string{
+		"other verb":   argv("PreToolUse", "dos", "hook", "posttool"),
+		"extra arg":    argv("PreToolUse", "dos", "hook", "pretool", "--x"),
+		"other binary": argv("PreToolUse", "fak", "hook", "pretool"),
+		"dos prefix":   argv("PreToolUse", "dosx", "hook", "pretool"),
+		"not json":     `{"hooks": [`,
+	} {
+		if settingsHasDOSHookArgv(settings, "pretool") {
+			t.Errorf("%s: argv matcher accepted %s", name, settings)
+		}
+	}
+	// The phrase in a non-command field never matches through the JSON path.
+	described := `{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"fak","args":["x"],"description":"dos hook pretool"}]}]}}`
+	if settingsHasDOSHookArgv(described, "pretool") {
+		t.Fatal("argv matcher read a description field")
+	}
+	// Pinned pre-existing behavior: the legacy whole-file viaPlain substring probe
+	// still accepts that phrase anywhere in the file. Unchanged by the argv matcher.
+	if !settingsHasDOSHookString(described, "pretool") {
+		t.Fatal("legacy viaPlain substring behavior changed; update this pin deliberately")
+	}
+}
+
+// A settings file that wires only command-string hooks to other tools (the shape a
+// workspace without the dos guard ships) keeps guard_wired a FAIL: the argv matcher
+// is not a pass for any settings.json that happens to parse.
+// fak-test:runtime fast est=5ms lane=default
+func TestGuardWiredFailsWithoutDOSHooks(t *testing.T) {
+	settings := `{"hooks":{
+  "PreToolUse":[{"hooks":[{"type":"command","command":"command -v fak-run >/dev/null 2>&1 || exit 0; fak-run fak-flow bash-guard --hook"}],"matcher":"Bash"}],
+  "Stop":[{"hooks":[{"type":"command","command":"fak-run fak-report-cap --hook"}]}],
+  "SessionStart":[{"hooks":[{"type":"command","command":"fak-run fak-hookscope --search-guidance"}]}]
+},"env":{}}`
+	for _, r := range wiringResults(treeFacts{settings: settings}) {
+		if r.Key == "guard_wired" && r.Passed {
+			t.Fatal("guard_wired passed on settings with no dos hook")
+		}
+	}
+}
+
+func writeNamespaceTranscript(t *testing.T, home, namespace, name, body string) {
+	t.Helper()
+	dir := filepath.Join(home, ".claude", "projects", namespace)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if name == "" {
+		return
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Build scans the Claude project dir derived from the workspace root (and its
+// lane dirs), never a sibling whose slug merely shares the prefix.
+// fak-test:runtime fast est=20ms lane=default
+func TestBuild_TranscriptNamespaceDerivedFromWorkspace(t *testing.T) {
+	base := t.TempDir()
+	private := filepath.Join(base, "fak-private")
+	public := filepath.Join(base, "fak")
+	for _, d := range []string{private, public} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	privSlug := stopfailure.ClaudeProjectSlug(scorecard.WorkspaceRoot(private))
+	pubSlug := stopfailure.ClaudeProjectSlug(scorecard.WorkspaceRoot(public))
+	home := t.TempDir()
+	conflation := string(readFile(filepath.Join("testdata", "transcripts", "conflation.jsonl")))
+	writeNamespaceTranscript(t, home, privSlug, "clean.jsonl", asstLine("working on it"))
+	writeNamespaceTranscript(t, home, privSlug+"--worktrees-ticket-x", "lane.jsonl", asstLine("lane work"))
+	writeNamespaceTranscript(t, home, pubSlug, "conflation.jsonl", conflation)
+	now := time.Now().UTC()
+
+	got := Build(Options{Root: private, Now: now, ClaudeHome: home, WindowHours: 24})
+	if got.Evidence.TranscriptNamespace != privSlug || got.Evidence.TranscriptsScanned != 2 {
+		t.Fatalf("private scan ns=%q scanned=%d namespaces=%v, want %q over 2 sessions (slug + lane)", got.Evidence.TranscriptNamespace, got.Evidence.TranscriptsScanned, got.Evidence.TranscriptNamespaces, privSlug)
+	}
+	if got.Evidence.ConflationTurns != 0 {
+		t.Fatalf("private scan read the sibling %q transcript: %+v", pubSlug, got.Evidence)
+	}
+	if conf := honestyKPI(t, got, "no_narration_conflation"); !conf.Passed {
+		t.Fatalf("clean sessions under the derived slug must pass: %+v", conf)
+	}
+	if got.Corpus["sessions_scanned"] != 2 || got.Corpus["transcript_namespace"] != privSlug {
+		t.Fatalf("corpus lacks sessions_scanned/transcript_namespace: %v", got.Corpus)
+	}
+
+	// R3: a conflation transcript under the workspace's own slug still reds.
+	red := Build(Options{Root: public, Now: now, ClaudeHome: home, WindowHours: 24})
+	if red.Evidence.TranscriptsScanned != 1 || red.Evidence.ConflationTurns != 1 {
+		t.Fatalf("public scan = %+v, want its one conflation session only", red.Evidence)
+	}
+	if conf := honestyKPI(t, red, "no_narration_conflation"); conf.Passed {
+		t.Fatalf("a conflation transcript under the derived slug must fail: %+v", conf)
+	}
+}
+
+// A reachable namespace with zero sessions in the window is unmeasured, never a pass.
+// fak-test:runtime fast est=10ms lane=default
+func TestBuild_ZeroSessionsIsNotAPass(t *testing.T) {
+	root := t.TempDir()
+	home := t.TempDir()
+	writeNamespaceTranscript(t, home, stopfailure.ClaudeProjectSlug(scorecard.WorkspaceRoot(root)), "", "")
+	got := Build(Options{Root: root, Now: time.Now().UTC(), ClaudeHome: home, WindowHours: 24})
+	if !got.Evidence.TranscriptsReachable || got.Evidence.TranscriptsScanned != 0 {
+		t.Fatalf("want a reachable, empty namespace: %+v", got.Evidence)
+	}
+	conf := honestyKPI(t, got, "no_narration_conflation")
+	if conf.Passed || !strings.Contains(conf.Detail, "unmeasured: 0 sessions under") {
+		t.Fatalf("0 sessions must fail as unmeasured: %+v", conf)
+	}
+	um, _ := got.Corpus["unmeasured_kpis"].([]string)
+	if len(um) != 1 || um[0] != "no_narration_conflation" {
+		t.Fatalf("corpus.unmeasured_kpis = %v", got.Corpus["unmeasured_kpis"])
+	}
 }

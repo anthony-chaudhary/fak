@@ -484,12 +484,13 @@ func BuildScorecard(root string) scorecard.Payload {
 		NextActionClean: nextClean,
 		Reason:          scorecardReason(hardFail, mScore, rScore, ctx),
 		ExtraCorpus: map[string]any{
-			"maturity_score":  mScore,
-			"maturity_value":  scorecard.Round3(scorecard.ValueFromScore(float64(mScore))),
-			"realized_score":  rScore,
-			"realized_value":  scorecard.Round3(scorecard.ValueFromScore(float64(rScore))),
-			"audit_rows":      ctx.auditRows,
-			"verdict_quality": ctx.verdictQuality,
+			"maturity_score":      mScore,
+			"maturity_value":      scorecard.Round3(scorecard.ValueFromScore(float64(mScore))),
+			"realized_score":      rScore,
+			"realized_value":      scorecard.Round3(scorecard.ValueFromScore(float64(rScore))),
+			"audit_rows":          ctx.auditRows,
+			"journal_rows_folded": ctx.journalRows,
+			"verdict_quality":     ctx.verdictQuality,
 		},
 	})
 	p.Workspace = root
@@ -527,8 +528,11 @@ type context struct {
 	docExists         bool
 	auditRows         int
 	auditJournals     int
-	auditDiagnose     string
-	verdictQuality    any
+	// journalRows is how many rows FoldRows actually folded from the discovered
+	// guard-audit journals: the data loop_reads_real_journal is about.
+	journalRows    int
+	auditDiagnose  string
+	verdictQuality any
 }
 
 func loadContext(root string) context {
@@ -555,6 +559,7 @@ func loadContext(root string) context {
 		docExists:         isFile(filepath.Join(root, "docs", "fak", "guard-verdict-rsi-loop.md")),
 		auditRows:         rows,
 		auditJournals:     journals,
+		journalRows:       fold.TotalRows,
 		auditDiagnose:     diagnose,
 		verdictQuality:    quality,
 	}
@@ -572,12 +577,21 @@ func maturityResults(c context) []KPIResult {
 
 func realizedResults(c context) []KPIResult {
 	return []KPIResult{
-		result("loop_reads_real_journal", "realized", true, 3, "a loop READS the real journal (not a dangling telemetry string)", c.verdictExists, "the native verdict loop discovers + folds the real guard-audit journals"),
+		result("loop_reads_real_journal", "realized", true, 3, "a loop READS the real journal (not a dangling telemetry string)", c.journalRows > 0, journalDetail(c)),
 		result("registered_in_control_pane", "realized", true, 2, "the guard-RSI scorecard is registered in the control-pane ratchet", (strings.Contains(c.controlPane, "guard-rsi-scorecard") || strings.Contains(c.controlPane, "score guard-rsi")) && strings.Contains(c.baseline, "guard_rsi"), "scorecard_control_pane carries the guard_rsi row and the baseline is pinned"),
 		result("kept_iteration_on_real_rows", "realized", true, 3, "the loop has CLOSED on real usage (>=1 kept iteration possible)", c.auditRows > 0, auditDetail(c)),
 		result("paired_honesty_test", "realized", true, 2, "a paired test proves the keep/revert + empty-journal refusal", c.verdictTestExists, "internal/guardrsi/guardrsi_test.go proves KEEP-on-gain, REVERT-on-no-gain, and empty-journal refusal"),
 		result("documented", "realized", false, 1, "the real-usage loop is documented + has an RSI skill", c.docExists && c.skillExists, "docs/fak/guard-verdict-rsi-loop.md + .claude/skills/guard-rsi-score explain and operationalise the pass"),
 	}
+}
+
+// journalDetail names what loop_reads_real_journal measured: rows folded from the
+// workspace's discovered guard-audit journals (verb presence is verdict_loop_present).
+func journalDetail(c context) string {
+	if c.journalRows > 0 {
+		return fmt.Sprintf("the verdict loop folded %d real row(s) from the discovered guard-audit journals", c.journalRows)
+	}
+	return "0 rows folded from the discovered guard-audit journals -- the loop has nothing real to read"
 }
 
 func result(key, axis string, hard bool, weight int, label string, passed bool, detail string) KPIResult {

@@ -140,3 +140,42 @@ func assertConsecutive(t *testing.T, dir, session string, want int) {
 		t.Fatalf("%s consecutive=%d, want %d", session, got, want)
 	}
 }
+
+// fak-test:runtime fast est=5ms lane=default
+func TestClaudeProjectSlugMatchesClaudeCodeDirs(t *testing.T) {
+	cases := map[string]string{
+		`C:\Users\dev\OneDrive\Desktop\work\fak-private`: "C--Users-dev-OneDrive-Desktop-work-fak-private",
+		`C:\Users\dev\OneDrive\Desktop\work\fak`:         "C--Users-dev-OneDrive-Desktop-work-fak",
+		`C:\work\fak`:                                    DefaultTranscriptNamespace,
+		"C:/work/fak":                                    DefaultTranscriptNamespace,
+		"/home/u/src/fak_x":                              "-home-u-src-fak-x",
+		"":                                               DefaultTranscriptNamespace,
+	}
+	for root, want := range cases {
+		if got := ClaudeProjectSlug(root); got != want {
+			t.Errorf("ClaudeProjectSlug(%q) = %q, want %q", root, got, want)
+		}
+	}
+}
+
+// fak-test:runtime fast est=5ms lane=default
+func TestNamespaceMatchesIsExactOrLaneBoundary(t *testing.T) {
+	fak := ClaudeProjectSlug(`C:\Users\dev\OneDrive\Desktop\work\fak`)
+	private := ClaudeProjectSlug(`C:\Users\dev\OneDrive\Desktop\work\fak-private`)
+	if NamespaceMatches(private, fak) {
+		t.Fatalf("slug %q must not claim the sibling %q (bare prefix collision)", fak, private)
+	}
+	if NamespaceMatches(fak, private) {
+		t.Fatalf("slug %q must not claim %q", private, fak)
+	}
+	if !NamespaceMatches(private, private) {
+		t.Fatal("exact slug must match")
+	}
+	lane := ClaudeProjectSlug(`C:\Users\dev\OneDrive\Desktop\work\fak-private\.worktrees\ticket-x`)
+	if lane != private+"--worktrees-ticket-x" || !NamespaceMatches(lane, private) {
+		t.Fatalf("lane dir %q must match workspace slug %q", lane, private)
+	}
+	if NamespaceMatches(private+"-worktrees-ticket-x", private) || NamespaceMatches("", private) || NamespaceMatches(private, "") {
+		t.Fatal("non-lane suffix or empty input must not match")
+	}
+}
