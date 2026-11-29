@@ -94,26 +94,27 @@ type slabBlock struct {
 	next   *slabBlock
 }
 
-// DirectSlabAllocator suballocates aligned Go heap storage. Physical transport
-// registration and same-address device access require a live provider receipt;
+// DirectSlabAllocator suballocates aligned OS off-heap (or fallback Go heap) storage.
+// Physical transport registration and same-address device access require a live provider receipt;
 // configuration flags, environment variables and GC pinning are not evidence.
 type DirectSlabAllocator struct {
-	mu            sync.Mutex
-	cfg           DirectSlabConfig
-	rawBuffer     []byte
-	baseSlice     []byte
-	baseAddr      uintptr
-	totalCapacity int64
-	usedBytes     int64
-	alignment     int
-	head          *slabBlock
-	active        map[*SlabAllocation]*slabBlock
-	pinner        *runtime.Pinner
-	stagingCopies int64
-	closed        bool
-	registration  directSlabRegistrationFacts
-	owner         directSlabRegistrationOwner
-	closeErr      error
+	mu             sync.Mutex
+	cfg            DirectSlabConfig
+	rawBuffer      []byte
+	baseSlice      []byte
+	baseAddr       uintptr
+	totalCapacity  int64
+	usedBytes      int64
+	alignment      int
+	head           *slabBlock
+	active         map[*SlabAllocation]*slabBlock
+	pinner         *runtime.Pinner
+	offHeapRelease func() error
+	stagingCopies  int64
+	closed         bool
+	registration   directSlabRegistrationFacts
+	owner          directSlabRegistrationOwner
+	closeErr       error
 }
 
 // NewDirectSlabAllocator creates a new DirectSlabAllocator with the provided configuration.
@@ -137,14 +138,18 @@ func NewDirectSlabAllocator(cfg DirectSlabConfig) (*DirectSlabAllocator, error) 
 	}
 
 	// Allocate backing memory with extra headroom to guarantee alignment.
-	raw := make([]byte, cfg.TotalBytes+int64(alignment))
+	raw, offHeapRelease, err := allocOffHeapSlab(cfg.TotalBytes + int64(alignment))
+	if err != nil {
+		return nil, err
+	}
 	ptr := uintptr(unsafe.Pointer(&raw[0]))
 	alignOffset := (uintptr(alignment) - (ptr % uintptr(alignment))) % uintptr(alignment)
 	baseSlice := raw[alignOffset : alignOffset+uintptr(cfg.TotalBytes)]
 	baseAddr := uintptr(unsafe.Pointer(&baseSlice[0]))
 
 	var pinner *runtime.Pinner
-	if cfg.PinMemory {
+	if cfg.PinMemory && offHeapRelease == nil {
+		// OS-allocated off-heap memory is outside Go's heap and never moved or scanned by GC.
 		pinner = new(runtime.Pinner)
 		pinner.Pin(&raw[0])
 	}
@@ -156,15 +161,16 @@ func NewDirectSlabAllocator(cfg DirectSlabConfig) (*DirectSlabAllocator, error) 
 	}
 
 	d := &DirectSlabAllocator{
-		cfg:           cfg,
-		rawBuffer:     raw,
-		baseSlice:     baseSlice,
-		baseAddr:      baseAddr,
-		totalCapacity: cfg.TotalBytes,
-		alignment:     alignment,
-		head:          head,
-		active:        make(map[*SlabAllocation]*slabBlock),
-		pinner:        pinner,
+		cfg:            cfg,
+		rawBuffer:      raw,
+		baseSlice:      baseSlice,
+		baseAddr:       baseAddr,
+		totalCapacity:  cfg.TotalBytes,
+		alignment:      alignment,
+		head:           head,
+		active:         make(map[*SlabAllocation]*slabBlock),
+		pinner:         pinner,
+		offHeapRelease: offHeapRelease,
 	}
 
 	return d, nil
@@ -392,6 +398,11 @@ func (d *DirectSlabAllocator) Close() error {
 	}
 	d.baseSlice = nil
 	d.rawBuffer = nil
+	if d.offHeapRelease != nil {
+		d.closeErr = d.offHeapRelease()
+		d.offHeapRelease = nil
+		return d.closeErr
+	}
 	return nil
 }
 

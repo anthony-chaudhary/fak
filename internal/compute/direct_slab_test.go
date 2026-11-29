@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"math/rand"
+	"runtime"
 	"sync"
 	"testing"
 	"unsafe"
@@ -589,4 +590,87 @@ func TestDirectSlabAllocator_Alignment(t *testing.T) {
 			_ = allocator.Free(alloc)
 		}
 	})
+}
+
+// fak-test:runtime fast est=1s
+func TestDirectSlabAllocator_OffHeap(t *testing.T) {
+	const slabBytes = 16 << 20 // 16 MiB
+	const alignment = 4096
+
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+
+	d, err := NewDirectSlabAllocator(DirectSlabConfig{
+		TotalBytes: slabBytes,
+		Alignment:  alignment,
+		PinMemory:  true,
+	})
+	if err != nil {
+		t.Fatalf("NewDirectSlabAllocator failed: %v", err)
+	}
+	defer func() { _ = d.Close() }()
+
+	if d.offHeapRelease == nil {
+		t.Skip("OS off-heap allocator not active on this platform")
+	}
+	if d.pinner != nil {
+		t.Fatal("expected runtime.Pinner to be skipped for off-heap slab")
+	}
+
+	runtime.ReadMemStats(&after)
+	if after.HeapAlloc > before.HeapAlloc && after.HeapAlloc-before.HeapAlloc >= 1<<20 {
+		t.Fatalf("off-heap 16 MiB slab inflated Go HeapAlloc: before=%d after=%d delta=%d",
+			before.HeapAlloc, after.HeapAlloc, after.HeapAlloc-before.HeapAlloc)
+	}
+
+	if d.BaseAddress()%uintptr(alignment) != 0 {
+		t.Fatalf("BaseAddress 0x%x not aligned to %d", d.BaseAddress(), alignment)
+	}
+
+	a1, err := d.Allocate(8 << 20)
+	if err != nil {
+		t.Fatalf("Allocate(8 MiB) failed: %v", err)
+	}
+	a2, err := d.Allocate(4096)
+	if err != nil {
+		t.Fatalf("Allocate(4096) failed: %v", err)
+	}
+
+	for i, alloc := range []*SlabAllocation{a1, a2} {
+		addr := uintptr(unsafe.Pointer(&alloc.Data[0]))
+		if addr%uintptr(alignment) != 0 {
+			t.Fatalf("alloc %d addr 0x%x not aligned to %d", i, addr, alignment)
+		}
+		// Touch first, middle, and last bytes to verify committed off-heap R/W pages.
+		alloc.Data[0] = 0xAA
+		alloc.Data[len(alloc.Data)/2] = 0x55
+		alloc.Data[len(alloc.Data)-1] = 0xCC
+		if alloc.Data[0] != 0xAA || alloc.Data[len(alloc.Data)/2] != 0x55 || alloc.Data[len(alloc.Data)-1] != 0xCC {
+			t.Fatalf("alloc %d read/write verification failed", i)
+		}
+	}
+
+	if err := a1.Free(); err != nil {
+		t.Fatalf("a1.Free failed: %v", err)
+	}
+	if err := a2.Free(); err != nil {
+		t.Fatalf("a2.Free failed: %v", err)
+	}
+	if d.Used() != 0 || d.Available() != slabBytes {
+		t.Fatalf("unexpected accounting after Free: used=%d available=%d", d.Used(), d.Available())
+	}
+
+	if err := d.Close(); err != nil {
+		t.Fatalf("first Close failed: %v", err)
+	}
+	if d.rawBuffer != nil || d.baseSlice != nil || d.offHeapRelease != nil {
+		t.Fatal("Close did not clear off-heap backing state")
+	}
+	if err := d.Close(); err != nil {
+		t.Fatalf("second (idempotent) Close failed: %v", err)
+	}
+	if _, err := d.Allocate(64); err == nil {
+		t.Fatal("expected Allocate after Close to fail")
+	}
 }
