@@ -460,3 +460,36 @@ func TestRelGapUsesRivalDenominatorAndHandlesNonPositive(t *testing.T) {
 		t.Fatalf("relGap(10, -5, higherBetter) = %v, want -1", got)
 	}
 }
+
+func TestThermalIdleGateAndBelowResolutionAndSameGGUF(t *testing.T) {
+	if err := (ThermalIdleGate{MaxTempC: 75, MaxUtilPct: 10}).Check(); err == nil {
+		t.Fatal("missing probe must fail closed")
+	}
+	if err := (ThermalIdleGate{MaxTempC: 75, MaxUtilPct: 10, Probe: func() (float64, float64, bool) { return 80, 2, true }}).Check(); err == nil {
+		t.Fatal("hot GPU must fail closed")
+	}
+	if err := (ThermalIdleGate{MaxTempC: 75, MaxUtilPct: 10, Probe: func() (float64, float64, bool) { return 55, 1, true }}).Check(); err != nil {
+		t.Fatalf("settled host failed: %v", err)
+	}
+	if got := GradeABDelta(10.0, 10.2, 0.5); got != VerdictBelowResolution {
+		t.Fatalf("GradeABDelta = %q, want %q", got, VerdictBelowResolution)
+	}
+	if err := VerifySameGGUFBytes([]ArmGGUFSpec{
+		{Arm: "fak", GGUFSHA256: "abc123"},
+		{Arm: "ollama", GGUFSHA256: "def456"},
+	}); err == nil {
+		t.Fatal("mismatched GGUF sha256 must fail closed")
+	}
+	if err := VerifySameGGUFBytes([]ArmGGUFSpec{
+		{Arm: "fak", GGUFSHA256: "ABC123"},
+		{Arm: "ollama", GGUFSHA256: "abc123"},
+	}); err != nil {
+		t.Fatalf("matching GGUF sha256 failed: %v", err)
+	}
+	toks, err := CountPromptTokensWithTemplate("<|im_start|>{{prompt}}<|im_end|>", []string{"hi", "there"}, func(s string) (int, error) {
+		return len(strings.Fields(s)), nil
+	})
+	if err != nil || toks != 2 {
+		t.Fatalf("CountPromptTokensWithTemplate = %d, %v", toks, err)
+	}
+}

@@ -1387,3 +1387,85 @@ func requestedModeLabel(mode string) string {
 	}
 	return "[requested=" + mode + "]"
 }
+
+// VerdictBelowResolution is emitted when an A/B difference lies within the noise floor.
+const VerdictBelowResolution = "below resolution"
+
+// ThermalIdleGate enforces a fail-closed thermal and host-utilization settle
+// check before benchmark measurement begins.
+type ThermalIdleGate struct {
+	MaxTempC   float64
+	MaxUtilPct float64
+	Probe      func() (tempC, utilPct float64, ok bool)
+}
+
+// Check fails closed if the probe is missing, fails, or reports temperature or
+// utilization above the configured settle thresholds.
+func (g ThermalIdleGate) Check() error {
+	if g.Probe == nil {
+		return errors.New("h2hbench: thermal/idle gate probe unavailable")
+	}
+	tempC, utilPct, ok := g.Probe()
+	if !ok {
+		return errors.New("h2hbench: thermal/idle probe failed")
+	}
+	if g.MaxTempC > 0 && tempC > g.MaxTempC {
+		return fmt.Errorf("h2hbench: temperature %.1fC exceeds settle ceiling %.1fC", tempC, g.MaxTempC)
+	}
+	if g.MaxUtilPct > 0 && utilPct > g.MaxUtilPct {
+		return fmt.Errorf("h2hbench: utilization %.1f%% exceeds settle ceiling %.1f%%", utilPct, g.MaxUtilPct)
+	}
+	return nil
+}
+
+// GradeABDelta classifies a paired A/B difference, returning VerdictBelowResolution
+// when |a - b| does not exceed noiseFloor.
+func GradeABDelta(a, b, noiseFloor float64) string {
+	if math.Abs(a-b) <= noiseFloor {
+		return VerdictBelowResolution
+	}
+	if a < b {
+		return "a_lower"
+	}
+	return "b_lower"
+}
+
+// ArmGGUFSpec binds a benchmark arm to the exact GGUF byte digest and chat template
+// it is required to serve.
+type ArmGGUFSpec struct {
+	Arm          string
+	GGUFSHA256   string
+	ChatTemplate string
+}
+
+// VerifySameGGUFBytes fails closed unless every arm declares a non-empty,
+// identical GGUF SHA-256 digest.
+func VerifySameGGUFBytes(arms []ArmGGUFSpec) error {
+	if len(arms) == 0 {
+		return errors.New("h2hbench: no arms supplied for GGUF digest verification")
+	}
+	want := strings.ToLower(strings.TrimSpace(arms[0].GGUFSHA256))
+	if want == "" {
+		return fmt.Errorf("h2hbench: arm %q missing GGUF sha256", arms[0].Arm)
+	}
+	for _, a := range arms[1:] {
+		got := strings.ToLower(strings.TrimSpace(a.GGUFSHA256))
+		if got == "" {
+			return fmt.Errorf("h2hbench: arm %q missing GGUF sha256", a.Arm)
+		}
+		if got != want {
+			return fmt.Errorf("h2hbench: arm %q GGUF sha256 %s != %s", a.Arm, got, want)
+		}
+	}
+	return nil
+}
+
+// CountPromptTokensWithTemplate renders prompt turns using the GGUF's own
+// template and counts tokens host-side via countTokens.
+func CountPromptTokensWithTemplate(tmpl string, turns []string, countTokens func(rendered string) (int, error)) (int, error) {
+	if countTokens == nil {
+		return 0, errors.New("h2hbench: host token counter is required")
+	}
+	rendered := strings.ReplaceAll(tmpl, "{{prompt}}", strings.Join(turns, "\n"))
+	return countTokens(rendered)
+}
