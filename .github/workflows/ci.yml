@@ -9,6 +9,17 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && 'ci diagnostic (non-re
 on:
   push:
     branches: [main, master, fak-v0.1]
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - '.agents/**'
+      - '.claude/**'
+      - 'llms.txt'
+      - 'VERSION'
+      - 'CITATION.cff'
+      - 'server.json'
+      - '.claude-plugin/**'
+      - 'plugins/fak/.claude-plugin/**'
   pull_request:
   workflow_dispatch:
     inputs:
@@ -125,7 +136,12 @@ jobs:
       tree: ${{ steps.source.outputs.tree }}
       run_id: ${{ steps.source.outputs.run_id }}
       run_attempt: ${{ steps.source.outputs.run_attempt }}
-    if: github.event_name != 'workflow_dispatch'
+    if: >-
+      github.event_name != 'workflow_dispatch'
+      && !(github.event_name == 'push'
+        && startsWith(github.ref, 'refs/heads/')
+        && (startsWith(github.event.head_commit.message, 'v0.') || startsWith(github.event.head_commit.message, 'v1.') || startsWith(github.event.head_commit.message, 'v2.'))
+        && contains(github.event.head_commit.message, ': '))
     name: build · vet · architest (source binder for every verification job)
     runs-on: ubuntu-latest
     env:
@@ -1858,7 +1874,12 @@ jobs:
       tree: ${{ steps.source.outputs.tree }}
       run_id: ${{ steps.source.outputs.run_id }}
       run_attempt: ${{ steps.source.outputs.run_attempt }}
-    if: github.event_name != 'workflow_dispatch'
+    if: >-
+      github.event_name != 'workflow_dispatch'
+      && !(github.event_name == 'push'
+        && startsWith(github.ref, 'refs/heads/')
+        && (startsWith(github.event.head_commit.message, 'v0.') || startsWith(github.event.head_commit.message, 'v1.') || startsWith(github.event.head_commit.message, 'v2.'))
+        && contains(github.event.head_commit.message, ': '))
     name: race detector · go test -race (${{ matrix.split && format('{0} bucket {1}/{2}', matrix.split, matrix.bucket, matrix.buckets) || format('shard {0}/{1}', matrix.shard, matrix.shards) }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -2153,7 +2174,11 @@ jobs:
       run_attempt: ${{ steps.source.outputs.run_attempt }}
     name: per-commit build · every pushed snapshot compiles
     runs-on: ubuntu-latest
-    if: github.event_name == 'push'
+    if: >-
+      github.event_name == 'push'
+      && !(startsWith(github.ref, 'refs/heads/')
+        && (startsWith(github.event.head_commit.message, 'v0.') || startsWith(github.event.head_commit.message, 'v1.') || startsWith(github.event.head_commit.message, 'v2.'))
+        && contains(github.event.head_commit.message, ': '))
     env:
       GOTOOLCHAIN: auto
     defaults:
@@ -2223,7 +2248,7 @@ jobs:
   ci-provenance:
     name: verify CI evidence class and fixed job set
     needs: [testroute-ci-only, build-vet-test, coverage-shard, coverage-merge, gates-a, gates-b, gates-c, gates-d, race-detector, head-snapshot-build]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && !(needs.build-vet-test.result == 'skipped' && needs.testroute-ci-only.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

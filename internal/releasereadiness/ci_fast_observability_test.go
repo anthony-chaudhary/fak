@@ -52,7 +52,7 @@ func TestFastReleaseGateConvergesAndKeepsFullTestObservable(t *testing.T) {
 		"build-vet-test-fast:",
 		"name: ${{ github.event_name == 'workflow_dispatch' && 'diagnostic · build · vet · test (non-release)' || 'build · vet · test (no -race, fast release gate)' }}",
 		"needs: [candidate, build-vet-fast, go-test-shard]",
-		"if: ${{ !cancelled() }}",
+		"if: ${{ !cancelled() && needs.candidate.result != 'skipped' }}",
 		"BUILD_VET_RESULT: ${{ needs.build-vet-fast.result }}",
 		"GO_TEST_SHARDS_RESULT: ${{ needs.go-test-shard.result }}",
 		`[ "$BUILD_VET_RESULT" != "success" ] || [ "$GO_TEST_SHARDS_RESULT" != "success" ]`,
@@ -971,7 +971,7 @@ func TestFastReleaseGateWritesFailureEvidenceAfterRedGate(t *testing.T) {
 	verify := step("verify complete candidate evidence")
 	upload := step("upload aggregate provenance")
 	header, _, _ := strings.Cut(job, "    steps:\n")
-	if !strings.Contains("\n"+header, "\n    if: ${{ !cancelled() }}\n") {
+	if !strings.Contains("\n"+header, "\n    if: ${{ !cancelled() && needs.candidate.result != 'skipped' }}\n") {
 		t.Fatal("aggregate job must remain reachable after a failed dependency")
 	}
 	condition := regexp.MustCompile(`(?m)^        if: (.+)$`)

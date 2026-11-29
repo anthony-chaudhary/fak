@@ -138,6 +138,10 @@ class ReleaseArtifactsWorkflowTest(unittest.TestCase):
         self.assertIn('[ -s "${assets}/SHA256SUMS" ]', self.text)
 
     def test_waits_for_macos_gpu_checksum_before_aggregate(self) -> None:
+        self.assertIn('needs: [build, vulkan-build, macos, container, cuda-container]', self.text)
+        self.assertIn('uses: ./.github/workflows/release-macos.yml', self.text)
+        self.assertIn('uses: ./.github/workflows/release-container.yml', self.text)
+        self.assertIn('uses: ./.github/workflows/release-cuda-container.yml', self.text)
         self.assertIn('fak_${VERSION}_darwin_universal.tar.gz.sha256', self.text)
         self.assertIn('fak_${VERSION}_darwin_arm64_metal.tar.gz.sha256', self.text)
         self.assertIn('fak_${VERSION}_linux_amd64_vulkan.tar.gz.sha256', self.text)
@@ -148,9 +152,15 @@ class ReleaseArtifactsWorkflowTest(unittest.TestCase):
         self.assertIn("ldd /usr/local/bin/fak | grep -q libcudart", self.text)
         self.assertIn("CUDA image version mismatch", self.text)
         self.assertIn('cuda_digest=${cuda_digest}', self.text)
-        self.assertIn("fold_max=210", self.text)
+        self.assertIn("fold_max=12", self.text)
         self.assertIn('if [ "$fold_ok" -ne 1 ]', self.text)
         self.assertIn("refusing to publish incomplete SHA256SUMS", self.text)
+
+    def test_companion_workflows_use_workflow_call_without_tag_push_double_fire(self) -> None:
+        for path in (MACOS_WORKFLOW, CONTAINER_WORKFLOW, CUDA_CONTAINER_WORKFLOW):
+            text = path.read_text(encoding="utf-8")
+            self.assertIn("workflow_call:", text, f"{path.name} must define workflow_call")
+            self.assertNotIn('tags: ["v*"]', text, f"{path.name} must not double-fire on tag push")
 
     def test_macos_release_requires_native_metal_linkage(self) -> None:
         text = MACOS_WORKFLOW.read_text(encoding="utf-8")

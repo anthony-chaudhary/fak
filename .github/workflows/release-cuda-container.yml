@@ -11,8 +11,12 @@
 name: release-cuda-container
 
 on:
-  push:
-    tags: ["v*"]
+  workflow_call:
+    inputs:
+      tag:
+        description: "Existing vX.Y.Z tag to (re)build and push the CUDA image for"
+        type: string
+        required: true
   # Weekly off-peak rebuild so a stale `-cuda` image (e.g. after a CUDA base bump
   # that only touched Dockerfile.cuda) is refreshed without waiting for a release.
   # Distinctive minute (repo convention uses varied minutes like "47 9 * * 1").
@@ -33,7 +37,7 @@ concurrency:
   # weekly schedule both report the DEFAULT BRANCH as ref_name ("main"), so keying on
   # ref_name would serialize an old-tag rebuild behind the weekly job for no reason.
   # Mirrors release-artifacts.yml / release-macos.yml.
-  group: release-cuda-container-${{ github.event.inputs.tag || github.ref_name }}
+  group: release-cuda-container-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -56,11 +60,11 @@ jobs:
         id: resolve
         env:
           EVENT_NAME: ${{ github.event_name }}
-          INPUT_TAG: ${{ github.event.inputs.tag }}
+          INPUT_TAG: ${{ inputs.tag }}
           REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] || [ "$EVENT_NAME" = "workflow_call" ]; then
             TAG="$INPUT_TAG"
           elif [ "$EVENT_NAME" = "schedule" ]; then
             TAG=""
@@ -139,8 +143,8 @@ jobs:
           context: .
           file: Dockerfile.cuda
           push: true
-          cache-from: type=gha,scope=cuda-image
-          cache-to: type=gha,mode=max,scope=cuda-image
+          cache-from: type=registry,ref=${{ steps.meta.outputs.image }}:buildcache-cuda
+          cache-to: type=registry,ref=${{ steps.meta.outputs.image }}:buildcache-cuda,mode=max,image-manifest=true,oci-mediatypes=true
           build-args: |
             APP_VERSION=${{ steps.meta.outputs.version }}
           tags: |

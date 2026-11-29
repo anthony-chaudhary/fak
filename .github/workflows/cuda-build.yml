@@ -27,6 +27,7 @@ name: cuda-build
 
 on:
   push:
+    branches: [main, master, fak-v0.1]
     paths:
       - "internal/compute/*cuda*"
       - "internal/compute/cuda/**"

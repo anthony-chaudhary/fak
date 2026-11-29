@@ -36,12 +36,12 @@ name: reproducible
 
 on:
   push:
+    branches: [main, master, fak-v0.1]
     paths:
       - "cmd/**"
       - "internal/**"
       - "go.mod"
       - "go.sum"
-      - "VERSION"
       - "scripts/build.sh"
       - ".github/workflows/reproducible.yml"
   pull_request:
@@ -50,7 +50,6 @@ on:
       - "internal/**"
       - "go.mod"
       - "go.sum"
-      - "VERSION"
       - "scripts/build.sh"
       - ".github/workflows/reproducible.yml"
   schedule:

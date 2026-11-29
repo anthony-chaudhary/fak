@@ -1,8 +1,12 @@
 name: release-macos
 
 on:
-  push:
-    tags: ["v*"]
+  workflow_call:
+    inputs:
+      tag:
+        description: "Existing vX.Y.Z tag to (re)build, notarize, and package macOS assets for"
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       tag:
@@ -14,7 +18,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: release-macos-${{ github.event.inputs.tag || github.ref_name }}
+  group: release-macos-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -28,7 +32,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
+          ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 0
 
       - uses: actions/setup-go@v5
@@ -47,7 +51,7 @@ jobs:
       - name: Build darwin/arm64 and darwin/amd64 binaries
         run: |
           set -euo pipefail
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          TAG="${{ inputs.tag || github.ref_name }}"
           VERSION="${TAG#v}"
           mkdir -p dist/amd64 dist/arm64-metal dist/universal
 
@@ -136,7 +140,7 @@ jobs:
       - name: Package Universal and per-arch Archives
         run: |
           set -euo pipefail
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          TAG="${{ inputs.tag || github.ref_name }}"
           VERSION="${TAG#v}"
           # Coordination constant: the Metal asset filename is referenced verbatim by the
           # docs/install.sh wave; do not rename without syncing that wave. Defined once here
@@ -195,5 +199,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         with:
-          tag: ${{ github.event.inputs.tag || github.ref_name }}
+          tag: ${{ inputs.tag || github.ref_name }}
           files: ${{ env.UNIVERSAL_ARCHIVE }} ${{ env.UNIVERSAL_SUM }} ${{ env.METAL_ARCHIVE }} ${{ env.METAL_SUM }}

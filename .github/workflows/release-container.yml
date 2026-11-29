@@ -19,8 +19,12 @@
 name: release-container
 
 on:
-  push:
-    tags: ["v*"]
+  workflow_call:
+    inputs:
+      tag:
+        description: "Existing vX.Y.Z tag to (re)build and push the image for"
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       tag:
@@ -32,7 +36,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-container-${{ github.ref_name }}
+  group: release-container-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -50,14 +54,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
+          ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 0
 
       - name: Resolve version + lowercase image ref
         id: meta
         run: |
           set -euo pipefail
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          TAG="${{ inputs.tag || github.ref_name }}"
           VERSION="${TAG#v}"
           # ghcr image paths must be lowercase; the owner login may carry uppercase.
           OWNER="$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
@@ -118,7 +122,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
+          ref: ${{ inputs.tag || github.ref }}
 
       - uses: docker/setup-buildx-action@v3
 
@@ -132,7 +136,7 @@ jobs:
       - name: verify server.json OCI identifier and published image
         run: |
           set -euo pipefail
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          TAG="${{ inputs.tag || github.ref_name }}"
           VERSION="${TAG#v}"
           EXPECTED_IMAGE="${{ needs.image.outputs.image }}:${VERSION}"
           PUBLISHED_DIGEST="${{ needs.image.outputs.digest }}"

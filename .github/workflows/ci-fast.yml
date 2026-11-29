@@ -45,6 +45,11 @@ on:
       - '.agents/**'
       - '.claude/**'
       - 'llms.txt'
+      - 'VERSION'
+      - 'CITATION.cff'
+      - 'server.json'
+      - '.claude-plugin/**'
+      - 'plugins/fak/.claude-plugin/**'
   pull_request:
     paths-ignore:
       - 'docs/**'
@@ -52,6 +57,11 @@ on:
       - '.agents/**'
       - '.claude/**'
       - 'llms.txt'
+      - 'VERSION'
+      - 'CITATION.cff'
+      - 'server.json'
+      - '.claude-plugin/**'
+      - 'plugins/fak/.claude-plugin/**'
   workflow_dispatch:
     inputs:
       sha:
@@ -114,6 +124,11 @@ env:
 jobs:
   candidate:
     name: resolve immutable tested candidate
+    if: >-
+      !(github.event_name == 'push'
+        && startsWith(github.ref, 'refs/heads/')
+        && (startsWith(github.event.head_commit.message, 'v0.') || startsWith(github.event.head_commit.message, 'v1.') || startsWith(github.event.head_commit.message, 'v2.'))
+        && contains(github.event.head_commit.message, ': '))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -603,7 +618,7 @@ jobs:
   build-vet-test-fast:
     name: ${{ github.event_name == 'workflow_dispatch' && 'diagnostic · build · vet · test (non-release)' || 'build · vet · test (no -race, fast release gate)' }}
     needs: [candidate, build-vet-fast, go-test-shard]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.candidate.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

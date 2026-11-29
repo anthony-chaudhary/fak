@@ -37,10 +37,12 @@ ARG CUDA_ARCH=
 
 # The -devel image lacks git/build-essential/Go by default (same toolchain gap
 # .github/workflows/cuda-build.yml's nvcc job fills).
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends \
       build-essential ca-certificates curl git \
     && rm -rf /var/lib/apt/lists/*
-ARG GO_VERSION=1.26.0
+ARG GO_VERSION=1.26.11
 RUN curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" -o /tmp/go.tgz \
     && tar -C /usr/local -xzf /tmp/go.tgz && rm /tmp/go.tgz
 ENV PATH="/usr/local/go/bin:${PATH}"

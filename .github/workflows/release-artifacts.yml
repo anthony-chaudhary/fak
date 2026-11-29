@@ -409,14 +409,41 @@ jobs:
             echo "go install github.com/anthony-chaudhary/fak/cmd/fak@${TAG} resolved, built, and reported ${VERSION}."
           } >> "$GITHUB_STEP_SUMMARY"
 
+  macos:
+    name: macOS universal + Metal
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release-macos.yml
+    with:
+      tag: ${{ github.event.inputs.tag || github.ref_name }}
+    secrets: inherit
+
+  container:
+    name: OCI CPU container
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/release-container.yml
+    with:
+      tag: ${{ github.event.inputs.tag || github.ref_name }}
+
+  cuda-container:
+    name: OCI CUDA container
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/release-cuda-container.yml
+    with:
+      tag: ${{ github.event.inputs.tag || github.ref_name }}
+
   checksums:
     name: aggregate SHA256SUMS
-    needs: [build, vulkan-build]
+    needs: [build, vulkan-build, macos, container, cuda-container]
     outputs:
       cpu_digest: ${{ steps.fold.outputs.cpu_digest }}
       cuda_digest: ${{ steps.fold.outputs.cuda_digest }}
     runs-on: ubuntu-latest
-    timeout-minutes: 65
+    timeout-minutes: 20
     permissions:
       contents: write
       packages: read # verify the same-tag CUDA image before release promotion
@@ -451,13 +478,11 @@ jobs:
           # Pull the per-asset .sha256 files back down and concatenate them. Each line
           # is already in `<hash>  <archive>` form, which the installer verifies against.
           #
-          # GPU artifacts are uploaded by separate platform workflows, which race
-          # this fold: on v0.53.0 the published SHA256SUMS went
-          # out with the universal line MISSING entirely. Platform workflows can
-          # take 30+ minutes, so poll for up to one hour before folding. Missing GPU
-          # assets fail closed: checksums are not uploaded and Latest cannot advance.
+          # Upstream macos, vulkan-build, container, and cuda-container jobs are
+          # direct `needs:` dependencies, so their assets are already pushed when
+          # this job starts; keep a brief 60s settle loop for eventual consistency.
           fold_attempt=1
-          fold_max=210
+          fold_max=12
           fold_ok=0
           while [ "$fold_attempt" -le "$fold_max" ]; do
             gh release download "$TAG" --dir "$tmp" --pattern '*.sha256' --clobber
@@ -474,8 +499,8 @@ jobs:
             if [ "$fold_attempt" -eq "$fold_max" ]; then
               break
             fi
-            echo "required platform/GPU artifacts not up yet (attempt ${fold_attempt}/${fold_max}); waiting 10s for platform workflows..."
-            sleep 10
+            echo "required platform/GPU artifacts not visible yet (attempt ${fold_attempt}/${fold_max}); waiting 5s..."
+            sleep 5
             fold_attempt=$((fold_attempt + 1))
           done
           if [ "$fold_ok" -ne 1 ]; then
