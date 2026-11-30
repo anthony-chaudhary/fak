@@ -241,6 +241,8 @@ func (s *Server) streamAnthropicPlannerLive(w http.ResponseWriter, r *http.Reque
 	// failClosedOnUnparsedToolCalls). Mid-stream this surface ends the turn in the
 	// Anthropic dialect: close any open text block first, then an error event.
 	if s.failClosedOnUnparsedToolCalls(w, comp, started, "messages stream conformance fail-closed", "messages", func() {
+		// The stripped prose the guard still owes ships before the text block closes.
+		_ = flushDroppedRemainder(guard, emitText, comp.Message.Content)
 		closeText()
 		sendLocked("error", map[string]any{
 			"type":  "error",

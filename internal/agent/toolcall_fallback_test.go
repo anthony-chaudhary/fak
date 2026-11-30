@@ -1356,3 +1356,43 @@ func TestTextToolCallIDsCarryProcessNonce(t *testing.T) {
 		t.Fatalf("id=%q, want call_text_<process nonce>_<seq>", id)
 	}
 }
+
+// A mixed turn (a surviving offered structured call beside an unoffered text-form
+// call) must not ship the refused call markup as content. The structured call is kept.
+func TestNormalizeMixedTurnStripsUnofferedTextBlock(t *testing.T) {
+	comp := &Completion{
+		Message: Message{
+			Content:   `before <tool_call>{"name":"Bash","arguments":{}}</tool_call> after`,
+			ToolCalls: []ToolCall{{ID: "call_struct", Type: "function", Function: Func{Name: "Read", Arguments: `{"path":"go.mod"}`}}},
+		},
+		FinishReason: "tool_calls",
+	}
+	got := normalizeCompletionToolCalls(comp, offeredTestNames("Read"))
+	if got.Message.Content != "before  after" {
+		t.Fatalf("content = %q, want the unoffered block stripped", got.Message.Content)
+	}
+	if len(got.Message.ToolCalls) != 1 || got.Message.ToolCalls[0].Function.Name != "Read" {
+		t.Fatalf("surviving offered call lost: %+v", got.Message.ToolCalls)
+	}
+	if got.ToolCallsDropped {
+		t.Fatal("a turn with a surviving call must not be marked dropped")
+	}
+}
+
+// fak-test:runtime fast est=1s lane=default
+func TestNormalizeMixedTurnStripsArrayGroupWithUnofferedSibling(t *testing.T) {
+	content := `before [TOOL_CALLS][{"name":"Read","arguments":{"path":"a"}},{"name":"Bash","arguments":{"command":"ls"}}] after`
+	comp := &Completion{
+		Message: Message{Role: RoleAssistant, Content: content, ToolCalls: []ToolCall{
+			{ID: "call_1", Type: "function", Function: Func{Name: "Read", Arguments: `{"path":"a"}`}},
+		}},
+		FinishReason: "tool_calls",
+	}
+	got := normalizeCompletionToolCalls(comp, NewOfferedTools([]ToolDef{{Type: "function", Function: ToolDefFunction{Name: "Read", Parameters: []byte(`{"type":"object"}`)}}}))
+	if strings.Contains(got.Message.Content, "Bash") || strings.Contains(got.Message.Content, "TOOL_CALLS") {
+		t.Fatalf("unoffered array member leaked: %q", got.Message.Content)
+	}
+	if !strings.HasPrefix(got.Message.Content, "before") || !strings.HasSuffix(got.Message.Content, "after") {
+		t.Fatalf("prose around the group lost: %q", got.Message.Content)
+	}
+}

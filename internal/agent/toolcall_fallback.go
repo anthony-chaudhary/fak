@@ -643,6 +643,51 @@ func extractBareJSON(content string) []liftedBlock {
 	return []liftedBlock{{start: start, end: end, call: call}}
 }
 
+// stripUnofferedTextBlocks removes text-dialect call blocks whose names are not
+// offered from a turn that already carries structured calls. liftTextToolCallsWithDialect
+// skips such turns, so without this the refused call markup would reach the client
+// beside the surviving call. Offered blocks and all other prose stay as they are.
+func stripUnofferedTextBlocks(content string, offered OfferedTools) string {
+	if content == "" || len(offered.names) == 0 {
+		return content
+	}
+	var blocks []liftedBlock
+	for _, d := range toolCallDialects {
+		if blocks = d.extract(content); len(blocks) > 0 {
+			break
+		}
+	}
+	// An array group (full span on its first member, zero-width spans after) is
+	// rejected as a unit by the lift, so any unoffered member strips the whole span.
+	var out strings.Builder
+	last, removed := 0, false
+	for i := 0; i < len(blocks); {
+		end := i + 1
+		for end < len(blocks) && blocks[end].start == blocks[i].end && blocks[end].end == blocks[i].end {
+			end++
+		}
+		group := blocks[i:end]
+		i = end
+		unoffered := false
+		for _, b := range group {
+			if !offered.allows(b.call.Function.Name) {
+				unoffered = true
+			}
+		}
+		if !unoffered || group[0].start < last {
+			continue
+		}
+		out.WriteString(content[last:group[0].start])
+		last = group[0].end
+		removed = true
+	}
+	if !removed {
+		return content
+	}
+	out.WriteString(content[last:])
+	return strings.TrimSpace(out.String())
+}
+
 func normalizeCompletionToolCalls(comp *Completion, offered OfferedTools) *Completion {
 	if comp == nil {
 		return nil
@@ -654,6 +699,9 @@ func normalizeCompletionToolCalls(comp *Completion, offered OfferedTools) *Compl
 
 	var rejected bool
 	comp.Message, rejected = liftTextToolCallsObserved(comp.Message, offered)
+	if len(comp.Message.ToolCalls) > 0 {
+		comp.Message.Content = stripUnofferedTextBlocks(comp.Message.Content, offered)
+	}
 	normalizeToolCallFields(&comp.Message)
 	// A refused block (named, but no argument key) is a malformed call whatever the
 	// finish reason, so its control-token text does not ship as the final answer.

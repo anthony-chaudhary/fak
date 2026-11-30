@@ -1065,6 +1065,9 @@ func (s *Server) streamChatLive(ctx context.Context, w http.ResponseWriter, req 
 	// Mid-stream this surface ends the turn in the OpenAI dialect: a data frame carrying
 	// a server_error, then [DONE].
 	if s.failClosedOnUnparsedToolCalls(w, comp, headersSent, "stream conformance fail-closed", "conformance fail-closed", func() {
+		// The stripped prose the guard still owes ships before the typed terminal frame.
+		_ = utf8Fragments.flush()
+		_ = flushDroppedRemainder(guard, emitContent, comp.Message.Content)
 		_ = writeSSEData(w, map[string]any{
 			"error": map[string]any{"message": "upstream tool-call format not recognized", "type": "server_error"},
 		})

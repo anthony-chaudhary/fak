@@ -366,6 +366,9 @@ func (s *Server) streamResponsesLive(ctx context.Context, w http.ResponseWriter,
 		s.metrics.observeToolCallParse(toolCallParseOutcomeFailClosed, "", toolCallDropReasonName(comp))
 		if started {
 			s.logf("gateway: upstream announced tool_calls but none parsed mid-stream (responses stream); model=%s reason=%s finish_reason=%s completion_tokens=%d", s.model, toolCallDropReasonName(comp), toolCallLogFinishReason(comp.FinishReason), comp.Usage.CompletionTokens)
+			// The stripped prose the guard still owes ships before the typed terminal event.
+			_ = fragments.flush()
+			_ = flushDroppedRemainder(guard, emitContent, comp.Message.Content)
 			emitResponseFailed()
 			return true
 		}

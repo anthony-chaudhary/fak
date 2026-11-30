@@ -279,6 +279,54 @@ func liftRemainder(streamed, cleaned string) string {
 	return cleaned[commonPrefixLen(streamed, cleaned):]
 }
 
+// flushDroppedRemainder is the mid-stream drop arm's prose flush. A turn whose
+// tool calls were all dropped ends with a typed terminal frame, but the prose the guard
+// still owes (the stripped final content beyond what already streamed) must reach the
+// client before that frame, or the turn silently loses its tail. The remainder ships
+// only when the lift guard itself would release it: a remainder that still carries a
+// dialect opener (an unoffered call the lift did not strip, e.g. with no tools offered)
+// is withheld, so refused call markup never ships as prose.
+func flushDroppedRemainder(g *liftGuard, emit func(string) error, cleaned string) error {
+	streamed := g.streamed()
+	rem := liftRemainder(streamed, cleaned)
+	if rem == "" {
+		return nil
+	}
+	if remainderCarriesDialect(streamed, rem) {
+		return nil
+	}
+	return emit(rem)
+}
+
+// remainderCarriesDialect reports whether a terminal remainder holds a COMPLETE
+// dialect span that must not ship as prose: a delimited opener, a JSON-bodied fence,
+// or a bare JSON value when nothing but whitespace has streamed. Unlike the live
+// classifier it does NOT withhold a trailing partial opener (a lone backtick or '<'):
+// at finalize no later fragment can complete it, so withholding would only drop prose.
+func remainderCarriesDialect(streamed, rem string) bool {
+	if strings.TrimSpace(streamed) == "" {
+		if i := firstNonSpaceByte(rem); i >= 0 && (rem[i] == '{' || rem[i] == '[') {
+			return true
+		}
+	}
+	for _, tag := range delimitedToolCallTags {
+		if strings.Contains(rem, tag) {
+			return true
+		}
+	}
+	for search := 0; ; {
+		f := strings.Index(rem[search:], toolCallFenceMarker)
+		if f < 0 {
+			return false
+		}
+		f += search
+		if fenceDecision(rem[f:]) == fenceHold {
+			return true
+		}
+		search = f + len(toolCallFenceMarker)
+	}
+}
+
 func commonPrefixLen(a, b string) int {
 	n := len(a)
 	if len(b) < n {
