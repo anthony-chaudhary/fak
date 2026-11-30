@@ -181,6 +181,13 @@ type retryState struct {
 	identicalSends     int // generation-class failures of this call's unchanged body
 	identicalDigest    [sha256.Size]byte
 	identicalDigestSet bool
+
+	// earlyCloses counts connections the upstream accepted and closed before any response
+	// header (a dead tunnel far end). The first one earns a single immediate resend with
+	// no backoff; the second fails fast as UpstreamUnreachableError. immediateRetry is the
+	// one-shot flag that makes the next waitBeforeAttempt skip its backoff sleep.
+	earlyCloses    int
+	immediateRetry bool
 }
 
 // waitBeforeAttempt applies the common between-attempt wait. Under serial
@@ -200,7 +207,15 @@ func (p *HTTPPlanner) waitBeforeAttempt(ctx context.Context, attempt int, s *ret
 		deadline, budgetOn = budget.deadline, budget.budgetOn
 	}
 	if attempt > 0 {
-		stop, err := p.retryBackoffWait(ctx, attempt, s.lastStatus, s.lastRetryAfter, s.lastCapWait, s.lastStatusErr, deadline, budgetOn)
+		var stop bool
+		var err error
+		if s.immediateRetry {
+			// The single early-close resend runs now: a dead tunnel is not a backpressure
+			// signal, so there is no window to wait out before the one re-dial.
+			s.immediateRetry = false
+		} else {
+			stop, err = p.retryBackoffWait(ctx, attempt, s.lastStatus, s.lastRetryAfter, s.lastCapWait, s.lastStatusErr, deadline, budgetOn)
+		}
 		if stop || err != nil {
 			if shared && stop {
 				if interrupted := s.serialInterrupted(ctx, budget); interrupted != nil {

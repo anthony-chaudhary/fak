@@ -11,6 +11,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"io"
 	"math/rand"
 	"net"
 	"net/http"
@@ -82,8 +83,35 @@ func classifyDoError(err error, rs *retryState) error {
 	if deterministicTransportError(err) {
 		return &UpstreamUnreachableError{Err: err}
 	}
+	if preHeaderCloseError(err) {
+		// The peer accepted and then closed before sending headers. A live upstream that is
+		// merely slow never gets here (its read just waits), so this is a dead far end, e.g.
+		// an ssh -L tunnel with no server behind it. Allow ONE immediate resend, then fail.
+		rs.earlyCloses++
+		rs.noteTransportGlitch(err)
+		if rs.earlyCloses > 1 {
+			return &UpstreamUnreachableError{Err: err}
+		}
+		rs.immediateRetry = true
+		return nil
+	}
 	rs.noteTransportGlitch(err)
 	return nil
+}
+
+// preHeaderCloseError reports a transport failure that means the peer closed the
+// connection before any response header: EOF, unexpected EOF, a reset, or the
+// idle-connection close net/http reports for a kept-alive socket. Callers only reach it
+// from Client.Do, so the response headers have not arrived. Windows reports resets as
+// WSAECONNRESET, which does not match syscall.ECONNRESET, so the message is matched too.
+func preHeaderCloseError(err error) bool {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "connection reset by peer") ||
+		strings.Contains(msg, "forcibly closed by the remote host") ||
+		strings.Contains(msg, "server closed idle connection")
 }
 
 // statusOverloaded is Anthropic's non-standard HTTP 529 "Overloaded" — the upstream is
