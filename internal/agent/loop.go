@@ -428,7 +428,9 @@ func Run(ctx context.Context, p Planner, task string, maxTurns int, opts ...RunO
 	fakM, err := RunArm(ctx, p, task, true, maxTurns, &fakLog, opts...)
 	fakElapsed := time.Since(fakStart)
 	if err != nil {
-		return nil, nil, err
+		// The failing arm's trace is returned with the error so a caller can still
+		// write the per-call log for the turn that ended the run.
+		return nil, fakLog, err
 	}
 	var baseOpts []RunOption
 	baseOpts = append(baseOpts, opts...)
@@ -436,7 +438,7 @@ func Run(ctx context.Context, p Planner, task string, maxTurns int, opts ...RunO
 	baseM, err := RunArm(ctx, p, task, false, maxTurns, &baseLog, baseOpts...)
 	baseElapsed := time.Since(baseStart)
 	if err != nil {
-		return nil, nil, err
+		return nil, baseLog, err
 	}
 
 	_, isLive := p.(*HTTPPlanner)

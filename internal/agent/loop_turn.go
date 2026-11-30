@@ -120,7 +120,19 @@ type armRunner struct {
 	// calls (reset by a parsed one); truncatedCapBoost is the output cap for the next turn.
 	truncationRetries int
 	truncatedCapBoost int
+	// reasoningOnlyStreak counts consecutive reasoning-only turns (empty content, no tool
+	// calls, non-empty reasoning). Up to maxReasoningOnlyRetries of them are nudged back
+	// into the loop; the next one is terminal (ErrNoFinalAnswer). Reset by any other turn.
+	reasoningOnlyStreak int
 }
+
+// maxReasoningOnlyRetries bounds consecutive reasoning-only turns that are nudged rather
+// than ended. Each retry consumes one turn of the maxTurns budget, so the cap still bounds
+// the run and a model that never answers ends with ErrNoFinalAnswer.
+const maxReasoningOnlyRetries = 2
+
+// reasoningOnlyNudge is the content-free continuation appended after a reasoning-only turn.
+const reasoningOnlyNudge = "Continue: call a tool or give the final answer."
 
 func (r *armRunner) emitEnvelope(eventType harnesskit.EventType, payload any) {
 	if r.envelopeSink == nil {
@@ -550,6 +562,9 @@ func (r *armRunner) requestModel(ctx context.Context, turn, perTurnCap int) (Mes
 		return r.truncatedToolCall(turn, perTurnCap, asst, sig, terr)
 	}
 	r.messages = append(r.messages, asst)
+	if !isReasoningOnlyTurn(asst) {
+		r.reasoningOnlyStreak = 0
+	}
 	if len(asst.ToolCalls) != 0 {
 		r.truncationRetries = 0
 		return asst, armTurnDispatchTools, nil
@@ -619,6 +634,16 @@ func (r *armRunner) requestModel(ctx context.Context, turn, perTurnCap int) (Mes
 		r.cfg.emitProgress(ProgressEvent{Kind: ProgressTurnDone, Turn: turn + 1})
 		return Message{}, armTurnContinue, nil
 	}
+	if isReasoningOnlyTurn(asst) && r.reasoningOnlyStreak < maxReasoningOnlyRetries {
+		// A reasoning-only turn is not a final answer, and it is not an end of task.
+		// The turn is already in r.messages; nudge the model and let the loop continue.
+		// The retry spends one turn of maxTurns, so the cap still bounds the run.
+		r.reasoningOnlyStreak++
+		r.retireReasoningOnlyWork(ctx, "reasoning-only turn; retrying")
+		r.messages = append(r.messages, Message{Role: RoleUser, Content: reasoningOnlyNudge})
+		r.cfg.emitProgress(ProgressEvent{Kind: ProgressTurnDone, Turn: turn + 1, Reason: "REASONING_ONLY_TURN"})
+		return Message{}, armTurnContinue, nil
+	}
 	if err := r.reasoningOnlyFinal(ctx, asst); err != nil {
 		return Message{}, armTurnStop, err
 	}
@@ -669,23 +694,34 @@ func (r *armRunner) truncatedToolCall(turn, perTurnCap int, asst Message, sig Tr
 	return Message{}, armTurnContinue, nil
 }
 
-// reasoningOnlyFinal refuses only an otherwise-final reasoning-only turn. Callers
-// have already debited usage and applied any stop-gate continuation. This is a
-// terminal outcome, not a recoverable infrastructure failure or an empty-turn ban.
+// isReasoningOnlyTurn reports a turn that produced reasoning but no content and no tool
+// call. Reasoning models emit these mid-task; they are not a final answer by themselves.
+func isReasoningOnlyTurn(asst Message) bool {
+	return asst.Content == "" && asst.ReasoningContent != "" && len(asst.ToolCalls) == 0
+}
+
+// reasoningOnlyFinal is the terminal outcome for a reasoning-only turn that has used up
+// its retries (or one that cannot be retried, such as synthesis). Callers have already
+// debited usage and applied any stop-gate continuation. It is not a recoverable
+// infrastructure failure or an empty-turn ban.
 func (r *armRunner) reasoningOnlyFinal(ctx context.Context, asst Message) error {
-	if asst.Content != "" || asst.ReasoningContent == "" || len(asst.ToolCalls) != 0 {
+	if !isReasoningOnlyTurn(asst) {
 		return nil
 	}
+	r.retireReasoningOnlyWork(ctx, "turn ended without a final answer")
+	return ErrNoFinalAnswer
+}
+
+// retireReasoningOnlyWork squashes provisional work from a turn that carried no final
+// answer, so no unconfirmed speculation survives into the next turn or the error return.
+func (r *armRunner) retireReasoningOnlyWork(ctx context.Context, reason string) {
 	r.speculation.resolve(ctx, nil, r.metrics)
-	// The error bypasses runTurn's successful-stop branch, so retire its
-	// provisional streaming work here as well.
 	if r.streamingFSM != nil && r.streamingFSM.IsDispatched() {
-		r.streamingFSM.Squash("turn ended without a final answer")
+		r.streamingFSM.Squash(reason)
 		if r.metrics != nil {
 			r.metrics.SpecSquashed++
 		}
 	}
-	return ErrNoFinalAnswer
 }
 
 // isToolResultFailure determines whether a tool execution outcome constitutes an

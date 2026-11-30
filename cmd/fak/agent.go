@@ -777,15 +777,17 @@ func runAgentWithPlanner(argv []string, plannerOverride agent.Planner) {
 	if activeWakeReleaser != nil {
 		_ = activeWakeReleaser.Release()
 	}
+	// The trace is written before the error exit: a run that ends on a typed stop is
+	// exactly the one that needs its per-call log to be replayed.
+	if *af.logOut != "" && auditJournal == nil {
+		_ = os.WriteFile(*af.logOut, agent.RenderTrace(trace), 0o644)
+	}
 	mustAgentRun(err)
 	if auditJournal != nil {
 		_ = auditJournal.Flush()
 	}
 
 	must(os.WriteFile(*af.out, jsonIndent(res), 0o644))
-	if *af.logOut != "" && auditJournal == nil {
-		_ = os.WriteFile(*af.logOut, agent.RenderTrace(trace), 0o644)
-	}
 	agent.PrintReport(os.Stdout, res, trace, *af.out)
 	// The summary above names the file; this names the DIRECTORY it went to, so
 	// the first-run proof never leaves an unfindable artifact behind (#5473).

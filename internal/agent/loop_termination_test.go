@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -88,11 +86,6 @@ func TestReasoningOnlyTerminationHTTP(t *testing.T) {
 				if err := SaveSessionCheckpoint(dir, SessionCheckpoint{SessionID: id, Status: "active", Task: "fixture task"}); err != nil {
 					t.Fatal(err)
 				}
-				cpPath := filepath.Join(dir, id+".json")
-				before, err := os.ReadFile(cpPath)
-				if err != nil {
-					t.Fatal(err)
-				}
 				var debits, output, input, pendingClears int
 				var progress []ProgressEvent
 				gate := SessionGate{
@@ -111,27 +104,37 @@ func TestReasoningOnlyTerminationHTTP(t *testing.T) {
 				if !errors.Is(err, ErrNoFinalAnswer) || err.Error() != ErrNoFinalAnswer.Error() {
 					t.Fatalf("terminal error = %v", err)
 				}
-				if requests.Load() != 1 || m.Turns != 1 || m.InfraReprompts != 0 {
+				// Two reasoning-only turns are nudged; the third ends the run. Each retry
+				// spends one turn of the maxTurns budget.
+				if requests.Load() != 3 || m.Turns != 3 || m.InfraReprompts != 0 {
 					t.Fatalf("request/retry accounting: requests=%d metrics=%+v", requests.Load(), m)
 				}
-				if debits != 1 || output != 7 || input != 11 || m.CompletionTokens != output || m.PromptTokens != input {
+				if debits != 3 || output != 21 || input != 33 || m.CompletionTokens != output || m.PromptTokens != input {
 					t.Fatalf("usage lost: debit=%d output=%d input=%d metrics=%+v", debits, output, input, m)
 				}
 				if m.FinalAnswer != "" || m.SynthesizedFinalTurn || m.HitTurnCap || m.ToolCalls != 0 {
 					t.Fatalf("false success: %+v", m)
 				}
+				nudges := 0
 				for _, ev := range progress {
-					if ev.Kind == ProgressInfraReprompt || ev.Kind == ProgressTurnDone {
+					if ev.Kind == ProgressInfraReprompt || (ev.Kind == ProgressTurnDone && ev.Reason != "REASONING_ONLY_TURN") {
 						t.Fatalf("success/retry event: %+v", ev)
 					}
+					if ev.Kind == ProgressTurnDone {
+						nudges++
+					}
 				}
-				after, readErr := os.ReadFile(cpPath)
-				if readErr != nil || string(before) != string(after) {
-					t.Fatalf("completed checkpoint written: err=%v", readErr)
+				if nudges != 2 {
+					t.Fatalf("nudged retries = %d, want 2", nudges)
+				}
+				// The retries checkpoint as active; no run ever reaches a completed status.
+				cp, loadErr := LoadSessionCheckpoint(id, dir)
+				if loadErr != nil || cp.Status == "completed" {
+					t.Fatalf("reasoning-only run checkpointed as completed: cp=%+v err=%v", cp, loadErr)
 				}
 				// Successful buffered HTTP transport still clears its PendingTurn. This
 				// is separate from the disk checkpoint's final-answer status.
-				if !stream && pendingClears != 1 {
+				if !stream && pendingClears != 3 {
 					t.Fatalf("buffered transport clear = %d", pendingClears)
 				}
 				if strings.Contains(err.Error(), reasoningOnlyFixtureText) {
@@ -139,6 +142,45 @@ func TestReasoningOnlyTerminationHTTP(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// fak-test:runtime fast est=2s
+func TestReasoningOnlyTurnIsNudgedThenCompletes(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		for _, tc := range []struct {
+			name  string
+			turns []Message
+			want  int
+		}{
+			{"once_then_answer", []Message{{ReasoningContent: reasoningOnlyFixtureText}, {Content: "final answer"}}, 2},
+			{"twice_then_answer", []Message{{ReasoningContent: reasoningOnlyFixtureText}, {ReasoningContent: reasoningOnlyFixtureText}, {Content: "final answer"}}, 3},
+		} {
+			t.Run(fmt.Sprintf("stream=%t/%s", stream, tc.name), func(t *testing.T) {
+				p, requests := reasoningHTTPPlanner(t, tc.turns...)
+				m, err := runReasoningFixture(t, stream, p, 5)
+				if err != nil {
+					t.Fatalf("nudged run ended with %v", err)
+				}
+				if int(requests.Load()) != tc.want || m.Turns != tc.want || m.FinalAnswer != "final answer" || m.FinalFinishReason != "stop" {
+					t.Fatalf("nudged run: requests=%d metrics=%+v", requests.Load(), m)
+				}
+				if strings.Contains(m.FinalAnswer, reasoningOnlyFixtureText) {
+					t.Fatal("reasoning leaked into the final answer")
+				}
+			})
+		}
+	}
+}
+
+// fak-test:runtime fast est=2s
+func TestReasoningOnlyNudgeRespectsTurnCap(t *testing.T) {
+	// Every turn is reasoning-only and maxTurns=2 is smaller than the retry budget: the
+	// turn cap, not the retry budget, bounds the run, and it ends without a false success.
+	p, requests := reasoningHTTPPlanner(t, Message{ReasoningContent: reasoningOnlyFixtureText})
+	m, err := runReasoningFixture(t, false, p, 2, WithGracefulDrain(false))
+	if err != nil || requests.Load() != 2 || !m.HitTurnCap || m.FinalAnswer != "" {
+		t.Fatalf("turn cap: requests=%d metrics=%+v err=%v", requests.Load(), m, err)
 	}
 }
 
@@ -247,6 +289,8 @@ func TestReasoningOnlyTerminationRetiresSpeculation(t *testing.T) {
 				complete: func(context.Context, []Message, []ToolDef, StreamSink, ...SampleOpt) (*Completion, error) {
 					return &Completion{Message: Message{ReasoningContent: reasoningOnlyFixtureText}}, nil
 				},
+				// Retries are spent, so this reasoning-only turn is the terminal one.
+				reasoningOnlyStreak: maxReasoningOnlyRetries,
 			}
 			var err error
 			if synthesis {
