@@ -331,10 +331,6 @@ func ink2NVFP4SlabEnabled() bool {
 
 // CUDAInk2PNVFP4W4A4Env set to "0" keeps NVFP4 grouped prefill on int8 activations;
 // otherwise an image with the native SM120 kernels runs W4A4 activations.
-func ink2NVFP4SlabEnabled() bool {
-	return os.Getenv(CUDAInk2PNVFP4SlabEnv) == "1"
-}
-
 const CUDAInk2PNVFP4W4A4Env = "FAK_INKLING2_PREFILL_NVFP4_W4A4"
 
 // initCUDAInk2PNVFP4W4A4 probes the image at backend init unless W4A4 is opted out, so
