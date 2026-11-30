@@ -275,6 +275,28 @@ func degenerateStreak(messages []agent.Message) int {
 	return n
 }
 
+// degenerateTailHasRefusal reports whether the trailing run of text-only assistant turns
+// carries the kernel refusal note adjudicationNote renders ("[fak] Allowed next step for
+// N refused tool call(s): ..."). Only that note proves a call was actually blocked, so
+// only that licenses the steer's policy wording.
+func degenerateTailHasRefusal(messages []agent.Message) bool {
+	for i := len(messages) - 1; i >= 0; i-- {
+		m := messages[i]
+		if m.Role != agent.RoleAssistant {
+			continue
+		}
+		if len(m.ToolCalls) > 0 {
+			break
+		}
+		for _, line := range strings.Split(m.Content, "\n") {
+			if strings.HasPrefix(line, "[fak] ") && strings.Contains(line, " refused tool call(s): ") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // pendingFreshUserInput reports whether the turns after the most recent assistant
 // message — the input this completion must answer — carry fresh user prose: a plain
 // RoleUser turn that is non-empty, not kernel-originated (`[fak]`), and not a verbatim
@@ -331,10 +353,18 @@ func repetitionLoopSteer(messages []agent.Message, id, model string) *anthropicT
 	if pendingFreshUserInput(messages) {
 		return nil
 	}
-	const steer = "I was repeating myself without making progress: a tool I tried is " +
-		"blocked by the security policy and cannot be used. Stopping that loop. If the " +
-		"request needs the blocked tool I cannot complete it; otherwise tell me what to " +
-		"answer and I will respond directly."
+	// Name a policy block only when the degenerate tail carries the kernel's own refusal
+	// note. A verbatim-repeat loop with no refusal in sight gets neutral wording, so the
+	// steer never blames the security policy for a call nothing refused.
+	steer := "I was repeating myself without making progress. Stopping that loop. If the " +
+		"request needs a tool or step I have not completed, tell me what to answer and I " +
+		"will respond directly."
+	if degenerateTailHasRefusal(messages) {
+		steer = "I was repeating myself without making progress: a tool I tried is " +
+			"blocked by the security policy and cannot be used. Stopping that loop. If the " +
+			"request needs the blocked tool I cannot complete it; otherwise tell me what to " +
+			"answer and I will respond directly."
+	}
 	if id == "" {
 		id = "msg_fak_" + itoa(uint64(time.Now().UnixNano()))
 	}

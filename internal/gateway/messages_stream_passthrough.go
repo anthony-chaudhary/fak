@@ -282,7 +282,7 @@ func (p *anthropicPassthrough) flushHeldTools() {
 	// Render survivors through the SAME helper the buffered path uses, so the tool_use
 	// blocks (id preserved, input as a normalized object) are byte-shaped identically —
 	// only the framing differs.
-	for _, blk := range agent.AnthropicResponseBlocks(agent.Message{Role: agent.RoleAssistant, ToolCalls: kept}) {
+	for _, blk := range agent.AnthropicResponseBlocks(agent.Message{Role: agent.RoleAssistant, ToolCalls: frontDoorToolCalls(kept)}) {
 		oi := p.outIdx
 		p.outIdx++
 		p.send("content_block_start", map[string]any{

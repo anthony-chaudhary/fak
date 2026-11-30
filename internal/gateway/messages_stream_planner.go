@@ -341,7 +341,7 @@ func (s *Server) forwardsRequestModel() bool {
 // lives in the public translator (pkg/anthropicbridge.StreamToolUseBlocks) — the
 // exact code the routed /v1/messages arm runs — so both wires stay byte-identical.
 func emitAnthropicToolUseBlocks(send func(string, any), outIdx *int, kept []agent.ToolCall) {
-	anthropicbridge.StreamToolUseBlocks(send, outIdx, kept)
+	anthropicbridge.StreamToolUseBlocks(send, outIdx, frontDoorToolCalls(kept))
 }
 
 // streamPlannerUpstreamError renders the right failure for a CompleteStream error and

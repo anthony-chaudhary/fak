@@ -134,6 +134,28 @@ func mintAnthropicToolUseID() string {
 	return "toolu_" + hex.EncodeToString(b[:])
 }
 
+// frontDoorToolCalls returns a copy of the surviving calls with every non-Anthropic id
+// re-minted for the response being rendered. A "toolu_" id came from an Anthropic
+// provider, which mints it unique, so it passes through unchanged. An OpenAI-compatible upstream may reuse one call id across
+// responses (the inkling2 server returns "call_text_0" every turn). Passed through as
+// Anthropic tool_use ids, a reused id already has a tool_result, and Claude Code rewrites
+// earlier tool_use turns on replay as "[Tool use interrupted]" text. Minting here is
+// render-only: adjudication keeps the upstream ids, and the client echoes the minted id
+// back in tool_result, which the inbound path forwards consistently.
+func frontDoorToolCalls(calls []agent.ToolCall) []agent.ToolCall {
+	if len(calls) == 0 {
+		return calls
+	}
+	out := make([]agent.ToolCall, len(calls))
+	copy(out, calls)
+	for i := range out {
+		if !strings.HasPrefix(out[i].ID, "toolu_") {
+			out[i].ID = mintAnthropicToolUseID()
+		}
+	}
+	return out
+}
+
 // HandleMessages implements POST /v1/messages through the canonical served-request
 // boundary, preserving incremental streaming and whole-turn tool adjudication.
 func (a *AnthropicMessagesAdapter) HandleMessages(w http.ResponseWriter, r *http.Request) {
