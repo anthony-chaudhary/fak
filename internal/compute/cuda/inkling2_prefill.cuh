@@ -718,11 +718,24 @@ static __device__ __forceinline__ void ink2p_iq_decode(const unsigned char *blk,
     o1 = e0 + 4;
     return;
   }
-  if (FMT == INK2_IQ4NL) {
+  if (FMT == INK2_IQ4NL || FMT == INK2_IQ4XS) {
+    // IQ4_NL: 18-byte blocks (f16 d + 16 nibble bytes), 32 values each. IQ4_XS: one 136-byte
+    // super-block (f16 d, u16 scales_h, scales_l[4], 128 nibble bytes); the 32-value block ib
+    // scales by d * (ls - 32) with ls = 4 bits of scales_l | 2 bits of scales_h << 4 (llama.cpp
+    // block_iq4_xs), and its nibbles sit at qs[16 * ib ..].
     const int ib = lane >> 2, il = lane & 3;
-    const unsigned char *b = blk + 18 * ib;
-    const unsigned char *q4 = b + 2 + 4 * il;
-    const float d = __half2float(*(const __half *)b);
+    const unsigned char *q4;
+    float d;
+    if (FMT == INK2_IQ4XS) {
+      const unsigned int sh = (unsigned int)blk[2] | ((unsigned int)blk[3] << 8);
+      const int ls = (int)(((blk[4 + (ib >> 1)] >> (4 * (ib & 1))) & 0x0f) | (((sh >> (2 * ib)) & 3) << 4)) - 32;
+      d = __half2float(*(const __half *)blk) * (float)ls;
+      q4 = blk + 8 + 16 * ib + 4 * il;
+    } else {
+      const unsigned char *b = blk + 18 * ib;
+      d = __half2float(*(const __half *)b);
+      q4 = b + 2 + 4 * il;
+    }
 #pragma unroll
     for (int j = 0; j < 4; ++j) {
       w[j] = d * (float)fcuda_kvalues_iq4nl[q4[j] & 0xf];
@@ -779,7 +792,7 @@ __global__ void __launch_bounds__(INK2P_IQ_THREADS) k_ink2p_expert_iq(const unsi
                                                                      const int *ntiles, const float *X, int xDiv,
                                                                      int xStride, float *Y, int rows, int in,
                                                                      const float *escale) {
-  constexpr int SB = FMT == INK2_IQ2XS ? 74 : FMT == INK2_IQ2S ? 82 : FMT == INK2_IQ3XXS ? 98 : (FMT == INK2_IQ3S || FMT == INK2_Q3K) ? 110 : 144;
+  constexpr int SB = FMT == INK2_IQ2XS ? 74 : FMT == INK2_IQ2S ? 82 : FMT == INK2_IQ3XXS ? 98 : (FMT == INK2_IQ3S || FMT == INK2_Q3K) ? 110 : FMT == INK2_IQ4XS ? 136 : 144;
   __shared__ __align__(16) float xs[INK2P_IQ_HALF][256];
   __shared__ int pairs[INK2P_NV_PAIRS];
   if ((int)blockIdx.y >= ntiles[0]) return;
@@ -1326,6 +1339,7 @@ extern "C" int fcuda_ink2p_expert_iq(int fmt, const uint8_t *W, const int *offse
   case INK2_IQ3XXS: INK2P_IQ_LAUNCH(INK2_IQ3XXS); break;
   case INK2_IQ3S: INK2P_IQ_LAUNCH(INK2_IQ3S); break;
   case INK2_IQ4NL: INK2P_IQ_LAUNCH(INK2_IQ4NL); break;
+  case INK2_IQ4XS: INK2P_IQ_LAUNCH(INK2_IQ4XS); break;
   case INK2_Q3K: INK2P_IQ_LAUNCH(INK2_Q3K); break;
   default: return (int)cudaErrorInvalidValue;
   }

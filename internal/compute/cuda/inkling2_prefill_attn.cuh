@@ -10,7 +10,7 @@
 
 namespace ink2pa {
 
-constexpr int kHD = 128, kRL = 16, kG = 3, kKS = kHD + 8; // padded smem row: conflict-free ldmatrix
+constexpr int kHD = 128, kRL = 16, kKS = kHD + 8; // padded smem row: conflict-free ldmatrix
 constexpr int kFastQW = 2, kFastKT = 16, kFastREL = 1, kFastPIPE = 1;
 
 __device__ __forceinline__ void mma16816(float c[4], const uint32_t a[4], uint32_t b0, uint32_t b1) {
@@ -53,16 +53,16 @@ __device__ __forceinline__ float reldot(const float *r, float4 a, float4 b, floa
   return s;
 }
 
-// QW 16-query slabs per head, KT keys per tile; warps = kG * QW, warp w serves head kvh*kG + w/QW.
+// QW 16-query slabs per head, KT keys per tile; warps = G * QW, warp w serves head kvh*G + w/QW.
 // REL 1 computes the relative term per tile as a 16 x (KT+16) MMA over the tile's distance band
 // and gathers it from shared memory; REL 0 does the 16-dim dots in fp32 per score.
 // PIPE 1 streams the next raw K/V tile with cp.async while the current one computes.
 // E is the cache element: float tiles narrow to fp16 on the smem copy, __half tiles copy
 // through unchanged, so an f16 cache stored with round-to-nearest gives the same tiles.
-template <int QW, int KT, int REL, int PIPE, class E = float>
+template <int QW, int KT, int REL, int PIPE, class E = float, int G = 3>
 struct AttnSmem {
   static constexpr int kRS = KT + 16; // distance band row: NT + 2 n-tiles of 8
-  static constexpr size_t rsFloats = REL ? (size_t)kG * QW * 16 * kRS : 0;
+  static constexpr size_t rsFloats = REL ? (size_t)G * QW * 16 * kRS : 0;
   static constexpr size_t bytes = (size_t)2 * KT * kKS * sizeof(__half) + rsFloats * 4 +
                                   (PIPE ? (size_t)2 * KT * kHD * sizeof(E) : 0);
 };
@@ -125,8 +125,8 @@ template <> struct Chunk16<float> { using V = float4; };
 template <> struct Chunk16<__half> { using V = uint4; };
 template <> struct Chunk16<uint8_t> { using V = uint4; };
 
-template <int QW, int KT, int REL, int PIPE, class E = float, bool NVFP4 = false, bool AsymK8V4 = false>
-__global__ void __launch_bounds__(32 * kG * QW) k_ink2p_attend_v2(const float *__restrict__ q,
+template <int QW, int KT, int REL, int PIPE, class E = float, bool NVFP4 = false, bool AsymK8V4 = false, int G = 3>
+__global__ void __launch_bounds__(32 * G * QW) k_ink2p_attend_v2(const float *__restrict__ q,
                                                                   const float *__restrict__ r,
                                                                   const float *__restrict__ sinks,
                                                                   const float *__restrict__ relBias,
@@ -139,7 +139,7 @@ __global__ void __launch_bounds__(32 * kG * QW) k_ink2p_attend_v2(const float *_
                                                                   const void *__restrict__ vscale = nullptr,
                                                                   const int *__restrict__ posDev = nullptr) {
   const int pos0 = posDev ? *posDev : pos0_arg;
-  constexpr int NW = kG * QW, NT = KT / 8, QT = 16 * QW;
+  constexpr int NW = G * QW, NT = KT / 8, QT = 16 * QW;
   using V16 = typename Chunk16<E>::V;
   constexpr bool kHasBlk16Scales = NVFP4 || AsymK8V4;
   constexpr int kKRowElem = (NVFP4 && !AsymK8V4) ? (kHD / 2) : kHD;
@@ -150,16 +150,16 @@ __global__ void __launch_bounds__(32 * kG * QW) k_ink2p_attend_v2(const float *_
   extern __shared__ __align__(16) unsigned char smraw[];
   __half *sK = reinterpret_cast<__half *>(smraw);
   __half *sV = sK + KT * kKS;
-  constexpr int RS = AttnSmem<QW, KT, REL, PIPE, E>::kRS;
+  constexpr int RS = AttnSmem<QW, KT, REL, PIPE, E, G>::kRS;
   float *sRS = reinterpret_cast<float *>(sV + KT * kKS) + (threadIdx.x >> 5) * 16 * RS;
-  E *stg = reinterpret_cast<E *>(reinterpret_cast<float *>(sV + KT * kKS) + AttnSmem<QW, KT, REL, PIPE, E>::rsFloats);
+  E *stg = reinterpret_cast<E *>(reinterpret_cast<float *>(sV + KT * kKS) + AttnSmem<QW, KT, REL, PIPE, E, G>::rsFloats);
   __shared__ float sKS[KT], sVS[KT];
   __shared__ float sKS4[kHasBlk16Scales ? KT : 1][kHasBlk16Scales ? kBlksPerHead : 1];
   __shared__ float sVS4[kHasBlk16Scales ? KT : 1][kHasBlk16Scales ? kBlksPerHead : 1];
   const int kvh = blockIdx.x;
   const int tile = gridDim.y - 1 - blockIdx.y; // heaviest (latest) query tiles launch first
   const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31, g = lane >> 2, qd = lane & 3;
-  const int h = kvh * kG + warp / QW;
+  const int h = kvh * G + warp / QW;
   const int t0 = tile * QT + (warp % QW) * 16;
   const int kKVDim = kvHeads * kKRowElem;
   const int vKVDim = kvHeads * kVRowElem;
@@ -506,30 +506,53 @@ __global__ void __launch_bounds__(32 * kG * QW) k_ink2p_attend_v2(const float *_
   }
 }
 
-template <int QW, int KT, int REL, int PIPE, class E = float, bool NVFP4 = false, bool AsymK8V4 = false>
+template <int QW, int KT, int REL, int PIPE, class E = float, bool NVFP4 = false, bool AsymK8V4 = false, int G = 3>
 static int ink2p_attend_v2_launch(const float *q, const float *r, const float *sinks, const float *relBias,
                                   const E *kcache, const E *vcache, float *out, int heads, int kvHeads,
                                   int extent, int window, int cap, float scale, int pos0, int T,
                                   const void *kscale = nullptr, const void *vscale = nullptr,
                                   const int *posDev = nullptr) {
   const dim3 grid(kvHeads, (T + 16 * QW - 1) / (16 * QW));
-  constexpr size_t smem = AttnSmem<QW, KT, REL, PIPE, E>::bytes;
+  constexpr size_t smem = AttnSmem<QW, KT, REL, PIPE, E, G>::bytes;
   static bool smem_configured = false;
   if (smem > 48 * 1024 && !smem_configured) {
-    const cudaError_t e = cudaFuncSetAttribute((const void *)k_ink2p_attend_v2<QW, KT, REL, PIPE, E, NVFP4, AsymK8V4>,
+    const cudaError_t e = cudaFuncSetAttribute((const void *)k_ink2p_attend_v2<QW, KT, REL, PIPE, E, NVFP4, AsymK8V4, G>,
                                                cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
     if (e) return (int)e;
     smem_configured = true;
   }
   FCUDA_TS("k_ink2p_attend_v2", grid,
-           (k_ink2p_attend_v2<QW, KT, REL, PIPE, E, NVFP4, AsymK8V4><<<grid, 32 * kG * QW, smem, g_stream>>>(
+           (k_ink2p_attend_v2<QW, KT, REL, PIPE, E, NVFP4, AsymK8V4, G><<<grid, 32 * G * QW, smem, g_stream>>>(
                q, r, sinks, relBias, kcache, vcache, out, heads, kvHeads, extent, window, cap, scale, pos0, T, kscale,
                vscale, posDev)));
   return ink2_last_error();
 }
 
+// Query heads per KV head: 3 (Inkling-2 Mini) and 6 (Inkling-2 Small). Each ratio is its own
+// template instantiation (G warps per query slab), so the kernel stays on the tensor-core path.
+static bool ink2p_group_ok(int heads, int kvHeads) {
+  return kvHeads >= 1 && (heads == 3 * kvHeads || heads == 6 * kvHeads);
+}
+
 static bool ink2p_attend_v2_shape(int heads, int kvHeads, int headDim, int relLen, int T) {
-  return headDim == kHD && relLen == kRL && kvHeads >= 1 && heads == kG * kvHeads && T >= 1;
+  return headDim == kHD && relLen == kRL && ink2p_group_ok(heads, kvHeads) && T >= 1;
+}
+
+// Picks the instantiation for heads / kvHeads and launches it; refuses any other ratio.
+template <int QW, int KT, int REL, int PIPE, class E = float, bool NVFP4 = false, bool AsymK8V4 = false>
+static int ink2p_attend_v2_run(const float *q, const float *r, const float *sinks, const float *relBias,
+                               const E *kcache, const E *vcache, float *out, int heads, int kvHeads, int extent,
+                               int window, int cap, float scale, int pos0, int T, const void *kscale = nullptr,
+                               const void *vscale = nullptr, const int *posDev = nullptr) {
+  if (kvHeads >= 1 && heads == 6 * kvHeads)
+    return ink2p_attend_v2_launch<QW, KT, REL, PIPE, E, NVFP4, AsymK8V4, 6>(q, r, sinks, relBias, kcache, vcache, out,
+                                                                          heads, kvHeads, extent, window, cap, scale,
+                                                                          pos0, T, kscale, vscale, posDev);
+  if (kvHeads >= 1 && heads == 3 * kvHeads)
+    return ink2p_attend_v2_launch<QW, KT, REL, PIPE, E, NVFP4, AsymK8V4, 3>(q, r, sinks, relBias, kcache, vcache, out,
+                                                                          heads, kvHeads, extent, window, cap, scale,
+                                                                          pos0, T, kscale, vscale, posDev);
+  return (int)cudaErrorInvalidValue;
 }
 
 } // namespace ink2pa
@@ -542,7 +565,7 @@ extern "C" int fcuda_ink2p_attend_v2(const float *q, const float *r, const float
     return fcuda_ink2p_attend(q, r, sinks, relBias, kcache, vcache, out, heads, kvHeads, headDim, relLen, extent,
                               window, cap, scale, pos0, T);
   using namespace ink2pa;
-  return ink2p_attend_v2_launch<kFastQW, kFastKT, kFastREL, kFastPIPE>(
+  return ink2p_attend_v2_run<kFastQW, kFastKT, kFastREL, kFastPIPE>(
       q, r, sinks, relBias, kcache, vcache, out, heads, kvHeads, extent, window, cap, scale, pos0, T);
 }
 
@@ -553,7 +576,7 @@ extern "C" int fcuda_ink2p_attend_v2_posdev(const float *q, const float *r, cons
   using namespace ink2pa;
   if (!posDev || cap < 1 || !ink2p_attend_v2_shape(heads, kvHeads, headDim, relLen, T))
     return (int)cudaErrorInvalidValue;
-  return ink2p_attend_v2_launch<kFastQW, kFastKT, kFastREL, kFastPIPE>(
+  return ink2p_attend_v2_run<kFastQW, kFastKT, kFastREL, kFastPIPE>(
       q, r, sinks, relBias, kcache, vcache, out, heads, kvHeads, extent, window, cap, scale, 0, T, nullptr, nullptr,
       posDev);
 }
@@ -567,7 +590,7 @@ extern "C" int fcuda_ink2p_attend_v2_h(const float *q, const float *r, const flo
   if (!ink2pa::ink2p_attend_v2_shape(heads, kvHeads, headDim, relLen, T))
     return (int)cudaErrorInvalidValue;
   using namespace ink2pa;
-  return ink2p_attend_v2_launch<kFastQW, kFastKT, kFastREL, kFastPIPE, __half>(
+  return ink2p_attend_v2_run<kFastQW, kFastKT, kFastREL, kFastPIPE, __half>(
       q, r, sinks, relBias, (const __half *)kcache, (const __half *)vcache, out, heads, kvHeads, extent,
       window, cap, scale, pos0, T);
 }
@@ -578,10 +601,10 @@ extern "C" int fcuda_ink2p_attend_v2_fp8(const float *q, const float *r, const f
                                          const uint8_t *kcache, const uint8_t *vcache, const float *kscale,
                                          const float *vscale, float *out, int heads, int kvHeads, int headDim,
                                          int relLen, int extent, int window, int cap, float scale, int pos0, int T) {
-  if (headDim != ink2pa::kHD || relLen != ink2pa::kRL || kvHeads < 1 || heads != ink2pa::kG * kvHeads || T < 1 ||
+  if (headDim != ink2pa::kHD || relLen != ink2pa::kRL || kvHeads < 1 || !ink2pa::ink2p_group_ok(heads, kvHeads) || T < 1 ||
       cap < 1)
     return (int)cudaErrorInvalidValue;
-  return ink2pa::ink2p_attend_v2_launch<2, 16, 1, 1, uint8_t, false>(q, r, sinks, relBias, kcache, vcache, out, heads,
+  return ink2pa::ink2p_attend_v2_run<2, 16, 1, 1, uint8_t, false>(q, r, sinks, relBias, kcache, vcache, out, heads,
                                                                      kvHeads, extent, window, cap, scale, pos0, T,
                                                                      kscale, vscale);
 }
@@ -592,10 +615,10 @@ extern "C" int fcuda_ink2p_attend_v2_nvfp4(const float *q, const float *r, const
                                            const uint8_t *kcache, const uint8_t *vcache, const uint8_t *kscale,
                                            const uint8_t *vscale, float *out, int heads, int kvHeads, int headDim,
                                            int relLen, int extent, int window, int cap, float scale, int pos0, int T) {
-  if (headDim != ink2pa::kHD || relLen != ink2pa::kRL || kvHeads < 1 || heads != ink2pa::kG * kvHeads || T < 1 ||
+  if (headDim != ink2pa::kHD || relLen != ink2pa::kRL || kvHeads < 1 || !ink2pa::ink2p_group_ok(heads, kvHeads) || T < 1 ||
       cap < 1)
     return (int)cudaErrorInvalidValue;
-  return ink2pa::ink2p_attend_v2_launch<2, 16, 1, 1, uint8_t, true>(q, r, sinks, relBias, kcache, vcache, out, heads,
+  return ink2pa::ink2p_attend_v2_run<2, 16, 1, 1, uint8_t, true>(q, r, sinks, relBias, kcache, vcache, out, heads,
                                                                     kvHeads, extent, window, cap, scale, pos0, T,
                                                                     kscale, vscale);
 }
@@ -605,9 +628,9 @@ extern "C" int fcuda_ink2p_attend_v2_h_dev(const float *q, const float *r, const
                                            const void *kcache, const void *vcache, float *out, int heads, int kvHeads,
                                            int headDim, int relLen, int extent, int window, int cap, float scale,
                                            const int *posDev, int T) {
-  if (headDim != ink2pa::kHD || relLen != ink2pa::kRL || kvHeads < 1 || heads != ink2pa::kG * kvHeads || T < 1)
+  if (headDim != ink2pa::kHD || relLen != ink2pa::kRL || kvHeads < 1 || !ink2pa::ink2p_group_ok(heads, kvHeads) || T < 1)
     return (int)cudaErrorInvalidValue;
-  return ink2pa::ink2p_attend_v2_launch<2, 16, 1, 1, __half>(q, r, sinks, relBias, (const __half *)kcache,
+  return ink2pa::ink2p_attend_v2_run<2, 16, 1, 1, __half>(q, r, sinks, relBias, (const __half *)kcache,
                                                             (const __half *)vcache, out, heads, kvHeads, extent,
                                                             window, cap, scale, 0, T, nullptr, nullptr, posDev);
 }
@@ -617,10 +640,10 @@ extern "C" int fcuda_ink2p_attend_v2_fp8_dev(const float *q, const float *r, con
                                              const float *vscale, float *out, int heads, int kvHeads, int headDim,
                                              int relLen, int extent, int window, int cap, float scale,
                                              const int *posDev, int T) {
-  if (headDim != ink2pa::kHD || relLen != ink2pa::kRL || kvHeads < 1 || heads != ink2pa::kG * kvHeads || T < 1 ||
+  if (headDim != ink2pa::kHD || relLen != ink2pa::kRL || kvHeads < 1 || !ink2pa::ink2p_group_ok(heads, kvHeads) || T < 1 ||
       cap < 1)
     return (int)cudaErrorInvalidValue;
-  return ink2pa::ink2p_attend_v2_launch<2, 16, 1, 1, uint8_t, false>(q, r, sinks, relBias, kcache, vcache, out, heads,
+  return ink2pa::ink2p_attend_v2_run<2, 16, 1, 1, uint8_t, false>(q, r, sinks, relBias, kcache, vcache, out, heads,
                                                                      kvHeads, extent, window, cap, scale, 0, T,
                                                                      kscale, vscale, posDev);
 }
@@ -630,10 +653,10 @@ extern "C" int fcuda_ink2p_attend_v2_nvfp4_dev(const float *q, const float *r, c
                                                const uint8_t *kscale, const uint8_t *vscale, float *out, int heads,
                                                int kvHeads, int headDim, int relLen, int extent, int window, int cap,
                                                float scale, const int *posDev, int T) {
-  if (headDim != ink2pa::kHD || relLen != ink2pa::kRL || kvHeads < 1 || heads != ink2pa::kG * kvHeads || T < 1 ||
+  if (headDim != ink2pa::kHD || relLen != ink2pa::kRL || kvHeads < 1 || !ink2pa::ink2p_group_ok(heads, kvHeads) || T < 1 ||
       cap < 1)
     return (int)cudaErrorInvalidValue;
-  return ink2pa::ink2p_attend_v2_launch<2, 16, 1, 1, uint8_t, true>(q, r, sinks, relBias, kcache, vcache, out, heads,
+  return ink2pa::ink2p_attend_v2_run<2, 16, 1, 1, uint8_t, true>(q, r, sinks, relBias, kcache, vcache, out, heads,
                                                                     kvHeads, extent, window, cap, scale, 0, T,
                                                                     kscale, vscale, posDev);
 }
@@ -643,10 +666,10 @@ extern "C" int fcuda_ink2p_attend_v2_asym(const float *q, const float *r, const 
                                           const uint8_t *kcache, const uint8_t *vcache, const uint8_t *kscale,
                                           const uint8_t *vscale, float *out, int heads, int kvHeads, int headDim,
                                           int relLen, int extent, int window, int cap, float scale, int pos0, int T) {
-  if (headDim != ink2pa::kHD || relLen != ink2pa::kRL || kvHeads < 1 || heads != ink2pa::kG * kvHeads || T < 1 ||
+  if (headDim != ink2pa::kHD || relLen != ink2pa::kRL || kvHeads < 1 || !ink2pa::ink2p_group_ok(heads, kvHeads) || T < 1 ||
       cap < 1)
     return (int)cudaErrorInvalidValue;
-  return ink2pa::ink2p_attend_v2_launch<2, 16, 1, 1, uint8_t, false, true>(q, r, sinks, relBias, kcache, vcache, out,
+  return ink2pa::ink2p_attend_v2_run<2, 16, 1, 1, uint8_t, false, true>(q, r, sinks, relBias, kcache, vcache, out,
                                                                            heads, kvHeads, extent, window, cap, scale,
                                                                            pos0, T, kscale, vscale);
 }

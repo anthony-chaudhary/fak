@@ -284,7 +284,8 @@ func (c *cudaBackend) Ink2PExpertGrouped(stack Tensor, expertRows, nexp int, ids
 			return true, err
 		}
 		tiles := int(C.fcuda_ink2p_max_tiles(C.int(npairs), C.int(nexp)))
-		if ink2PrefillFast("iq") {
+		// The MMQ v2 kernel has no IQ4_XS decode; that format takes the float grouped kernel.
+		if ink2PrefillFast("iq") && stack.Dtype != IQ4_XS {
 			return true, ink2Status("prefill expert iq", C.fcuda_ink2p_expert_iq_v2(f, (*C.uint8_t)(b.ptr), c.ink2I(offsets), c.ink2I(order),
 				c.ink2I(tileList), c.ink2I(ntiles), C.int(tiles), c.ink2F(x), C.int(xDiv), C.int(xStride), c.ink2F(y),
 				C.int(expertRows), C.int(stack.Shape[1]), c.ink2F(scale)))
