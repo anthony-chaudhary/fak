@@ -1,6 +1,6 @@
 ---
-title: "fak — the agent runtime | cheaper long sessions, the right model per call, audited tool-call control"
-description: "fak is an agent runtime: one operator-controlled boundary for cache and context, model routing, tool authority, memory, observability, and native inference. Its Fused Agent Kernel architecture ships as one Go binary."
+title: "fak — a local coding runtime: run a model, gate your agent"
+description: "fak is a local coding runtime: run a coding model on your own computer with one Go binary (fak up), keep prompts local, and route your coding agent through a gateway whose opt-in fail_closed policy allows reads and blocks writes."
 ---
 
 # fak documentation
