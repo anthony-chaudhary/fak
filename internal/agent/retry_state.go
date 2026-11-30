@@ -171,11 +171,6 @@ func SerialReplicaFallbackAllowed(err error) bool {
 // 429/503/529 that actually drove the failure: on exhaustion the loop surfaces the
 // real status (and Retry-After), not an opaque 502 (#1358).
 type retryState struct {
-	// dialFirstFail is when this call's first deterministic dial failure (refused / no
-	// route / NXDOMAIN) was observed. Zero means no dial has failed. It bounds the
-	// short re-dial window in classifyDoError so a restarting upstream gets a brief
-	// chance to come back, while a down one fails within dialRetryWindow.
-	dialFirstFail     time.Time
 	lastErr           error
 	lastStatusErr     *UpstreamStatusError // last real-HTTP-status error; a glitch can't shadow it (#1358)
 	lastStatus        int                  // status that triggered the pending retry (0 = a transient transport error)
@@ -203,22 +198,6 @@ func (p *HTTPPlanner) waitBeforeAttempt(ctx context.Context, attempt int, s *ret
 			return false, s.serialExhausted()
 		}
 		deadline, budgetOn = budget.deadline, budget.budgetOn
-	}
-	if attempt > 0 && !s.dialFirstFail.IsZero() {
-		// A deterministic dial failure is on the bounded re-dial window (classifyDoError).
-		// Its wait is a short fixed interval clamped to the window, never the long
-		// transient backoff schedule, so the whole window stays within dialRetryWindow.
-		remaining := dialRetryWindow - time.Since(s.dialFirstFail)
-		if remaining <= 0 {
-			return false, &UpstreamUnreachableError{Err: s.lastErr}
-		}
-		if remaining > dialRetryInterval {
-			remaining = dialRetryInterval
-		}
-		if err := sleepCtx(ctx, remaining); err != nil {
-			return false, err
-		}
-		return false, nil
 	}
 	if attempt > 0 {
 		stop, err := p.retryBackoffWait(ctx, attempt, s.lastStatus, s.lastRetryAfter, s.lastCapWait, s.lastStatusErr, deadline, budgetOn)
