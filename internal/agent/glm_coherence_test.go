@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/anthony-chaudhary/fak/internal/cachemeta"
+	"github.com/anthony-chaudhary/fak/internal/vdso"
 )
 
 // glm_coherence_test.go — witnesses for the message<->segment coherence bridge.
@@ -164,5 +165,43 @@ func TestShapeMessagesEndToEnd(t *testing.T) {
 	// Caller slice not mutated.
 	if len(msgs) != 3 {
 		t.Fatalf("caller messages mutated")
+	}
+}
+
+// fak-test:runtime fast est=5ms
+func TestGLMCoherenceShaperRevokesStaleResultUnderReusedCallID(t *testing.T) {
+	tracker := vdso.NewWitnessTracker(vdso.New(16))
+	shape := GLMCoherenceShaper(tracker)
+	msgs := []Message{
+		{Role: RoleAssistant, ToolCalls: []ToolCall{{ID: "call_text_0", Function: Func{Name: "Read", Arguments: `{"path":"a.go"}`}}}},
+		{Role: RoleTool, ToolCallID: "call_text_0", Content: "package a"},
+		{Role: RoleAssistant, ToolCalls: []ToolCall{{ID: "call_text_0", Function: Func{Name: "Bash", Arguments: `{"command":"ls"}`}}}},
+		{Role: RoleTool, ToolCallID: "call_text_0", Content: "a.go"},
+		{Role: RoleAssistant, ToolCalls: []ToolCall{{ID: "call_text_1", Function: Func{Name: "Read", Arguments: `{"path":"a.go"}`}}}},
+		{Role: RoleTool, ToolCallID: "call_text_1", Content: "package a // edited"},
+	}
+	got := shape(msgs)
+	if !tracker.Revoked(contentWitness("package a")) {
+		t.Fatal("the earlier Read result should be revoked by the later differing re-read")
+	}
+	if len(got) != len(msgs)+1 {
+		t.Fatalf("revoked first result under a reused id not broken: got %d messages, want a marker before it", len(got))
+	}
+}
+
+func TestGLMCoherenceShaperBindsReusedCallIDToNearestCall(t *testing.T) {
+	tracker := vdso.NewWitnessTracker(vdso.New(16))
+	shape := GLMCoherenceShaper(tracker)
+	shape([]Message{
+		{Role: RoleAssistant, ToolCalls: []ToolCall{{ID: "call_text_0", Function: Func{Name: "Read", Arguments: `{"path":"a.go"}`}}}},
+		{Role: RoleTool, ToolCallID: "call_text_0", Content: "package a"},
+		{Role: RoleAssistant, ToolCalls: []ToolCall{{ID: "call_text_0", Function: Func{Name: "Bash", Arguments: `{"command":"ls"}`}}}},
+		{Role: RoleTool, ToolCallID: "call_text_0", Content: "a.go"},
+	})
+	if w := tracker.Witness(`Read:{"path":"a.go"}`); w != contentWitness("package a") {
+		t.Fatalf("Read witness = %q, want the Read result's witness", w)
+	}
+	if tracker.Revoked(contentWitness("package a")) {
+		t.Fatal("the earlier Read result was revoked by a later call that reused its id")
 	}
 }

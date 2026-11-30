@@ -2,12 +2,16 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
 	"github.com/anthony-chaudhary/fak/internal/strictjson"
@@ -190,8 +194,29 @@ func liftTextToolCallsObserved(m Message, offered OfferedTools) (Message, bool) 
 
 var textToolCallSeq atomic.Uint64
 
+// textToolCallNonce scopes the ids to this process. The counter restarts at 1 on
+// every boot, so without it a restarted server re-mints ids that persisted
+// history already holds.
+var textToolCallNonce = newTextToolCallNonce()
+
+func newTextToolCallNonce() string {
+	var b [6]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return strconv.FormatInt(time.Now().UnixNano(), 36)
+	}
+	return hex.EncodeToString(b[:])
+}
+
 func nextTextToolCallID() string {
-	return fmt.Sprintf("call_text_%d", textToolCallSeq.Add(1))
+	return fmt.Sprintf("call_text_%s_%d", textToolCallNonce, textToolCallSeq.Add(1))
+}
+
+// recognizedMarkupStripped returns the message content with every block a text
+// dialect recognizes removed, whether or not its name is offered. Malformed
+// neighbours stay byte-identical so callers can still fail closed on them.
+func recognizedMarkupStripped(m Message) string {
+	permissive := OfferedTools{names: map[string]struct{}{"_": {}}, extension: func(string) bool { return true }}
+	return LiftTextToolCalls(m, permissive).Content
 }
 
 func liftTextToolCallsWithDialect(m Message, offered OfferedTools) (Message, bool, string) {
@@ -630,14 +655,28 @@ func normalizeCompletionToolCalls(comp *Completion, offered OfferedTools) *Compl
 	var rejected bool
 	comp.Message, rejected = liftTextToolCallsObserved(comp.Message, offered)
 	normalizeToolCallFields(&comp.Message)
+	// A refused block (named, but no argument key) is a malformed call whatever the
+	// finish reason, so its control-token text does not ship as the final answer.
+	refused := false
+	if len(comp.Message.ToolCalls) == 0 && len(offered.names) > 0 {
+		comp.Message.Content, refused = stripRefusedInkling2Blocks(comp.Message.Content)
+	}
 	if len(comp.Message.ToolCalls) > 0 {
 		if comp.FinishReason != "length" && comp.FinishReason != "content_filter" {
 			comp.FinishReason = "tool_calls"
 		}
-	} else if rawClaimedToolCalls {
+	} else if rawClaimedToolCalls || (rejected && len(offered.names) > 0) || refused {
+		// An unoffered call is a refusal whatever the finish reason, so its
+		// control-token text does not ship as the final answer. With no tools
+		// offered the text is ordinary content and stays as is.
 		comp.ToolCallsDropped = true
 		if rejected {
 			comp.ToolCallsDroppedReason = abi.ReasonUnknownTool
+			if len(offered.names) > 0 {
+				comp.Message.Content = recognizedMarkupStripped(comp.Message)
+			}
+		} else if refused {
+			comp.ToolCallsDroppedReason = abi.ReasonMalformed
 		}
 	}
 	return comp

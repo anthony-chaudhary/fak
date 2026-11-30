@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"regexp"
 	"strings"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
@@ -21,10 +22,14 @@ func markInKernelDroppedToolCalls(comp *Completion, offered OfferedTools) {
 	if _, rejected := liftTextToolCalls(comp.Message, offered); rejected {
 		// Ignore recognized preserved blocks, but keep malformed neighboring
 		// markers subject to the existing fail-closed guard.
-		recognized := OfferedTools{names: map[string]struct{}{"_": {}}, extension: func(string) bool { return true }}
-		content = LiftTextToolCalls(comp.Message, recognized).Content
+		content = recognizedMarkupStripped(comp.Message)
 	}
-	opener := strings.LastIndex(content, "<tool_call>")
+	opener, closer := -1, ""
+	for _, marker := range toolCallMarkupOpeners {
+		if i := lastCallOpener(content, marker); i > opener {
+			opener, closer = i, marker.close
+		}
+	}
 	if opener < 0 {
 		return
 	}
@@ -34,8 +39,42 @@ func markInKernelDroppedToolCalls(comp *Completion, offered OfferedTools) {
 		return
 	}
 	comp.ToolCallsDroppedReason = abi.ReasonMalformed
-	if comp.FinishReason == "length" && strings.LastIndex(content, "</tool_call>") < opener {
+	if comp.FinishReason == "length" && strings.LastIndex(content, closer) < opener {
 		comp.ToolCallsDroppedReason = abi.ReasonOversize
+	}
+}
+
+// toolCallMarkupOpener is a call-opener marker. payload, when set, must match the
+// text right after an unclosed opener for it to count as a call: a quoted marker in
+// prose ("calls as <function=name> blocks") is followed by ordinary words instead.
+type toolCallMarkupOpener struct {
+	open, close string
+	payload     *regexp.Regexp
+}
+
+// toolCallMarkupOpeners are the call-openers whose survival in content, after
+// every recognized block is lifted or stripped, marks a dropped tool call.
+var toolCallMarkupOpeners = []toolCallMarkupOpener{
+	{"<tool_call>", "</tool_call>", regexp.MustCompile(`^\s*(\{|\[|$)`)},
+	{"<function=", "</function>", regexp.MustCompile(`^[\w.:-]*>?\s*(<parameter=|</function>|$)`)},
+	{inkling2InvokeToolJSON, inkling2EndMessage, nil},
+	{deepSeekDSMLCallsOpen, "</" + deepSeekV41DSML + "tool_calls>", regexp.MustCompile(`^\s*(<` + regexp.QuoteMeta(deepSeekV41DSML) + `invoke|$)`)},
+}
+
+// lastCallOpener returns the index of the last occurrence of marker that is closed
+// later in content or followed by its dialect's payload start, or -1.
+func lastCallOpener(content string, marker toolCallMarkupOpener) int {
+	end := len(content)
+	for {
+		i := strings.LastIndex(content[:end], marker.open)
+		if i < 0 {
+			return -1
+		}
+		after := content[i+len(marker.open):]
+		if strings.Contains(after, marker.close) || marker.payload == nil || marker.payload.MatchString(after) {
+			return i
+		}
+		end = i
 	}
 }
 

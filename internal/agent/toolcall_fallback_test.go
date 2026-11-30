@@ -935,7 +935,7 @@ func TestLiftTextToolCallsOfferedBoundary(t *testing.T) {
 		t.Fatalf("mixed blocks: %+v", got)
 	}
 	comp := normalizeCompletionToolCalls(&Completion{Message: Message{Content: unknown}, FinishReason: "tool_calls"}, read)
-	if !comp.ToolCallsDropped || comp.ToolCallsDroppedReason != abi.ReasonUnknownTool || comp.Message.Content != unknown {
+	if !comp.ToolCallsDropped || comp.ToolCallsDroppedReason != abi.ReasonUnknownTool || comp.Message.Content != "" {
 		t.Fatalf("unknown refusal: %+v", comp)
 	}
 	structured := Message{Content: unknown, ToolCalls: []ToolCall{{Function: Func{Name: "Bash"}}}}
@@ -1241,5 +1241,118 @@ func TestNextGeneratedToolCallIDUniqueAcrossTurns(t *testing.T) {
 	}
 	if id1 == id2 {
 		t.Fatalf("generated tool call IDs collided across turns: %q == %q", id1, id2)
+	}
+}
+
+// fak-test:runtime fast est=5ms
+func TestUnofferedTextLiftDropsForStopFinish(t *testing.T) {
+	read := offeredTestNames("Read")
+	for name, content := range map[string]string{
+		"inkling2": `<|message_model|>Delete<|content_invoke_tool_json|>{"name":"Delete","args":{}}<|end_message|>`,
+		"hermes":   `<tool_call>{"name":"Delete","arguments":{}}</tool_call>`,
+	} {
+		comp := normalizeCompletionToolCalls(&Completion{Message: Message{Content: content}, FinishReason: "stop"}, read)
+		if !comp.ToolCallsDropped || comp.ToolCallsDroppedReason != abi.ReasonUnknownTool {
+			t.Fatalf("%s: dropped=%v reason=%v, want an unknown-tool drop", name, comp.ToolCallsDropped, comp.ToolCallsDroppedReason)
+		}
+		if comp.Message.Content != "" || len(comp.Message.ToolCalls) != 0 {
+			t.Fatalf("%s: raw call text shipped as content: %q", name, comp.Message.Content)
+		}
+	}
+}
+
+// fak-test:runtime fast est=5ms
+func TestMarkupOpenerWithoutCallIsDroppedAsMalformed(t *testing.T) {
+	read := offeredTestNames("Read")
+	for name, content := range map[string]string{
+		"inkling2 invoke": `<|message_model|>Read<|content_invoke_tool_json|>{"name":"Read","args":{"path":"a.go"`,
+		"dsml tool_calls": "<｜DSML｜tool_calls>\n<｜DSML｜invoke name=\"Read\">",
+		"function opener": `<function=Read><parameter=path>a.go`,
+	} {
+		comp := &Completion{Message: Message{Content: content}, FinishReason: "stop"}
+		markInKernelDroppedToolCalls(comp, read)
+		if !comp.ToolCallsDropped || comp.ToolCallsDroppedReason != abi.ReasonMalformed {
+			t.Fatalf("%s: dropped=%v reason=%v, want a malformed drop", name, comp.ToolCallsDropped, comp.ToolCallsDroppedReason)
+		}
+	}
+}
+
+// fak-test:runtime fast est=5ms
+func TestInkling2InvokeMarkerIsTextToolCandidate(t *testing.T) {
+	truncated := `<|message_model|>Bash<|content_invoke_tool_json|>{"name":"Bash","args":{"command":"l`
+	if !hasTextToolCandidate(truncated) {
+		t.Fatalf("truncated inkling2 invoke is not a tool candidate: %q", truncated)
+	}
+}
+
+// fak-test:runtime fast est=5ms
+func TestInkling2ArgumentsAliasesLift(t *testing.T) {
+	bash := offeredTestNames("Bash")
+	for name, payload := range map[string]string{
+		"arguments":          `{"name":"Bash","arguments":{"command":"rm -rf build"}}`,
+		"function.arguments": `{"function":{"name":"Bash","arguments":{"command":"rm -rf build"}}}`,
+	} {
+		content := `<|message_model|>Bash<|content_invoke_tool_json|>` + payload + `<|end_message|>`
+		got := LiftTextToolCalls(Message{Content: content}, bash)
+		if len(got.ToolCalls) != 1 || got.ToolCalls[0].Function.Arguments != `{"command":"rm -rf build"}` {
+			t.Fatalf("%s: calls=%+v, want the rm command preserved", name, got.ToolCalls)
+		}
+	}
+}
+
+// fak-test:runtime fast est=5ms
+func TestInkling2AbsentArgumentsAreRefused(t *testing.T) {
+	absent := `<|message_model|>Bash<|content_invoke_tool_json|>{"name":"Bash"}<|end_message|>`
+	got := LiftTextToolCalls(Message{Content: absent}, offeredTestNames("Bash"))
+	if len(got.ToolCalls) != 0 || got.Content != absent {
+		t.Fatalf("call with no argument key lifted as %+v", got.ToolCalls)
+	}
+}
+
+// fak-test:runtime fast est=5ms
+func TestInkling2RefusedBlockIsDroppedOnEveryFinish(t *testing.T) {
+	absent := `<|message_model|>Bash<|content_invoke_tool_json|>{"name":"Bash"}<|end_message|>`
+	for _, finish := range []string{"stop", "tool_calls"} {
+		comp := normalizeCompletionToolCalls(&Completion{Message: Message{Content: absent}, FinishReason: finish}, offeredTestNames("Bash"))
+		if !comp.ToolCallsDropped || comp.ToolCallsDroppedReason != abi.ReasonMalformed {
+			t.Fatalf("finish=%s: dropped=%v reason=%v, want a malformed drop", finish, comp.ToolCallsDropped, comp.ToolCallsDroppedReason)
+		}
+		if comp.Message.Content != "" || len(comp.Message.ToolCalls) != 0 {
+			t.Fatalf("finish=%s: refused call text shipped as content: %q", finish, comp.Message.Content)
+		}
+	}
+}
+
+// fak-test:runtime fast est=5ms
+func TestInkling2NullArgsDoesNotShadowArgumentAlias(t *testing.T) {
+	content := `<|message_model|>Bash<|content_invoke_tool_json|>{"name":"Bash","args":null,"arguments":{"command":"rm -rf build"}}<|end_message|>`
+	got := LiftTextToolCalls(Message{Content: content}, offeredTestNames("Bash"))
+	if len(got.ToolCalls) != 1 || got.ToolCalls[0].Function.Arguments != `{"command":"rm -rf build"}` {
+		t.Fatalf("calls=%+v, want the rm command from the populated alias", got.ToolCalls)
+	}
+}
+
+// fak-test:runtime fast est=5ms
+func TestQuotedCallOpenerInProseIsNotDropped(t *testing.T) {
+	for _, content := range []string{
+		"Qwen writes calls as <function=name> blocks.",
+		"Hermes writes calls as <tool_call> blocks.",
+	} {
+		comp := &Completion{Message: Message{Content: content}, FinishReason: "stop"}
+		markInKernelDroppedToolCalls(comp, offeredTestNames("Read"))
+		if comp.ToolCallsDropped {
+			t.Fatalf("quoted opener in prose dropped as a call: %q reason=%v", content, comp.ToolCallsDroppedReason)
+		}
+	}
+}
+
+// fak-test:runtime fast est=5ms
+func TestTextToolCallIDsCarryProcessNonce(t *testing.T) {
+	got := LiftTextToolCalls(Message{Content: `<tool_call>{"name":"Read","arguments":{}}</tool_call>`}, offeredTestNames("Read"))
+	if len(got.ToolCalls) != 1 {
+		t.Fatalf("calls=%+v, want one lifted call", got.ToolCalls)
+	}
+	if id := got.ToolCalls[0].ID; !strings.HasPrefix(id, "call_text_") || len(strings.Split(id, "_")) != 4 {
+		t.Fatalf("id=%q, want call_text_<process nonce>_<seq>", id)
 	}
 }

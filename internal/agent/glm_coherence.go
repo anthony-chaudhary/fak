@@ -25,6 +25,17 @@ import (
 // cachemeta.PromptSegment list the §A3/§A4 coherence layer shapes. Pass witnessOf=nil for
 // analysis-only (no coherence breaking).
 func SegmentsFromMessages(msgs []Message, witnessOf func(toolCallID string) string) []cachemeta.PromptSegment {
+	return segmentsFromMessages(msgs, func(m Message) string {
+		if witnessOf == nil {
+			return ""
+		}
+		return witnessOf(m.ToolCallID)
+	})
+}
+
+// segmentsFromMessages takes the witness per message, so a tool result is bound to its
+// own witness rather than to whichever result last used its call id.
+func segmentsFromMessages(msgs []Message, witnessFor func(m Message) string) []cachemeta.PromptSegment {
 	out := make([]cachemeta.PromptSegment, 0, len(msgs))
 	for _, m := range msgs {
 		content := []byte(glmMsgWire(m))
@@ -33,8 +44,8 @@ func SegmentsFromMessages(msgs []Message, witnessOf func(toolCallID string) stri
 			Tokens:  glmEstTokens(content),
 			Content: content,
 		}
-		if (m.Role == "tool" || m.Role == "function") && witnessOf != nil {
-			seg.Witness = witnessOf(m.ToolCallID)
+		if m.Role == "tool" || m.Role == "function" {
+			seg.Witness = witnessFor(m)
 		}
 		out = append(out, seg)
 	}
@@ -114,7 +125,16 @@ func ApplyBreakToMessages(msgs []Message, segs []cachemeta.PromptSegment, dir ca
 // marker message. With this, the only remaining live wiring is one line in the loop
 // (install the hook) plus tools recording their external witnesses (the witnessOf source).
 func ShapeMessages(msgs []Message, witnessOf func(toolCallID string) string, revoked func(witness string) bool) []Message {
-	segs := SegmentsFromMessages(msgs, witnessOf)
+	return shapeMessages(msgs, func(m Message) string {
+		if witnessOf == nil {
+			return ""
+		}
+		return witnessOf(m.ToolCallID)
+	}, revoked)
+}
+
+func shapeMessages(msgs []Message, witnessFor func(m Message) string, revoked func(witness string) bool) []Message {
+	segs := segmentsFromMessages(msgs, witnessFor)
 	_, dir, _ := cachemeta.ShapeGLMTurnSegmentWitnessed(segs, revoked)
 	return ApplyBreakToMessages(msgs, segs, dir)
 }
@@ -143,18 +163,21 @@ func contentWitness(content string) string {
 //	planner.CoherenceShaper = agent.GLMCoherenceShaper(tracker)   // tracker persists across turns
 func GLMCoherenceShaper(tracker *vdso.WitnessTracker) func([]Message) []Message {
 	return func(msgs []Message) []Message {
-		// toolCallID -> resource identity, from the assistant tool_calls.
+		// toolCallID -> resource identity, tracked progressively: a tool result binds to
+		// the nearest preceding assistant call with its id, so a reused id never
+		// attributes an earlier result to a later call.
 		resourceOf := make(map[string]string)
 		for _, m := range msgs {
 			for _, tc := range m.ToolCalls {
-				if tc.ID != "" {
+				if tc.ID == "" {
+					continue
+				}
+				if tc.Function.Name != "" {
 					resourceOf[tc.ID] = tc.Function.Name + ":" + tc.Function.Arguments
+				} else {
+					delete(resourceOf, tc.ID)
 				}
 			}
-		}
-		// toolCallID -> content witness, from the tool results; publish re-read revocations.
-		witnessOf := make(map[string]string)
-		for _, m := range msgs {
 			if (m.Role != "tool" && m.Role != "function") || m.ToolCallID == "" {
 				continue
 			}
@@ -162,7 +185,6 @@ func GLMCoherenceShaper(tracker *vdso.WitnessTracker) func([]Message) []Message 
 			if w == "" {
 				continue
 			}
-			witnessOf[m.ToolCallID] = w
 			if tracker != nil {
 				if res := resourceOf[m.ToolCallID]; res != "" {
 					tracker.Observe(res, w) // a later differing read of res revokes this earlier witness
@@ -173,6 +195,13 @@ func GLMCoherenceShaper(tracker *vdso.WitnessTracker) func([]Message) []Message 
 		if tracker != nil {
 			revoked = tracker.Revoked
 		}
-		return ShapeMessages(msgs, func(id string) string { return witnessOf[id] }, revoked)
+		// A tool result's witness is its own content identity: the nearest preceding
+		// result under a reused call id is that result itself.
+		return shapeMessages(msgs, func(m Message) string {
+			if m.ToolCallID == "" {
+				return ""
+			}
+			return contentWitness(m.Content)
+		}, revoked)
 	}
 }

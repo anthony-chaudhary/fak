@@ -221,7 +221,7 @@ func newInKernelStreamProjector(emit StreamSink, stops []string, startsInReasoni
 // hasTextToolCandidate scopes strict reconciliation to text that can participate
 // in a lift. Ordinary late reasoning retains its historical stream behavior.
 func hasTextToolCandidate(content string) bool {
-	for _, marker := range []string{"<tool_call>", "<function_call>", "<function=", "<|python_tag|>", "[TOOL_CALLS]", deepSeekDSMLCallsOpen} {
+	for _, marker := range []string{"<tool_call>", "<function_call>", "<function=", "<|python_tag|>", "[TOOL_CALLS]", deepSeekDSMLCallsOpen, inkling2InvokeToolJSON} {
 		if strings.Contains(content, marker) {
 			return true
 		}

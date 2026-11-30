@@ -463,15 +463,19 @@ func TestRenderInKernelRequiredSingleTool(t *testing.T) {
 // fak-test:runtime medium est=2s lane=default
 func TestInKernelOfferedTextBoundary(t *testing.T) {
 	content := `<tool_call>{"name":"Bash","arguments":{}}</tool_call>`
-	for _, tools := range [][]ToolDef{nil, {{Type: "function", Function: ToolDefFunction{Name: "Read"}}}} {
-		comp := inKernelDecodeToCompletion(t, content, "stop", tools)
-		if comp.Message.Content != content || len(comp.Message.ToolCalls) != 0 || comp.ToolCallsDropped {
-			t.Fatalf("unoffered text changed: %+v", comp)
-		}
+	comp := inKernelDecodeToCompletion(t, content, "stop", nil)
+	if comp.Message.Content != content || len(comp.Message.ToolCalls) != 0 || comp.ToolCallsDropped {
+		t.Fatalf("text with no tools offered changed: %+v", comp)
+	}
+	// With tools offered, an unoffered call is refused: its markup is stripped and the
+	// drop is typed as an unknown tool.
+	comp = inKernelDecodeToCompletion(t, content, "stop", []ToolDef{{Type: "function", Function: ToolDefFunction{Name: "Read"}}})
+	if comp.Message.Content != "" || len(comp.Message.ToolCalls) != 0 || !comp.ToolCallsDropped || comp.ToolCallsDroppedReason != abi.ReasonUnknownTool {
+		t.Fatalf("unoffered call not refused with a typed drop: %+v", comp)
 	}
 	// O is exactly the tools argument, even with tool_choice:none; this patch does
 	// not redefine the separate tool-choice policy.
-	comp := inKernelDecodeToCompletion(t, content, "stop", []ToolDef{{Type: "function", Function: ToolDefFunction{Name: "Bash"}}}, WithToolChoice(json.RawMessage(`"none"`)))
+	comp = inKernelDecodeToCompletion(t, content, "stop", []ToolDef{{Type: "function", Function: ToolDefFunction{Name: "Bash"}}}, WithToolChoice(json.RawMessage(`"none"`)))
 	if len(comp.Message.ToolCalls) != 1 {
 		t.Fatalf("tools-argument policy changed: %+v", comp)
 	}
@@ -483,7 +487,7 @@ func TestNativeUnknownToolSurvivesForcedChoice(t *testing.T) {
 	choice := json.RawMessage(`{"type":"function","function":{"name":"Read"}}`)
 	content := `<tool_call>{"name":"Bash","arguments":{}}</tool_call>`
 	comp := normalizeInKernelToolCalls(&Completion{Message: Message{Content: content}, FinishReason: "tool_calls"}, NewOfferedTools(tools), choice, tools, []Message{{Role: RoleUser, Content: "Read go.mod"}})
-	if !comp.ToolCallsDropped || comp.ToolCallsDroppedReason != abi.ReasonUnknownTool || len(comp.Message.ToolCalls) != 0 || comp.Message.Content != content {
+	if !comp.ToolCallsDropped || comp.ToolCallsDroppedReason != abi.ReasonUnknownTool || len(comp.Message.ToolCalls) != 0 || comp.Message.Content != "" {
 		t.Fatalf("forced policy overwrote unknown verdict: %+v", comp)
 	}
 }

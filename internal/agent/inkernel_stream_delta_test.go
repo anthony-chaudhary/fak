@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/anthony-chaudhary/fak/internal/abi"
 	"github.com/anthony-chaudhary/fak/internal/model"
 	"github.com/anthony-chaudhary/fak/internal/tokenizer"
 )
@@ -706,8 +707,13 @@ func TestInKernelStreamOfferedVerdictOrdering(t *testing.T) {
 		if streamed.String() != comp.Message.Content {
 			t.Fatalf("names=%v streamed=%q final=%q", names, streamed.String(), comp.Message.Content)
 		}
-		if len(names) == 0 || names[0] != "Bash" {
+		if len(names) == 0 {
 			if comp.Message.Content != raw || comp.ToolCallsDropped || len(comp.Message.ToolCalls) != 0 {
+				t.Fatalf("native result without offered tools: %+v", comp)
+			}
+		} else if names[0] != "Bash" {
+			// An unoffered call with tools offered is refused: its markup is stripped and the drop is typed.
+			if comp.Message.Content != "before  after" || !comp.ToolCallsDropped || comp.ToolCallsDroppedReason != abi.ReasonUnknownTool || len(comp.Message.ToolCalls) != 0 {
 				t.Fatalf("unoffered native result: %+v", comp)
 			}
 		} else if len(comp.Message.ToolCalls) != 1 {
