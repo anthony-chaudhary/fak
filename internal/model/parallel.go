@@ -78,6 +78,11 @@ const parThreshold = 1 << 16
 // a request truly ends. Tunable via FAK_PAR_SPIN for A/B.
 var parSpinBudget = envInt64Default("FAK_PAR_SPIN", 1<<20)
 
+// parProbeProcs is the GOMAXPROCS probe parWorkerLoop uses to decide whether its pool is
+// oversubscribed. It is a seam only: production always reads runtime.GOMAXPROCS(0), and the
+// regression test swaps in a counting probe to bound how often workers consult it.
+var parProbeProcs = func() int { return runtime.GOMAXPROCS(0) }
+
 func envInt64Default(name string, def int64) int64 {
 	if s := os.Getenv(name); s != "" {
 		var n int64
@@ -190,6 +195,9 @@ func parWorkerLoop(g *parPoolGeneration, w int) {
 	sl := &g.slots[w]
 	var last uint64
 	var spun int64
+	// runtime.GOMAXPROCS takes the global scheduler lock; probing it per spin made
+	// every idle worker contend on that lock. Probe once, and again after each park.
+	oversubscribed := g.width > parProbeProcs()
 	for {
 		select {
 		case <-g.stop:
@@ -204,8 +212,8 @@ func parWorkerLoop(g *parPoolGeneration, w int) {
 			spun = 0
 			continue
 		}
-		if spun < parSpinBudget {
-			if g.width > runtime.GOMAXPROCS(0) && spun&63 == 63 {
+		if spun < parSpinBudget && !parParkIdleOnDevice.Load() {
+			if oversubscribed && spun&63 == 63 {
 				runtime.Gosched()
 			}
 			spun++
@@ -222,6 +230,7 @@ func parWorkerLoop(g *parPoolGeneration, w int) {
 		}
 		sl.sleeping.Store(false)
 		spun = 0
+		oversubscribed = g.width > parProbeProcs()
 	}
 }
 

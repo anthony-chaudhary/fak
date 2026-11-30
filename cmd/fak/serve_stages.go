@@ -940,6 +940,7 @@ func (rt *serveRuntime) run(sf *serveFlags) int {
 			}
 		}()
 	}
+	defer startServePprof(os.Getenv, os.Stderr)()
 	if err := rt.srv.ListenAndServe(ctx, *sf.addr); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		must(err)
 	}

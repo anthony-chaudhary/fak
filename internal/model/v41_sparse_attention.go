@@ -171,8 +171,10 @@ func (r v41SparseSinkRows) row(batch, index, count, width int) []float32 {
 	return r.compressed[index-len(r.window)]
 }
 
-// v41SparseSinkContractHead contracts one head over its valid slots into o,
-// reusing the caller's score/exp scratch. It owns no state of its own: every
+// v41SparseSinkContractHead contracts one head over its valid slots into o.
+// terms is caller scratch of length min(TopK,len(idx))+HeadDim: the leading
+// part holds per-slot scores and exp terms, and the HeadDim tail saves the
+// head's pre-accumulation output for the checked replay. It owns no state of its own: every
 // input arrives as a parameter, so neither the serial loop nor a pool chunk
 // needs a capturing closure, and the small-work path pays no join allocation
 // for the heads it runs inline.
@@ -185,15 +187,17 @@ func v41SparseSinkContractHead(o, q, sink []float32, idx []int32, opt V41SparseA
 	if sink != nil {
 		maxScore = sink[h]
 	}
+	qv := q[qBase : qBase+opt.HeadDim]
 	for i := 0; i < validCount; i++ {
 		row := int(idx[idxBase+i])
 		if row < 0 {
 			continue
 		}
 		values := rows.row(b, row, opt.N, opt.HeadDim)
+		vals := values[:len(qv)]
 		var dot float32
-		for d := 0; d < opt.HeadDim; d++ {
-			dot += float32(q[qBase+d] * values[d])
+		for d := range qv {
+			dot += float32(qv[d] * vals[d])
 		}
 		dot *= opt.Softmax
 		if !finite32(dot) {
@@ -235,7 +239,55 @@ func v41SparseSinkContractHead(o, q, sink []float32, idx []int32, opt V41SparseA
 		return nil
 	}
 	// Stage 3: weighted value sum, normalized by the denominator.
+	//
+	// Non-finiteness is absorbing under float32 addition: once an element is
+	// NaN or an infinity, adding any further finite product leaves it NaN or
+	// infinity. So one check per output element after all rows detects exactly
+	// the heads the per-element check would, and the accumulation runs unchecked.
+	// The pre-stage output is saved in the scratch tail, and any anomaly (a
+	// non-finite weight, or a non-finite final element) replays the head in the
+	// original checked order, so the reported first (row, d) error is unchanged.
 	oBase := qBase
+	out := o[oBase : oBase+opt.HeadDim]
+	saved := terms[len(terms)-opt.HeadDim:]
+	copy(saved, out)
+	fast := true
+	for i := 0; i < validCount; i++ {
+		row := int(idx[idxBase+i])
+		if row < 0 {
+			continue
+		}
+		weight := terms[i] / sum
+		if !finite32(weight) {
+			fast = false
+			break
+		}
+		vals := rows.row(b, row, opt.N, opt.HeadDim)[:len(out)]
+		for d := range out {
+			out[d] += float32(weight * vals[d])
+		}
+	}
+	if fast {
+		for _, v := range out {
+			if !finite32(v) {
+				fast = false
+				break
+			}
+		}
+	}
+	if fast {
+		return nil
+	}
+	return v41SinkValueStageChecked(o, rows, idx, opt, terms, sum, saved, b, m, h, validCount, idxBase, oBase)
+}
+
+// v41SinkValueStageChecked is the reference stage-3 loop with the per-element
+// finite check. It runs only after the unchecked fast pass saw an anomaly: it
+// restores the head's pre-stage output from saved and repeats the original
+// accumulation order, so the first non-finite (row, d) or weight is reported
+// exactly as the per-element form reports it.
+func v41SinkValueStageChecked(o []float32, rows v41SparseSinkRows, idx []int32, opt V41SparseAttentionSinkOptions, terms []float32, sum float32, saved []float32, b, m, h, validCount, idxBase, oBase int) error {
+	copy(o[oBase:oBase+opt.HeadDim], saved)
 	for i := 0; i < validCount; i++ {
 		row := int(idx[idxBase+i])
 		if row < 0 {
@@ -297,7 +349,7 @@ func v41SparseAttentionSinkSerial(q, sink []float32, idx []int32, opt V41SparseA
 				validCount = int(opt.TopKLength[b*opt.M+m])
 			}
 			// One score/exp scratch per position, reused across its heads.
-			terms := make([]float32, min(opt.TopK, len(idx)))
+			terms := make([]float32, min(opt.TopK, len(idx))+opt.HeadDim)
 			for h := 0; h < opt.Heads; h++ {
 				if err := v41SparseSinkContractHead(o, q, sink, idx, opt, rows, b, m, h, validCount, terms); err != nil {
 					return nil, err
@@ -329,7 +381,7 @@ func v41SparseAttentionSinkPooled(q, sink []float32, idx []int32, opt V41SparseA
 			var errorMu sync.Mutex
 			parForRangeWorkers(opt.Heads, work, workers, func(lo, hi int) {
 				// One score/exp scratch per active chunk, reused across its heads.
-				terms := make([]float32, min(opt.TopK, len(idx)))
+				terms := make([]float32, min(opt.TopK, len(idx))+opt.HeadDim)
 				for h := lo; h < hi; h++ {
 					if err := v41SparseSinkContractHead(o, q, sink, idx, opt, rows, b, m, h, validCount, terms); err != nil {
 						errorMu.Lock()

@@ -156,8 +156,14 @@ func v4TopKIndices(choice []float32, k int) []int {
 	return indices
 }
 
+// finite32 reports whether v is neither NaN nor an infinity. An IEEE-754
+// binary32 value is non-finite exactly when its eight exponent bits are all
+// ones (0x7f800000): that pattern is +-Inf (zero mantissa) or NaN (non-zero
+// mantissa) and no finite value has it. One mask-and-compare replaces the two
+// float compares plus the NaN self-compare, with identical results for every bit
+// pattern including +-0, subnormals and +-MaxFloat32.
 func finite32(v float32) bool {
-	return !float32IsNaN(v) && !float32IsInf(v)
+	return math.Float32bits(v)&0x7f800000 != 0x7f800000
 }
 
 // Finite32 exposes the package-internal finiteness check to the internal/model/v41

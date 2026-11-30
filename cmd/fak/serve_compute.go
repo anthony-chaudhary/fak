@@ -121,6 +121,9 @@ func (rt *serveRuntime) resolveComputeWithEnv(sf *serveFlags, getenv func(string
 	if chatBackend != nil {
 		rt.addStartupMessage(newServeStartupMessage("serve", "compute-backend", "info",
 			fmt.Sprintf("in-kernel chat decode -> device backend %q", chatBackend.Name())))
+		if fakmodel.ParkIdleWorkersForDevice(chatBackend.Name()) {
+			fmt.Fprintf(os.Stderr, "pool: idle workers park (device backend %s; FAK_PAR_SPIN unset)\n", chatBackend.Name())
+		}
 	}
 	if err := applyNativeControls(chatBackend, serveNativeControlConfig(sf)); err != nil {
 		return fmt.Errorf("fak serve: %w", err)
