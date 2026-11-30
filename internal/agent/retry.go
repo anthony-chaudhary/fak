@@ -80,11 +80,34 @@ func classifyDoError(err error, rs *retryState) error {
 		return err
 	}
 	if deterministicTransportError(err) {
-		return &UpstreamUnreachableError{Err: err}
+		if rs == nil {
+			return &UpstreamUnreachableError{Err: err}
+		}
+		// Bounded re-dial window: the first refused/no-route dial starts a dialRetryWindow
+		// clock; re-dials happen on waitBeforeAttempt's short interval until the window
+		// closes, then the call fails with UpstreamUnreachableError. Total added latency is
+		// capped at dialRetryWindow (5s), never the multi-minute transient backoff.
+		if rs.dialFirstFail.IsZero() {
+			rs.dialFirstFail = time.Now()
+		}
+		if time.Since(rs.dialFirstFail) >= dialRetryWindow {
+			return &UpstreamUnreachableError{Err: err}
+		}
+		rs.noteTransportGlitch(err)
+		return nil
 	}
 	rs.noteTransportGlitch(err)
 	return nil
 }
+
+// dialRetryWindow is the total wall-clock a deterministic dial failure (connection
+// refused, no route, NXDOMAIN, TLS) is re-dialed before it is declared unreachable. It
+// covers a backend that is restarting, not one that is down: a down upstream surfaces
+// upstream_unreachable (502) within this bound. dialRetryInterval spaces the re-dials.
+const (
+	dialRetryWindow   = 5 * time.Second
+	dialRetryInterval = time.Second
+)
 
 // statusOverloaded is Anthropic's non-standard HTTP 529 "Overloaded" — the upstream is
 // momentarily over capacity. net/http has no constant for it, and it is exactly as

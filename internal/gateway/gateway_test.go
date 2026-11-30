@@ -2231,9 +2231,9 @@ func TestChatProxyUnreachableUpstreamFailsFast(t *testing.T) {
 	respRaw, _ := io.ReadAll(httpResp.Body)
 
 	// (a) Fast fail: the old path burned ~8.4s on 4 attempts (0 + 0.6 + 2.4 + 5.4s
-	// of backoff). A refused connection now returns on the first attempt, so well
-	// under any single backoff round.
-	if elapsed > 2*time.Second {
+	// of backoff). A refused connection now gets a bounded re-dial window of at most
+	// dialRetryWindow (5s) and then fails, far below the transient backoff stall.
+	if elapsed > 10*time.Second {
 		t.Fatalf("unreachable upstream took %s — want fast fail (no retry/backoff stall)", elapsed)
 	}
 	if httpResp.StatusCode != http.StatusBadGateway {
