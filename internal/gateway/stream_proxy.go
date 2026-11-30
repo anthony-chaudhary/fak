@@ -942,6 +942,9 @@ func (s *Server) streamChatLive(ctx context.Context, w http.ResponseWriter, req 
 	var firstDelta firstDeltaClock
 	turnCtx = withTextToolOffer(turnCtx, req.Tools)
 	comp, err := sp.CompleteStream(turnCtx, firstDelta.wrap(sink), req.Messages, req.Tools, chatRouteOpts(ctx, opts)...)
+	if err == nil && comp != nil {
+		comp.Message.ToolCalls = remintRepeatedToolCallIDs(comp.Message.ToolCalls, req.Messages)
+	}
 	completed := err == nil && comp != nil
 	if sender != nil {
 		if deliveryErr := sender.Close(); err == nil {

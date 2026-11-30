@@ -65,6 +65,9 @@ var defaultHotToolSet = map[string]bool{
 	"Glob": true, "Grep": true, "TodoWrite": true, "Task": true,
 	"WebFetch": true, "WebSearch": true, "NotebookEdit": true,
 	"ToolSearch": true, toolSearchToolName: true,
+	// Subagent and workflow spawners stay eager: a deferred spawner is never loaded by
+	// the model that was asked to use it, so the run silently makes zero spawn calls.
+	"Agent": true, "Workflow": true, "Skill": true,
 }
 
 // deferResult is the outcome of a defer transform: Changed with the spliced Body on a

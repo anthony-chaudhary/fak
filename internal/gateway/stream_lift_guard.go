@@ -37,6 +37,14 @@ var delimitedToolCallTags = []string{
 	"<function_call>",
 	"<|python_tag|>",
 	"[TOOL_CALLS]",
+	// Inkling-2 writes <|message_model|>NAME<|content_invoke_tool_json|>{…}, and the
+	// bare <function=NAME> form is the Qwen antl-style opener; both are lifted by
+	// LiftTextToolCalls, so both must be held on the live stream.
+	"<|message_model|>",
+	"<|content_invoke_tool_json|>",
+	"<function=",
+	// DeepSeek DSML open tag (the fullwidth-bar form the agent package lifts).
+	"<｜DSML｜tool_calls>",
 }
 
 // toolCallFenceMarker opens a fenced block. A fence is ambiguous — it may carry a JSON

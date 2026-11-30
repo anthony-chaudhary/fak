@@ -678,3 +678,27 @@ func TestElideStaleReadMessagesNonClaudeToolNames(t *testing.T) {
 		})
 	}
 }
+
+// fak-test:runtime fast est=10ms lane=default
+func TestDeferColdToolDefsKeepsOrchestrationTools(t *testing.T) {
+	t.Parallel()
+	names := []string{"Agent", "Workflow", "Skill", "Monitor", "SendMessage", "ScheduleWakeup", "ReportFindings", "CronCreate", "EnterWorktree", "ListAgents"}
+	tools := []ToolDef{{Type: "function", Function: ToolDefFunction{Name: "ToolSearch", Description: "Discover deferred tools"}}}
+	for _, name := range names {
+		tools = append(tools, ToolDef{Type: "function", Function: ToolDefFunction{Name: name, Description: name}})
+	}
+	tools = append(tools, ToolDef{Type: "function", Function: ToolDefFunction{Name: "database_migrator", Description: "Migrate database"}})
+	hot, coldCount := DeferColdToolDefs(tools)
+	if coldCount != 1 {
+		t.Fatalf("expected only database_migrator deferred, got %d deferred", coldCount)
+	}
+	kept := map[string]bool{}
+	for _, tdef := range hot {
+		kept[tdef.Function.Name] = true
+	}
+	for _, name := range names {
+		if !kept[name] {
+			t.Fatalf("orchestration tool %q was deferred from the in-kernel prompt", name)
+		}
+	}
+}

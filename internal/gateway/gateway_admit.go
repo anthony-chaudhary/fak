@@ -210,18 +210,27 @@ func (s *Server) admitInboundResults(ctx context.Context, messages []agent.Messa
 	// tool_use whose ID == ToolCallID (decoded into Message.ToolCalls). The same index
 	// feeds optional vDSO fill and, when a real kernel sequence was recorded, the journal
 	// call_seq on result-side quarantines.
-	callByID := make(map[string]agent.ToolCall)
+	// Upstream tool_call ids are not guaranteed unique across turns (an inkling2-style
+	// upstream repeats call_text_0 every turn), so each result binds to the NEAREST
+	// PRECEDING assistant call carrying its id, in transcript order, not to the last
+	// call with that id in the whole transcript.
+	originByIdx := make([]agent.ToolCall, len(messages))
+	hasOriginByIdx := make([]bool, len(messages))
+	latestCall := make(map[string]agent.ToolCall)
 	lastAssistant := -1
 	for i, m := range messages {
-		if m.Role != agent.RoleAssistant {
+		if m.Role == agent.RoleAssistant {
+			lastAssistant = i
+			for _, tcc := range m.ToolCalls {
+				if tcc.ID == "" {
+					continue
+				}
+				latestCall[tcc.ID] = tcc
+			}
 			continue
 		}
-		lastAssistant = i
-		for _, tcc := range m.ToolCalls {
-			if tcc.ID == "" {
-				continue
-			}
-			callByID[tcc.ID] = tcc
+		if m.Role == agent.RoleTool && m.ToolCallID != "" {
+			originByIdx[i], hasOriginByIdx[i] = latestCall[m.ToolCallID]
 		}
 	}
 	var admissions []ResultAdmission
@@ -232,11 +241,7 @@ func (s *Server) admitInboundResults(ctx context.Context, messages []agent.Messa
 			continue
 		}
 		tool := messages[i].Name
-		var origin agent.ToolCall
-		var hasOrigin bool
-		if messages[i].ToolCallID != "" {
-			origin, hasOrigin = callByID[messages[i].ToolCallID]
-		}
+		origin, hasOrigin := originByIdx[i], hasOriginByIdx[i]
 		if tool == "" && hasOrigin {
 			tool = origin.Function.Name
 		}
@@ -305,8 +310,8 @@ func (s *Server) admitInboundResults(ctx context.Context, messages []agent.Messa
 				s.revokeVDSOWitness(messages[i].RefutesWitness)
 			}
 			if s.vdsoProxyFill && isCleanResultAdmission(wv.Kind) {
-				if orig, ok := callByID[messages[i].ToolCallID]; ok {
-					s.fillVDSOFromResult(ctx, orig, messages[i].Content, messages[i].Witness, traceID)
+				if hasOrigin {
+					s.fillVDSOFromResult(ctx, origin, messages[i].Content, messages[i].Witness, traceID)
 				}
 			}
 			// Deposit the SAME admitted result into the toolproc reuse cache (#5119),
@@ -317,8 +322,8 @@ func (s *Server) admitInboundResults(ctx context.Context, messages []agent.Messa
 			// on different things: the vDSO on the tool NAME, this on the command
 			// CONTENT. Unarmed, this is one lock-free map probe.
 			if isCleanResultAdmission(wv.Kind) {
-				if orig, ok := callByID[messages[i].ToolCallID]; ok {
-					s.reuseOffer(orig.Function.Name, orig.Function.Arguments, messages[i].Content)
+				if hasOrigin {
+					s.reuseOffer(origin.Function.Name, origin.Function.Arguments, messages[i].Content)
 				}
 			}
 			return wv, content, rewrote

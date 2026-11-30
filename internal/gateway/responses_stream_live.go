@@ -322,6 +322,9 @@ func (s *Server) streamResponsesLive(ctx context.Context, w http.ResponseWriter,
 	}
 	if err == nil {
 		s.observePrefixReuseTurn(turnCtx, turn.messages, comp)
+		if comp != nil {
+			comp.Message.ToolCalls = remintRepeatedToolCallIDs(comp.Message.ToolCalls, turn.messages)
+		}
 	}
 	if err != nil {
 		s.renderTurnDebugError(reqTrace, "openai_responses", err, time.Since(began))

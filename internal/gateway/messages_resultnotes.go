@@ -265,7 +265,7 @@ func degenerateStreak(messages []agent.Message) int {
 	n := 0
 	for i, c := range tail {
 		isEcho := isKernelBannerEcho(c)
-		isRepeat := c != "" && ((i > 0 && c == tail[i-1]) || (i+1 < len(tail) && c == tail[i+1]))
+		isRepeat := c != "" && !isClientPlaceholderTurn(c) && ((i > 0 && c == tail[i-1]) || (i+1 < len(tail) && c == tail[i+1]))
 		if isEcho || isRepeat {
 			n++
 			continue
@@ -275,10 +275,28 @@ func degenerateStreak(messages []agent.Message) int {
 	return n
 }
 
+// clientPlaceholderTurns are the stand-in texts Claude Code writes in place of an
+// assistant turn whose tool_use it rewrote on replay. They are not model prose, so a
+// run of them is not a verbatim repeat.
+var clientPlaceholderTurns = map[string]bool{
+	"[Tool use interrupted]": true,
+	"(no content)":           true,
+}
+
+func isClientPlaceholderTurn(content string) bool {
+	return clientPlaceholderTurns[strings.TrimSpace(content)]
+}
+
+// policyRefusalMarkers are the verdict classes whose refusal is a security-policy block.
+// The constraint a refusal note renders reads "Tool (REASON/DISPOSITION)", so a marker
+// with its opening parenthesis names the class exactly.
+var policyRefusalMarkers = []string{"(POLICY_BLOCK/", "(DEFAULT_DENY/"}
+
 // degenerateTailHasRefusal reports whether the trailing run of text-only assistant turns
-// carries the kernel refusal note adjudicationNote renders ("[fak] Allowed next step for
-// N refused tool call(s): ..."). Only that note proves a call was actually blocked, so
-// only that licenses the steer's policy wording.
+// carries a kernel POLICY refusal: the note adjudicationNote renders ("[fak] Allowed next
+// step for N refused tool call(s): ...") with a policy-class constraint. Only that proves
+// a call was blocked by the security policy, so only that licenses the steer's policy
+// wording. An unknown-tool or malformed refusal is not a policy block.
 func degenerateTailHasRefusal(messages []agent.Message) bool {
 	for i := len(messages) - 1; i >= 0; i-- {
 		m := messages[i]
@@ -288,10 +306,22 @@ func degenerateTailHasRefusal(messages []agent.Message) bool {
 		if len(m.ToolCalls) > 0 {
 			break
 		}
-		for _, line := range strings.Split(m.Content, "\n") {
-			if strings.HasPrefix(line, "[fak] ") && strings.Contains(line, " refused tool call(s): ") {
+		if !hasRefusedCallNote(m.Content) {
+			continue
+		}
+		for _, marker := range policyRefusalMarkers {
+			if strings.Contains(m.Content, marker) {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+func hasRefusedCallNote(content string) bool {
+	for _, line := range strings.Split(content, "\n") {
+		if strings.HasPrefix(line, "[fak] ") && strings.Contains(line, " refused tool call(s): ") {
+			return true
 		}
 	}
 	return false

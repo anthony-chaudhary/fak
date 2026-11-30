@@ -515,6 +515,12 @@ var DefaultHotToolNames = map[string]bool{
 	"Glob": true, "Grep": true, "TodoWrite": true, "Task": true,
 	"WebFetch": true, "WebSearch": true, "NotebookEdit": true,
 	"ToolSearch": true,
+	// Subagent, workflow, and scheduling tools are resident because the
+	// in-kernel path cannot fault a deferred definition back in; hiding them
+	// would make orchestration unavailable for the rest of the session.
+	"Agent": true, "Workflow": true, "Skill": true, "Monitor": true,
+	"SendMessage": true, "ScheduleWakeup": true, "ReportFindings": true,
+	"CronCreate": true, "EnterWorktree": true, "ListAgents": true,
 	// These lowercase names are owned by fak's native coding harness. Keeping
 	// them resident is required because the in-kernel path cannot fault a
 	// filtered definition back in through the synthetic ToolSearch tool.
