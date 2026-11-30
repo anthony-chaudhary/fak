@@ -406,6 +406,8 @@ func (s *Server) beginServedAdmission(ctx context.Context, turn servedSessionTur
 	if s == nil {
 		return nil, nil
 	}
+	// Charge the output budget the planner will actually decode, after the window clamp.
+	maxTokens = servedAdmissionMaxTokens(messages, tools, maxTokens, inKernelContextWindow(s.planner))
 	var onQueued func()
 	if len(queuedObserver) > 0 {
 		onQueued = queuedObserver[0]
@@ -665,12 +667,37 @@ func estimateServedAdmissionTokens(messages []agent.Message, tools []agent.ToolD
 	return estimateServedAdmissionTokensWithCap(messages, tools, maxTokens, DefaultPreallocCeiling)
 }
 
-func estimateServedAdmissionTokensWithCap(messages []agent.Message, tools []agent.ToolDef, maxTokens int, preallocCeiling int) int {
+// servedPromptTokenEstimate is the admission gate's pre-tokenization prompt size: one token per
+// four characters, never zero for a non-empty prompt.
+func servedPromptTokenEstimate(messages []agent.Message, tools []agent.ToolDef) int {
 	chars := servedPromptChars(messages, tools)
 	tokens := chars / 4
 	if chars > 0 && tokens == 0 {
 		tokens = 1
 	}
+	return tokens
+}
+
+// servedAdmissionMaxTokens applies the in-kernel context clamp to the output budget the
+// admission gate charges. Without it a prompt that fits the served window is still charged
+// its full max_tokens reservation, which can exceed the scheduler token budget and be refused
+// as context_length_exceeded although the planner would clamp and decode. The clamp is only
+// applied when the planner reports a window (in-kernel); upstream planners keep their own
+// limits. When the estimate says the prompt cannot fit, the request is left unchanged and the
+// planner decides from exact token counts.
+func servedAdmissionMaxTokens(messages []agent.Message, tools []agent.ToolDef, maxTokens int, window int) int {
+	if window <= 0 || maxTokens <= 0 {
+		return maxTokens
+	}
+	effective, err := agent.ClampMaxNewToContextWindow(window, servedPromptTokenEstimate(messages, tools), maxTokens)
+	if err != nil {
+		return maxTokens
+	}
+	return effective
+}
+
+func estimateServedAdmissionTokensWithCap(messages []agent.Message, tools []agent.ToolDef, maxTokens int, preallocCeiling int) int {
+	tokens := servedPromptTokenEstimate(messages, tools)
 	if preallocCeiling <= 0 {
 		preallocCeiling = DefaultPreallocCeiling
 	}

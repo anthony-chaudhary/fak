@@ -454,10 +454,14 @@ func (p *Inkling2LoopPlanner) complete(ctx context.Context, messages []Message, 
 		maxNew = *sp.MaxTokens
 	}
 	if p.contextTokens > 0 {
-		if len(ids) >= p.contextTokens {
-			return nil, &InKernelContextLengthError{PromptTokens: len(ids), MaxNewTokens: maxNew, MaxContext: p.contextTokens}
+		effective, clamped, cerr := clampMaxNewToContext(p.contextTokens, len(ids), maxNew)
+		if cerr != nil {
+			return nil, cerr
 		}
-		maxNew = min(maxNew, p.contextTokens-len(ids))
+		if clamped {
+			log.Printf("in-kernel context clamp: max_tokens %d -> %d (prompt_tokens=%d context_window=%d)", maxNew, effective, len(ids), p.contextTokens)
+		}
+		maxNew = effective
 	}
 
 	scan := newInkling2StopScanner(p.tok.Decode, sp.Stop)

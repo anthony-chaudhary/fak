@@ -27,10 +27,18 @@ func TestInkling2LoopPlannerContextBoundary(t *testing.T) {
 	if !errors.As(err, &overflow) || overflow.PromptTokens != p.contextTokens || overflow.MaxContext != p.contextTokens || overflow.MaxNewTokens != Inkling2LoopDefaultMaxTokens {
 		t.Fatalf("full prompt: got %#v, err %v", overflow, err)
 	}
+	// One token of room is below the output floor, so the request is refused rather
+	// than clamped to a one-token completion.
 	p.contextTokens++
+	_, err = p.Complete(t.Context(), msgs, nil)
+	if !errors.As(err, &overflow) || overflow.MaxContext != p.contextTokens {
+		t.Fatalf("one token free: err=%v, want context_length_exceeded below output floor", err)
+	}
+	// Room above the floor clamps max_tokens instead of refusing.
+	p.contextTokens = turn.Usage.PromptTokens + MinContextOutputTokens + contextClampSafetyTokens + 1
 	turn, err = p.Complete(t.Context(), msgs, nil)
-	if err != nil || turn.Usage.CompletionTokens != 1 {
-		t.Fatalf("one token free: turn=%+v err=%v", turn, err)
+	if err != nil || turn.Usage.CompletionTokens != 2 {
+		t.Fatalf("clamped room: turn=%+v err=%v", turn, err)
 	}
 }
 

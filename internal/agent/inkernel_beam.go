@@ -177,10 +177,11 @@ func (p *InKernelPlanner) completeNativeBeamSearch(ctx context.Context, messages
 		if prepared.multimodal != nil || prepared.multimodalEncoding != nil || len(prepared.tools) != 0 || strings.HasSuffix(prepared.rendered, qwenThinkAssistantSeed) {
 			return nil, fmt.Errorf("%w: prepared prompt requires unsupported modality, tools or reasoning mode", ErrNativeBeamSearchUnsupported)
 		}
-		if err := p.refuseContextLength(len(prepared.ids), prepared.maxNew); err != nil {
+		maxNew, err := p.clampMaxNewForContext(len(prepared.ids), prepared.maxNew)
+		if err != nil {
 			return nil, err
 		}
-		cfg := beam.SearchConfig{Width: sp.NativeBeamSearch.Width, MaxTokens: prepared.maxNew, VocabSize: p.m.Cfg.VocabSize, LengthPenalty: 1}
+		cfg := beam.SearchConfig{Width: sp.NativeBeamSearch.Width, MaxTokens: maxNew, VocabSize: p.m.Cfg.VocabSize, LengthPenalty: 1}
 		if sp.NativeBeamSearch.LengthPenalty != nil {
 			cfg.LengthPenalty = *sp.NativeBeamSearch.LengthPenalty
 		}
@@ -194,12 +195,12 @@ func (p *InKernelPlanner) completeNativeBeamSearch(ctx context.Context, messages
 		}
 		// One session at a time, sized for the LONGEST replay rather than the original
 		// prompt. We never admit a prefix snapshot or retain a cache between beams.
-		longest := len(prepared.ids) + prepared.maxNew
+		longest := len(prepared.ids) + maxNew
 		sessionBytes, _, _ := p.hostRequestDemand(longest, 0)
 		if sessionBytes <= 0 || sessionBytes > int64(1<<30)-beam.SearchWorkspaceBudgetBytes {
 			return nil, fmt.Errorf("%w: bounded session plan unavailable or above 1 GiB with search workspace", ErrNativeBeamSearchUnsupported)
 		}
-		if err := p.checkExecutionDeadline(ctx, len(prepared.ids), 0, prepared.maxNew); err != nil {
+		if err := p.checkExecutionDeadline(ctx, len(prepared.ids), 0, maxNew); err != nil {
 			return nil, err
 		}
 		p.hostBudgetMu.Lock()

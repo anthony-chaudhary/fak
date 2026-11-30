@@ -2,10 +2,12 @@ package gateway
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/anthony-chaudhary/fak/internal/agent"
@@ -169,6 +171,110 @@ func assertCatalogHasNoContext(t *testing.T, got modelCatalogResponse, modelID s
 	for _, row := range got.Models {
 		if row.Slug == modelID && (row.ContextWindow != nil || row.MaxContextWindow != nil) {
 			t.Fatalf("Codex catalog %q fabricated context fields: %+v", modelID, row)
+		}
+	}
+}
+
+func TestNativeContextClampsOversizeMaxTokensWhenPromptFits(t *testing.T) {
+	tok := newByteLevelTokenizer(t)
+	cfg := kvmmuSynthCfg()
+	m := model.NewSynthetic(cfg)
+	m.Quantize()
+	p := agent.NewInKernelPlanner(m, tok, "native-clamp", false, nil, false)
+	messages := []agent.Message{{Role: agent.RoleUser, Content: "hi"}}
+	ids, err := tok.Encode("<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\n")
+	if err != nil {
+		t.Fatalf("encode prompt: %v", err)
+	}
+	s := newTestServer(t)
+	s.model = "native-clamp"
+	s.planner = p
+	tsURL := httptest.NewServer(s.Handler())
+	defer tsURL.Close()
+
+	post := func(t *testing.T, body map[string]any) (int, []byte) {
+		t.Helper()
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.Post(tsURL.URL+"/v1/chat/completions", "application/json", bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		out, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, out
+	}
+
+	m.Cfg.MaxPositionEmbeddings = len(ids) + 1000
+	request := map[string]any{"model": "native-clamp", "messages": messages, "max_tokens": 64000}
+	if status, raw := post(t, request); status != http.StatusOK {
+		t.Fatalf("prompt fits, oversize max_tokens: HTTP %d, want 200 with clamped output; body=%s", status, raw)
+	}
+	request["stream"] = true
+	if status, raw := post(t, request); status != http.StatusOK {
+		t.Fatalf("prompt fits, oversize max_tokens (stream): HTTP %d, want 200; body=%s", status, raw)
+	}
+
+	m.Cfg.MaxPositionEmbeddings = len(ids) - 1
+	delete(request, "stream")
+	request["max_tokens"] = 1
+	status, raw := post(t, request)
+	if status != http.StatusBadRequest || !bytes.Contains(raw, []byte(`"context_length_exceeded"`)) {
+		t.Fatalf("prompt alone exceeds window: HTTP %d body=%s, want 400 context_length_exceeded", status, raw)
+	}
+}
+
+// TestNativeContextAdmissionChargesClampedOutputBudget drives a prompt that fits the served
+// window but sits close enough to it that prompt/4 + the 2048-token preallocation exceeds the
+// scheduler token budget. The admission gate must charge the clamped output budget, so both
+// wires answer 200 instead of refusing the envelope as context_length_exceeded.
+func TestNativeContextAdmissionChargesClampedOutputBudget(t *testing.T) {
+	tok := newByteLevelTokenizer(t)
+	m := model.NewSynthetic(kvmmuSynthCfg())
+	m.Quantize()
+	p := agent.NewInKernelPlanner(m, tok, "native-clamp", false, nil, false)
+	messages := []agent.Message{{Role: agent.RoleUser, Content: strings.Repeat("x", 1000)}}
+	enc, err := p.EncodePrompt(context.Background(), messages, nil)
+	if err != nil {
+		t.Fatalf("encode prompt: %v", err)
+	}
+	window := enc.PromptTokens + 1000
+	m.Cfg.MaxPositionEmbeddings = window
+
+	s := newTestServer(t)
+	s.model = "native-clamp"
+	s.planner = p
+	policy := DefaultAdmissionPolicy()
+	policy.TokenBudget = window
+	policy.TokenBudgetProvenance = "explicit"
+	s.SetAdmissionController(NewAdmissionController(policy))
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+
+	for _, stream := range []bool{false, true} {
+		raw, err := json.Marshal(map[string]any{
+			"model": "native-clamp", "messages": messages, "max_tokens": 64000, "stream": stream,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.Post(ts.URL+"/v1/chat/completions", "application/json", bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("stream=%v prompt=%d window=%d budget=%d: HTTP %d, want 200 with clamped output; body=%s",
+				stream, enc.PromptTokens, window, window, resp.StatusCode, body)
 		}
 	}
 }

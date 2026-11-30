@@ -80,7 +80,8 @@ func (p *InKernelPlanner) EncodePrompt(ctx context.Context, messages []Message, 
 	if err != nil {
 		return PromptEncoding{}, err
 	}
-	if err := p.refuseContextLength(prepared.promptTokens(), prepared.maxNew); err != nil {
+	reservedOutput, err := p.clampMaxNewForContext(prepared.promptTokens(), prepared.maxNew)
+	if err != nil {
 		return PromptEncoding{}, err
 	}
 	sum := sha256.Sum256([]byte(prepared.rendered))
@@ -91,7 +92,7 @@ func (p *InKernelPlanner) EncodePrompt(ctx context.Context, messages []Message, 
 		TokenIDs:             append([]int(nil), prepared.ids...),
 		PromptTokens:         prepared.promptTokens(),
 		ContextWindowTokens:  p.ContextWindow(),
-		ReservedOutputTokens: prepared.maxNew,
+		ReservedOutputTokens: reservedOutput,
 		RenderedSHA256:       hex.EncodeToString(sum[:]),
 		Multimodal:           prepared.multimodalEncoding,
 	}, nil

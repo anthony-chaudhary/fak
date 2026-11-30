@@ -1,6 +1,19 @@
 package agent
 
-import "fmt"
+import (
+	"fmt"
+	"log"
+)
+
+// MinContextOutputTokens is the smallest output budget a context clamp may leave. A
+// request whose window room after the prompt is below this floor is refused with
+// InKernelContextLengthError instead of being clamped to a useless completion.
+const MinContextOutputTokens = 256
+
+// contextClampSafetyTokens is held back from the room left after the prompt when
+// max_tokens is clamped, so re-encoding drift and stop tokens cannot push the total
+// past the served window.
+const contextClampSafetyTokens = 16
 
 // InKernelContextLengthError reports that an exactly tokenized native request
 // cannot fit inside the planner's effective context window. The request is
@@ -43,13 +56,15 @@ func (p *InKernelPlanner) ContextWindow() int {
 	}
 }
 
-// refuseContextLength validates prompt plus planned decode without adding the
-// two values, so an adversarial max-token value cannot overflow an int and wrap
-// back inside the window.
-func (p *InKernelPlanner) refuseContextLength(promptTokens, maxNewTokens int) error {
-	limit := p.ContextWindow()
+// clampMaxNewToContext reconciles the requested output budget with the window.
+// A request that fits is returned unchanged. An oversize request whose prompt fits is
+// clamped to the room left after the prompt minus contextClampSafetyTokens, provided
+// that still leaves MinContextOutputTokens. A prompt that alone exceeds the window, or
+// a clamp that would leave less than the floor, is refused. limit <= 0 means the window
+// is unknown and nothing is enforced.
+func clampMaxNewToContext(limit, promptTokens, maxNewTokens int) (effective int, clamped bool, err error) {
 	if limit <= 0 {
-		return nil
+		return maxNewTokens, false, nil
 	}
 	if promptTokens < 0 {
 		promptTokens = 0
@@ -57,12 +72,61 @@ func (p *InKernelPlanner) refuseContextLength(promptTokens, maxNewTokens int) er
 	if maxNewTokens < 0 {
 		maxNewTokens = 0
 	}
-	if promptTokens > limit || maxNewTokens > limit-promptTokens {
-		return &InKernelContextLengthError{
-			PromptTokens: promptTokens,
-			MaxNewTokens: maxNewTokens,
-			MaxContext:   limit,
-		}
+	refuse := &InKernelContextLengthError{PromptTokens: promptTokens, MaxNewTokens: maxNewTokens, MaxContext: limit}
+	if promptTokens > limit {
+		return 0, false, refuse
 	}
-	return nil
+	room := limit - promptTokens
+	if maxNewTokens <= room {
+		return maxNewTokens, false, nil
+	}
+	effective = room - contextClampSafetyTokens
+	if effective < MinContextOutputTokens {
+		return 0, false, refuse
+	}
+	return effective, true, nil
+}
+
+// ClampMaxNewToContextWindow exposes the window clamp to callers that admit a request
+// before tokenization, such as the gateway admission gate. It applies the planner's rule
+// exactly, so admission charges the output budget the planner will decode. It returns
+// the effective max_tokens, or an InKernelContextLengthError when the prompt alone does
+// not fit or the room left is below MinContextOutputTokens.
+func ClampMaxNewToContextWindow(window, promptTokens, maxNewTokens int) (int, error) {
+	effective, _, err := clampMaxNewToContext(window, promptTokens, maxNewTokens)
+	return effective, err
+}
+
+// clampThinkingBudgetToOutput keeps a thinking budget from consuming an output budget
+// that was clamped to the context window. When the budget exceeds the room left after
+// MinContextOutputTokens, it is reduced to that room, preserving budget_tokens < max_tokens
+// and leaving the answer its floor. A zero result disables thinking for the request.
+func clampThinkingBudgetToOutput(budget, clampedMaxNew int) int {
+	room := clampedMaxNew - MinContextOutputTokens
+	if room < 0 {
+		room = 0
+	}
+	if budget > room {
+		return room
+	}
+	return budget
+}
+
+// clampMaxNewForContext applies clampMaxNewToContext to this planner's window and
+// records any clamp in the server log so the reduced budget is observable.
+func (p *InKernelPlanner) clampMaxNewForContext(promptTokens, maxNewTokens int) (int, error) {
+	effective, clamped, err := clampMaxNewToContext(p.ContextWindow(), promptTokens, maxNewTokens)
+	if err == nil && clamped {
+		log.Printf("in-kernel context clamp: max_tokens %d -> %d (prompt_tokens=%d context_window=%d)",
+			maxNewTokens, effective, promptTokens, p.ContextWindow())
+	}
+	return effective, err
+}
+
+// refuseContextLength reports whether a prompt and output request can run at all in
+// this planner's window, after any clamp. It returns nil exactly when the clamp path
+// would admit the request.
+func (p *InKernelPlanner) refuseContextLength(promptTokens, maxNewTokens int) error {
+	_, err := p.clampMaxNewForContext(promptTokens, maxNewTokens)
+	return err
 }

@@ -405,6 +405,19 @@ func (p *InKernelPlanner) newNativeRequestConstraint(sp SampleParams, stops map[
 	return c, nil
 }
 
+// capGrammarBudgetCeiling lowers an armed grammar budget to the output budget decode will
+// actually run with. The ceiling is armed before the window clamp, so without this the mask
+// could plan a reply longer than decode is allowed to produce. A nil or unarmed constraint
+// is left unchanged.
+func (c *nativeStructuredConstraint) capGrammarBudgetCeiling(decodeMaxNew int) {
+	if c == nil || c.budget == nil || decodeMaxNew <= 0 {
+		return
+	}
+	if decodeMaxNew < c.budget.maxTokens {
+		c.budget.maxTokens = decodeMaxNew
+	}
+}
+
 type nativeStructuredConstraintContextKey struct{}
 
 // nativeStructuredPhase places a structured response relative to an optional

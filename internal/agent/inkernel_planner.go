@@ -685,7 +685,8 @@ func (p *InKernelPlanner) completeResolvedNative(ctx context.Context, messages [
 		}
 		ctx = withInKernelSharedPrefixBoundary(ctx, prepared.sharedBoundary)
 		promptTokens := prepared.promptTokens()
-		if err := p.refuseContextLength(promptTokens, maxNew); err != nil {
+		requestedMaxNew := maxNew
+		if maxNew, err = p.clampMaxNewForContext(promptTokens, maxNew); err != nil {
 			return nil, err
 		}
 		stops := StopIDs(p.tok, p.m.Cfg)
@@ -697,6 +698,14 @@ func (p *InKernelPlanner) completeResolvedNative(ctx context.Context, messages [
 			turnContext = append(turnContext, ta)
 		}
 		effectiveBudget := ResolveEffortBudget(sp.ReasoningEffort, sp.ThinkingBudget, turnContext...)
+		if maxNew < requestedMaxNew {
+			// The output budget was clamped to the window, so thinking must leave the
+			// answer its floor; decode stops at maxNew and would otherwise truncate.
+			effectiveBudget = clampThinkingBudgetToOutput(effectiveBudget, maxNew)
+		}
+		// The grammar budget was armed against the requested ceiling; decode never
+		// exceeds maxNew, so the mask must plan within it.
+		structured.capGrammarBudgetCeiling(maxNew)
 		startInSpan := strings.HasSuffix(chat, qwenThinkAssistantSeed)
 		if structured != nil && (effectiveBudget > 0 || startInSpan) {
 			if err := structured.armReasoning(p, startInSpan, stops); err != nil {
