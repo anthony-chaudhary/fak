@@ -168,7 +168,7 @@ func (c *v41HostExpertCohort) projectRawGateUp(q *kQuantTensor, offset int) {
 			for o := first; o < last; o++ {
 				rawRow := q.raw[o*rb : (o+1)*rb]
 				for b := 0; b < q.nblk; b++ {
-					kQuantDequantSuperBlock(weight[b*qkK:], rawRow[b*bb:(b+1)*bb], q.kind)
+					kQuantDequantSuperBlock(weight[b*qkK:(b+1)*qkK], rawRow[b*bb:(b+1)*bb], q.kind)
 				}
 				for r := 0; r < c.count; r++ {
 					c.outputs[r][offset+o] = fdot(weight, c.inputs[r])

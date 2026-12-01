@@ -256,7 +256,7 @@ func (m *Model) v41ProjF32Into(l int, leaf string, dst []float32) ([]float32, er
 		for b := 0; b < qt.out; b++ {
 			row := qt.raw[b*rowBytes : (b+1)*rowBytes]
 			for j := 0; j < qt.nblk; j++ {
-				kQuantDequantSuperBlock(w[b*qt.in+j*qt.kind.blockWeights():], row[j*bb:(j+1)*bb], qt.kind)
+				kQuantDequantSuperBlock(w[b*qt.in+j*qt.kind.blockWeights():b*qt.in+(j+1)*qt.kind.blockWeights()], row[j*bb:(j+1)*bb], qt.kind)
 			}
 		}
 		return w, nil
@@ -403,7 +403,7 @@ func (m *Model) residentF32Mat(name string) ([]float32, bool) {
 		for b := 0; b < qt.out; b++ {
 			row := qt.raw[b*rowBytes : (b+1)*rowBytes]
 			for j := 0; j < qt.nblk; j++ {
-				kQuantDequantSuperBlock(w[b*qt.in+j*qt.kind.blockWeights():], row[j*bb:(j+1)*bb], qt.kind)
+				kQuantDequantSuperBlock(w[b*qt.in+j*qt.kind.blockWeights():b*qt.in+(j+1)*qt.kind.blockWeights()], row[j*bb:(j+1)*bb], qt.kind)
 			}
 		}
 		return w, true
@@ -623,7 +623,7 @@ func expertWeightF32(w expertWeight) ([]float32, error) {
 		for b := 0; b < qt.out; b++ {
 			row := qt.raw[b*rowBytes : (b+1)*rowBytes]
 			for j := 0; j < qt.nblk; j++ {
-				kQuantDequantSuperBlock(out[b*qt.in+j*qt.kind.blockWeights():], row[j*bb:(j+1)*bb], qt.kind)
+				kQuantDequantSuperBlock(out[b*qt.in+j*qt.kind.blockWeights():b*qt.in+(j+1)*qt.kind.blockWeights()], row[j*bb:(j+1)*bb], qt.kind)
 			}
 		}
 		return out, nil
@@ -676,7 +676,7 @@ func expertWeightF32Into(w expertWeight, dst []float32) ([]float32, error) {
 		for b := 0; b < qt.out; b++ {
 			row := qt.raw[b*rowBytes : (b+1)*rowBytes]
 			for j := 0; j < qt.nblk; j++ {
-				kQuantDequantSuperBlock(out[b*qt.in+j*qt.kind.blockWeights():], row[j*bb:(j+1)*bb], qt.kind)
+				kQuantDequantSuperBlock(out[b*qt.in+j*qt.kind.blockWeights():b*qt.in+(j+1)*qt.kind.blockWeights()], row[j*bb:(j+1)*bb], qt.kind)
 			}
 		}
 		return out, nil

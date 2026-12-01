@@ -178,6 +178,10 @@ func (m *Model) v41FullRoutedExpertProjected(layer int, stem string, input []flo
 	}
 	var opened int64
 	var combined, combinedSuccess bool
+	// tripleLoaded marks the host triple path. A packed host projection hands
+	// back a nil w2 there; it must not reopen the device down seam or
+	// materialize an f32 down weight.
+	var tripleLoaded bool
 	if fused == nil {
 		w1, w3, wd, cause := triple()
 		if cause != nil {
@@ -187,10 +191,15 @@ func (m *Model) v41FullRoutedExpertProjected(layer int, stem string, input []flo
 		if hostProjection != nil {
 			gateUpShape = hostProjection.gateUpShape(w1, w3, I, H)
 		}
-		if !gateUpShape || len(wd) != H*I {
+		downShape := len(wd) == H*I
+		if shaped, ok := hostProjection.(v41HostExpertDownShape); ok && wd == nil {
+			downShape = shaped.downShape(wd, H, I)
+		}
+		if !gateUpShape || !downShape {
 			return nil, v41ExpertOperationErr(layer, "gate/up", errV41ExpertResult)
 		}
 		w2 = wd
+		tripleLoaded = true
 		if parallel && I*H >= parThreshold && v41SwiGLUWitnessOn {
 			atomic.AddInt64(&v41SwiGLUParallelCalls, 1)
 		}
@@ -237,7 +246,7 @@ func (m *Model) v41FullRoutedExpertProjected(layer int, stem string, input []flo
 	var output []float32
 	// A host gate/up decline retains the historical host triple path. Only a
 	// handled gate/up offers the existing down seam, preserving dispatch policy.
-	if w2 == nil && down != nil {
+	if w2 == nil && down != nil && !tripleLoaded {
 		values, outcome, cause := down(layer, stem, operand)
 		switch outcome {
 		case v41DownHandled:
@@ -256,14 +265,18 @@ func (m *Model) v41FullRoutedExpertProjected(layer int, stem string, input []flo
 		}
 	}
 	if output == nil {
-		if w2 == nil {
+		if w2 == nil && !tripleLoaded {
 			w2, err = downWeight()
 			if err != nil {
 				return nil, err
 			}
 			opened = m.v41NowNanos()
 		}
-		if len(w2) != H*I {
+		packedDown := false
+		if shaped, ok := hostProjection.(v41HostExpertDownShape); ok && w2 == nil && tripleLoaded {
+			packedDown = shaped.downShape(w2, H, I)
+		}
+		if len(w2) != H*I && !packedDown {
 			return nil, v41ExpertOperationErr(layer, "down", errV41ExpertResult)
 		}
 		output, err = v41RoutedBF16PublishInput(layer, "down", proj(w2, operand, H, I), H, publish, true)

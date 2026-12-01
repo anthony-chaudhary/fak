@@ -1071,9 +1071,11 @@ func (m *Model) v41IncrementalExpert(l int, stem string, xn []float32, weight fl
 						return values, outcome, cause
 					}
 				}
-				return m.v41FullRoutedExpertPublished(l, stem, xn, weight, cfg, routedCallback, gateCallback, downCallback,
-					func() ([]float32, []float32, []float32, error) { return m.v41ExpertTripleInto(l, stem, scratch, true) },
-					func() ([]float32, error) { return m.hostExpertDown(l, stem, scratch) }, false, scratch.gatherOps.bf16PublishFunc())
+				// The opt-in packed host GEMV swaps the f32 triple for a packed
+				// projection with the same values (v41_host_expert_packed.go).
+				triple, hostProjection := m.v41DecodeHostTriple(l, stem, scratch)
+				return m.v41FullRoutedExpertProjected(l, stem, xn, weight, cfg, routedCallback, gateCallback, downCallback,
+					triple, func() ([]float32, error) { return m.hostExpertDown(l, stem, scratch) }, false, scratch.gatherOps.bf16PublishFunc(), hostProjection)
 			}
 			if scratch.expertGateUp != nil {
 				dispatchOpen, dispatchActive, gateUp = m.v41NowNanos(), true, true
