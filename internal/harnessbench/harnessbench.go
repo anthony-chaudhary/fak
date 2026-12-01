@@ -19,6 +19,19 @@ import (
 // RunSpawningInvariantWitness executes consecutive synthetic agent spawn, step, and
 // slot-recycling cycles, verifying O(1) launch latency and bounded memory drift (#11183).
 func RunSpawningInvariantWitness(cycles int, baseDir string) (*SpawningInvariantReceipt, error) {
+	return runSpawningInvariantWitness(cycles, baseDir, spawningWitnessSeams{})
+}
+
+// spawningWitnessSeams lets tests observe prepared IDs and inject work into the
+// timed region. Production callers pass the zero value.
+type spawningWitnessSeams struct {
+	// observeID receives each cycle's agent ID before that cycle's timer starts.
+	observeID func(cycle int, id string)
+	// beforeAcquire runs inside the timed region, immediately before Acquire.
+	beforeAcquire func(cycle int)
+}
+
+func runSpawningInvariantWitness(cycles int, baseDir string, seams spawningWitnessSeams) (*SpawningInvariantReceipt, error) {
 	if cycles < 2000 {
 		cycles = 2000
 	}
@@ -46,9 +59,23 @@ func RunSpawningInvariantWitness(cycles int, baseDir string) (*SpawningInvariant
 	var allocAt1000 uint64
 	var allocAtEnd uint64
 
+	var earlySamples, lateSamples []int64
+
+	// Prepare every fixed-width ID before the first timer starts so each epoch
+	// pays identical (zero) formatting cost inside the measured region.
+	ids := prepareSpawningIDs(cycles)
+
 	for i := 0; i < cycles; i++ {
+		id := ids[i]
+		if seams.observeID != nil {
+			seams.observeID(i, id)
+		}
+
 		t0 := time.Now()
-		slot, err := ring.Acquire(ctx, fmt.Sprintf("agent-%d", i))
+		if seams.beforeAcquire != nil {
+			seams.beforeAcquire(i)
+		}
+		slot, err := ring.Acquire(ctx, id)
 		launchElapsed := time.Since(t0).Nanoseconds()
 		if err != nil {
 			return nil, fmt.Errorf("cycle %d acquire: %w", i, err)
@@ -64,8 +91,10 @@ func RunSpawningInvariantWitness(cycles int, baseDir string) (*SpawningInvariant
 
 		if i >= warmupCycles && i < warmupCycles+sampleCount {
 			epoch1TotalNS += launchElapsed
+			earlySamples = append(earlySamples, launchElapsed)
 		} else if i >= cycles-sampleCount {
 			epochNTotalNS += launchElapsed
+			lateSamples = append(lateSamples, launchElapsed)
 		}
 
 		if i == 1000 {
@@ -80,6 +109,9 @@ func RunSpawningInvariantWitness(cycles int, baseDir string) (*SpawningInvariant
 	var mFinal runtime.MemStats
 	runtime.ReadMemStats(&mFinal)
 	allocAtEnd = mFinal.Alloc
+	// Keep prepared IDs live through the final heap snapshot so their storage
+	// is counted in neither the drift baseline nor reclaimed early.
+	runtime.KeepAlive(ids)
 
 	avgEpoch1 := epoch1TotalNS / sampleCount
 	avgEpochN := epochNTotalNS / sampleCount
@@ -96,17 +128,30 @@ func RunSpawningInvariantWitness(cycles int, baseDir string) (*SpawningInvariant
 	passMemory := drift < 5*1024*1024
 
 	return &SpawningInvariantReceipt{
-		Schema:          SpawningInvariantSchema,
-		TotalCycles:     cycles,
-		Epoch1LatencyNS: avgEpoch1,
-		EpochNLatencyNS: avgEpochN,
-		LatencyRatio:    ratio,
-		InitialAllocB:   allocAt1000,
-		FinalAllocB:     allocAtEnd,
-		AllocDriftBytes: drift,
-		Pass:            passLatency && passMemory,
-		CompletedAt:     time.Now().UTC(),
+		Schema:            SpawningInvariantSchema,
+		TotalCycles:       cycles,
+		Epoch1LatencyNS:   avgEpoch1,
+		EpochNLatencyNS:   avgEpochN,
+		LatencyRatio:      ratio,
+		InitialAllocB:     allocAt1000,
+		FinalAllocB:       allocAtEnd,
+		AllocDriftBytes:   drift,
+		MeasuredOperation: SpawningMeasuredOperation,
+		EarlySamplesNS:    earlySamples,
+		LateSamplesNS:     lateSamples,
+		Pass:              passLatency && passMemory,
+		CompletedAt:       time.Now().UTC(),
 	}, nil
+}
+
+// prepareSpawningIDs returns unique agent IDs of identical width (agent-00000000
+// onward) so that ID formatting never varies between early and late epochs.
+func prepareSpawningIDs(cycles int) []string {
+	ids := make([]string, cycles)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("agent-%08d", i)
+	}
+	return ids
 }
 
 // RunThunderingHerdWitness executes a sudden burst of concurrent agent tasks against

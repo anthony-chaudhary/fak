@@ -3,23 +3,32 @@ package harnessbench
 import "time"
 
 const (
-	SpawningInvariantSchema = "fak.harnessbench.spawning_invariant.v1"
-	ThunderingHerdSchema    = "fak.harnessbench.thundering_herd.v1"
-	ThermalSheddingSchema   = "fak.harnessbench.thermal_shedding.v1"
+	SpawningInvariantSchema = "fak.harnessbench.spawning_invariant.v2"
+
+	// SpawningMeasuredOperation names the only timed operation in the v2 receipt.
+	SpawningMeasuredOperation = "slot_ring_acquire_only"
+	ThunderingHerdSchema      = "fak.harnessbench.thundering_herd.v1"
+	ThermalSheddingSchema     = "fak.harnessbench.thermal_shedding.v1"
 )
 
 // SpawningInvariantReceipt records the latency and resource drift over high-churn agent spawn cycles.
 type SpawningInvariantReceipt struct {
-	Schema          string    `json:"schema"`
-	TotalCycles     int       `json:"total_cycles"`
-	Epoch1LatencyNS int64     `json:"epoch_1_latency_ns"`
-	EpochNLatencyNS int64     `json:"epoch_n_latency_ns"`
-	LatencyRatio    float64   `json:"latency_ratio"`
-	InitialAllocB   uint64    `json:"initial_alloc_b"`
-	FinalAllocB     uint64    `json:"final_alloc_b"`
-	AllocDriftBytes int64     `json:"alloc_drift_bytes"`
-	Pass            bool      `json:"pass"`
-	CompletedAt     time.Time `json:"completed_at"`
+	Schema          string  `json:"schema"`
+	TotalCycles     int     `json:"total_cycles"`
+	Epoch1LatencyNS int64   `json:"epoch_1_latency_ns"`
+	EpochNLatencyNS int64   `json:"epoch_n_latency_ns"`
+	LatencyRatio    float64 `json:"latency_ratio"`
+	InitialAllocB   uint64  `json:"initial_alloc_b"`
+	FinalAllocB     uint64  `json:"final_alloc_b"`
+	AllocDriftBytes int64   `json:"alloc_drift_bytes"`
+	// MeasuredOperation identifies exactly what the timer brackets.
+	MeasuredOperation string `json:"measured_operation"`
+	// EarlySamplesNS and LateSamplesNS hold every raw timed sample in each epoch,
+	// including tails; the pass decision still uses the arithmetic means.
+	EarlySamplesNS []int64   `json:"early_samples_ns"`
+	LateSamplesNS  []int64   `json:"late_samples_ns"`
+	Pass           bool      `json:"pass"`
+	CompletedAt    time.Time `json:"completed_at"`
 }
 
 // ThunderingHerdReceipt records admission cap and backpressure under burst saturation.
