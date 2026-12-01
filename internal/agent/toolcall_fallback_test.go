@@ -1347,13 +1347,13 @@ func TestQuotedCallOpenerInProseIsNotDropped(t *testing.T) {
 }
 
 // fak-test:runtime fast est=5ms
-func TestTextToolCallIDsCarryProcessNonce(t *testing.T) {
+func TestTextToolCallIDsAreMintedUnique(t *testing.T) {
 	got := LiftTextToolCalls(Message{Content: `<tool_call>{"name":"Read","arguments":{}}</tool_call>`}, offeredTestNames("Read"))
 	if len(got.ToolCalls) != 1 {
 		t.Fatalf("calls=%+v, want one lifted call", got.ToolCalls)
 	}
-	if id := got.ToolCalls[0].ID; !strings.HasPrefix(id, "call_text_") || len(strings.Split(id, "_")) != 4 {
-		t.Fatalf("id=%q, want call_text_<process nonce>_<seq>", id)
+	if id := got.ToolCalls[0].ID; !strings.HasPrefix(id, "call_text_") || len(id) != len("call_text_")+24 {
+		t.Fatalf("id=%q, want call_text_ + 24 hex chars", id)
 	}
 }
 

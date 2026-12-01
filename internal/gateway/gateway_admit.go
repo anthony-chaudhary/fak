@@ -183,6 +183,7 @@ func originSeqIDKey(traceID, callID string) string {
 // session is refused. messages is mutated in place (request-local). The per-result
 // admissions are returned for the fak response extension.
 func (s *Server) admitInboundResults(ctx context.Context, messages []agent.Message, tools []agent.ToolDef, traceID string) ([]ResultAdmission, error) {
+	s.metrics.recordInboundToolCallIDs(messages)
 	// RAW PASS-THROUGH (ToolGuard off, #14327): no kernel admission fold runs —
 	// no digest, no admit-once ledger entry, no resolver Put, no screen, no
 	// masking, no taint stamp. Inbound tool results reach the model byte-identical

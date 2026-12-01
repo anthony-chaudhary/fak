@@ -1460,7 +1460,9 @@ func (s *Server) completeServed(ctx context.Context, turn servedSessionTurn, mes
 		// report an actual speculative route or typed downgrade in headers.
 		return comp, err
 	}
-	comp.Message.ToolCalls = remintRepeatedToolCallIDs(comp.Message.ToolCalls, messages)
+	var reminted int
+	comp.Message.ToolCalls, reminted = agent.UniqueToolCallIDs(comp.Message.ToolCalls, messages, "")
+	s.metrics.recordToolCallRemints("served", reminted)
 	// The provider's real usage is now known — settle the token-rate window with it
 	// (#2019), replacing the admission-time estimate.
 	lease.SettleUsage(comp.Usage)

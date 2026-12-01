@@ -989,7 +989,9 @@ func (s *Server) completeAnthropicTurn(ctx context.Context, req *agent.Anthropic
 	}
 	s.recordAdjudicationOutcome(signal, denyFP)
 
-	blocks := agent.AnthropicResponseBlocks(agent.Message{Role: agent.RoleAssistant, Content: asst.Content, ToolCalls: frontDoorToolCalls(asst.ToolCalls)})
+	wireCalls, reminted := frontDoorToolCalls(asst.ToolCalls, req.Messages)
+	s.metrics.recordToolCallRemints("anthropic", reminted)
+	blocks := agent.AnthropicResponseBlocks(agent.Message{Role: agent.RoleAssistant, Content: asst.Content, ToolCalls: wireCalls})
 	stop := agent.AnthropicStopReason(comp.FinishReason, len(kept) > 0)
 
 	// Make the kernel's decisions LEGIBLE in-band. On the Anthropic wire Claude

@@ -454,6 +454,9 @@ type gatewayMetrics struct {
 	// reflects these probes too.
 	servedInline uint64
 
+	// toolCallIDs holds the tool-call id invariant counters (metrics_toolcall_id.go).
+	toolCallIDs toolCallIDMetrics
+
 	// cacheBreakMu guards the per-session cache-break witness sink (#2916): the
 	// CONSUMER half of the cache-integrity invariant. Each entry is one witnessed
 	// cache-break — a warm prompt prefix that broke mid-conversation — carrying the

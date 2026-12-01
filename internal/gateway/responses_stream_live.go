@@ -323,7 +323,9 @@ func (s *Server) streamResponsesLive(ctx context.Context, w http.ResponseWriter,
 	if err == nil {
 		s.observePrefixReuseTurn(turnCtx, turn.messages, comp)
 		if comp != nil {
-			comp.Message.ToolCalls = remintRepeatedToolCallIDs(comp.Message.ToolCalls, turn.messages)
+			var reminted int
+			comp.Message.ToolCalls, reminted = agent.UniqueToolCallIDs(comp.Message.ToolCalls, turn.messages, "")
+			s.metrics.recordToolCallRemints("responses_stream", reminted)
 		}
 	}
 	if err != nil {

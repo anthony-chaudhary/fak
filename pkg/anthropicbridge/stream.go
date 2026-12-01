@@ -369,7 +369,7 @@ func (t *StreamTranslator) Feed(data string) ([]Event, error) {
 // blocks, then the terminal message_delta (real usage + stop_reason) and
 // message_stop, and returns the fully accumulated canonical Completion (with
 // NormalizeStreamedToolCalls applied, so an upstream that omits tool_calls[].id
-// still yields answerable call_fak_N ids). Idempotent after success. Errors:
+// still yields answerable call_fak_ ids). Idempotent after success. Errors:
 // ErrIncompleteStream (no [DONE] and no finish reason, or no choice ever
 // selected), ErrStreamError (in-band error frame, returned at the Feed that saw
 // it), or the latched invalid-choice-index error (negative, duplicate, or

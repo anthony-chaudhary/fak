@@ -267,7 +267,7 @@ func (s *Server) streamAnthropicPlannerLive(w http.ResponseWriter, r *http.Reque
 		return true
 	}
 
-	emitAnthropicToolUseBlocks(sendLocked, &outIdx, kept)
+	s.metrics.recordToolCallRemints("anthropic_stream", emitAnthropicToolUseBlocks(sendLocked, &outIdx, kept, req.Messages))
 	if writeError() != nil {
 		return true
 	}
@@ -342,8 +342,10 @@ func (s *Server) forwardsRequestModel() bool {
 // each block so the client-facing index numbering stays contiguous. The rendering
 // lives in the public translator (pkg/anthropicbridge.StreamToolUseBlocks) — the
 // exact code the routed /v1/messages arm runs — so both wires stay byte-identical.
-func emitAnthropicToolUseBlocks(send func(string, any), outIdx *int, kept []agent.ToolCall) {
-	anthropicbridge.StreamToolUseBlocks(send, outIdx, frontDoorToolCalls(kept))
+func emitAnthropicToolUseBlocks(send func(string, any), outIdx *int, kept []agent.ToolCall, transcript []agent.Message) (reminted int) {
+	calls, reminted := frontDoorToolCalls(kept, transcript)
+	anthropicbridge.StreamToolUseBlocks(send, outIdx, calls)
+	return reminted
 }
 
 // streamPlannerUpstreamError renders the right failure for a CompleteStream error and

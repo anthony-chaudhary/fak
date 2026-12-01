@@ -2,16 +2,11 @@ package agent
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
-	"strconv"
 	"strings"
-	"sync/atomic"
-	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
 	"github.com/anthony-chaudhary/fak/internal/strictjson"
@@ -192,23 +187,8 @@ func liftTextToolCallsObserved(m Message, offered OfferedTools) (Message, bool) 
 	return m, rejected
 }
 
-var textToolCallSeq atomic.Uint64
-
-// textToolCallNonce scopes the ids to this process. The counter restarts at 1 on
-// every boot, so without it a restarted server re-mints ids that persisted
-// history already holds.
-var textToolCallNonce = newTextToolCallNonce()
-
-func newTextToolCallNonce() string {
-	var b [6]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return strconv.FormatInt(time.Now().UnixNano(), 36)
-	}
-	return hex.EncodeToString(b[:])
-}
-
 func nextTextToolCallID() string {
-	return fmt.Sprintf("call_text_%s_%d", textToolCallNonce, textToolCallSeq.Add(1))
+	return MintToolCallID("call_text_")
 }
 
 // recognizedMarkupStripped returns the message content with every block a text
@@ -743,7 +723,7 @@ func normalizeCompletionFields(comp *Completion) *Completion {
 
 // NormalizeStreamedToolCalls applies the streamed-completion tool-call
 // normalization a streamed turn needs before its calls render anywhere:
-// empty or duplicate call ids mint unique call_fak_N ids, blank types default
+// empty or duplicate call ids mint unique call_fak_ ids, blank types default
 // to "function", and a surviving tool call rewrites the finish reason to
 // "tool_calls" (length/content_filter preserved). The planner applies the same
 // normalization on its own streaming path; exported for wire-translation
@@ -798,11 +778,9 @@ func normalizeToolCallFields(m *Message) {
 	}
 }
 
-var generatedToolCallIDSeq atomic.Uint64
-
 func nextGeneratedToolCallID(_ int, used map[string]bool) string {
 	for {
-		id := fmt.Sprintf("call_fak_%d", generatedToolCallIDSeq.Add(1))
+		id := MintToolCallID("call_fak_")
 		if !used[id] {
 			return id
 		}

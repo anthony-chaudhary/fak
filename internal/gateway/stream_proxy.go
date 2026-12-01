@@ -943,7 +943,9 @@ func (s *Server) streamChatLive(ctx context.Context, w http.ResponseWriter, req 
 	turnCtx = withTextToolOffer(turnCtx, req.Tools)
 	comp, err := sp.CompleteStream(turnCtx, firstDelta.wrap(sink), req.Messages, req.Tools, chatRouteOpts(ctx, opts)...)
 	if err == nil && comp != nil {
-		comp.Message.ToolCalls = remintRepeatedToolCallIDs(comp.Message.ToolCalls, req.Messages)
+		var reminted int
+		comp.Message.ToolCalls, reminted = agent.UniqueToolCallIDs(comp.Message.ToolCalls, req.Messages, "")
+		s.metrics.recordToolCallRemints("chat_stream", reminted)
 	}
 	completed := err == nil && comp != nil
 	if sender != nil {
