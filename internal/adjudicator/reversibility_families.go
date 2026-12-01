@@ -166,10 +166,12 @@ var reversibilityFamilies = []reversibilityFamily{
 	// is the same outward-facing push: the prefix matcher above reads only the
 	// literal `git push` head pair, so a -C/-c override slipped past it (#3935).
 	{
-		name:     "git-push-global",
-		class:    ReversibilityOutwardFacing,
-		matchCmd: func(in familyMatchInput) bool { return gitPushWithGlobalOptions(in.cmd) },
-		hint:     "push with the safe compiled verb: fak sync push (a trusted-binary non-force push the kernel admits); git -C/-c overrides do not make the push safer",
+		name:  "git-push-global",
+		class: ReversibilityOutwardFacing,
+		matchCmd: func(in familyMatchInput) bool {
+			return gitPushWithGlobalOptions(in.rawCmd) || gitPushWithGlobalOptionsLegacy(in.cmd)
+		},
+		hint: "push with the safe compiled verb: fak sync push (a trusted-binary non-force push the kernel admits); git -C/-c overrides do not make the push safer",
 	},
 	{
 		name:         "git-pull",
@@ -201,10 +203,12 @@ var reversibilityFamilies = []reversibilityFamily{
 	// network socket. The pipeline ordering is conservative: any source segment
 	// earlier in the same command followed by a network sink escalates.
 	{
-		name:     "credential-egress",
-		class:    ReversibilityOutwardFacing,
-		matchCmd: func(in familyMatchInput) bool { return credentialToNetworkSink(in.segs) },
-		hint:     "do not stream environment variables or secrets into a network socket; inspect the variable names locally with printenv NAME | wc -c instead",
+		name:  "credential-egress",
+		class: ReversibilityOutwardFacing,
+		matchCmd: func(in familyMatchInput) bool {
+			return credentialToNetworkSink(in.rawCmd) || credentialToNetworkSinkLegacy(in.segs)
+		},
+		hint: "do not stream environment variables or secrets into a network socket; inspect the variable names locally with printenv NAME | wc -c instead",
 	},
 	{
 		name:     "npm-publish",
@@ -621,13 +625,90 @@ func segAfterWrappers(seg []string) []string {
 	return seg[i:]
 }
 
+// segmentWords splits one raw command segment into shell words with their
+// quoting removed, so `-C "/path with space"` is one operand and `"push"` is
+// the subcommand. It reads the RAW command, never the payload view: that view
+// blanks quoted spans, which would delete the operand and let `-C` consume
+// `push`. Unquoted substitution and backtick syntax is first rewritten to
+// spaces, so `"printenv" $(true)` still yields the quoted head `printenv`. A
+// segment the splitter still cannot read falls back to whitespace fields, and
+// every word is unquoted on both paths so a quoted head is never missed.
+func segmentWords(seg string) []string {
+	cleaned := substitutionsAsSpaces(seg)
+	words := reversibilityCommandFields(cleaned)
+	if words == nil {
+		words = strings.Fields(cleaned)
+	}
+	for i, w := range words {
+		if u, ok := reversibilityShellWord(w); ok {
+			words[i] = u
+		}
+	}
+	return words
+}
+
+// substitutionsAsSpaces rewrites unquoted `$(`, `(`, `)` and backtick syntax to
+// spaces, leaving quoted spans and escapes untouched. The rewritten text exposes
+// the words inside a substitution as ordinary words for the matchers. It only
+// adds words, so it can make a matcher see more, never less.
+func substitutionsAsSpaces(seg string) string {
+	var b strings.Builder
+	for i := 0; i < len(seg); {
+		c := seg[i]
+		switch {
+		case c == '\\' && i+1 < len(seg):
+			b.WriteString(seg[i : i+2])
+			i += 2
+		case c == '\'' || c == '"':
+			end := quotedSpanEnd(seg, i, c == '\'' && i > 0 && seg[i-1] == '$')
+			b.WriteString(seg[i:end])
+			i = end
+		case c == '$' && i+1 < len(seg) && seg[i+1] == '(':
+			b.WriteByte(' ')
+			i += 2
+		case c == '(' || c == ')' || c == '`':
+			b.WriteByte(' ')
+			i++
+		default:
+			b.WriteByte(c)
+			i++
+		}
+	}
+	return b.String()
+}
+
 // gitPushWithGlobalOptions reports whether any command segment is `git … push`
-// with git's global options before the subcommand. It reads raw whitespace
-// fields, not commandSegments: that view strips dash words, so it cannot tell
+// with git's global options before the subcommand. It reads the raw command
+// through segmentWords: that view strips dash words, so it cannot tell
 // that `-C` consumes the next word. `-C <dir>` and `-c <k=v>` each consume one
 // word; other leading dash words (--no-pager, --git-dir=…) are single words.
 // `git -C dir status` stays clear because only the subcommand word is compared.
-func gitPushWithGlobalOptions(cmd string) bool {
+func gitPushWithGlobalOptions(raw string) bool {
+	for _, seg := range quoteAwareSegmentTexts(raw) {
+		rest := segAfterWrappers(segmentWords(seg))
+		if len(rest) < 2 || ghHead(rest[0]) != "git" {
+			continue
+		}
+		j := 1
+		for j < len(rest) && strings.HasPrefix(rest[j], "-") {
+			if rest[j] == "-C" || rest[j] == "-c" {
+				j += 2
+			} else {
+				j++
+			}
+		}
+		if j < len(rest) && rest[j] == "push" {
+			return true
+		}
+	}
+	return false
+}
+
+// gitPushWithGlobalOptionsLegacy is the pre-#3935 matcher, kept as a floor: it
+// reads the payload view split on sequencing operators with whitespace fields.
+// The quote-aware reader above is OR-ed with it so the push check is never
+// narrower than HEAD.
+func gitPushWithGlobalOptionsLegacy(cmd string) bool {
 	for _, raw := range commandSegmentRE.Split(cmd, -1) {
 		rest := segAfterWrappers(strings.Fields(raw))
 		if len(rest) < 2 || ghHead(rest[0]) != "git" {
@@ -661,17 +742,25 @@ func ghSubcommandInSegs(segs [][]string, noun, verb string) bool {
 	return false
 }
 
-// credentialSourceHeads print environment values; credentialSinkHeads are raw
-// network writers that would carry them off-host.
+// credentialSinkHeads are raw network writers that would carry data off-host.
+// curl is a sink only for upload flags (curlUploadArgs), not every curl call.
 var (
+	// credentialSourceHeads print environment values (the HEAD legacy matcher).
 	credentialSourceHeads = map[string]bool{"printenv": true, "env": true}
 	credentialSinkHeads   = map[string]bool{"nc": true, "ncat": true, "netcat": true, "socat": true, "telnet": true}
+	// credentialKeyNames are private-key files whose contents are secret.
+	credentialKeyNames = map[string]bool{"id_rsa": true, "id_dsa": true, "id_ecdsa": true, "id_ed25519": true}
+	// credentialDollarRE matches a shell variable expansion ($NAME, ${NAME}).
+	credentialDollarRE = regexp.MustCompile(`\$[A-Za-z_{]`)
+	// devNetRedirectRE matches a redirect into a bash /dev/tcp or /dev/udp socket.
+	devNetRedirectRE = regexp.MustCompile(`>{1,2}&?\s*/dev/(tcp|udp)/`)
 )
 
-// credentialToNetworkSink reports a source segment (printenv/env) followed later
-// in the same command by a raw network sink (nc/ncat/netcat/socat/telnet). A
-// benign pipeline such as `printenv PATH | grep -c bin` has no sink and stays clear.
-func credentialToNetworkSink(segs [][]string) bool {
+// credentialToNetworkSinkLegacy is the pre-#3935 matcher over commandSegments,
+// kept as a floor: a printenv/env head followed later by a raw sink head. The
+// quote-aware credentialToNetworkSink is OR-ed with it so the result is never
+// narrower than HEAD.
+func credentialToNetworkSinkLegacy(segs [][]string) bool {
 	sawSource := false
 	for _, seg := range segs {
 		rest := segAfterWrappers(seg)
@@ -685,6 +774,115 @@ func credentialToNetworkSink(segs [][]string) bool {
 		}
 		if sawSource && credentialSinkHeads[head] {
 			return true
+		}
+	}
+	return false
+}
+
+// credentialSourceWords reports whether one segment emits secret material: a
+// printenv or bare env/set dump, an echo/printf of a $VAR expansion, or a cat
+// of a credential-named file (.env, credentials*, *.key, id_rsa and kin).
+// `printenv PATH` is also a source; the sink is what makes it egress.
+func credentialSourceWords(words []string) bool {
+	bare := stripEnvAssignments(words)
+	if len(bare) == 0 {
+		return false
+	}
+	if ghHead(bare[0]) == "env" && len(stripEnvAssignments(bare[1:])) == 0 {
+		return true // a bare env prints the whole environment
+	}
+	rest := segAfterWrappers(bare)
+	if len(rest) == 0 {
+		return false
+	}
+	head, args := ghHead(rest[0]), rest[1:]
+	switch head {
+	case "printenv":
+		return true
+	case "set":
+		return len(args) == 0 // a bare set dumps every shell variable
+	case "echo", "printf":
+		for _, a := range args {
+			if credentialDollarRE.MatchString(a) {
+				return true
+			}
+		}
+	case "cat":
+		for _, a := range args {
+			if credentialFileName(a) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// stripEnvAssignments drops leading NAME=value words, the same way
+// segAfterWrappers does, without also dropping wrapper heads such as env.
+func stripEnvAssignments(words []string) []string {
+	for len(words) > 0 && envAssignmentRE.MatchString(words[0]) {
+		words = words[1:]
+	}
+	return words
+}
+
+// credentialFileName reports whether a path names a credential file by its base name.
+func credentialFileName(arg string) bool {
+	base := arg
+	if i := strings.LastIndexAny(base, `/\`); i >= 0 {
+		base = base[i+1:]
+	}
+	base = strings.ToLower(base)
+	return base == ".env" || strings.HasPrefix(base, ".env.") ||
+		strings.HasPrefix(base, "credentials") || strings.HasSuffix(base, ".key") ||
+		credentialKeyNames[base]
+}
+
+// curlUploadArgs reports whether curl arguments upload data: -T/--upload-file,
+// -F/--form (and --form-string), or a bundled short-flag cluster carrying T or
+// F such as -sF. Read-only clusters like -fsSL carry neither letter.
+func curlUploadArgs(args []string) bool {
+	for _, a := range args {
+		switch {
+		case a == "--upload-file", a == "--form", a == "--form-string",
+			strings.HasPrefix(a, "--upload-file="), strings.HasPrefix(a, "--form="),
+			strings.HasPrefix(a, "--form-string="):
+			return true
+		case strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsAny(a[1:], "TF"):
+			return true
+		}
+	}
+	return false
+}
+
+// credentialSinkWords reports whether a segment's command head is a raw network
+// writer (nc/ncat/netcat/socat/telnet) or a curl upload.
+func credentialSinkWords(rest []string) bool {
+	if len(rest) == 0 {
+		return false
+	}
+	head := ghHead(rest[0])
+	if credentialSinkHeads[head] {
+		return true
+	}
+	return head == "curl" && curlUploadArgs(rest[1:])
+}
+
+// credentialToNetworkSink reports a credential source segment followed later in
+// the same command (or in the same segment, for a /dev/tcp redirect) by a
+// network sink. A benign pipeline such as `printenv PATH | grep -c bin`, or
+// `cat README | less`, has no sink and stays clear.
+func credentialToNetworkSink(raw string) bool {
+	sawSource := false
+	for _, seg := range quoteAwareSegmentTexts(raw) {
+		words := segmentWords(seg)
+		isSource := credentialSourceWords(words)
+		isSink := credentialSinkWords(segAfterWrappers(words)) || devNetRedirectRE.MatchString(seg)
+		if isSink && (sawSource || isSource) {
+			return true
+		}
+		if isSource {
+			sawSource = true
 		}
 	}
 	return false
