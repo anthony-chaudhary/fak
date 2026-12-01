@@ -30,7 +30,7 @@ func newReloadLatencyServer(t *testing.T) (*Server, *adjudicator.Adjudicator) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, adj) // the REAL floor, not toolAdj
+	registerTestAdjudicator(t, 0, adj) // the REAL floor, not toolAdj
 
 	// Pin the legacy strict lease-admission posture explicitly: the zero-value
 	// mode now resolves to open, and the probe witnesses built on this fixture

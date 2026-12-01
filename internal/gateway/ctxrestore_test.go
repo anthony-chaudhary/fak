@@ -269,7 +269,7 @@ func TestMCPPagedResultBoundedRetrieval(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 	abi.RegisterResultAdmitter(10, ctxmmu.New())
 
 	srv, err := New(Config{EngineID: "test", Model: "test-model"})
@@ -627,7 +627,7 @@ func TestRestoreContextIncrementsCompactionRestoredTurns(t *testing.T) {
 func TestFakRead_PagedRefImmediatelyRestorableWithBounds(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
-	abi.RegisterAdjudicator(0, readAdj{})
+	registerTestAdjudicator(t, 0, readAdj{})
 	abi.RegisterResultAdmitter(10, ctxmmu.New())
 
 	t.Setenv("FAK_READ_OVERSIZE_BYTES", "4096")

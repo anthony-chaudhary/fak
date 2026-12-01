@@ -42,7 +42,7 @@ func TestFeatureProofVDSOProductionTierWrapperAcceptedRealHit(t *testing.T) {
 		}
 	}
 
-	abi.RegisterAdjudicator(0, allowAllAdj{})
+	registerTestAdjudicator(t, 0, allowAllAdj{})
 	srv := &Server{metrics: newGatewayMetrics(time.Now()), k: kernel.New("")}
 	calls := []agent.ToolCall{{
 		ID:   "production-tier-proof",
@@ -137,7 +137,7 @@ func TestFeatureProofSnapshotDoesNotBlockLiveServedStream(t *testing.T) {
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
 	abi.RegisterEngine("mock", engine.MockEngine)
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	release := make(chan struct{})
 	var releaseOnce sync.Once

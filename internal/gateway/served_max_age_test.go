@@ -51,7 +51,7 @@ func newAgeStubServer(t *testing.T, fp abi.FastPath) *Server {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, allowAllAdj{})
+	registerTestAdjudicator(t, 0, allowAllAdj{})
 	abi.RegisterFastPath(1, fp)
 
 	srv, err := New(Config{EngineID: "test", Model: "test", VDSO: true})

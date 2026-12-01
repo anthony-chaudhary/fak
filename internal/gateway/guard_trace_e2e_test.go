@@ -41,7 +41,7 @@ func newGuardTraceServer(t *testing.T, provider string, f *guardtrace.Fixture) (
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, adjudicator.New(rt.Adjudicator)) // the REAL floor, not toolAdj
+	registerTestAdjudicator(t, 0, adjudicator.New(rt.Adjudicator)) // the REAL floor, not toolAdj
 
 	const model = "guard-trace:model"
 	upstream := guardtrace.NewFakeUpstream(provider, model, f)

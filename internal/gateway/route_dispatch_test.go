@@ -34,8 +34,8 @@ func routeServer(t *testing.T, m *modelroute.Manifest) *Server {
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{}) // the kernel-default local engine
 	abi.RegisterEngine("routed2", markerEngine{"routed2"})
-	abi.RegisterAdjudicator(0, toolAdj{}) // allow*/deny* by tool-name prefix
-	engine.RegisterResidencyGate()        // the REAL residency floor (rank 12)
+	registerTestAdjudicator(t, 0, toolAdj{}) // allow*/deny* by tool-name prefix
+	engine.RegisterResidencyGate()           // the REAL residency floor (rank 12)
 	srv, err := New(Config{EngineID: "test", Model: "m", VDSO: true, RouteManifest: m})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -215,7 +215,7 @@ func TestRouteManifestDispatchesToLLMDEngine(t *testing.T) {
 		APIKey:   "llmd-key",
 		WorkerID: "llmd-route",
 	}))
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 	engine.RegisterResidencyGate()
 
 	srv, err := New(Config{

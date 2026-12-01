@@ -29,7 +29,7 @@ func (operatorRestoreDenyAdj) Adjudicate(_ context.Context, c *abi.ToolCall) abi
 // and the adjudication is a refusal (not a SERVED_INLINE ALLOW).
 func TestRestoreExplicitDenyRefusesInlineServe(t *testing.T) {
 	srv := newTestServer(t)
-	abi.RegisterAdjudicator(0, operatorRestoreDenyAdj{})
+	registerTestAdjudicator(t, 0, operatorRestoreDenyAdj{})
 	t.Cleanup(abi.ResetForTest)
 	const trace = "restore-explicit-deny"
 	id := wireGateTombstone(t, srv, trace, "the dropped originating task (explicit deny)")

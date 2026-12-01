@@ -19,7 +19,7 @@ func newExposeServer(t *testing.T, expose ...string) *Server {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 	srv, err := New(Config{EngineID: "test", Model: "test-model", VDSO: true, ExposeTools: expose})
 	if err != nil {
 		t.Fatalf("New(expose=%v): %v", expose, err)

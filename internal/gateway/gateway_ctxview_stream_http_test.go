@@ -107,7 +107,7 @@ func TestCtxViewStreamPassthroughOffForwardsRaw(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	// A real Claude-Code-shaped streaming body with a cache_control prefix. stream:true is
 	// present, so forceAnthropicStreaming returns it byte-identical (its exact prefix kept).
@@ -161,7 +161,7 @@ func TestCtxViewStreamPassthroughPlansView(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	// Same transcript as the buffered witness, but stream:true so messages.go:244 takes the
 	// live streamAnthropicPassthroughLive branch instead of the buffered streamAnthropicPending.

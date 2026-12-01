@@ -30,7 +30,7 @@ func depthServer(t *testing.T) *Server {
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("mock", engine.MockEngine)
 	rt := policy.Runtime{SubagentDepth: &policy.SubagentDepthRule{MaxDepth: 1}}
-	abi.RegisterAdjudicator(0, adjudicator.New(adjudicator.Policy{}))
+	registerTestAdjudicator(t, 0, adjudicator.New(adjudicator.Policy{}))
 	srv, err := New(Config{EngineID: "mock", Model: "fixture", PolicyRuntime: &rt})
 	if err != nil {
 		t.Fatalf("New server: %v", err)

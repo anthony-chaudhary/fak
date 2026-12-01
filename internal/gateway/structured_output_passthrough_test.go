@@ -32,7 +32,7 @@ func TestChatProxyForwardsStructuredOutputFieldsToRideEngine(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	// The exact structured-output constraint the client sends. The gateway must forward
 	// it byte-equivalent: a json_schema response_format pinning the tool-call shape.
@@ -184,7 +184,7 @@ func TestChatProxyOmitsStructuredOutputFieldsWhenAbsent(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	var rawUpstream []byte
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -239,7 +239,7 @@ func TestChatRejectsMalformedJSONSchema422(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	var gotResponseFormat json.RawMessage
 	upstreamHits := 0
@@ -353,7 +353,7 @@ func TestChatRejectsOversizedJSONSchema422(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	var gotResponseFormat json.RawMessage
 	upstreamHits := 0

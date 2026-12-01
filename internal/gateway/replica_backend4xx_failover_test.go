@@ -29,18 +29,18 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
-func registerBackend4xxTestABI() {
+func registerBackend4xxTestABI(t testing.TB) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 }
 
 const fleetCompletionBody = `{"model":"fleet-model","choices":[{"message":{"role":"assistant","content":"secondary-ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`
 
 func newBackend4xxGateway(t *testing.T, primary, secondary *httptest.Server) *Server {
 	t.Helper()
-	registerBackend4xxTestABI()
+	registerBackend4xxTestABI(t)
 	srv, err := New(Config{
 		EngineID:        "test",
 		Model:           "fleet-model",

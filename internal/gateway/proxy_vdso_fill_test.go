@@ -31,7 +31,7 @@ func newProxyFillServer(t *testing.T) (*Server, *vdso.VDSO) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, allowAllAdj{})
+	registerTestAdjudicator(t, 0, allowAllAdj{})
 	// The result-side screen must be live so a poisoned inbound result is quarantined
 	// (and therefore never fills) — that is the guard the quarantine case exercises.
 	abi.RegisterResultAdmitter(10, ctxmmu.New())
@@ -179,7 +179,7 @@ func TestProxyFill_OffByDefault(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, allowAllAdj{})
+	registerTestAdjudicator(t, 0, allowAllAdj{})
 	v := vdso.New(vdso.DefaultCacheSize)
 	abi.RegisterFastPath(1, v)
 	abi.RegisterEmitter(v)

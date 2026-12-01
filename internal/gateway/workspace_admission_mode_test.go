@@ -16,7 +16,7 @@ import (
 func newWorkspaceAdmissionModeTestServer(t *testing.T, mode WorkspaceAdmissionMode) *Server {
 	t.Helper()
 	newTestServer(t)
-	abi.RegisterAdjudicator(-1, permissiveAdmissionTestAdj{})
+	registerTestAdjudicator(t, -1, permissiveAdmissionTestAdj{})
 	srv, err := New(Config{EngineID: "test", Model: "test-model", VDSO: true, WorkspaceAdmission: string(mode)})
 	if err != nil {
 		t.Fatal(err)
@@ -172,7 +172,7 @@ func TestWorkspaceAdmissionModeOperatorApprovalOverride(t *testing.T) {
 			// The fixture adjudicator allows bash; swap in the operator-approved floor
 			// record for exactly one command so the override path is exercised in every mode.
 			newTestServer(t)
-			abi.RegisterAdjudicator(-1, approvedBashAdj{approvedCmd: approved})
+			registerTestAdjudicator(t, -1, approvedBashAdj{approvedCmd: approved})
 			srv, err := New(Config{EngineID: "test", Model: "test-model", VDSO: true, WorkspaceAdmission: string(mode)})
 			if err != nil {
 				t.Fatal(err)
@@ -206,7 +206,7 @@ func TestWorkspaceAdmissionModeSyscallExecution(t *testing.T) {
 			abi.ResetForTest()
 			abi.RegisterRegionBackend(inlineBackend{})
 			abi.RegisterEngine("mode-execution", engine)
-			abi.RegisterAdjudicator(0, toolAdj{})
+			registerTestAdjudicator(t, 0, toolAdj{})
 			srv, err := New(Config{EngineID: "mode-execution", Model: "test-model", VDSO: true, WorkspaceAdmission: string(tc.mode)})
 			if err != nil {
 				t.Fatal(err)

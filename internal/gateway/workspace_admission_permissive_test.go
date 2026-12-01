@@ -28,7 +28,7 @@ func newPermissiveAdmissionTestServer(t *testing.T, permissive bool) *Server {
 	// Reuse the fixture's engine and adjudicator registration, but construct the
 	// subject with the operator setting rather than mutating a live server.
 	newTestServer(t)
-	abi.RegisterAdjudicator(-1, permissiveAdmissionTestAdj{})
+	registerTestAdjudicator(t, -1, permissiveAdmissionTestAdj{})
 	cfg := Config{EngineID: "test", Model: "test-model", VDSO: true, WorkspaceAdmissionPermissive: permissive}
 	if !permissive {
 		// Zero-value semantics changed: an unset mode now resolves to open, so the
@@ -147,7 +147,7 @@ func TestWorkspaceAdmissionPermissiveRetainsKernelTransform(t *testing.T) {
 		SetWorkspaceLeaseAdmissionProvider(nil)
 	})
 	srv := newPermissiveAdmissionTestServer(t, true)
-	abi.RegisterAdjudicator(-2, protectedWriteTransformAdj{target: "repaired/probe.txt"})
+	registerTestAdjudicator(t, -2, protectedWriteTransformAdj{target: "repaired/probe.txt"})
 	response, rpcErr := callFakAdjudicate(t, srv, `{"tool":"allow_write","arguments":{"file_path":"original/probe.txt"}}`)
 	if rpcErr != nil || response.Verdict.Kind != "TRANSFORM" {
 		t.Fatalf("kernel transform response=%+v error=%+v", response, rpcErr)
@@ -201,7 +201,7 @@ func TestWorkspaceAdmissionPermissiveSyscallExecution(t *testing.T) {
 				abi.ResetForTest()
 				abi.RegisterRegionBackend(inlineBackend{})
 				abi.RegisterEngine("permissive-execution", engine)
-				abi.RegisterAdjudicator(0, toolAdj{})
+				registerTestAdjudicator(t, 0, toolAdj{})
 				cfg := Config{EngineID: "permissive-execution", Model: "test-model", VDSO: true, WorkspaceAdmissionPermissive: tc.permissive}
 				if !tc.permissive {
 					// Zero-value semantics changed: an unset mode now resolves to open,
@@ -316,7 +316,7 @@ func TestWorkspaceAdmissionPermissiveEffectiveExecutionTargets(t *testing.T) {
 			command := "touch " + strconv.Quote(target)
 			cfg := Config{EngineID: "effective-args", Model: "test-model", VDSO: true, WorkspaceAdmissionPermissive: true}
 			if tc.plugin {
-				abi.RegisterAdjudicator(0, permissiveAdmissionTestAdj{})
+				registerTestAdjudicator(t, 0, permissiveAdmissionTestAdj{})
 				cfg.ToolPlugins = []toolplugin.Plugin{&gatewayTestPlugin{
 					profile: gatewayPinned("effective-target", toolplugin.StageCanonicalize, 1),
 					apply: func(context.Context, toolplugin.Input) (toolplugin.Decision, error) {
@@ -325,7 +325,7 @@ func TestWorkspaceAdmissionPermissiveEffectiveExecutionTargets(t *testing.T) {
 					},
 				}}
 			} else {
-				abi.RegisterAdjudicator(0, permissiveShellTransformAdj{command: command})
+				registerTestAdjudicator(t, 0, permissiveShellTransformAdj{command: command})
 			}
 			srv, err := New(cfg)
 			if err != nil {

@@ -164,7 +164,7 @@ func (allowCapabilitiesAdj) Adjudicate(ctx context.Context, c *abi.ToolCall) abi
 
 func TestSyscallPreservesCapabilitiesCards(t *testing.T) {
 	srv := newTestServer(t)
-	abi.RegisterAdjudicator(1, allowCapabilitiesAdj{})
+	registerTestAdjudicator(t, 1, allowCapabilitiesAdj{})
 	root := writeMCPIndexRepo(t)
 
 	// Call fak_capabilities through guarded syscall

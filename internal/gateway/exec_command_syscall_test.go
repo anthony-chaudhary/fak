@@ -51,7 +51,7 @@ func TestFakSyscallExecCommandRefusesUnclaimedCommandRoute(t *testing.T) {
 	// The legacy permissive bool no longer drives admission; pin the resolved mode.
 	srv.workspaceAdmissionMode = WorkspaceAdmissionPermissive
 	abi.RegisterEngine("test", wrong)
-	abi.RegisterAdjudicator(5, execCommandAllowAdjudicator{})
+	registerTestAdjudicator(t, 5, execCommandAllowAdjudicator{})
 
 	resp := callMCPTool[SyscallResponse](t, srv, "fak_syscall", map[string]any{
 		"tool":      "exec_command",
@@ -101,7 +101,7 @@ func execCommandFixture(t *testing.T, wrong *generatedResultEngine) (*Server, st
 	// The legacy permissive bool no longer drives admission; pin the resolved mode.
 	srv.workspaceAdmissionMode = WorkspaceAdmissionPermissive
 	abi.RegisterEngine("test", wrong)
-	abi.RegisterAdjudicator(5, execCommandAllowAdjudicator{})
+	registerTestAdjudicator(t, 5, execCommandAllowAdjudicator{})
 	command := "printf 'sentinel-out'; printf 'sentinel-err' >&2; exit 7"
 	if runtime.GOOS == "windows" {
 		command = "echo sentinel-out & echo sentinel-err 1>&2 & exit /b 7"
@@ -196,7 +196,7 @@ func TestFakSyscallExecCommandRejectsDispatchingNonAllowVerdicts(t *testing.T) {
 			// The legacy permissive bool no longer drives admission; pin the resolved mode.
 			srv.workspaceAdmissionMode = WorkspaceAdmissionPermissive
 			abi.RegisterEngine("test", wrongDefault)
-			abi.RegisterAdjudicator(5, execCommandVerdictAdjudicator{original: tc.original, adapted: tc.adapted})
+			registerTestAdjudicator(t, 5, execCommandVerdictAdjudicator{original: tc.original, adapted: tc.adapted})
 			command := "echo must-not-run"
 			root := t.TempDir()
 			wrongCommand := &generatedResultEngine{}
@@ -227,7 +227,7 @@ func TestFakSyscallExecCommandPolicyDenyCannotExecute(t *testing.T) {
 	// The legacy permissive bool no longer drives admission; pin the resolved mode.
 	srv.workspaceAdmissionMode = WorkspaceAdmissionPermissive
 	abi.RegisterEngine("test", wrongDefault)
-	abi.RegisterAdjudicator(5, execCommandVerdictAdjudicator{original: abi.VerdictDeny, adapted: abi.VerdictAllow})
+	registerTestAdjudicator(t, 5, execCommandVerdictAdjudicator{original: abi.VerdictDeny, adapted: abi.VerdictAllow})
 	command := "echo must-not-run"
 	if _, err := codetools.Register(codetools.Config{
 		Root:                 t.TempDir(),
@@ -380,7 +380,7 @@ func TestFakSyscallExecCommandRejectsInvalidArguments(t *testing.T) {
 			// The legacy permissive bool no longer drives admission; pin the resolved mode.
 			srv.workspaceAdmissionMode = WorkspaceAdmissionPermissive
 			abi.RegisterEngine("test", wrongDefault)
-			abi.RegisterAdjudicator(5, execCommandAllowAdjudicator{})
+			registerTestAdjudicator(t, 5, execCommandAllowAdjudicator{})
 
 			resp := callMCPTool[SyscallResponse](t, srv, "fak_syscall", map[string]any{
 				"tool":      "functions.exec_command",

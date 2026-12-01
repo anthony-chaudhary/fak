@@ -101,7 +101,7 @@ func TestCtxViewHTTPOffForwardsFullHistory(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	var upstreamMsgs []capturedMessage
 	upstream := captureUpstreamMessages(t, &upstreamMsgs)
@@ -159,7 +159,7 @@ func TestCtxViewHTTPOnPlansHistoryOnTheWire(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	var upstreamMsgs []capturedMessage
 	upstream := captureUpstreamMessages(t, &upstreamMsgs)
@@ -249,7 +249,7 @@ func TestCtxViewHTTPAnthropicPassthroughOffForwardsRaw(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	// A real Claude-Code-shaped body with a cache_control prefix, which the passthrough must forward
 	// verbatim so the upstream cache hit survives.
@@ -309,7 +309,7 @@ func TestCtxViewHTTPAnthropicPassthroughPlansView(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	inbound := []byte(`{"model":"claude-test","max_tokens":4096,` +
 		`"system":[{"type":"text","text":"You are a coding agent.","cache_control":{"type":"ephemeral"}}],` +

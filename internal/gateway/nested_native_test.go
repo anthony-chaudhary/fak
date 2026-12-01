@@ -48,7 +48,7 @@ func TestNestedNativeMCP(t *testing.T) {
 			eng := &nestedNativeEngine{}
 			floor := &nestedNativeFloor{}
 			abi.RegisterEngine("test", eng)
-			abi.RegisterAdjudicator(-1, floor)
+			registerTestAdjudicator(t, -1, floor)
 			engine.RegisterResidencyGate()
 			s.route = modelroute.NewLive(&modelroute.Manifest{Default: modelroute.Plan{Members: []modelroute.Member{{Model: "guard-a"}}}})
 			s.roster = parityRoster("remote-only-owner")

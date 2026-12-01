@@ -86,7 +86,7 @@ func TestRestoreExplicitDenyDefaultPostureKeepsServing(t *testing.T) {
 // adjudication is a POLICY_BLOCK refusal rather than a SERVED_INLINE ALLOW.
 func TestRestoreExplicitDenyDenyAllAdjudicatorRefusesInlineServe(t *testing.T) {
 	srv := newTestServer(t)
-	abi.RegisterAdjudicator(0, restoreDenyAllAdj{})
+	registerTestAdjudicator(t, 0, restoreDenyAllAdj{})
 	t.Cleanup(abi.ResetForTest)
 	const trace = "restore-deny-all"
 	id := wireGateTombstone(t, srv, trace, "the dropped originating task (deny-all)")
@@ -117,7 +117,7 @@ func TestRestoreExplicitDenyDenyAllAdjudicatorRefusesInlineServe(t *testing.T) {
 // served, since fail-open would let an erroring operator Deny be bypassed.
 func TestRestoreExplicitDenyAdjudicateErrorFailsClosed(t *testing.T) {
 	srv := newTestServer(t)
-	abi.RegisterAdjudicator(0, restoreDeferAdj{})
+	registerTestAdjudicator(t, 0, restoreDeferAdj{})
 	abi.RegisterRegionBackend(restorePutFailBackend{})
 	t.Cleanup(abi.ResetForTest)
 	const trace = "restore-adjudicate-error-closed"

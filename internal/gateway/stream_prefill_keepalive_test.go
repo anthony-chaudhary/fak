@@ -62,7 +62,7 @@ func servePrefillGateway(t *testing.T, upstreamURL string) string {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 	srv, err := New(Config{EngineID: "test", Model: "x:model", BaseURL: upstreamURL + "/compat", Provider: "openai-compatible"})
 	if err != nil {
 		t.Fatal(err)

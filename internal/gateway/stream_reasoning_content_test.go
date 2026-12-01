@@ -101,7 +101,7 @@ func TestStreamChatLiveEmitsReasoningContentDelta(t *testing.T) {
 		abi.ResetForTest()
 		abi.RegisterRegionBackend(inlineBackend{})
 		abi.RegisterEngine("test", echoEngine{})
-		abi.RegisterAdjudicator(0, toolAdj{})
+		registerTestAdjudicator(t, 0, toolAdj{})
 		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.ReadAll(r.Body)
 			w.Header().Set("Content-Type", "text/event-stream")
@@ -153,7 +153,7 @@ func TestStreamChatLiveEmitsReasoningContentDelta(t *testing.T) {
 		abi.ResetForTest()
 		abi.RegisterRegionBackend(inlineBackend{})
 		abi.RegisterEngine("test", echoEngine{})
-		abi.RegisterAdjudicator(0, toolAdj{})
+		registerTestAdjudicator(t, 0, toolAdj{})
 		seen := make(chan struct{})
 		release := sync.OnceFunc(func() { close(seen) })
 		t.Cleanup(release)

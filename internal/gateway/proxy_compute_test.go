@@ -78,7 +78,7 @@ func TestProxyComputeActualGatewayForwardsRemoteChat(t *testing.T) {
 			abi.ResetForTest()
 			abi.RegisterRegionBackend(inlineBackend{})
 			abi.RegisterEngine("test", echoEngine{})
-			abi.RegisterAdjudicator(0, toolAdj{})
+			registerTestAdjudicator(t, 0, toolAdj{})
 			cfg := Config{EngineID: "test", Model: "remote-test-model", Provider: "openai"}
 			wantPlanner := "proxy"
 			switch mode {
@@ -118,7 +118,7 @@ func TestProxyComputeGatewayMixedPlannerAndMalformedRemainDistinct(t *testing.T)
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 	cfg := Config{EngineID: "test", Model: "remote-test-model", BaseURL: "http://127.0.0.1:18091/v1", InKernelModel: &model.Model{}, Tokenizer: &tokenizer.Tokenizer{}}
 	srv, err := New(cfg)
 	if err != nil {

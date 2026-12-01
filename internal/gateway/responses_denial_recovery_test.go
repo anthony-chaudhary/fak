@@ -323,8 +323,9 @@ func (gitgateResetAdj) Adjudicate(ctx context.Context, c *abi.ToolCall) abi.Verd
 
 func TestResponsesDenialRetryableEmitsNeedsOperatorFalse(t *testing.T) {
 	srv := newTestServer(t)
-	abi.RegisterAdjudicator(0, gitgateResetAdj{})
-	defer abi.RegisterAdjudicator(0, toolAdj{})
+	// The helper's cleanup resets the chain; newTestServer re-registers toolAdj for the
+	// next test, so no manual restore is needed here (#3948).
+	registerTestAdjudicator(t, 0, gitgateResetAdj{})
 	planner := &sequencePlanner{comps: []*agent.Completion{
 		toolCallTurn("call_reset1", "git_reset", `{"args":"--hard"}`),
 		toolCallTurn("call_reset2", "deny_shell", `{"command":"git reset --hard"}`),

@@ -20,6 +20,7 @@ import (
 	"sort"
 	"sync"
 	"sync/atomic"
+	"testing"
 )
 
 // Range bounds an OPEN [Lo,Hi) id range a subsystem draws its numbers from.
@@ -51,6 +52,33 @@ var (
 )
 
 func inRange(n uint32, r Range) bool { return n >= r.Lo && n < r.Hi }
+
+// SaveAdjudicatorsForTest snapshots the adjudicator chain as it stands and returns a
+// func that restores exactly that chain. A test that registers an adjudicator defers
+// the returned func (via t.Cleanup) so its registration cannot leak into a sibling
+// test. It is used instead of ResetForTest for two reasons: ResetForTest also drops the
+// region backend that supplies the Ref resolver sibling tests need, and clearing the
+// chain outright would drop the init-time floor (adjudicator.Default, rank 100) that
+// the rest of the package still depends on. Restoring the saved chain undoes only the
+// test's own registration (#3948).
+//
+// TEST-ONLY: it panics unless the process is a go test binary (testing.Testing()), so
+// a production caller cannot reach the registry snapshot/restore. Callers outside
+// _test.go files are also rejected by TestSaveAdjudicatorsForTestHasNoProductionCallers.
+func SaveAdjudicatorsForTest() (restore func()) {
+	if !testing.Testing() {
+		panic("abi.SaveAdjudicatorsForTest is test-only: it may be called only from a go test binary")
+	}
+	reg.mu.Lock()
+	saved := append([]rankedAdj(nil), reg.adjudicators...)
+	reg.mu.Unlock()
+	return func() {
+		reg.mu.Lock()
+		defer reg.mu.Unlock()
+		reg.adjudicators = saved
+		rebuildSnapshot()
+	}
+}
 
 // ResetForTest clears every registry to empty. It exists only for tests that need
 // a controlled driver set in isolation; it is never called in production.

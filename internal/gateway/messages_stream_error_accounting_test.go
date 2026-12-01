@@ -24,7 +24,7 @@ func TestMessagesStreamProviderErrorAccounting(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 	const providerData = `{"type":"error","error":{"type":"overloaded_error","message":"provider is busy","request_id":"fixture-request"}}`
 	providerFrame := "event: error\ndata: " + providerData + "\n\n"
 	tailAt := strings.Index(warmContinueTailFrames, "event: message_delta\n")

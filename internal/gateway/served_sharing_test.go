@@ -49,7 +49,7 @@ func newSharingServer(t *testing.T, gran vdso.Granularity) (*Server, *vdso.VDSO)
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, allowAllAdj{})
+	registerTestAdjudicator(t, 0, allowAllAdj{})
 
 	v := vdso.New(vdso.DefaultCacheSize)
 	v.SetGranularity(gran)

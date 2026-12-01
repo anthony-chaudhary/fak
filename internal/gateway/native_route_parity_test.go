@@ -161,7 +161,7 @@ func nativeParityServer(t *testing.T, m *modelroute.Manifest, roster *modelroute
 		abi.RegisterEngine(route, markerEngine{route})
 	}
 	rec := newEngineRecorder()
-	abi.RegisterAdjudicator(0, rec)
+	registerTestAdjudicator(t, 0, rec)
 	abi.RegisterEmitter(rec)
 
 	srv, err := New(Config{

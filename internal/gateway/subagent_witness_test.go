@@ -28,7 +28,7 @@ func newSubagentWitnessServer(t *testing.T) *Server {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, allowAllAdj{})
+	registerTestAdjudicator(t, 0, allowAllAdj{})
 	abi.RegisterResultAdmitter(10, ctxmmu.New())
 
 	srv, err := New(Config{EngineID: "test", Model: "test"})

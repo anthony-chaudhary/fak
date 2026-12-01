@@ -38,8 +38,8 @@ func ensembleServer(t *testing.T, m *modelroute.Manifest, members map[string]str
 	for id, out := range members {
 		abi.RegisterEngine(id, outEngine{id: id, out: out})
 	}
-	abi.RegisterAdjudicator(0, toolAdj{}) // allow*/deny* by tool-name prefix
-	engine.RegisterResidencyGate()        // the REAL residency floor (rank 12)
+	registerTestAdjudicator(t, 0, toolAdj{}) // allow*/deny* by tool-name prefix
+	engine.RegisterResidencyGate()           // the REAL residency floor (rank 12)
 	srv, err := New(Config{EngineID: "test", Model: "m", VDSO: true, RouteManifest: m})
 	if err != nil {
 		t.Fatalf("New: %v", err)

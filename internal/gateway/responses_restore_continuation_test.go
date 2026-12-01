@@ -21,7 +21,7 @@ func TestResponsesRestoreContinuation(t *testing.T) {
 		}))
 		defer cache.Close()
 		srv := newTestServerWithConfig(t, Config{EngineID: "test", Model: "test-model", EngineCacheEngine: "vllm", EngineCacheBaseURL: cache.URL})
-		abi.RegisterAdjudicator(1, readAdj{})
+		registerTestAdjudicator(t, 1, readAdj{})
 		abi.RegisterResultAdmitter(0, quarantineAdmitter{})
 		const trace = "restore-reset-failed"
 		id := ctxplan.Digest([]byte("held page"))
@@ -37,7 +37,7 @@ func TestResponsesRestoreContinuation(t *testing.T) {
 	})
 	t.Run("malformed next completion remains incomplete", func(t *testing.T) {
 		srv := newTestServer(t)
-		abi.RegisterAdjudicator(1, readAdj{})
+		registerTestAdjudicator(t, 1, readAdj{})
 		const trace = "restore-malformed"
 		id := ctxplan.Digest([]byte("saved page"))
 		srv.stashRestore(trace, id, "evidence", []byte("saved page"))
@@ -57,7 +57,7 @@ func TestResponsesRestoreContinuation(t *testing.T) {
 		t.Run(fmt.Sprintf("refusal before model continuation resultGate=%v", resultGate), func(t *testing.T) {
 			srv := newTestServer(t)
 			if resultGate {
-				abi.RegisterAdjudicator(1, readAdj{})
+				registerTestAdjudicator(t, 1, readAdj{})
 				abi.RegisterResultAdmitter(0, quarantineAdmitter{})
 			}
 			const trace = "restore-refused"
@@ -91,7 +91,7 @@ func TestResponsesRestoreContinuation(t *testing.T) {
 	}
 	t.Run("injected tool returns bounded result to model", func(t *testing.T) {
 		srv := newTestServer(t)
-		abi.RegisterAdjudicator(1, readAdj{})
+		registerTestAdjudicator(t, 1, readAdj{})
 		const trace = "restore-continuation"
 		body := strings.Repeat("restorable evidence ", 1000)
 		id := ctxplan.Digest([]byte(body))
@@ -160,7 +160,7 @@ func TestResponsesRestoreContinuation(t *testing.T) {
 
 	t.Run("repeated restoration remains incomplete", func(t *testing.T) {
 		srv := newTestServer(t)
-		abi.RegisterAdjudicator(1, readAdj{})
+		registerTestAdjudicator(t, 1, readAdj{})
 		const trace = "restore-repeat"
 		body := []byte("the same saved evidence")
 		id := ctxplan.Digest(body)
@@ -180,8 +180,8 @@ func TestResponsesRestoreContinuation(t *testing.T) {
 
 	t.Run("registered MCP tool retains its round trip", func(t *testing.T) {
 		srv := newTestServer(t)
-		abi.RegisterAdjudicator(1, readAdj{})
-		abi.RegisterAdjudicator(1, readAdj{})
+		registerTestAdjudicator(t, 1, readAdj{})
+		registerTestAdjudicator(t, 1, readAdj{})
 		const trace = "restore-client"
 		const name = "mcp__fak_guard__fak_context_restore"
 		body := []byte("saved client evidence")
@@ -227,7 +227,7 @@ func TestResponsesRestoreContinuation(t *testing.T) {
 
 	t.Run("oversized limits and advancing pages stay bounded", func(t *testing.T) {
 		srv := newTestServer(t)
-		abi.RegisterAdjudicator(1, readAdj{})
+		registerTestAdjudicator(t, 1, readAdj{})
 		const trace = "restore-budget"
 		body := []byte(strings.Repeat("b", 80<<10))
 		id := ctxplan.Digest(body)

@@ -40,7 +40,7 @@ func (deferReadAdj) Adjudicate(context.Context, *abi.ToolCall) abi.Verdict {
 func TestFakRead_ServesFreshHitNotStale(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
-	abi.RegisterAdjudicator(0, readAdj{})
+	registerTestAdjudicator(t, 0, readAdj{})
 
 	dir := t.TempDir()
 	agent.RegisterReadEngine(dir) // the confined real-read miss path
@@ -143,7 +143,7 @@ func TestFakRead_ServesFreshHitNotStale(t *testing.T) {
 func TestFakRead_ConfinesPath(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
-	abi.RegisterAdjudicator(0, readAdj{})
+	registerTestAdjudicator(t, 0, readAdj{})
 
 	dir := t.TempDir()
 	// A secret one level ABOVE the read root.
@@ -184,7 +184,7 @@ func TestFakRead_ConfinesPath(t *testing.T) {
 func TestNewArmsAdvertisedFakReadRoute(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
-	abi.RegisterAdjudicator(0, readAdj{})
+	registerTestAdjudicator(t, 0, readAdj{})
 	abi.RegisterEngine("inkernel", echoEngine{})
 	if abi.Engine(agent.FakReadEngineID) != nil {
 		t.Fatal("fakread engine unexpectedly registered before gateway startup")
@@ -272,7 +272,7 @@ func receiptOf(t testing.TB, body map[string]any) map[string]any {
 func TestFakReadReceiptOutcomesAndNoLeak(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
-	abi.RegisterAdjudicator(0, readAdj{})
+	registerTestAdjudicator(t, 0, readAdj{})
 	root := t.TempDir()
 	agent.RegisterReadEngine(root)
 	path := filepath.Join(root, "receipt.txt")
@@ -328,7 +328,7 @@ func TestFakReadReceiptOutcomesAndNoLeak(t *testing.T) {
 func TestFakReadNeverStaleAcrossMutationClasses(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
-	abi.RegisterAdjudicator(0, readAdj{})
+	registerTestAdjudicator(t, 0, readAdj{})
 	root := t.TempDir()
 	agent.RegisterReadEngine(root)
 	path := filepath.Join(root, "mutate.txt")
@@ -384,7 +384,7 @@ func TestFakReadNeverStaleAcrossMutationClasses(t *testing.T) {
 func TestFakReadPreservesDefaultDeny(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
-	abi.RegisterAdjudicator(0, deferReadAdj{})
+	registerTestAdjudicator(t, 0, deferReadAdj{})
 	root := t.TempDir()
 	agent.RegisterReadEngine(root)
 	path := filepath.Join(root, "must-not-read.txt")
@@ -420,7 +420,7 @@ func TestFakReadPreservesDefaultDeny(t *testing.T) {
 func TestFakRead_LargeFileWithCtxMMU(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
-	abi.RegisterAdjudicator(0, readAdj{})
+	registerTestAdjudicator(t, 0, readAdj{})
 
 	root := t.TempDir()
 	agent.RegisterReadEngine(root)
@@ -498,7 +498,7 @@ func TestFakContextRestore_ResolvesMMUPagedBlob(t *testing.T) {
 func TestFakReadPaginationAndLineNumbers(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
-	abi.RegisterAdjudicator(0, readAdj{})
+	registerTestAdjudicator(t, 0, readAdj{})
 
 	dir := t.TempDir()
 	agent.RegisterReadEngine(dir)
@@ -561,7 +561,7 @@ func TestFakReadPaginationAndLineNumbers(t *testing.T) {
 func TestFakReadNoSpuriousTransformOrAmplificationInflation(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
-	abi.RegisterAdjudicator(100, adjudicator.New(adjudicator.DevAgentPolicy()))
+	registerTestAdjudicator(t, 100, adjudicator.New(adjudicator.DevAgentPolicy()))
 
 	dir := t.TempDir()
 	agent.RegisterReadEngine(dir)

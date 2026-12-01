@@ -265,7 +265,7 @@ func TestCompletionsStructuredRideForwardsVerbatim(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 	var mu sync.Mutex
 	var forwarded map[string]json.RawMessage
 	hits := 0

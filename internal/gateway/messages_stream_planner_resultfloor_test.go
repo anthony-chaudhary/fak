@@ -44,7 +44,7 @@ func TestMessagesStreamPlannerResultFloorErrorIsCountedAndRendered(t *testing.T)
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 	abi.RegisterResultAdmitter(10, ctxmmu.New()) // the REAL result-side screen, not a double
 
 	// The planner upstream. The result floor runs BEFORE the stream opens, so a healthy run of

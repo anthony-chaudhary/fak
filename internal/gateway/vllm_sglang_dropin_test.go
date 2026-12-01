@@ -130,7 +130,7 @@ func TestChatProxyFrontsVLLMAndSGLangServedToolCalls(t *testing.T) {
 			abi.ResetForTest()
 			abi.RegisterRegionBackend(inlineBackend{})
 			abi.RegisterEngine("test", echoEngine{})
-			abi.RegisterAdjudicator(0, toolAdj{})
+			registerTestAdjudicator(t, 0, toolAdj{})
 
 			upstreamHits := 0
 			wantPath := c.basePrefix + "/chat/completions"

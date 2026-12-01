@@ -191,7 +191,7 @@ func TestMaybeDeferColdToolsDefaultOff(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 	srv, err := New(Config{EngineID: "test", Model: "test-model", VDSO: true}) // DeferColdTools unset
 	if err != nil {
 		t.Fatal(err)

@@ -219,7 +219,7 @@ func TestToolGuardFailLoud(t *testing.T) {
 // provably never ran.
 func TestToolGuardRawResponsesRestoreContinuation(t *testing.T) {
 	srv := newTestServerWithConfig(t, Config{EngineID: "test", Model: "test-model", ToolGuard: ToolGuardOff})
-	abi.RegisterAdjudicator(1, deferReadAdj{})
+	registerTestAdjudicator(t, 1, deferReadAdj{})
 	abi.RegisterResultAdmitter(0, quarantineAdmitter{})
 	const trace = "toolguard-raw-restore"
 	const body = "restorable evidence under raw pass-through"
@@ -254,7 +254,7 @@ func TestToolGuardRawResponsesRestoreContinuation(t *testing.T) {
 // a hole punched in the armed floor.
 func TestToolGuardArmedResponsesRestoreStillScreens(t *testing.T) {
 	srv := newTestServerWithConfig(t, Config{EngineID: "test", Model: "test-model"})
-	abi.RegisterAdjudicator(1, deferReadAdj{})
+	registerTestAdjudicator(t, 1, deferReadAdj{})
 	abi.RegisterResultAdmitter(0, quarantineAdmitter{})
 	const trace = "toolguard-armed-restore"
 	const body = "restorable evidence the armed floor must withhold"

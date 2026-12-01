@@ -163,7 +163,7 @@ func TestChatWireResolvesRosterRoute(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	boot := newChatRouteUpstream(t, "boot")
 	targetA := newChatRouteUpstream(t, "a")
@@ -332,7 +332,7 @@ func TestChatWireRosterRoutePrecedesEPFanout(t *testing.T) {
 				abi.ResetForTest()
 				abi.RegisterRegionBackend(inlineBackend{})
 				abi.RegisterEngine("test", echoEngine{})
-				abi.RegisterAdjudicator(0, toolAdj{})
+				registerTestAdjudicator(t, 0, toolAdj{})
 
 				boot := newChatRouteUpstream(t, "boot")
 				targetA := newChatRouteUpstream(t, "a")
@@ -416,7 +416,7 @@ func TestNativeMessagesResolvesRosterRoute(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	boot := newChatRouteUpstream(t, "boot")
 	targetA := newChatRouteUpstream(t, "a")

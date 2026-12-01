@@ -89,7 +89,7 @@ func TestCanonicalToolNormalization(t *testing.T) {
 	}
 
 	adj := adjudicator.New(pol.Adjudicator)
-	abi.RegisterAdjudicator(0, adj)
+	registerTestAdjudicator(t, 0, adj)
 
 	// Pin the legacy strict posture explicitly: the zero-value mode now resolves
 	// to open, which would admit the unknown-footprint commands this witness denies.

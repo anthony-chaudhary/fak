@@ -57,7 +57,7 @@ func TestChatTemplateRender500TypedOnBothPaths(t *testing.T) {
 			abi.ResetForTest()
 			abi.RegisterRegionBackend(inlineBackend{})
 			abi.RegisterEngine("test", echoEngine{})
-			abi.RegisterAdjudicator(0, toolAdj{})
+			registerTestAdjudicator(t, 0, toolAdj{})
 
 			var hits int32
 			llama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

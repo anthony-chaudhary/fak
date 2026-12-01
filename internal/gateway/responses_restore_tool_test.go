@@ -110,7 +110,7 @@ func TestResponsesRestoreToolAutoAdvertise(t *testing.T) {
 func TestResponsesRestoreToolInBandInterception(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
-	abi.RegisterAdjudicator(1, readAdj{})
+	registerTestAdjudicator(t, 1, readAdj{})
 
 	srv := newTestServer(t)
 	const trace = "t-restore-in-band"

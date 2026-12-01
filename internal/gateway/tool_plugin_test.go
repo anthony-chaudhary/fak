@@ -36,7 +36,7 @@ func newPluginTestServer(t *testing.T, plugins []toolplugin.Plugin, preferences 
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
 	abi.RegisterEngine("mock", engine.MockEngine)
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 	srv, err := New(Config{EngineID: "test", Model: "test-model", VDSO: true, ToolPlugins: plugins, ToolPreferences: preferences})
 	if err != nil {
 		t.Fatalf("New: %v", err)

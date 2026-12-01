@@ -30,7 +30,7 @@ func TestGeminiGenerateContentAdjudicates(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	inbound := []byte(`{"contents":[{"role":"user","parts":[{"text":"call tools"}]}],` +
 		`"tools":[{"functionDeclarations":[{"name":"allow_a","parameters":{"type":"object"}},` +
@@ -140,7 +140,7 @@ func TestGeminiGenerateContentSurfacesAdmittedLivelockInBand(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	inbound := []byte(`{"contents":[{"role":"user","parts":[{"text":"call tools"}]}],` +
 		`"tools":[{"functionDeclarations":[{"name":"allow_loop","parameters":{"type":"object"}}]}]}`)
@@ -213,7 +213,7 @@ func TestGeminiStreamGenerateContentSynthesizesSSE(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	inbound := []byte(`{"contents":[{"role":"user","parts":[{"text":"call tools"}]}],` +
 		`"tools":[{"functionDeclarations":[{"name":"allow_a","parameters":{"type":"object"}},{"name":"deny_b","parameters":{"type":"object"}}]}]}`)
@@ -369,8 +369,8 @@ func TestGeminiResultFloorArmsExfilGate(t *testing.T) {
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
 	led := ifc.NewLedger()
-	abi.RegisterAdjudicator(0, toolAdj{})
-	abi.RegisterAdjudicator(30, ifc.NewSinkGate(led, ifc.Policy{}))
+	registerTestAdjudicator(t, 0, toolAdj{})
+	registerTestAdjudicator(t, 30, ifc.NewSinkGate(led, ifc.Policy{}))
 	abi.RegisterResultAdmitter(10, ctxmmu.New())
 	abi.RegisterResultAdmitter(20, ifc.NewStampGate(led, ifc.Policy{}))
 
@@ -438,7 +438,7 @@ func TestGeminiCachedContentTokenCountRelay(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	inbound := []byte(`{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}`)
 

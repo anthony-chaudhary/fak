@@ -112,7 +112,7 @@ func newRemoteMaintenanceTestServer(t *testing.T, allow bool) (*Server, *fakeRem
 	abi.RegisterEngine("test", echoEngine{})
 	abi.RegisterEngine("mock", engine.MockEngine)
 	adj := &remoteMaintenanceAdjudicator{allow: allow}
-	abi.RegisterAdjudicator(0, adj)
+	registerTestAdjudicator(t, 0, adj)
 	srv, err := New(Config{EngineID: "test", Model: "remote-maintenance-test", VDSO: true})
 	if err != nil {
 		t.Fatal(err)
@@ -302,7 +302,7 @@ func TestRemoteMaintenancePolicyRecognizedAliasesStillCrossCanonicalScopeFloors(
 					BlockedPathGlobs: []string{".aws/"},
 				}
 				runtime := policy.Runtime{Adjudicator: floor}
-				abi.RegisterAdjudicator(0, adjudicator.New(floor))
+				registerTestAdjudicator(t, 0, adjudicator.New(floor))
 				srv, err := New(Config{EngineID: "test", Model: "remote-maintenance-alias-floor", VDSO: true, PolicyRuntime: &runtime})
 				if err != nil {
 					t.Fatal(err)
@@ -333,7 +333,7 @@ func TestRemoteMaintenancePolicyRecognizedAliasesStillCrossCanonicalScopeFloors(
 				Deny:    map[string]abi.ReasonCode{alias: abi.ReasonPolicyBlock},
 			}
 			runtime := policy.Runtime{Adjudicator: floor}
-			abi.RegisterAdjudicator(0, adjudicator.New(floor))
+			registerTestAdjudicator(t, 0, adjudicator.New(floor))
 			srv, err := New(Config{EngineID: "test", Model: "remote-maintenance-alias-deny", VDSO: true, PolicyRuntime: &runtime})
 			if err != nil {
 				t.Fatal(err)
@@ -359,7 +359,7 @@ func TestRemoteMaintenanceExemptionDoesNotAdmitOrdinaryBash(t *testing.T) {
 	engine := &countingRemoteMaintenanceEngine{}
 	abi.RegisterEngine("test", engine)
 	abi.RegisterEngine("mock", engine)
-	abi.RegisterAdjudicator(0, adjudicator.New(adjudicator.Policy{
+	registerTestAdjudicator(t, 0, adjudicator.New(adjudicator.Policy{
 		Posture: adjudicator.PostureFailClosed,
 		Allow:   map[string]bool{remoteMaintenanceTool: true, "Bash": true},
 	}))
@@ -434,7 +434,7 @@ func TestRemoteMaintenanceTrustedScopeCrossesApplicablePathFloors(t *testing.T) 
 				SelfModifyGlobs:  []string{".fak/guard/"},
 				BlockedPathGlobs: []string{"/etc/", ".aws/", ".env", ".npmrc", ".kube/config"},
 			}
-			abi.RegisterAdjudicator(0, adjudicator.New(policy))
+			registerTestAdjudicator(t, 0, adjudicator.New(policy))
 			srv, err := New(Config{EngineID: "test", Model: "remote-maintenance-floor-test", VDSO: true})
 			if err != nil {
 				t.Fatal(err)
@@ -540,7 +540,7 @@ func TestRemoteMaintenanceLazyDefaultInvalidContextDeniesInvocationWithoutBricki
 			engine := &countingRemoteMaintenanceEngine{}
 			abi.RegisterEngine("test", engine)
 			abi.RegisterEngine("mock", engine)
-			abi.RegisterAdjudicator(0, &remoteMaintenanceAdjudicator{allow: true})
+			registerTestAdjudicator(t, 0, &remoteMaintenanceAdjudicator{allow: true})
 			srv, err := New(Config{EngineID: "test", Model: "remote-maintenance-default-context", VDSO: true})
 			if err != nil {
 				t.Fatalf("base startup was bricked by optional context: %v", err)
@@ -604,7 +604,7 @@ func TestRemoteMaintenanceLazyDefaultNativeAuthorityDirectMCP(t *testing.T) {
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
 	abi.RegisterEngine("mock", engine.MockEngine)
-	abi.RegisterAdjudicator(0, adjudicator.New(shippedPolicy))
+	registerTestAdjudicator(t, 0, adjudicator.New(shippedPolicy))
 	srv, err := New(Config{EngineID: "test", Model: "remote-maintenance-native-authority", VDSO: true})
 	if err != nil {
 		t.Fatal(err)

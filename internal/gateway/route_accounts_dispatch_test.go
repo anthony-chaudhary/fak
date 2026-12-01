@@ -29,8 +29,8 @@ func acctServer(t *testing.T, m *modelroute.Manifest, roster *modelroute.Roster,
 	for route, e := range engines {
 		abi.RegisterEngine(route, e) // keyed on the ACCOUNT-resolved EngineRoute string
 	}
-	abi.RegisterAdjudicator(0, toolAdj{}) // allow*/deny* by tool-name prefix
-	engine.RegisterResidencyGate()        // the REAL residency floor (rank 12)
+	registerTestAdjudicator(t, 0, toolAdj{}) // allow*/deny* by tool-name prefix
+	engine.RegisterResidencyGate()           // the REAL residency floor (rank 12)
 	srv, err := New(Config{EngineID: "test", Model: "m", VDSO: true, RouteManifest: m, RouteAccounts: roster})
 	if err != nil {
 		t.Fatalf("New: %v", err)

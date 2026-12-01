@@ -38,7 +38,7 @@ import (
 func TestGatewayDrivesContinuousBatchingScheduler(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
-	abi.RegisterAdjudicator(0, toolAdj{}) // allow* dispatch to the engine, deny* refuse
+	registerTestAdjudicator(t, 0, toolAdj{}) // allow* dispatch to the engine, deny* refuse
 
 	// One shared synthetic checkpoint, driven two ways through the SAME EngineDriver
 	// seam: the continuous-batching scheduler (batched) and the per-request in-kernel

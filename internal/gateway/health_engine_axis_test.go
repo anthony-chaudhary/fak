@@ -39,7 +39,7 @@ func TestHealthzEngineFieldNamesDispatchAxis(t *testing.T) {
 	// restore it so the trap case below can construct a server whose dispatch
 	// engine id reads "mock" while a real backend answers chat.
 	abi.RegisterEngine("mock", engine.MockEngine)
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 	srv, err := New(Config{
 		EngineID: "test",
 		Model:    "test-model",

@@ -156,7 +156,7 @@ func newTestServer(t *testing.T) *Server {
 	// construct servers with EngineID "mock" directly and rely on the package-init
 	// invariant that it is always registered.
 	abi.RegisterEngine("mock", engine.MockEngine)
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 	// The fixture pins the LEGACY strict lease-admission posture explicitly: the
 	// zero-value mode now resolves to open (the going-forward default), and the
 	// suite's refusal expectations were written against the shipped strict floor.
@@ -395,7 +395,7 @@ func TestHTTPQuarantineSurfaced(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 	abi.RegisterResultAdmitter(0, quarantineAdmitter{})
 	srv, err := New(Config{EngineID: "test", Model: "m", VDSO: true})
 	if err != nil {
@@ -490,7 +490,7 @@ func TestHealthReportsMockPlanner(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	// Silent-fallback path: planner:"mock" + a loud, captured startup warning.
 	var warn strings.Builder
@@ -543,7 +543,7 @@ func TestGatewayReplicaBaseURLsKeyedProxy(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	mkUpstream := func(name string, hits *int) *httptest.Server {
 		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -613,7 +613,7 @@ func TestGatewayReplicaBaseURLValidation(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	_, err := New(Config{
 		EngineID:        "test",
@@ -631,7 +631,7 @@ func TestGatewayReplicaCacheResetRequiresExplicitControlURL(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	_, err := New(Config{
 		EngineID:          "test",
@@ -664,7 +664,7 @@ func TestHTTPAuth(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 	srv, err := New(Config{EngineID: "test", Model: "m", RequireKey: "sekret"})
 	if err != nil {
 		t.Fatal(err)
@@ -833,7 +833,7 @@ func TestChatProxyProviderAdaptersEndToEnd(t *testing.T) {
 			abi.ResetForTest()
 			abi.RegisterRegionBackend(inlineBackend{})
 			abi.RegisterEngine("test", echoEngine{})
-			abi.RegisterAdjudicator(0, toolAdj{})
+			registerTestAdjudicator(t, 0, toolAdj{})
 
 			upstreamHits := 0
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -918,7 +918,7 @@ func TestAnthropicMessagesPassthroughPreservesCacheAndAdjudicates(t *testing.T) 
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	inbound := []byte(`{"model":"claude-test","max_tokens":4096,` +
 		`"system":[{"type":"text","text":"You are a coding agent.","cache_control":{"type":"ephemeral"}}],` +
@@ -993,7 +993,7 @@ func TestAnthropicMessagesGuardRecoveryPromptInjectedOnce(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	var upstreamBodies [][]byte
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1075,7 +1075,7 @@ func TestAnthropicMessagesPinnedOAuthSubscription(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	inbound := []byte(`{"model":"claude-test","max_tokens":64,` +
 		`"system":[{"type":"text","text":"You are Claude Code, Anthropic's official CLI for Claude."}],` +
@@ -1133,7 +1133,7 @@ func TestChatProxyLiftsTextToolCallsBeforeAdjudication(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	upstreamHits := 0
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1252,7 +1252,7 @@ func TestChatProxyOpenAICompatibleAliasIsHostAgnostic(t *testing.T) {
 			abi.ResetForTest()
 			abi.RegisterRegionBackend(inlineBackend{})
 			abi.RegisterEngine("test", echoEngine{})
-			abi.RegisterAdjudicator(0, toolAdj{})
+			registerTestAdjudicator(t, 0, toolAdj{})
 
 			upstreamHits := 0
 			expectedPath := strings.TrimRight(c.basePrefix, "/") + "/chat/completions"
@@ -1380,7 +1380,7 @@ func TestChatProxyOpenAICompatibleObjectArgumentsAreHostAgnostic(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	upstreamHits := 0
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1455,7 +1455,7 @@ func TestChatProxyOpenAICompatibleStreamModeStreamsAdjudicatedCalls(t *testing.T
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	upstreamHits := 0
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1823,7 +1823,7 @@ func TestChatProxyOpenAICompatibleHostProfileConformance(t *testing.T) {
 			abi.ResetForTest()
 			abi.RegisterRegionBackend(inlineBackend{})
 			abi.RegisterEngine("test", echoEngine{})
-			abi.RegisterAdjudicator(0, toolAdj{})
+			registerTestAdjudicator(t, 0, toolAdj{})
 
 			upstreamHits := 0
 			expectedPath := strings.TrimRight(c.basePrefix, "/") + "/chat/completions"
@@ -1978,7 +1978,7 @@ func TestChatProxyOpenAICompatibleToolResultsAreQuarantinedPreSend(t *testing.T)
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	upstreamHits := 0
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2089,7 +2089,7 @@ func TestChatProxyForwardsClientModelAndEchoesServedModel(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	var gotModel string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2151,7 +2151,7 @@ func TestChatProxyUnknownModelSurfacesUpstream404(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	upstreamHits := 0
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2201,7 +2201,7 @@ func TestChatProxyUnreachableUpstreamFailsFast(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	// A guaranteed-refused address: bind a loopback port, then release it so
 	// nothing is listening when the planner dials it.
@@ -2680,7 +2680,7 @@ func TestAuthRejectsBareTokenWithoutScheme(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 	srv, err := New(Config{EngineID: "test", Model: "m", RequireKey: "sekret"})
 	if err != nil {
 		t.Fatal(err)
@@ -3159,7 +3159,7 @@ func TestGatewayReplicaBaseURLsSelectiveHedge(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	var slowHits, fastHits atomic.Int64
 	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -3215,7 +3215,7 @@ func TestGatewayRejectsUnknownSoftSlotPolicy(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	_, err := New(Config{
 		EngineID:            "test",

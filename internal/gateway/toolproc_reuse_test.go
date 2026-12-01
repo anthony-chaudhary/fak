@@ -55,7 +55,7 @@ func newBareReuseServer(t *testing.T) *Server {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, allowAllAdj{})
+	registerTestAdjudicator(t, 0, allowAllAdj{})
 	abi.RegisterResultAdmitter(10, ctxmmu.New())
 	// ResetForTest clears reg.reasons, and the REUSE_* vocabulary is registered by
 	// toolprocgate's package INIT — which already ran, and does not run again. Without

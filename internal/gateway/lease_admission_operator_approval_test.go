@@ -38,7 +38,7 @@ func (a approvedBashAdj) Adjudicate(ctx context.Context, call *abi.ToolCall) abi
 func TestLeaseAdmissionHonorsOperatorApproval(t *testing.T) {
 	const approved = "rm -rf build"
 	newTestServer(t)
-	abi.RegisterAdjudicator(-1, approvedBashAdj{approvedCmd: approved})
+	registerTestAdjudicator(t, -1, approvedBashAdj{approvedCmd: approved})
 	// Pin the legacy strict posture explicitly: the zero-value mode now resolves to
 	// open, which would admit the unapproved call this witness refuses.
 	srv, err := New(Config{EngineID: "test", Model: "test-model", VDSO: true, WorkspaceAdmission: string(WorkspaceAdmissionStrict)})

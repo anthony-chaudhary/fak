@@ -60,7 +60,7 @@ func TestFeatureTrackerHTTPRecordsOnlyExecutedContextTransforms(t *testing.T) {
 			abi.RegisterRegionBackend(inlineBackend{})
 			abi.RegisterEngine("test", echoEngine{})
 			abi.RegisterEngine("mock", engine.MockEngine)
-			abi.RegisterAdjudicator(0, toolAdj{})
+			registerTestAdjudicator(t, 0, toolAdj{})
 
 			var mu sync.Mutex
 			var outbound [][]byte

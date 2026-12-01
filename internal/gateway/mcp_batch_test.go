@@ -50,7 +50,7 @@ func newBatchReadServer(t *testing.T, dir string, adj abi.Adjudicator) *Server {
 	t.Helper()
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
-	abi.RegisterAdjudicator(0, adj)
+	registerTestAdjudicator(t, 0, adj)
 	agent.RegisterReadEngine(dir)
 	v := vdso.New(vdso.DefaultCacheSize)
 	v.SetGranularity(vdso.Resource)

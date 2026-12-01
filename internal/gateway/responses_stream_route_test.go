@@ -68,7 +68,7 @@ func TestResponsesLiveHonorsAuthenticatedRosterRoute(t *testing.T) {
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
 	abi.RegisterEngine("mock", engine.MockEngine)
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 	boot, bootCalls := newResponsesRouteWire(t, "boot")
 	a, aCalls := newResponsesRouteWire(t, "a")
 	b, bCalls := newResponsesRouteWire(t, "b")

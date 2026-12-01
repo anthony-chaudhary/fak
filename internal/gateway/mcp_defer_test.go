@@ -20,7 +20,7 @@ func newDeferServer(t *testing.T, defer_ bool) *Server {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 	srv, err := New(Config{EngineID: "test", Model: "test-model", VDSO: true, DeferMCPTools: defer_})
 	if err != nil {
 		t.Fatalf("New(defer=%v): %v", defer_, err)

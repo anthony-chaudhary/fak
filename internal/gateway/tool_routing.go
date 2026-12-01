@@ -113,6 +113,24 @@ func adjudicateErrorCode(err error) string {
 }
 
 func (s *Server) adjudicateWithSeq(ctx context.Context, tool, rawArgs string, readOnly bool, witness, traceID string, callSeq uint64) (wv WireVerdict, repaired string, err error) {
+	wv, repaired, _, _, err = s.adjudicateWithSeqGen(ctx, tool, rawArgs, readOnly, witness, traceID, callSeq)
+	return wv, repaired, err
+}
+
+// adjudicateWithSeqGen is adjudicateWithSeq that also reports the adjudication-generation
+// span this call occupied (#3947). from is the generation read on entry; gen is the
+// generation this adjudication produced when it completed. The completion increment and its
+// capture are one atomic op (noteAdjudicationDone), so gen is the value this call stamped
+// and cannot be advanced by a sibling between the verdict and a later read.
+func (s *Server) adjudicateWithSeqGen(ctx context.Context, tool, rawArgs string, readOnly bool, witness, traceID string, callSeq uint64) (wv WireVerdict, repaired string, from, gen uint64, err error) {
+	from = s.adjudicationCount()
+	// gen is written by this deferred completion after the return values are set.
+	defer func() { gen = s.noteAdjudicationDone() }()
+	wv, repaired, err = s.adjudicateWithSeqCore(ctx, tool, rawArgs, readOnly, witness, traceID, callSeq)
+	return wv, repaired, from, 0, err
+}
+
+func (s *Server) adjudicateWithSeqCore(ctx context.Context, tool, rawArgs string, readOnly bool, witness, traceID string, callSeq uint64) (wv WireVerdict, repaired string, err error) {
 	start := time.Now()
 	opTrace, opTool := traceID, tool
 	defer func() {

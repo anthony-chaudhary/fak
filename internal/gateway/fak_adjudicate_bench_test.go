@@ -15,7 +15,7 @@ func newAdjudicateBenchmarkServer(b *testing.B) *Server {
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
 	abi.RegisterEngine("mock", engine.MockEngine)
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(b, 0, toolAdj{})
 	srv, err := New(Config{EngineID: "test", Model: "test-model", VDSO: true})
 	if err != nil {
 		b.Fatalf("New: %v", err)

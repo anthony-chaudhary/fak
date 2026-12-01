@@ -42,7 +42,7 @@ func TestRetryCeiling_OverCeilingCapSurfacesTruthfulFast(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	// The upstream answers the shape from the evidence log: a cap 429 naming a reset far
 	// beyond anything a wrapped client can hold a request open for (4200s = 1h10m).
@@ -136,7 +136,7 @@ func TestRetryCeiling_UnderCeilingWaitStillAbsorbsInHandler(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	var hits int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

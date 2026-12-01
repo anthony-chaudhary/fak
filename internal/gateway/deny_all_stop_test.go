@@ -212,7 +212,7 @@ func TestAnthropicStreamRetryablePolicyDenyDoesNotCountDenyAllStop(t *testing.T)
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	inbound := []byte(`{"model":"claude-test","max_tokens":64,"stream":true,` +
 		`"tools":[{"name":"deny_b","input_schema":{"type":"object"}}],` +

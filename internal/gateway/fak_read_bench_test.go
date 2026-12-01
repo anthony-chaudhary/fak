@@ -15,7 +15,7 @@ func benchmarkFakReadServer(b *testing.B, root string, cache bool) *Server {
 	b.Helper()
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
-	abi.RegisterAdjudicator(0, readAdj{})
+	registerTestAdjudicator(b, 0, readAdj{})
 	agent.RegisterReadEngine(root)
 	if cache {
 		v := vdso.New(vdso.DefaultCacheSize)

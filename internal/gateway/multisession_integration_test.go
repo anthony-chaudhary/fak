@@ -39,7 +39,7 @@ func setupMultiSessionTestServer(t *testing.T, tbl *session.Table, sched *sessio
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
 	abi.RegisterEngine("mock", engine.MockEngine)
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	srv, err := New(Config{
 		EngineID:  "test",

@@ -119,7 +119,7 @@ func (qwenTestAdj) Adjudicate(ctx context.Context, c *abi.ToolCall) abi.Verdict 
 func newQwenTestServer(t *testing.T) *Server {
 	t.Helper()
 	srv := newTestServer(t)
-	abi.RegisterAdjudicator(0, qwenTestAdj{})
+	registerTestAdjudicator(t, 0, qwenTestAdj{})
 	return srv
 }
 

@@ -27,7 +27,7 @@ func newStepobsTestServer(t *testing.T) *httptest.Server {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	srv, err := New(Config{
 		EngineID:      "test",
@@ -315,7 +315,7 @@ func TestNonNativeServeRendersNoEngineStepFamilies(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 	srv, err := New(Config{EngineID: "test", Model: "api-default"})
 	if err != nil {
 		t.Fatal(err)

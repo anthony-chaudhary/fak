@@ -32,7 +32,7 @@ func openCodeSchemaServer(t *testing.T) (*Server, *adjudicator.Adjudicator) {
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("mock", engine.MockEngine)
 	monitor := adjudicator.New(adjudicator.DevAgentPolicy())
-	abi.RegisterAdjudicator(100, monitor)
+	registerTestAdjudicator(t, 100, monitor)
 	srv, err := New(Config{EngineID: "mock", Model: "fixture"})
 	if err != nil {
 		t.Fatal(err)
@@ -281,7 +281,7 @@ func TestOpenCodeEditFileStreamUsesAdvertisedEditDialect(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(100, adjudicator.New(adjudicator.DevAgentPolicy()))
+	registerTestAdjudicator(t, 100, adjudicator.New(adjudicator.DevAgentPolicy()))
 	srv, err := New(Config{EngineID: "test", Model: "x:model", BaseURL: upstream.URL, Provider: "openai-compatible"})
 	if err != nil {
 		t.Fatal(err)

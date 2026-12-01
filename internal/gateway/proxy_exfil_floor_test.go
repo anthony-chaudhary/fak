@@ -39,8 +39,8 @@ func TestChatProxyResultTaintGatesProposedExfil(t *testing.T) {
 	// sink-gate sharing one ledger with the result-side source-stamp, so the only
 	// thing that can refuse the egress call is a tainted session.
 	led := ifc.NewLedger()
-	abi.RegisterAdjudicator(0, toolAdj{})
-	abi.RegisterAdjudicator(30, ifc.NewSinkGate(led, ifc.Policy{}))
+	registerTestAdjudicator(t, 0, toolAdj{})
+	registerTestAdjudicator(t, 30, ifc.NewSinkGate(led, ifc.Policy{}))
 	abi.RegisterResultAdmitter(10, ctxmmu.New())
 	abi.RegisterResultAdmitter(20, ifc.NewStampGate(led, ifc.Policy{}))
 

@@ -949,6 +949,9 @@ type Server struct {
 	originSeq     map[string]uint64
 	originSeqByID map[string]uint64
 	originSeqNext uint64
+	// adjudicationGen counts completed adjudications on this server. A served-hit
+	// probe verdict is reusable at fall-through only while this has not moved (#3947).
+	adjudicationGen uint64
 
 	// resumeProj holds the resume PROJECTED-vs-OBSERVED RESIDUAL accumulators (#941), a
 	// self-contained metric family (resume_projection.go) the host's opt-in resume hook folds one

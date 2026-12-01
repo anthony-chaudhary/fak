@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -65,17 +66,48 @@ func findRepoRootForConvergence(t *testing.T) string {
 	}
 }
 
+// abiImportNames returns the identifiers under which file binds the internal/abi package:
+// the package name for an unaliased import, or the alias for an aliased one. Dot and
+// blank imports bind no selector and are skipped.
+func abiImportNames(file *ast.File) map[string]bool {
+	names := map[string]bool{}
+	for _, imp := range file.Imports {
+		p, err := strconv.Unquote(imp.Path.Value)
+		if err != nil || !(p == "internal/abi" || strings.HasSuffix(p, "/internal/abi")) {
+			continue
+		}
+		name := "abi"
+		if imp.Name != nil {
+			name = imp.Name.Name
+		}
+		if name == "_" || name == "." {
+			continue
+		}
+		names[name] = true
+	}
+	return names
+}
+
 func discoverRegisteredGates(t *testing.T, root string) []registeredGate {
 	t.Helper()
 	var gates []registeredGate
-	internalDir := filepath.Join(root, "internal")
 
+	// The walk covers the whole module, not just internal/: a gate registered from cmd/,
+	// pkg/ or tools/ is as much a security gate as one under internal/. Hidden directories
+	// (.git, .worktrees, .claude) and vendored or scratch trees are not module source.
 	fset := token.NewFileSet()
-	err := filepath.Walk(internalDir, func(path string, info os.FileInfo, err error) error {
+	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
-		if info.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+		if info.IsDir() {
+			name := info.Name()
+			if path != root && (strings.HasPrefix(name, ".") || name == "vendor" || name == "node_modules" || name == "_scratch") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 			return nil
 		}
 
@@ -84,15 +116,11 @@ func discoverRegisteredGates(t *testing.T, root string) []registeredGate {
 			return nil
 		}
 
-		// Check if file imports internal/abi
-		hasABI := false
-		for _, imp := range node.Imports {
-			if strings.Contains(imp.Path.Value, "internal/abi") {
-				hasABI = true
-				break
-			}
-		}
-		if !hasABI {
+		// The file's selectors that name the abi package: the import path decides it, not
+		// the identifier, so an aliased import (`fakabi "…/internal/abi"`) is still
+		// recognized and a local variable merely spelled `abi` is not.
+		abiNames := abiImportNames(node)
+		if len(abiNames) == 0 {
 			return nil
 		}
 
@@ -115,7 +143,7 @@ func discoverRegisteredGates(t *testing.T, root string) []registeredGate {
 				return true
 			}
 			pkgIdent, ok := sel.X.(*ast.Ident)
-			if !ok || pkgIdent.Name != "abi" {
+			if !ok || !abiNames[pkgIdent.Name] {
 				return true
 			}
 

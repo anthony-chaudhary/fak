@@ -357,8 +357,8 @@ func TestResponsesInputTextArrayStillTransitsResultFloor(t *testing.T) {
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
 	led := ifc.NewLedger()
-	abi.RegisterAdjudicator(0, toolAdj{})
-	abi.RegisterAdjudicator(30, ifc.NewSinkGate(led, ifc.Policy{}))
+	registerTestAdjudicator(t, 0, toolAdj{})
+	registerTestAdjudicator(t, 30, ifc.NewSinkGate(led, ifc.Policy{}))
 	abi.RegisterResultAdmitter(10, ctxmmu.New())
 	abi.RegisterResultAdmitter(20, ifc.NewStampGate(led, ifc.Policy{}))
 
@@ -400,8 +400,8 @@ func TestResponsesInboundResultGatesProposedExfil(t *testing.T) {
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
 	led := ifc.NewLedger()
-	abi.RegisterAdjudicator(0, toolAdj{})
-	abi.RegisterAdjudicator(30, ifc.NewSinkGate(led, ifc.Policy{}))
+	registerTestAdjudicator(t, 0, toolAdj{})
+	registerTestAdjudicator(t, 30, ifc.NewSinkGate(led, ifc.Policy{}))
 	abi.RegisterResultAdmitter(10, ctxmmu.New())
 	abi.RegisterResultAdmitter(20, ifc.NewStampGate(led, ifc.Policy{}))
 

@@ -15,7 +15,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/anthony-chaudhary/fak/internal/abi"
 	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
@@ -48,7 +47,7 @@ func TestResponsesToolElisionAndCASRestoreDogfoodProbe(t *testing.T) {
 	t.Setenv("FAK_CTXRESTORE_CAS_DIR", casDir)
 
 	srv := newTestServer(t)
-	abi.RegisterAdjudicator(1, readAdj{})
+	registerTestAdjudicator(t, 1, readAdj{})
 	const trace = "t-dogfood-responses-cas-restore"
 
 	largePayload := "LARGE_DOGFOOD_PAYLOAD_START: " + strings.Repeat("W", 40<<10) + " :END"

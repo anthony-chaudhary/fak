@@ -44,7 +44,7 @@ func newIsolationServer(t *testing.T) (*Server, *vdso.VDSO) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", principalEngine{})
-	abi.RegisterAdjudicator(0, allowAllAdj{})
+	registerTestAdjudicator(t, 0, allowAllAdj{})
 
 	v := vdso.New(vdso.DefaultCacheSize)
 	abi.RegisterFastPath(1, v)

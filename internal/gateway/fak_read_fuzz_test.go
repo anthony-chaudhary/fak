@@ -22,7 +22,7 @@ func FuzzFakReadPayloadRoundTrip(f *testing.F) {
 		}
 		abi.ResetForTest()
 		abi.RegisterRegionBackend(inlineBackend{})
-		abi.RegisterAdjudicator(0, readAdj{})
+		registerTestAdjudicator(t, 0, readAdj{})
 		root := t.TempDir()
 		agent.RegisterReadEngine(root)
 		path := filepath.Join(root, name)

@@ -17,7 +17,7 @@ import (
 func TestGatewayCanceledRequestContextCancelsInKernelDecode(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	sched := modelengine.NewNativeScheduler(model.NewSynthetic(modelengine.SyntheticConfig()))
 	t.Cleanup(sched.Close)

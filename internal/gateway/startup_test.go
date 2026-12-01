@@ -23,7 +23,7 @@ func newTestServerWithConfig(t *testing.T, cfg Config) *Server {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 	srv, err := New(cfg)
 	if err != nil {
 		t.Fatalf("New: %v", err)

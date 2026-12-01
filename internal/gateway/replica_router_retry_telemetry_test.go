@@ -45,7 +45,7 @@ func TestReplicaDispatchRetryTelemetry(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	srv, err := New(Config{
 		EngineID:        "test",

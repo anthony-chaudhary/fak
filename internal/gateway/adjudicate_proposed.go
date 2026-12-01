@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
@@ -135,8 +136,22 @@ func (s *Server) adjudicateProposedServed(ctx context.Context, calls []agent.Too
 		calls, _ = gateInboundAuthority(p, calls)
 	}
 	pass := make([]agent.ToolCall, 0, len(calls))
+	// passOrigin[k] is the position in calls of pass[k]. That position is the call's
+	// memo identity (#3947): tool-call ids are model-supplied and may be empty or reused,
+	// so only the exact call that was probed can reuse its own served-hit verdict.
+	passOrigin := make([]int, 0, len(calls))
 	var served []string
-	for _, tc := range calls {
+	// verdicts is the per-turn memo of adjudications a served-hit probe already ran
+	// (#3947), keyed by call position: a call that falls through to adjudicateProposed
+	// reuses the verdict of its own probe and of no other call.
+	verdicts := servedVerdicts{}
+	for i, tc := range calls {
+		// keep queues this call for the ordinary adjudication path, tagged with its
+		// position so the memo lookup there names this exact call.
+		keep := func(c agent.ToolCall) {
+			pass = append(pass, c)
+			passOrigin = append(passOrigin, i)
+		}
 		tool := tc.Function.Name
 		argsDigest := guardrsi.ArgsDigest(tc.Function.Arguments)
 		if strings.EqualFold(tool, "read") && conflictingReadPathArguments(tc.Function.Arguments) {
@@ -149,7 +164,7 @@ func (s *Server) adjudicateProposedServed(ctx context.Context, calls []agent.Too
 		// Client-owned restores retain their call ID and ordinary MCP execution;
 		// converting either kind into assistant prose would terminate the task.
 		if ctx.Value(responsesRestoreContextKey{}) != nil && isRestoreTool(tool) {
-			pass = append(pass, tc)
+			keep(tc)
 			continue
 		}
 		// Force-fresh / model cache-control directives (#_fak_fresh, _fak_max_age_ms, _fak_reuse_only):
@@ -161,9 +176,13 @@ func (s *Server) adjudicateProposedServed(ctx context.Context, calls []agent.Too
 			if probeArgs != tc.Function.Arguments {
 				tc.Function.Arguments = probeArgs
 			}
-			pass = append(pass, tc)
+			keep(tc)
 			continue
 		}
+		// The served-hit probe keys its memo on the directive-stripped arguments, the same
+		// arguments the fall-through adjudicates, so the memo lookup can match (#3947).
+		probeTC := tc
+		probeTC.Function.Arguments = probeArgs
 		missOrFallback := func() {
 			if reuseOnly {
 				served = append(served, fmt.Sprintf("[fak] %s (cache miss; _fak_reuse_only=true — skipped fresh execution; re-call without _fak_reuse_only to run fresh)", tool))
@@ -179,7 +198,7 @@ func (s *Server) adjudicateProposedServed(ctx context.Context, calls []agent.Too
 			if probeArgs != tc.Function.Arguments {
 				tc.Function.Arguments = probeArgs
 			}
-			pass = append(pass, tc)
+			keep(tc)
 		}
 		// Child creation must reach ordinary adjudication, including its depth
 		// cap, even when a namespace looks read-only or reuse sees read-shaped
@@ -188,7 +207,7 @@ func (s *Server) adjudicateProposedServed(ctx context.Context, calls []agent.Too
 			if probeArgs != tc.Function.Arguments {
 				tc.Function.Arguments = probeArgs
 			}
-			pass = append(pass, tc)
+			keep(tc)
 			continue
 		}
 		// TOOLPROC REUSE PROBE (#5119) — the content-keyed twin of the vDSO name probe
@@ -204,7 +223,7 @@ func (s *Server) adjudicateProposedServed(ctx context.Context, calls []agent.Too
 		// up to its max-age ceiling. Unarmed — the default — reuseServe is one lock-free
 		// map probe and a nil check, so the pre-#5119 path stays byte-identical.
 		if body, meta, ok := s.reuseServe(ctx, tool, probeArgs); ok && !hitExceedsModelMaxAge(meta, maxAgeMS, hasMaxAge) {
-			if serve, refusal := s.admitServedHit(ctx, tc, argsDigest, reqTrace); !serve {
+			if serve, refusal := s.admitServedHit(ctx, probeTC, i, argsDigest, reqTrace, verdicts); !serve {
 				if refusal != nil {
 					dropped++
 					adjs = append(adjs, *refusal)
@@ -267,7 +286,7 @@ func (s *Server) adjudicateProposedServed(ctx context.Context, calls []agent.Too
 				// verdict refuses here; the default posture's DEFAULT_DENY fall-through does
 				// not, so restores stay served on the default-open floor. The refusal is a
 				// dropped adjudication and restoreContext never runs.
-				if refusal := s.restoreExplicitDeny(ctx, tc, argsDigest, reqTrace); refusal != nil {
+				if refusal := s.restoreExplicitDeny(ctx, probeTC, i, argsDigest, reqTrace, verdicts); refusal != nil {
 					dropped++
 					adjs = append(adjs, *refusal)
 					continue
@@ -327,7 +346,7 @@ func (s *Server) adjudicateProposedServed(ctx context.Context, calls []agent.Too
 			missOrFallback()
 			continue
 		}
-		if serve, refusal := s.admitServedHit(ctx, tc, argsDigest, reqTrace); !serve {
+		if serve, refusal := s.admitServedHit(ctx, probeTC, i, argsDigest, reqTrace, verdicts); !serve {
 			if refusal != nil {
 				dropped++
 				adjs = append(adjs, *refusal)
@@ -345,7 +364,7 @@ func (s *Server) adjudicateProposedServed(ctx context.Context, calls []agent.Too
 		adjs = append(adjs, ToolAdjudication{ToolCallID: tc.ID, Tool: tool, ArgsDigest: argsDigest, Admitted: true,
 			Verdict: WireVerdict{Kind: "ALLOW", Reason: "SERVED_INLINE", By: "vdso"}})
 	}
-	kept, adjs2, passDropped := s.adjudicateProposed(ctx, pass, reqTrace)
+	kept, adjs2, passDropped := s.adjudicateProposedMemo(ctx, pass, passOrigin, reqTrace, verdicts)
 	dropped += passDropped
 	adjs = append(adjs, adjs2...)
 	fusedIDs := s.annotateToolLivelock(reqTrace, adjs)
@@ -379,15 +398,22 @@ func (s *Server) adjudicateProposedServed(ctx context.Context, calls []agent.Too
 // redaction, command sidestep) or build error returns (false, nil) so the call
 // takes the ordinary adjudicateProposed path, which owns repaired arguments and
 // MALFORMED handling.
-func (s *Server) admitServedHit(ctx context.Context, tc agent.ToolCall, argsDigest, reqTrace string) (bool, *ToolAdjudication) {
+func (s *Server) admitServedHit(ctx context.Context, tc agent.ToolCall, origin int, argsDigest, reqTrace string, verdicts servedVerdicts) (bool, *ToolAdjudication) {
 	if s.k == nil {
 		return false, nil
 	}
 	tool := advertisedClientToolName(ctx, tc.Function.Name)
-	wv, _, err := s.adjudicate(ctx, tool, clientToolPolicyArguments(tool, tc.Function.Arguments), false, "", reqTrace)
+	policyArgs := clientToolPolicyArguments(tool, tc.Function.Arguments)
+	// The probe takes its own sequence number and hands it to the adjudicator. A
+	// fall-through that reuses this verdict records that same number (#3947).
+	seq := s.nextOriginSeq()
+	wv, repaired, from, gen, err := s.adjudicateWithSeqGen(ctx, tool, policyArgs, false, "", reqTrace, seq)
 	if err != nil {
 		return false, nil
 	}
+	// Remember the verdict this probe paid for, keyed by this call's position. A
+	// non-serving TRANSFORM falls through to adjudicateProposed, which must reuse it.
+	verdicts.remember(origin, servedVerdict{tool: tool, policyArgs: policyArgs, wv: wv, repaired: repaired, seq: seq, from: from, gen: gen})
 	switch wv.Kind {
 	case "ALLOW":
 		return true, nil
@@ -408,12 +434,18 @@ func (s *Server) admitServedHit(ctx context.Context, tc agent.ToolCall, argsDige
 // is configured: the error may hide an operator Deny, so the restore is refused with
 // ReasonRestoreAdjudicateError. With no adjudicator registered there is no rule to
 // bind and the restore keeps serving.
-func (s *Server) restoreExplicitDeny(ctx context.Context, tc agent.ToolCall, argsDigest, reqTrace string) *ToolAdjudication {
+//
+// The verdict is remembered in verdicts (#3949): when the inline serve fails and the
+// call falls through to adjudicateProposed, that path reuses this verdict instead of
+// adjudicating the same call a second time.
+func (s *Server) restoreExplicitDeny(ctx context.Context, tc agent.ToolCall, origin int, argsDigest, reqTrace string, verdicts servedVerdicts) *ToolAdjudication {
 	if s.k == nil {
 		return nil
 	}
 	tool := advertisedClientToolName(ctx, tc.Function.Name)
-	wv, _, err := s.adjudicate(ctx, tool, clientToolPolicyArguments(tool, tc.Function.Arguments), false, "", reqTrace)
+	policyArgs := clientToolPolicyArguments(tool, tc.Function.Arguments)
+	seq := s.nextOriginSeq()
+	wv, repaired, from, gen, err := s.adjudicateWithSeqGen(ctx, tool, policyArgs, false, "", reqTrace, seq)
 	if err != nil {
 		if len(abi.Adjudicators()) > 0 {
 			return &ToolAdjudication{ToolCallID: tc.ID, Tool: tool, ArgsDigest: argsDigest, Admitted: false,
@@ -421,6 +453,7 @@ func (s *Server) restoreExplicitDeny(ctx context.Context, tc agent.ToolCall, arg
 		}
 		return nil
 	}
+	verdicts.remember(origin, servedVerdict{tool: tool, policyArgs: policyArgs, wv: wv, repaired: repaired, seq: seq, from: from, gen: gen})
 	if wv.Kind != "DENY" || wv.Reason != "POLICY_BLOCK" {
 		return nil
 	}
@@ -822,7 +855,93 @@ func denyAllFingerprint(adjs []ToolAdjudication) string {
 	return strings.Join(pairs, "\x1e")
 }
 
+// servedVerdict is one adjudication a served-hit probe already ran for a proposed call.
+// policyArgs is the exact policy-argument string it was run on, and seq is the sequence
+// number the adjudicator saw: the memo is only reused when the fall-through call would
+// adjudicate those same arguments, and the fall-through records that same seq.
+type servedVerdict struct {
+	tool       string
+	policyArgs string
+	wv         WireVerdict
+	repaired   string
+	seq        uint64
+	// from and gen bound the adjudication-generation span the probe occupied; see currentAt.
+	from uint64
+	gen  uint64
+	// poisoned marks a position that was remembered more than once in the turn, or
+	// whose verdict was already handed out. Such a verdict is never reused.
+	poisoned bool
+}
+
+// servedVerdicts is the per-turn memo of served-hit verdicts, keyed by the call's position
+// in the turn's tool-call slice (#3947). The position is the identity: tool-call ids are
+// model-supplied and may be empty or reused, so an id cannot name a call. A call that was
+// never probed has no entry and is always adjudicated fresh.
+type servedVerdicts map[int]servedVerdict
+
+// remember records the verdict the probe for the call at origin paid for. A second
+// remember on the same position poisons it: the probe ran twice, so neither verdict is
+// handed out and the call is adjudicated fresh.
+func (m servedVerdicts) remember(origin int, v servedVerdict) {
+	if m == nil {
+		return
+	}
+	if _, seen := m[origin]; seen {
+		m[origin] = servedVerdict{poisoned: true}
+		return
+	}
+	m[origin] = v
+}
+
+// take returns the verdict remembered for the call at origin, but only when it was
+// computed for the same tool and the same policy arguments. Every take leaves a poisoned
+// tombstone, so the verdict is handed out at most once and a later remember on the same
+// position is still seen as a repeat.
+func (m servedVerdicts) take(origin int, tool, policyArgs string) (servedVerdict, bool) {
+	v, ok := m[origin]
+	if !ok {
+		return servedVerdict{}, false
+	}
+	m[origin] = servedVerdict{poisoned: true}
+	if v.poisoned || v.tool != tool || v.policyArgs != policyArgs {
+		return servedVerdict{}, false
+	}
+	return v, true
+}
+
+// noteAdjudicationDone advances the adjudication generation when an adjudication completes
+// and returns the generation it produced. The advance and the capture are one atomic op, so
+// the value returned is exactly the one this completion stamped (#3947).
+func (s *Server) noteAdjudicationDone() uint64 {
+	return atomic.AddUint64(&s.adjudicationGen, 1)
+}
+
+// adjudicationCount reads the current adjudication generation.
+func (s *Server) adjudicationCount() uint64 {
+	return atomic.LoadUint64(&s.adjudicationGen)
+}
+
+// currentAt reports whether a remembered probe verdict may stand in for a fresh
+// adjudication at generation gen. It is stale once any adjudication has completed since the
+// probe paid for it: a same-turn sibling may have changed stateful kernel rules the probe
+// never saw (#3947). Two checks make that exact. The verdict's gen must still be the current
+// generation, so no sibling completed after the probe. And the probe's span must be exactly
+// its own completion (from+1 == gen): a sibling that completed while the probe was still in
+// flight advances the count between from and gen, and the verdict is not current even
+// though gen still matches. Poisoned verdicts are never current.
+func (v servedVerdict) currentAt(gen uint64) bool {
+	return !v.poisoned && v.gen == gen && v.from+1 == v.gen
+}
+
 func (s *Server) adjudicateProposed(ctx context.Context, calls []agent.ToolCall, reqTrace string) ([]agent.ToolCall, []ToolAdjudication, int) {
+	return s.adjudicateProposedMemo(ctx, calls, nil, reqTrace, nil)
+}
+
+// adjudicateProposedMemo is adjudicateProposed with the served-hit verdict memo: a call
+// whose own served-hit probe already produced a verdict on the same policy arguments is
+// not adjudicated a second time (#3947). origin[i] is the position of calls[i] in the
+// turn's original tool-call slice; it is only read when verdicts is non-nil.
+func (s *Server) adjudicateProposedMemo(ctx context.Context, calls []agent.ToolCall, origin []int, reqTrace string, verdicts servedVerdicts) ([]agent.ToolCall, []ToolAdjudication, int) {
 	kept := make([]agent.ToolCall, 0, len(calls))
 	adjs := make([]ToolAdjudication, 0, len(calls))
 	dropped := 0
@@ -830,7 +949,7 @@ func (s *Server) adjudicateProposed(ctx context.Context, calls []agent.ToolCall,
 	// single adjudicateProposed are effectively simultaneous, so a shared `now` keeps the
 	// agents pane's last_tool/idle deterministic and spares a time.Now() per call.
 	now := time.Now()
-	for _, tc := range calls {
+	for i, tc := range calls {
 		originalTool := tc.Function.Name
 		tool := advertisedClientToolName(ctx, originalTool)
 		tc.Function.Name = tool
@@ -844,7 +963,7 @@ func (s *Server) adjudicateProposed(ctx context.Context, calls []agent.ToolCall,
 			continue
 		}
 		policyArguments := clientToolPolicyArguments(tool, tc.Function.Arguments)
-		seq := s.nextOriginSeq()
+		var seq uint64
 		// SUBAGENT DEPTH GATE (#12631): a spawn-shaped call is refused BEFORE any spend
 		// or backend adjudication when the caller's session depth would push the child
 		// past the policy-bound fan-out cap. The refusal is a structured, RETRYABLE
@@ -856,12 +975,31 @@ func (s *Server) adjudicateProposed(ctx context.Context, calls []agent.ToolCall,
 				Verdict: wv})
 			continue
 		}
-		wv, repaired, aerr := s.adjudicateWithSeq(ctx, tool, policyArguments, false, "", reqTrace, seq)
-		if aerr != nil {
-			dropped++
-			adjs = append(adjs, ToolAdjudication{ToolCallID: tc.ID, Tool: tool, ArgsDigest: argsDigest, Admitted: false,
-				Verdict: WireVerdict{Kind: "DENY", Reason: "MALFORMED", Disposition: "RETRYABLE"}})
-			continue
+		var wv WireVerdict
+		var repaired string
+		var memo servedVerdict
+		reused := false
+		if verdicts != nil {
+			memo, reused = verdicts.take(origin[i], tool, policyArguments)
+			if reused && !memo.currentAt(s.adjudicationCount()) {
+				// A sibling adjudicated after the probe: re-adjudicate rather than reuse.
+				reused = false
+			}
+		}
+		if reused {
+			// Reuse the probe's verdict together with the seq the adjudicator saw, so the
+			// origin-seq bookkeeping below records the same number as the verdict.
+			wv, repaired, seq = memo.wv, memo.repaired, memo.seq
+		} else {
+			seq = s.nextOriginSeq()
+			var aerr error
+			wv, repaired, aerr = s.adjudicateWithSeq(ctx, tool, policyArguments, false, "", reqTrace, seq)
+			if aerr != nil {
+				dropped++
+				adjs = append(adjs, ToolAdjudication{ToolCallID: tc.ID, Tool: tool, ArgsDigest: argsDigest, Admitted: false,
+					Verdict: WireVerdict{Kind: "DENY", Reason: "MALFORMED", Disposition: "RETRYABLE"}})
+				continue
+			}
 		}
 		adj := ToolAdjudication{ToolCallID: tc.ID, Tool: tool, ArgsDigest: argsDigest, Verdict: wv}
 		switch wv.Kind {

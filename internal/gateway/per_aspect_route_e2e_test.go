@@ -348,7 +348,7 @@ func newPerAspectFixture(t *testing.T, numLocalGPUs int, bounds modelroute.Escal
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 	engine.RegisterResidencyGate()
 
 	localGPUs := make([]*simulatedLocalGPUBackend, numLocalGPUs)

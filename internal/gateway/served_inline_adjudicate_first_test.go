@@ -51,7 +51,7 @@ func newVDSODenyReloadServer(t *testing.T, tool string, deny *atomic.Bool) *Serv
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, toggleDenyAdj{tool: tool, deny: deny})
+	registerTestAdjudicator(t, 0, toggleDenyAdj{tool: tool, deny: deny})
 	v := vdso.New(vdso.DefaultCacheSize)
 	abi.RegisterFastPath(1, v)
 	abi.RegisterEmitter(v)
@@ -104,7 +104,7 @@ func TestToolprocReuseHitRefusedAfterDenyReload(t *testing.T) {
 	dir, name := writeReuseFile(t, "skill.md", "cached body\n")
 	var deny atomic.Bool
 	srv := newBareReuseServer(t)
-	abi.RegisterAdjudicator(1, toggleDenyAdj{tool: "Read", deny: &deny})
+	registerTestAdjudicator(t, 1, toggleDenyAdj{tool: "Read", deny: &deny})
 	srv.SetToolprocReuse(toolproc.ArmedConfig{}, toolproc.FileDigest(dir))
 	t.Cleanup(srv.DisarmToolprocReuse)
 	ctx := WithPrincipal(context.Background(), "tenantReuse")

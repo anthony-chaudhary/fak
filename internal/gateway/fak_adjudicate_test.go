@@ -50,7 +50,7 @@ func TestMCPRouteCarriesLaunchProvenanceWithoutLeaseOwnership(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("mock", engine.MockEngine)
-	abi.RegisterAdjudicator(0, toolAdj{})
+	registerTestAdjudicator(t, 0, toolAdj{})
 
 	root := t.TempDir()
 	if err := os.Mkdir(filepath.Join(root, "owned"), 0o755); err != nil {
@@ -439,7 +439,7 @@ func TestFakAdjudicateChecksTransformedWriteTarget(t *testing.T) {
 	abi.ResetForTest()
 	abi.RegisterRegionBackend(inlineBackend{})
 	abi.RegisterEngine("test", echoEngine{})
-	abi.RegisterAdjudicator(0, protectedWriteTransformAdj{target: "protected/transformed.txt"})
+	registerTestAdjudicator(t, 0, protectedWriteTransformAdj{target: "protected/transformed.txt"})
 	// Pin the legacy strict posture explicitly: the zero-value mode now resolves
 	// to open, which would admit the peer-held transformed write this witness refuses.
 	srv, err := New(Config{EngineID: "test", Model: "test-model", VDSO: true, WorkspaceAdmission: string(WorkspaceAdmissionStrict)})
