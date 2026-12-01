@@ -221,14 +221,27 @@ func TestPrepushFocusedBuildOffGuards(t *testing.T) {
 	t.Run("missing native fak cannot compile a fallback", func(t *testing.T) {
 		isolated := f
 		isolated.bin = t.TempDir()
-		isolated.path = isolated.bin
+		// Copying git or awk alone strands their runtime DLLs (zlib1.dll on Windows),
+		// so the hook fails inside `git rev-parse` before the verifier check. Keep
+		// each real tool directory on PATH instead, and prove fak is absent from it.
+		dirs := []string{isolated.bin}
 		for _, name := range []string{"git", "cat", "awk", "sort"} {
 			path, err := exec.LookPath(name)
 			if err != nil {
 				t.Fatalf("real shell dependency %s: %v", name, err)
 			}
-			focusedLinkExecutable(t, path, filepath.Join(isolated.bin, filepath.Base(path)))
+			if dir := filepath.Dir(path); !slices.Contains(dirs, dir) {
+				dirs = append(dirs, dir)
+			}
 		}
+		for _, dir := range dirs[1:] {
+			for _, fakName := range []string{"fak", "fak.exe"} {
+				if _, err := os.Stat(filepath.Join(dir, fakName)); err == nil {
+					t.Fatalf("isolated PATH directory %s contains %s; the missing-verifier case cannot be isolated", dir, fakName)
+				}
+			}
+		}
+		isolated.path = strings.Join(dirs, string(os.PathListSeparator))
 		goName := "go"
 		if runtime.GOOS == "windows" {
 			goName += ".exe"
@@ -390,6 +403,16 @@ func focusedLinkExecutable(t *testing.T, source, target string) {
 	if copyErr != nil || closeErr != nil {
 		t.Fatalf("copy Go helper executable: %v / %v", copyErr, closeErr)
 	}
+}
+
+// focusedConnectionEnded reports whether a drained stream finished by EOF or by the
+// peer tearing the socket down, the two outcomes a killed descendant can produce.
+func focusedConnectionEnded(err error) bool {
+	if err == nil {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "connection reset") || strings.Contains(msg, "forcibly closed")
 }
 
 func (f focusedFixture) git(t *testing.T, args ...string) string {
@@ -1005,8 +1028,11 @@ func TestPrepushAdvertisedBaseAcquisitionDeadline(t *testing.T) {
 	_ = listener.SetDeadline(time.Now().Add(time.Second))
 	select {
 	case result := <-drained:
-		if result.err != nil || result.output != "started" {
-			t.Fatalf("live fetch descendant was not started and drained: %+v; diagnostic=%s", result, &diagnostic)
+		// Killing the descendant may surface as an abortive close on the parent side
+		// (Windows reports WSAECONNRESET). Either EOF or that reset proves the live
+		// connection ended inside the bounded window; a silent or late stream does not.
+		if result.output != "started" || !focusedConnectionEnded(result.err) {
+			t.Fatalf("live fetch descendant was not started and drained: output=%q err=%v; diagnostic=%s", result.output, result.err, &diagnostic)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("fetch descendant retained its live connection after cancellation")
