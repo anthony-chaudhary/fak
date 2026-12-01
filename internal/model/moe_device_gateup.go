@@ -105,6 +105,10 @@ func (s *Session) expertInputDeviceWeight(name string) (compute.Tensor, func(), 
 	}
 	// Admission above remains side-effect free. Once selected, use the same atomic
 	// stage-and-hold discipline as expertSwiGLUHAL, including reentrant shared spans.
+	if s.expertSpilledTransient(name) {
+		// A graded spilled layer never enters the bounded device ring (#ds41 ncpumoe).
+		return s.transientExpertDeviceWeight(name, w)
+	}
 	r := s.routedExpertRing(name)
 	if r == nil {
 		if s.cpuOffloadTransientExpert(name) {
@@ -175,6 +179,10 @@ func (s *Session) q4kExpertDownDeviceWeight(downName string) (compute.Tensor, fu
 	}
 	// Hold across the caller's activation upload and every dispatch. Keep staging
 	// and pinning in one shared span, just like gate/up acquisition above.
+	if s.expertSpilledTransient(downName) {
+		// A graded spilled layer never enters the bounded device ring (#ds41 ncpumoe).
+		return s.transientExpertDeviceWeight(downName, w)
+	}
 	r := s.routedExpertRing(downName)
 	if r == nil {
 		if s.cpuOffloadTransientExpert(downName) {

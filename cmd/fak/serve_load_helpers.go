@@ -841,6 +841,18 @@ func loadServeInKernelModelPlacedErr(modelPath string, backend compute.Backend, 
 			q4kOpts = append(q4kOpts, ggufload.WithStreamedExperts(streamedBound))
 		}
 	}
+	// Graded --n-cpu-moe placement (ds41 ncpumoe): on the streamed cpu-offload arm with a grade set,
+	// the spill is resolved BEFORE the load from the checkpoint index, and its options replace the
+	// ungraded streamed bound. nil plan (no grade) leaves every option list exactly as above.
+	var gradedPlan *fakmodel.ExpertSpillPlacement
+	if streamedOffload && backend != nil {
+		var gradedOpts []ggufload.Q4KLoadOption
+		gradedPlan, gradedOpts, err = serveNCPUMoEGraded(ggufPath, backend, residentRanks, contextBudgetTokens, hostFit, fit)
+		if err != nil {
+			return nil, false, nil, gateway.StartupPhase{}, nil, err
+		}
+		q4kOpts = append(q4kOpts, gradedOpts...)
+	}
 	// Bounded dense working set on the streamed dense route (fak#13205/#13209/#13249): the ONE
 	// derivation serveLoadStreamedDenseOptions carries - the same env gate, the same host-fit rule
 	// and the same combined-bound min the estimate path applies (serveQ4KFitOptions), so the option
@@ -850,7 +862,7 @@ func loadServeInKernelModelPlacedErr(modelPath string, backend compute.Backend, 
 	// eligibility of the artifact's dense side is applied inside the estimator and loader via the
 	// shared denseBoundedEligible predicate: an ineligible dense side produces no bounded row and
 	// keeps the full charge (fail-closed).
-	if opts := serveLoadStreamedDenseOptions(denseFit, residentQ4K || (cpuOffloadExperts && cpuOffloadArm), streamedOffload, streamedBound); len(opts) > 0 {
+	if opts := serveLoadStreamedDenseOptions(denseFit, residentQ4K || (cpuOffloadExperts && cpuOffloadArm), streamedOffload, streamedBound); len(opts) > 0 && gradedPlan == nil {
 		q4kOpts = append(q4kOpts, opts...)
 	} // #1062 pre-launch load-path check: warn (don't refuse) before a large GGUF load when the
 	// weights sit on a network filesystem. NFS/CIFS read at network speed â€” the ~50-100x
@@ -952,8 +964,19 @@ func loadServeInKernelModelPlacedErr(modelPath string, backend compute.Backend, 
 		if err := refuseDeviceStagingAgainstReportedAperture(memPlan, hostFit, devTotal, devFree, devKnown); err != nil {
 			return nil, false, nil, gateway.StartupPhase{}, memPlan, err
 		}
-		logServeDeviceCPUOffloadArmStaging(backend, streamedOffload, streamedBound, memPlan, hostFit)
-		return loadResidentQ4KDeviceErr(ggufPath, tLoad, memPlan, backend, loadMessages, q4kOpts...)
+		logBound := streamedBound
+		if gradedPlan != nil {
+			// The graded arm's host bound is the spilled bytes it actually charges, not the ungraded bound.
+			logBound = gradedPlan.Fit.HostSpillBytes
+		}
+		logServeDeviceCPUOffloadArmStaging(backend, streamedOffload, logBound, memPlan, hostFit)
+		mm, q4k, profile, phase, plan, loadErr := loadResidentQ4KDeviceErr(ggufPath, tLoad, memPlan, backend, loadMessages, q4kOpts...)
+		if loadErr == nil && gradedPlan != nil && mm != nil {
+			// The graded grade was resolved before the load; the planner's SetExpertSpill must consume
+			// this plan, not re-size against resident stores this streamed arm never materializes.
+			mm.SetExpertSpillPlacement(*gradedPlan)
+		}
+		return mm, q4k, profile, phase, plan, loadErr
 	case residentQ4K:
 		if backend != nil {
 			// Standard-arch device serve: hold raw Q4_K matmul tensors RESIDENT on the

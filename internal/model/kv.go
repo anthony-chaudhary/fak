@@ -291,6 +291,12 @@ type Session struct {
 	// ApplyExpertSpillPlacement clears it so a re-planned session cannot keep running the old grade.
 	spillOnHost func(string) bool
 
+	// expertSpillGraded is true only when the installed placement was presolved by
+	// NewGradedExpertSpillPlacement (the streamed cpu-offload arm). Only then do spilled picks bypass
+	// the device ring (expertSpilledTransient); the resident --n-cpu-moe path and an ungraded session
+	// keep their historical ring path byte-for-byte.
+	expertSpillGraded bool
+
 	// PrecisionPolicy enables dynamic whole-token precision. When set, Prefill/Step
 	// speculatively run the Q8_0 path, inspect the returned distribution, and may roll the
 	// KV cache back to recompute the same token/span in f32. It is additive: nil preserves

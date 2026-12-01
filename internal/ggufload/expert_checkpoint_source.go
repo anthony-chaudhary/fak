@@ -310,3 +310,20 @@ func (s *WeightSource) ExpertCheckpointTier(hostBytes int64, opts ...Q4KLoadOpti
 	}
 	return buildExpertCheckpointTier(shards, hostBytes, pageCacheOn)
 }
+
+// StreamedExpertLayerBytes reports the MoE layer ordinals (ascending) the streamed checkpoint tier
+// serves and the indexed routed-expert bytes of each (#ds41 ncpumoe). A graded placement is sized
+// from these BEFORE the model is loaded, then the tier is loaded with the resolved set through
+// WithSpilledExpertLayers. It builds the tier index only and reads no payload. A checkpoint the tier
+// cannot serve returns nil slices, not an error.
+func (s *WeightSource) StreamedExpertLayerBytes(opts ...Q4KLoadOption) ([]int, []int64, error) {
+	tier, err := s.ExpertCheckpointTier(0, opts...)
+	if err != nil {
+		return nil, nil, err
+	}
+	if tier == nil {
+		return nil, nil, nil
+	}
+	layers, bytes := tier.ExpertLayerBytes()
+	return layers, bytes, nil
+}

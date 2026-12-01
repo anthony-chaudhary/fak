@@ -1,6 +1,8 @@
 package model
 
 import (
+	"errors"
+	"fmt"
 	"sort"
 	"strings"
 )
@@ -231,6 +233,10 @@ type ExpertSpillPlacement struct {
 	// (~70k on a 753B checkpoint), a per-session cost on a path that builds a session per request.
 	// nil means ungraded (see spilledExpertLayers).
 	spilled map[int]bool
+	// graded is true only for a placement presolved by NewGradedExpertSpillPlacement (the streamed
+	// cpu-offload arm). The resident --n-cpu-moe path also yields a non-nil spilled set for a partial
+	// N, but it must keep its historical ring path, so the graded-only device bypass keys off this.
+	graded bool
 }
 
 // ResolveExpertSpillPlacement resolves the graded placement for this model against a measured
@@ -242,6 +248,15 @@ type ExpertSpillPlacement struct {
 // ok=false (with a nil error) means this model has no gradeable expert residency — dense, unloaded,
 // or no routed experts in any resident store — and the caller must leave placement untouched.
 func (m *Model) ResolveExpertSpillPlacement(deviceBudgetBytes int64, userN int) (ExpertSpillPlacement, bool, error) {
+	if m != nil && m.presolvedExpertSpill != nil {
+		// A graded plan was presolved before the load (SetExpertSpillPlacement). Its budget was
+		// measured then and its tier is already bounded by it, so re-sizing here could only disagree.
+		p := *m.presolvedExpertSpill
+		if userN >= 0 && userN != p.Fit.SpillLayers {
+			return ExpertSpillPlacement{}, false, fmt.Errorf("model: expert spill N = %d, but this model was loaded with a graded placement of N = %d; restart the serve with the matching grade", userN, p.Fit.SpillLayers)
+		}
+		return p, true, nil
+	}
 	b, ok := m.ExpertSpillBudgetFor(deviceBudgetBytes)
 	if !ok {
 		return ExpertSpillPlacement{}, false, nil
@@ -335,6 +350,8 @@ func (s *Session) ApplyExpertSpillPlacement(p ExpertSpillPlacement) {
 	s.ExpertRingBytes = p.RingBytes
 	s.CPUOffloadExperts = p.Fit.SpillLayers > 0
 	s.spillOnHost = gradedExpertSpillPredicate(p.spilled)
+	// A graded plan that spills nothing (N=0) is not a grade: nothing is routed around the ring.
+	s.expertSpillGraded = p.graded && p.spilled != nil
 	s.armPrefillExpertWarmFromEnv()
 }
 
@@ -358,4 +375,104 @@ func (s *Session) expertSpillOnHost() func(string) bool {
 		s.spillOnHost = gradedExpertSpillPredicate(s.M.spilledExpertLayers(s.ExpertSpillLayers))
 	}
 	return s.spillOnHost
+}
+
+// ErrExpertSpillUnfit reports that a graded placement cannot make the device-resident remainder fit
+// the measured budget, so the serve must refuse rather than load a residency that will not fit.
+var ErrExpertSpillUnfit = errors.New("model: graded expert spill does not fit the device budget")
+
+// NewGradedExpertSpillPlacement resolves a graded placement from the checkpoint's own layer
+// geometry BEFORE the model is loaded (#ds41 ncpumoe). A streamed checkpoint keeps its routed
+// experts off the resident stores, so ResolveExpertSpillPlacement has nothing to walk; the caller
+// instead passes the MoE layer ordinals (ascending) and their indexed expert bytes, which
+// ExpertCheckpointTier.ExpertLayerBytes reports without payload IO.
+//
+// userN < 0 is AUTO (the smallest N that fits). userN >= 0 is an explicit count, honored exactly or
+// refused by *ExpertSpillRangeError. The spilled set is the first N ordinals of layers, the same
+// `--n-cpu-moe` order the resident path uses; N == len(layers) spills every layer.
+//
+// It REFUSES, wrapping ErrExpertSpillUnfit, when the remainder does not fit the budget, and when
+// fewer than all layers are device-resident but the ring cannot hold one expert group (RingBytes
+// is 0): a non-spilled expert with no bounded ring would fall back to the unbounded permanent path.
+func NewGradedExpertSpillPlacement(layers []int, layerBytes []int64, deviceBaseBytes, deviceBudgetBytes int64, userN int) (ExpertSpillPlacement, error) {
+	if len(layers) == 0 || len(layers) != len(layerBytes) {
+		return ExpertSpillPlacement{}, fmt.Errorf("model: graded expert spill needs one byte count per MoE layer (layers=%d bytes=%d)", len(layers), len(layerBytes))
+	}
+	var total int64
+	for _, c := range layerBytes {
+		if c < 0 || total > (1<<62)-c {
+			return ExpertSpillPlacement{}, fmt.Errorf("model: graded expert spill: per-layer expert bytes out of range")
+		}
+		total += c
+	}
+	n := int64(len(layers))
+	b := ExpertSpillBudget{
+		MoELayers:           len(layers),
+		ExpertBytesPerLayer: (total + n - 1) / n,
+		ExpertBytesByLayer:  append([]int64(nil), layerBytes...),
+		DeviceBaseBytes:     deviceBaseBytes,
+		BudgetBytes:         deviceBudgetBytes,
+	}
+	var (
+		fit ExpertSpillFit
+		err error
+	)
+	if userN < 0 {
+		fit, err = AutoFitExpertSpill(b)
+	} else {
+		fit, err = ResolveExpertSpill(b, userN)
+	}
+	if err != nil {
+		return ExpertSpillPlacement{}, err
+	}
+	if !fit.Fits {
+		return ExpertSpillPlacement{}, fmt.Errorf("%w: base %d + resident experts exceed budget %d at N = %d", ErrExpertSpillUnfit, deviceBaseBytes, deviceBudgetBytes, fit.SpillLayers)
+	}
+	ring := b.RingBytesAt(fit.SpillLayers)
+	if fit.SpillLayers < len(layers) && ring <= 0 {
+		return ExpertSpillPlacement{}, fmt.Errorf("%w: no device ring budget remains for the %d resident expert layer(s) at N = %d", ErrExpertSpillUnfit, len(layers)-fit.SpillLayers, fit.SpillLayers)
+	}
+	var spilled map[int]bool
+	if fit.SpillLayers > 0 {
+		spilled = make(map[int]bool, fit.SpillLayers)
+		for _, l := range layers[:fit.SpillLayers] {
+			spilled[l] = true
+		}
+	}
+	return ExpertSpillPlacement{Budget: b, Fit: fit, RingBytes: ring, spilled: spilled, graded: true}, nil
+}
+
+// SetExpertSpillPlacement installs a placement presolved before the load (NewGradedExpertSpillPlacement)
+// on this model. ResolveExpertSpillPlacement then returns it for AUTO or for the same N, and refuses
+// any other explicit N, so the planner cannot re-grade a tier that was already loaded under one grade.
+func (m *Model) SetExpertSpillPlacement(p ExpertSpillPlacement) {
+	if m == nil {
+		return
+	}
+	m.presolvedExpertSpill = &p
+}
+
+// expertSpilledTransient reports whether a routed-expert pick on the device seam belongs to a SPILLED
+// layer of a graded placement. Such a pick must not be staged into the bounded device ring: its layer
+// is host-resident by plan, so it takes the transient one-pick upload instead, which keeps live
+// device bytes bounded by the in-flight picks rather than by the spill count.
+func (s *Session) expertSpilledTransient(name string) bool {
+	return s != nil && s.expertSpillGraded && s.CPUOffloadExperts && s.Backend != nil &&
+		isRoutedExpertWeight(name) && s.expertSpillOnHost()(name)
+}
+
+// SpilledLayerOrdinals returns the MoE layer ordinals this placement moves to host RAM, ascending.
+// It is the set a streamed load passes to the checkpoint tier (ggufload.WithSpilledExpertLayers), so
+// the tier's retention and the session's placement grade come from one resolved source. nil means
+// nothing spilled.
+func (p ExpertSpillPlacement) SpilledLayerOrdinals() []int {
+	if len(p.spilled) == 0 {
+		return nil
+	}
+	out := make([]int, 0, len(p.spilled))
+	for l := range p.spilled {
+		out = append(out, l)
+	}
+	sort.Ints(out)
+	return out
 }

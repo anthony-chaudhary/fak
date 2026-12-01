@@ -230,6 +230,9 @@ func (s *Session) prefetchNextLayerGateExperts(layer int, predicted []routePick)
 
 	plans := make([]activatedExpertPlan, 0, len(predicted))
 	for _, pk := range predicted {
+		if s.expertSpilledTransient(expertName(target, pk.expert, "gate_proj.weight")) {
+			continue // a graded spilled layer never enters the device ring, not even as a hint (#ds41 ncpumoe)
+		}
 		ws, ok := s.activatedExpertWeights(target, pk.expert)
 		if !ok {
 			continue

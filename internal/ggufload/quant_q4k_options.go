@@ -147,6 +147,15 @@ func WithStreamedExpertDeviceRing(bytes int64) Q4KLoadOption {
 	return func(o *q4kLoadOptions) { o.streamedExpertDeviceRing = bytes }
 }
 
+// WithSpilledExpertLayers grades the streamed tier's HOST retention by MoE layer ordinal (#ds41
+// ncpumoe): only the listed layers' routed experts are retained in the host pool (whose budget is
+// WithStreamedExperts), and every other layer streams through to the device ring. It only takes
+// effect with WithStreamedExperts. Pass the ordinals a graded placement spilled; an empty list is
+// the ungraded default, where every faulted expert competes for the pool.
+func WithSpilledExpertLayers(layers []int) Q4KLoadOption {
+	return func(o *q4kLoadOptions) { o.spilledExpertLayers = append([]int(nil), layers...) }
+}
+
 // WithExpertPageCache controls whether the R5 checkpoint tier adopts a shard's mapped
 // region for fused routed-expert faults (#1302): enabled, warm expert faults are served
 // zero-copy from the mmap; disabled (the default), every fault reads through the shard's

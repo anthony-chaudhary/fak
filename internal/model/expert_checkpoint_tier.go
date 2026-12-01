@@ -199,6 +199,10 @@ type expertCheckpointEntry struct {
 	stride int64
 	group  string
 	proj   string
+	// layer is the MoE layer ordinal the projection belongs to (FusedExpertTensor.Layer). It is
+	// indexed, not parsed from the name, because V4.1 spells its experts ffn.experts.<e> and the
+	// graded retention gate (SetRetainedExpertLayers) must classify every arch the same way.
+	layer int
 }
 
 // halKey / dtype are the staging identity of this projection â€” the same dtype-prefixed key and
@@ -266,6 +270,12 @@ type ExpertCheckpointTier struct {
 	shards           []*ggufExpertSource
 	index            map[string]expertCheckpointEntry
 	deviceRingBudget int64
+
+	// retainedLayers is the graded host-retention set (SetRetainedExpertLayers, #ds41 ncpumoe). nil
+	// is the ungraded default: every faulted projection competes for the host pool exactly as before.
+	// Non-nil admits only the listed MoE layers; every other layer streams through, so the pool holds
+	// the spilled layers' bytes and nothing else.
+	retainedLayers map[int]bool
 
 	// overlays holds the optional per-rank sparse row overlays, keyed by the fused tensor they
 	// band (#13030). It is nil until SetExpertSparseOverlay registers one, so an overlay-free tier
@@ -339,6 +349,56 @@ func NewExpertCheckpointTier(hostBytes int64) *ExpertCheckpointTier {
 		pool:  polymodel.NewPool(hostBytes),
 		host:  map[polymodel.ModelID]expertWeight{},
 	}
+}
+
+// ExpertLayerBytes reports the indexed routed-expert bytes per MoE layer, ascending by layer
+// ordinal: layers[i] carries bytes[i], the sum of every indexed projection stride in that layer.
+// It reads only the index (no payload IO), so a serve can size a graded spill from a tier it has
+// not yet loaded. An empty tier returns nil slices.
+func (t *ExpertCheckpointTier) ExpertLayerBytes() (layers []int, bytes []int64) {
+	if t == nil {
+		return nil, nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	sums := map[int]int64{}
+	for _, entry := range t.index {
+		sums[entry.layer] += entry.stride
+	}
+	for l := range sums {
+		layers = append(layers, l)
+	}
+	sort.Ints(layers)
+	bytes = make([]int64, len(layers))
+	for i, l := range layers {
+		bytes[i] = sums[l]
+	}
+	return layers, bytes
+}
+
+// SetRetainedExpertLayers grades host retention by MoE layer (#ds41 ncpumoe). Only the listed
+// layers' faulted projections are admitted to the bounded host pool; every other layer streams
+// through and is never retained, so the pool budget (WithStreamedExperts) bounds exactly the spilled
+// bytes. A nil or empty set restores the ungraded default. The set is copied, so the caller's map
+// is not aliased. It must be installed before the first fault; it is not re-judged against faults
+// already retained.
+func (t *ExpertCheckpointTier) SetRetainedExpertLayers(layers map[int]bool) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(layers) == 0 {
+		t.retainedLayers = nil
+		return
+	}
+	set := make(map[int]bool, len(layers))
+	for l, on := range layers {
+		if on {
+			set[l] = true
+		}
+	}
+	t.retainedLayers = set
 }
 
 var ErrExpertCheckpointDeviceBudget = errors.New("model: checkpoint expert device ring budget refused")
@@ -524,6 +584,7 @@ func (t *ExpertCheckpointTier) AddShardData(r io.ReaderAt, size int64, data []by
 				shard: shard, fused: descs[i].Name, expert: e, quant: f.Quant,
 				rows: f.Rows, cols: f.Cols, nblk: f.Cols / blockWeights, stride: stride,
 				group: expertNameArch(f.Arch, f.Layer, e, "gate_proj.weight"), proj: f.Proj,
+				layer: f.Layer,
 			}
 		}
 	}
@@ -667,6 +728,12 @@ func (e *ExpertCheckpointBudgetError) Unwrap() error { return ErrExpertCheckpoin
 // the faulted slab is handed to the caller and dropped, byte-for-byte unchanged. It never mutates
 // the tier on refusal.
 func (t *ExpertCheckpointTier) admitBounded(id polymodel.ModelID, name string, w expertWeight, slab int64) (expertWeight, error) {
+	if t.retainedLayers != nil && !t.retainedLayers[t.index[name].layer] {
+		// Graded stream-through (#ds41 ncpumoe): this layer's experts live on the device ring, not in
+		// host RAM, so the faulted bytes are handed to the caller and dropped. Nothing is admitted,
+		// nothing is evicted, and the pool is never charged for them.
+		return w, nil
+	}
 	evicted, admitErr := t.pool.Admit(polymodel.Model{ID: id, WeightBytes: slab})
 	if admitErr != nil {
 		if t.pool.Budget() > 0 {

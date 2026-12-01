@@ -303,6 +303,11 @@ type Model struct {
 	// hostExpertPacked selects the packed host GEMV for tier-faulted V4.1
 	// decode experts (v41_host_expert_packed.go). Zero keeps the f32 triple.
 	hostExpertPacked hostExpertPackedConfig
+	// presolvedExpertSpill is the graded placement presolved BEFORE the load (SetExpertSpillPlacement).
+	// A streamed model has no resident expert stores for ResolveExpertSpillPlacement to walk, so
+	// the serve sizes N from the checkpoint index first, loads the tier with that grade, and hands
+	// the resolved plan here. nil on every model that was not loaded with a graded placement.
+	presolvedExpertSpill *ExpertSpillPlacement
 
 	// v41PrefillFaultBandwidth is the declared routed-expert fault bandwidth (bytes/second) the
 	// V4.1 prefill first-token gate may project against, in B/s. 0 (the default) leaves the gate

@@ -171,6 +171,9 @@ func (s *Session) prefetchActivatedExperts(layer int, picks []routePick) {
 	// could never report a budget that fits nothing.
 	plans := make([]activatedExpertPlan, 0, len(picks))
 	for _, pk := range picks {
+		if s.expertSpilledTransient(expertName(layer, pk.expert, "gate_proj.weight")) {
+			continue // a graded spilled layer never enters the device ring, not even as a hint (#ds41 ncpumoe)
+		}
 		ws, ok := s.activatedExpertWeights(layer, pk.expert)
 		if !ok {
 			continue // not a ring candidate (missing or unstageable projection)

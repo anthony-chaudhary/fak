@@ -83,6 +83,9 @@ type q4kLoadOptions struct {
 	streamedExperts          bool
 	streamedExpertBytes      int64
 	streamedExpertDeviceRing int64
+	// spilledExpertLayers is the graded host-retention set (WithSpilledExpertLayers): only these MoE
+	// layers' faulted experts are admitted to the host pool; the rest stream through to the device ring.
+	spilledExpertLayers []int
 	// expertPageCache is the resolved #1302 gate for the fused routed-expert path: when
 	// true, a shard whose reader carries a mapped region is carried on its descriptor and
 	// adopted by the checkpoint tier as a zero-copy read-through. Set by
@@ -146,6 +149,10 @@ type Q4KLoadOptionEffects struct {
 	StreamedExpertBytes int64
 	// StreamedExpertDeviceRing is the declared device ring ceiling (WithStreamedExpertDeviceRing).
 	StreamedExpertDeviceRing int64
+	// SpilledExpertLayers is the ascending MoE ordinal set WithSpilledExpertLayers grades host
+	// retention to, comma-joined ("" = ungraded: every faulted expert competes for the host pool).
+	// A string keeps the effects struct comparable.
+	SpilledExpertLayers string
 	// ExpertPageCache reports that the option list requests the #1302 zero-copy expert
 	// read-through over a shard's mapped region (WithExpertPageCache); default off.
 	ExpertPageCache bool
@@ -182,6 +189,7 @@ func ApplyQ4KLoadOptions(opts []Q4KLoadOption) Q4KLoadOptionEffects {
 		StreamedExperts:          o.streamedExperts,
 		StreamedExpertBytes:      o.streamedExpertBytes,
 		StreamedExpertDeviceRing: o.streamedExpertDeviceRing,
+		SpilledExpertLayers:      joinSpilledExpertLayers(o.spilledExpertLayers),
 		ExpertPageCache:          o.expertPageCache,
 		StreamedDenseQ4K:         o.streamedDenseQ4K,
 		StreamedDenseBytes:       o.streamedDenseBytes,
@@ -197,6 +205,18 @@ func ApplyQ4KLoadOptions(opts []Q4KLoadOption) Q4KLoadOptionEffects {
 // agree on WHICH tensors stay device-resident without re-deriving the predicate from backend state.
 func StreamedDensePin(opts []Q4KLoadOption) func(canon string) bool {
 	return probeQ4KLoadOptions(opts).streamedDensePinned
+}
+
+// joinSpilledExpertLayers renders the graded spilled-layer ordinals ascending and comma-joined, the
+// comparable form Q4KLoadOptionEffects carries ("" for none).
+func joinSpilledExpertLayers(layers []int) string {
+	ord := append([]int(nil), layers...)
+	slices.Sort(ord)
+	parts := make([]string, len(ord))
+	for i, l := range ord {
+		parts[i] = fmt.Sprint(l)
+	}
+	return strings.Join(parts, ",")
 }
 
 func sortedTensorTypeSet(set map[TensorType]bool) string {
@@ -650,6 +670,14 @@ func (s *WeightSource) QuantModelQ4KProfileOptionsContext(ctx context.Context, p
 			if err := expertTier.SetDeviceRingBudget(loadOpts.streamedExpertDeviceRing); err != nil {
 				return nil, err
 			}
+		}
+		if len(loadOpts.spilledExpertLayers) > 0 {
+			// Graded host retention (#ds41 ncpumoe): the pool is charged for the spilled layers only.
+			retained := make(map[int]bool, len(loadOpts.spilledExpertLayers))
+			for _, l := range loadOpts.spilledExpertLayers {
+				retained[l] = true
+			}
+			expertTier.SetRetainedExpertLayers(retained)
 		}
 		streamed = make(map[string]bool)
 		for _, sh := range shards {
