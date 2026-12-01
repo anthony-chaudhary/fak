@@ -6,9 +6,51 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/anthony-chaudhary/fak/internal/abi"
 	"github.com/anthony-chaudhary/fak/internal/agent"
 	"github.com/anthony-chaudhary/fak/internal/ctxplan"
 )
+
+// operatorRestoreDenyAdj is an operator Deny rule naming fak_context_restore:
+// it decides POLICY_BLOCK, the reason an explicit policy Deny folds to.
+type operatorRestoreDenyAdj struct{}
+
+func (operatorRestoreDenyAdj) Caps() []abi.Capability { return nil }
+func (operatorRestoreDenyAdj) Adjudicate(_ context.Context, c *abi.ToolCall) abi.Verdict {
+	if c.Tool == "fak_context_restore" {
+		return abi.Verdict{Kind: abi.VerdictDeny, Reason: abi.ReasonPolicyBlock, By: "operator-deny"}
+	}
+	return abi.Verdict{Kind: abi.VerdictDefer, By: "test"}
+}
+
+// TestRestoreExplicitDenyRefusesInlineServe pins that an explicit operator Deny
+// on fak_context_restore binds the inline restore serve: the handle is
+// tombstoned and restorable, yet no banner is produced, no restoreContext runs,
+// and the adjudication is a refusal (not a SERVED_INLINE ALLOW).
+func TestRestoreExplicitDenyRefusesInlineServe(t *testing.T) {
+	srv := newTestServer(t)
+	abi.RegisterAdjudicator(0, operatorRestoreDenyAdj{})
+	const trace = "restore-explicit-deny"
+	id := wireGateTombstone(t, srv, trace, "the dropped originating task (explicit deny)")
+
+	before := srv.AdjudicationSummary().CompactionRestoredTurns
+
+	calls := []agent.ToolCall{wireGateRestoreCall("c-deny", id)}
+	_, adjs, _, served, hits := srv.adjudicateProposedServed(context.Background(), calls, trace)
+
+	if hits != 0 {
+		t.Fatalf("served hits = %d, want 0: an explicit Deny must refuse the restore serve", hits)
+	}
+	if strings.Contains(served, "[fak: restored context") {
+		t.Fatalf("served text %q carries a restore banner despite an explicit Deny", served)
+	}
+	if got := srv.AdjudicationSummary().CompactionRestoredTurns; got != before {
+		t.Fatalf("CompactionRestoredTurns = %d, want %d (restoreContext must not run)", got, before)
+	}
+	if len(adjs) != 1 || adjs[0].Admitted || adjs[0].Verdict.Kind != "DENY" || adjs[0].Verdict.Reason != "POLICY_BLOCK" {
+		t.Fatalf("adjudication = %+v, want one POLICY_BLOCK DENY refusal", adjs)
+	}
+}
 
 // adjudicate_proposed_restore_wire_gate_test.go — the wire-affordance gate for
 // served-inline context restore (ticket private#2498).

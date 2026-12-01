@@ -256,6 +256,16 @@ func (s *Server) adjudicateProposedServed(ctx context.Context, calls []agent.Too
 					})
 					continue
 				}
+				// EXPLICIT-DENY GATE (#3941): an operator Deny rule that names the restore
+				// tool binds the inline serve (deny wins). Only the explicit POLICY_BLOCK
+				// verdict refuses here; the default posture's DEFAULT_DENY fall-through does
+				// not, so restores stay served on the default-open floor. The refusal is a
+				// dropped adjudication and restoreContext never runs.
+				if refusal := s.restoreExplicitDeny(ctx, tc, argsDigest, reqTrace); refusal != nil {
+					dropped++
+					adjs = append(adjs, *refusal)
+					continue
+				}
 				if req.TraceID == "" {
 					req.TraceID = reqTrace
 				}
@@ -383,6 +393,22 @@ func (s *Server) admitServedHit(ctx context.Context, tc agent.ToolCall, argsDige
 	default:
 		return false, &ToolAdjudication{ToolCallID: tc.ID, Tool: tool, ArgsDigest: argsDigest, Admitted: false, Verdict: wv}
 	}
+}
+
+// restoreExplicitDeny returns a refusal when an explicit operator Deny (POLICY_BLOCK)
+// binds a fak_context_restore call that would otherwise be served inline. Any other
+// verdict, including the default-posture DEFAULT_DENY, returns nil so the restore
+// serve proceeds as before; so does an adjudication error (no explicit deny observed).
+func (s *Server) restoreExplicitDeny(ctx context.Context, tc agent.ToolCall, argsDigest, reqTrace string) *ToolAdjudication {
+	if s.k == nil {
+		return nil
+	}
+	tool := advertisedClientToolName(ctx, tc.Function.Name)
+	wv, _, err := s.adjudicate(ctx, tool, clientToolPolicyArguments(tool, tc.Function.Arguments), false, "", reqTrace)
+	if err != nil || wv.Kind != "DENY" || wv.Reason != "POLICY_BLOCK" {
+		return nil
+	}
+	return &ToolAdjudication{ToolCallID: tc.ID, Tool: tool, ArgsDigest: argsDigest, Admitted: false, Verdict: wv}
 }
 
 // isDispatchRedirectTransform reports whether a TRANSFORM verdict is solely a
