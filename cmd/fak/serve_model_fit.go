@@ -92,6 +92,26 @@ type serveFitBudget struct {
 	// under, carried on the one shared snapshot so the load-time admission re-scopes the same
 	// layers [N, NumLayers) to host. 0 = every layer device-charged (the historical plan).
 	DenseGPULayers int
+	// KnownZero marks a budget derived from a KNOWN capacity report (Total > 0) whose free bytes
+	// are exactly zero. Base is 0 there, which by itself reads as unprobeable; KnownZero keeps the
+	// exhausted-device provenance so avail() reports zero and the device refusal judges positive
+	// demand as FitTooBig against Total instead of failing open. Total is meaningful only when
+	// KnownZero is set.
+	KnownZero bool
+	Total     int64
+}
+
+// serveFitBudgetFromReport builds the fit budget for one (total, free, known) capacity report. A
+// known report with exhausted free bytes (total>0, free==0) keeps its provenance in KnownZero
+// rather than collapsing to the unprobeable zero Base, so a known-exhausted device is never
+// admitted as if its capacity were unknown.
+func serveFitBudgetFromReport(total, free int64, known bool, headroom float64) serveFitBudget {
+	b := serveFitBudget{Base: serveFitBudgetBase(total, free, known), Headroom: headroom}
+	if known && total > 0 && free == 0 {
+		b.KnownZero = true
+		b.Total = total
+	}
+	return b
 }
 
 type serveNativeContextResolution struct {
@@ -252,6 +272,9 @@ func serveSharedPoolSizingFit(be compute.Backend, fit serveFitBudget) serveFitBu
 // FreeUnknown so the sizer fails open to the full window.
 func (b serveFitBudget) avail() int64 {
 	if b.Base <= 0 {
+		if b.KnownZero {
+			return 0 // known-exhausted capacity: zero availability, not unknown
+		}
 		return compute.FreeUnknown
 	}
 	return compute.BudgetAfterHeadroom(b.Base, b.Headroom)
@@ -271,7 +294,7 @@ func serveDeviceFitBudget(be compute.Backend) serveFitBudget {
 		return serveFitBudget{Base: ceiling, Headroom: serveGGUFDeviceHeadroom}
 	}
 	total, free, known := compute.DeviceMemoryInfo(be)
-	return serveFitBudget{Base: serveFitBudgetBase(total, free, known), Headroom: serveGGUFDeviceHeadroom}
+	return serveFitBudgetFromReport(total, free, known, serveGGUFDeviceHeadroom)
 }
 
 // serveSplitAperture reports whether a device backend has its OWN aperture DISTINCT from the
@@ -346,8 +369,13 @@ func refuseHostPlanAgainstFit(plan compute.MemoryPlan, fit serveFitBudget) error
 }
 
 // refuseDevicePlanAgainstFit is the device arm's counterpart of refuseHostPlanAgainstFit. Base<=0
-// leaves device capacity unknown. Host-scoped demands still consult the reported-device refusal.
+// leaves device capacity unknown, unless KnownZero marks a known-exhausted report: then the device
+// is judged as known with zero free bytes against its reported Total. Host-scoped demands still
+// consult the reported-device refusal.
 func refuseDevicePlanAgainstFit(be compute.Backend, plan compute.MemoryPlan, fit serveFitBudget) (compute.MemoryPlan, error) {
+	if fit.KnownZero {
+		return plan, compute.RefuseMemoryPlanIfTooBigForReportedDevice(be, plan, fit.Total, 0, true, fit.Headroom)
+	}
 	return plan, compute.RefuseMemoryPlanIfTooBigForReportedDevice(be, plan, fit.Base, fit.Base, fit.Base > 0, fit.Headroom)
 }
 

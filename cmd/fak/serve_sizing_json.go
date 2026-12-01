@@ -163,7 +163,7 @@ func buildServeSizingArtifact(ws *ggufload.WeightSource, be compute.Backend, cpu
 	// Re-run the arm's admission checks and downgrade any refusal to a warning: the
 	// operator reading this artifact wants to SEE the shortfall, not lose the numbers.
 	if be != nil {
-		if ferr := compute.RefuseMemoryPlanIfTooBigForReportedDevice(be, demands, fit.Base, fit.Base, fit.Base > 0, fit.Headroom); ferr != nil {
+		if _, ferr := refuseDevicePlanAgainstFit(be, demands, fit); ferr != nil {
 			warnings = append(warnings, "device fit would refuse: "+ferr.Error())
 		}
 		if cpuOffloadExperts {
