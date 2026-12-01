@@ -5,6 +5,10 @@
 //	cifastshard weights [-default S] [-overhead S] [-partial P,...] < go-test-log
 //	cifastshard plan -weights F -shards N|-min-shards [-unit-budget S] [-parallel P] [-overhead S] [-split P=K,...] < go-list-output
 //	cifastshard scope -base SHA -head SHA [-repo dir] [-mode-file path] < go-list-output
+//	cifastshard local [-base SHA] [-shard N] [-bucket N] [-full] [-plan] [-keep-going] [-allow-missing-tools]
+//
+// local runs ci-fast's shard and bucket `go test` commands on this machine, with
+// the CI_FAST_* env read from the workflow and required tools preflighted.
 //
 // partition prints shard I's packages: every package from stdin lands in exactly
 // one of N shards by a deterministic greedy fill on committed per-package
@@ -34,8 +38,11 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: cifastshard partition|buckets|weights|plan|scope [flags]")
+		fmt.Fprintln(os.Stderr, "usage: cifastshard partition|buckets|weights|plan|scope|local [flags]")
 		os.Exit(2)
+	}
+	if os.Args[1] == "local" {
+		os.Exit(runLocal(os.Args[2:], os.Stdout, os.Stderr))
 	}
 	var err error
 	switch os.Args[1] {

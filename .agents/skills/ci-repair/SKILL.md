@@ -103,6 +103,37 @@ When diagnosing failed runs from `gh run list` and `gh run view <id> --log-faile
   - *Symptom*: `gofmt: N file(s) not formatted (run 'gofmt -w .' from fak/)`.
   - *Remedy*: Format the specific affected files with `gofmt -w <paths>`, verify with `gofmt -l <paths>`, and commit via `fak commit --path`.
 
+### Reproducing a ci-fast red locally: `cifastshard local`
+
+Run this before landing a change that touches Go packages covered by
+`ci-fast`, and whenever a `build-vet-test-fast` run is red and you need to
+reproduce one shard or bucket.
+
+```sh
+go run ./cmd/cifastshard local -plan                 # table + exact commands, runs no tests
+go run ./cmd/cifastshard local -shard 3              # one shard, scoped to your change
+go run ./cmd/cifastshard local -bucket 2             # one bucket of each split package
+go run ./cmd/cifastshard local -full -keep-going     # every unit, full package set
+```
+
+- The base defaults to `merge-base HEAD origin/main`. Tracked uncommitted
+  edits count toward the scope unless `-committed-only` is set.
+- The `CI_FAST_*` values, `GOFLAGS`, `GOMAXPROCS`, and `GOTOOLCHAIN` are read
+  from `.github/workflows/ci-fast.yml` at runtime. The `go test` argv is the
+  one the workflow builds, with `FAK_REQUIRE_OPENAPI_VALIDATOR=1` set.
+- **Tools it enforces** (preflight, before any test, exit 2 if missing):
+  `git`, `bash`, `jq`, and `python` with `yaml` and `openapi_spec_validator`
+  (`python -m pip install PyYAML==6.0.2 openapi-spec-validator==0.7.2`).
+  On Windows, a WinGet-installed `jq` that is not on `PATH` is found under
+  `%LOCALAPPDATA%\Microsoft\WinGet\Packages\jqlang.jq_*\jq.exe` and its
+  directory is prepended to `PATH` for the child processes, and the run says so.
+- Why `jq` matters: the provenance tests in `internal/releasereadiness` skip
+  themselves when `jq` is absent, so a run without it is a false green.
+- `-allow-missing-tools` runs anyway and prints that the result is NOT
+  ci-fast-equivalent. Do not use it to claim a gate passed.
+- Exit codes: 0 green, 1 red (failing units listed in the summary), 2 usage
+  or missing tool.
+
 ---
 
 ## Step-by-Step Execution Workflow
