@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -781,5 +782,59 @@ func TestMultiplePayloadFilesPartialClassification(t *testing.T) {
 	}
 	if len(witness.Denials) != 1 {
 		t.Errorf("denials count = %d, want 1", len(witness.Denials))
+	}
+}
+
+// failingDecisionRecorder stands in for a witness whose ledger write fails.
+type failingDecisionRecorder struct{ err error }
+
+func (f failingDecisionRecorder) RecordDecision(DispatchDecision, []string) error {
+	return f.err
+}
+
+func TestEgressWitnessRecordFailureAttachedToRefusal(t *testing.T) {
+	_, remoteTarget, cfg := testPayloadFixture()
+	payload := Payload{Items: []PayloadItem{{Path: "internal/private/core.go", SizeBytes: 100}}}
+
+	enforcer := NewPayloadResidencyEnforcer(cfg)
+	enforcer.Witness = failingDecisionRecorder{err: errors.New("witness disk full")}
+
+	dec, err := enforcer.Check(remoteTarget, payload)
+
+	var violation *EgressViolationError
+	if !errors.As(err, &violation) {
+		t.Fatalf("expected EgressViolationError refusal, got %v", err)
+	}
+	if violation.Reason != ReasonPayloadClassifiedRemoteDenied {
+		t.Fatalf("refusal reason = %q, want %q", violation.Reason, ReasonPayloadClassifiedRemoteDenied)
+	}
+	if !strings.Contains(violation.WitnessRecordError, "witness disk full") {
+		t.Fatalf("violation WitnessRecordError = %q, want write error text", violation.WitnessRecordError)
+	}
+	if violation.WitnessRecordCode != EgressWitnessRecordFailedCode {
+		t.Fatalf("violation WitnessRecordCode = %q, want %q", violation.WitnessRecordCode, EgressWitnessRecordFailedCode)
+	}
+	if !strings.Contains(dec.WitnessRecordError, "witness disk full") {
+		t.Fatalf("decision WitnessRecordError = %q, want write error text", dec.WitnessRecordError)
+	}
+}
+
+func TestEgressWitnessRecordSuccessLeavesFlagEmpty(t *testing.T) {
+	_, remoteTarget, cfg := testPayloadFixture()
+	payload := Payload{Items: []PayloadItem{{Path: "internal/private/core.go", SizeBytes: 100}}}
+
+	enforcer := NewPayloadResidencyEnforcer(cfg).WithWitness(NewEgressWitness("test-record-ok"))
+
+	dec, err := enforcer.Check(remoteTarget, payload)
+
+	var violation *EgressViolationError
+	if !errors.As(err, &violation) {
+		t.Fatalf("expected EgressViolationError refusal, got %v", err)
+	}
+	if violation.WitnessRecordError != "" || violation.WitnessRecordCode != "" {
+		t.Fatalf("successful record left violation flags set: %+v", violation)
+	}
+	if dec.WitnessRecordError != "" {
+		t.Fatalf("successful record left decision WitnessRecordError = %q", dec.WitnessRecordError)
 	}
 }

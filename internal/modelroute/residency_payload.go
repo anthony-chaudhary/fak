@@ -22,6 +22,9 @@ const (
 	// ReasonResidencyEgressViolation is the named reason for residency egress refusal.
 	ReasonResidencyEgressViolation = "RESIDENCY_EGRESS_VIOLATION"
 
+	// EgressWitnessRecordFailedCode marks a refusal whose witness ledger write failed. The refusal stands.
+	EgressWitnessRecordFailedCode = "EGRESS_WITNESS_RECORD_FAILED"
+
 	// ReasonPayloadClassifiedRemoteDenied is the fail-closed named refusal reason when a classified
 	// payload is bound for a remote target and no local target is available.
 	ReasonPayloadClassifiedRemoteDenied = "PAYLOAD_CLASSIFIED_REMOTE_DENIED"
@@ -425,6 +428,9 @@ type DispatchDecision struct {
 	TotalBytes      int64                 `json:"total_bytes"`
 	Matches         []ClassificationMatch `json:"matches,omitempty"`
 	RulesEvaluated  int                   `json:"rules_evaluated"`
+	// WitnessRecordError is set when the witness ledger write for this decision failed.
+	WitnessRecordError string `json:"witness_record_error,omitempty"`
+	WitnessRecordCode  string `json:"witness_record_code,omitempty"`
 }
 
 // EgressViolationError represents an explicit refusal when a classified payload cannot egress off-box.
@@ -433,6 +439,9 @@ type EgressViolationError struct {
 	Message string                `json:"message"`
 	Target  Target                `json:"target"`
 	Matches []ClassificationMatch `json:"matches,omitempty"`
+	// WitnessRecordError carries a failed witness write; the refusal itself is unchanged.
+	WitnessRecordError string `json:"witness_record_error,omitempty"`
+	WitnessRecordCode  string `json:"witness_record_code,omitempty"`
 }
 
 func (e *EgressViolationError) Error() string {
@@ -550,11 +559,28 @@ func (w *EgressWitness) RecordDecision(d DispatchDecision, payloadPaths []string
 	return nil
 }
 
+// EgressDecisionRecorder receives each dispatch decision for the egress witness ledger.
+type EgressDecisionRecorder interface {
+	RecordDecision(d DispatchDecision, payloadPaths []string) error
+}
+
+// recordWitness writes dec to the witness ledger. A write failure is attached to the
+// decision rather than dropped; the dispatch outcome itself is decided before this call.
+func (e *PayloadResidencyEnforcer) recordWitness(dec *DispatchDecision, paths []string) {
+	if e.Witness == nil {
+		return
+	}
+	if err := e.Witness.RecordDecision(*dec, paths); err != nil {
+		dec.WitnessRecordError = err.Error()
+		dec.WitnessRecordCode = EgressWitnessRecordFailedCode
+	}
+}
+
 // PayloadResidencyEnforcer evaluates payload residency policies before model dispatch.
 type PayloadResidencyEnforcer struct {
 	Config  PayloadClassificationConfig
 	Roster  *Roster
-	Witness *EgressWitness
+	Witness EgressDecisionRecorder
 	initErr error
 }
 
@@ -577,6 +603,10 @@ func (e *PayloadResidencyEnforcer) WithRoster(r *Roster) *PayloadResidencyEnforc
 
 // WithWitness attaches an egress witness artifact to record decisions.
 func (e *PayloadResidencyEnforcer) WithWitness(w *EgressWitness) *PayloadResidencyEnforcer {
+	if w == nil {
+		e.Witness = nil
+		return e
+	}
 	e.Witness = w
 	return e
 }
@@ -602,13 +632,13 @@ func (e *PayloadResidencyEnforcer) Check(target Target, payload Payload) (Dispat
 			Reason:         ReasonClassificationInvalid,
 			Detail:         fmt.Sprintf("classification configuration is invalid: %v", e.initErr),
 		}
-		if e.Witness != nil {
-			_ = e.Witness.RecordDecision(dec, paths)
-		}
+		e.recordWitness(&dec, paths)
 		return dec, &EgressViolationError{
-			Reason:  ReasonClassificationInvalid,
-			Message: dec.Detail,
-			Target:  target,
+			Reason:             ReasonClassificationInvalid,
+			Message:            dec.Detail,
+			Target:             target,
+			WitnessRecordError: dec.WitnessRecordError,
+			WitnessRecordCode:  dec.WitnessRecordCode,
 		}
 	}
 
@@ -625,9 +655,7 @@ func (e *PayloadResidencyEnforcer) Check(target Target, payload Payload) (Dispat
 			TotalBytes:     classification.TotalBytes,
 			RulesEvaluated: classification.RulesEvaluated,
 		}
-		if e.Witness != nil {
-			_ = e.Witness.RecordDecision(dec, paths)
-		}
+		e.recordWitness(&dec, paths)
 		return dec, nil
 	}
 
@@ -643,9 +671,7 @@ func (e *PayloadResidencyEnforcer) Check(target Target, payload Payload) (Dispat
 			Matches:         classification.Matches,
 			RulesEvaluated:  classification.RulesEvaluated,
 		}
-		if e.Witness != nil {
-			_ = e.Witness.RecordDecision(dec, paths)
-		}
+		e.recordWitness(&dec, paths)
 		return dec, nil
 	}
 
@@ -704,9 +730,7 @@ func (e *PayloadResidencyEnforcer) Check(target Target, payload Payload) (Dispat
 			Matches:         classification.Matches,
 			RulesEvaluated:  classification.RulesEvaluated,
 		}
-		if e.Witness != nil {
-			_ = e.Witness.RecordDecision(dec, paths)
-		}
+		e.recordWitness(&dec, paths)
 		return dec, nil
 	}
 
@@ -723,13 +747,13 @@ func (e *PayloadResidencyEnforcer) Check(target Target, payload Payload) (Dispat
 		Matches:         classification.Matches,
 		RulesEvaluated:  classification.RulesEvaluated,
 	}
-	if e.Witness != nil {
-		_ = e.Witness.RecordDecision(dec, paths)
-	}
+	e.recordWitness(&dec, paths)
 	return dec, &EgressViolationError{
-		Reason:  ReasonPayloadClassifiedRemoteDenied,
-		Message: dec.Detail,
-		Target:  target,
-		Matches: classification.Matches,
+		Reason:             ReasonPayloadClassifiedRemoteDenied,
+		Message:            dec.Detail,
+		Target:             target,
+		Matches:            classification.Matches,
+		WitnessRecordError: dec.WitnessRecordError,
+		WitnessRecordCode:  dec.WitnessRecordCode,
 	}
 }
