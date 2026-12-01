@@ -225,7 +225,19 @@ type Row struct {
 	CachedTokens     int     `json:"cached_tokens"`
 	CompletionTokens int     `json:"completion_tokens"`
 	TTFTMS           float64 `json:"ttft_ms"`
-	E2EMS            float64 `json:"e2e_ms"`
+	// TTFTAnyMS is the first streamed delta of any kind (answer or reasoning). It
+	// equals TTFTMS and is named explicitly so it is never read as the visible TTFT.
+	TTFTAnyMS float64 `json:"ttft_any_ms,omitempty"`
+	// TTFTVisibleMS is the first delta carrying Delta.Content, the user-visible
+	// answer text. A reasoning-only prefix does not count. Zero with
+	// TTFTVisibleUnmeasured set means no visible delta arrived.
+	TTFTVisibleMS         float64 `json:"ttft_visible_ms,omitempty"`
+	TTFTVisibleUnmeasured string  `json:"ttft_visible_unmeasured,omitempty"`
+	// AdmissionWaitMS is client time from request send to response headers. It
+	// includes any server-side admission queue and is reported apart from
+	// PrefillTPS, which is the server prefill clock alone.
+	AdmissionWaitMS float64 `json:"admission_wait_ms,omitempty"`
+	E2EMS           float64 `json:"e2e_ms"`
 	// PrefillTPS is uncached prompt tokens per second of the server's own prefill
 	// clock (prefill_start..prefill_end). It is 0 when the arm reported no such
 	// clock; client TTFT never stands in, because it also holds HTTP and any
@@ -601,6 +613,7 @@ func measureOnce(ctx context.Context, cfg Config, arm Arm, msgs []message, maxTo
 	}
 	start := time.Now()
 	resp, err := cfg.Client.Do(req)
+	headersAt := time.Now()
 	if err != nil {
 		return "", err
 	}
@@ -627,7 +640,7 @@ func measureOnce(ctx context.Context, cfg Config, arm Arm, msgs []message, maxTo
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return "", fmt.Errorf("http %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
 	}
-	var first, end time.Time
+	var first, firstVisible, end time.Time
 	var answer strings.Builder
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 0, 64<<10), 4<<20)
@@ -667,6 +680,9 @@ func measureOnce(ctx context.Context, cfg Config, arm Arm, msgs []message, maxTo
 			continue
 		}
 		for _, c := range ch.Choices {
+			if c.Delta.Content != "" && firstVisible.IsZero() {
+				firstVisible = time.Now()
+			}
 			if c.Delta.Content == "" && c.Delta.ReasoningContent == "" && c.Delta.Reasoning == "" {
 				continue
 			}
@@ -700,6 +716,13 @@ func measureOnce(ctx context.Context, cfg Config, arm Arm, msgs []message, maxTo
 		return answer.String(), errors.New("no output tokens streamed")
 	}
 	r.TTFTMS = ms(first.Sub(start))
+	r.TTFTAnyMS = r.TTFTMS
+	r.AdmissionWaitMS = ms(headersAt.Sub(start))
+	if firstVisible.IsZero() {
+		r.TTFTVisibleUnmeasured = "no_visible_delta"
+	} else {
+		r.TTFTVisibleMS = ms(firstVisible.Sub(start))
+	}
 	// An arm that streams no usage leaves CompletionTokens unknown (0), so no
 	// decode rate is derived: an SSE delta is not a token.
 	if r.Server != nil && r.CachedTokens == 0 && r.Server.CacheN > 0 {
@@ -840,8 +863,17 @@ type ConcCell struct {
 	AggDecodeTPS  float64 `json:"aggregate_decode_tps"`
 	TTFTP50       float64 `json:"ttft_ms_p50"`
 	TTFTP90       float64 `json:"ttft_ms_p90"`
-	TPOP50        float64 `json:"tpot_ms_p50"`
-	TPOTP90       float64 `json:"tpot_ms_p90"`
+	// TTFTVisibleP50/P90 are percentiles of Row.TTFTVisibleMS (answer text only).
+	TTFTVisibleP50 float64 `json:"ttft_visible_ms_p50"`
+	TTFTVisibleP90 float64 `json:"ttft_visible_ms_p90"`
+	// AdmissionWaitP50 is the median Row.AdmissionWaitMS, kept apart from prefill TPS.
+	AdmissionWaitP50 float64 `json:"admission_wait_ms_p50"`
+	TPOP50           float64 `json:"tpot_ms_p50"`
+	TPOTP90          float64 `json:"tpot_ms_p90"`
+	// Contended counts rows in the group that shared the upstream (see Row.Contended).
+	Contended int `json:"contended"`
+	// Grade is a closed vocabulary: errored > contended > single > clean (see gradeConcCell).
+	Grade string `json:"grade"`
 }
 
 // Report is the folded, agent-readable view of one run.
@@ -1054,9 +1086,9 @@ func foldConcurrency(rows []Row) []ConcCell {
 		size     int
 	}
 	type cacc struct {
-		cell       ConcCell
-		start, end int64
-		ttft, tpot []float64
+		cell                       ConcCell
+		start, end                 int64
+		ttft, tpot, ttftVis, admit []float64
 	}
 	caccs := map[ckey]*cacc{}
 	var ckeys []ckey
@@ -1072,6 +1104,9 @@ func foldConcurrency(rows []Row) []ConcCell {
 			ckeys = append(ckeys, k)
 		}
 		a.cell.Requests++
+		if r.Contended() {
+			a.cell.Contended++
+		}
 		if a.start == 0 || r.UnixMS < a.start {
 			a.start = r.UnixMS
 		}
@@ -1090,6 +1125,12 @@ func foldConcurrency(rows []Row) []ConcCell {
 			}
 		}
 		a.ttft = append(a.ttft, r.TTFTMS)
+		if r.TTFTVisibleMS > 0 {
+			a.ttftVis = append(a.ttftVis, r.TTFTVisibleMS)
+		}
+		if r.AdmissionWaitMS > 0 {
+			a.admit = append(a.admit, r.AdmissionWaitMS)
+		}
 	}
 	if len(ckeys) == 0 {
 		return nil
@@ -1114,6 +1155,9 @@ func foldConcurrency(rows []Row) []ConcCell {
 		}
 		c.TTFTP50, c.TTFTP90 = quantile(a.ttft, 0.5), quantile(a.ttft, 0.9)
 		c.TPOP50, c.TPOTP90 = quantile(a.tpot, 0.5), quantile(a.tpot, 0.9)
+		c.TTFTVisibleP50, c.TTFTVisibleP90 = quantile(a.ttftVis, 0.5), quantile(a.ttftVis, 0.9)
+		c.AdmissionWaitP50 = quantile(a.admit, 0.5)
+		c.Grade = gradeConcCell(c)
 		out = append(out, c)
 	}
 	return out
