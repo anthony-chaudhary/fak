@@ -11,14 +11,58 @@ the ~41k floor (built-in system tools ~25.9k + MCP tools ~9.9k). To fak's gatewa
 those are all just `req.Tools` on the outbound Anthropic request — the **one seam**
 where the systemic built-in slice is reachable.
 
+## In plain language
+
+Every request Claude Code sends carries the full instruction sheet for every tool
+it has, roughly 36k tokens before any work starts. Most of those tools are never
+used in a given session. "Deferring" a tool means fak still sends its full
+definition but marks it `defer_loading: true`. Anthropic then keeps only a short
+index of it in the model's context, and the model loads the full definition by
+calling the injected tool-search tool when it needs one. Nothing is removed, so
+a deferred tool always stays callable. The cost is one extra search step the
+first time the model uses it.
+
+Only Anthropic runs that search tool. So deferral only happens when the request
+goes straight through to Anthropic (`anthropicPassthroughFor`). On every other
+route (a local OpenAI-wire model via `fak serve --provider openai --claude`,
+Gemini, or fak's own engine), this lever does nothing. If Claude Code sent
+Anthropic's tool-search descriptor, fak drops it so the local model never sees a
+tool it cannot run. Any `defer_loading` marks are dropped as well, so every tool
+is sent in full. The in-kernel engine has its own, separate filter
+(`agent.DeferColdToolDefs`). It removes cold tools only when the client
+advertises its own `ToolSearch` tool, and it uses the same hot list.
+
+Which tools stay loaded ("hot") comes from one list, `agent.DefaultHotToolNames`.
+The in-kernel path uses the same list, so the two cannot drift. It covers the
+file and shell tools plus every spawner and orchestration tool (Agent, Workflow,
+Skill, SendMessage, Monitor, ListAgents, ...). A deferred spawner is a silent
+failure: the model never loads it, so it never spawns. A tool the request forces
+with `tool_choice` also stays loaded.
+
+Claude Code can defer tools on its own (`ENABLE_TOOL_SEARCH`). When a request
+already has a `defer_loading: true` def or a tool-search tool, fak leaves it
+alone, so a tool is never deferred twice.
+
+To see what happened, check these:
+
+- **What went cold, per session:** the gateway log line
+  `deferred cold tools trace=… tools=…`, printed once per trace.
+- **All names ever deferred:** the `defer_cold_tool_names` set.
+- **Why deferral did not happen:** the stand-down reasons.
+- **Tools the run needed:** `fak_gateway_tool_defer_cold_proposed_total` /
+  `defer_cold_proposed` counts deferred tools the model later called. Each one
+  needed a search first, so if this number climbs, a tool the runs use belongs
+  in the hot list.
+
 ## What it does
 
 When enabled, `maybeDeferColdTools` (`internal/gateway/messages_tooldefer.go`)
 rewrites the outbound `/v1/messages` body:
 
 - every allowed-but-**cold** custom tool is marked `defer_loading: true`;
-- the **hot** core stays eager — the guard floor's built-ins
-  (Read/Edit/Write/Bash/Grep/Glob/Task/TodoWrite + web) plus the search tool;
+- the **hot** core stays eager — `agent.DefaultHotToolNames` (file/shell/web
+  built-ins, spawners, orchestration tools), any `tool_choice`-forced tool, and the
+  search tool;
 - one standard `tool_search_tool` is injected as the new tail (carrying the
   `cache_control` anchor when the client was caching tools).
 
@@ -58,15 +102,19 @@ operator faces (#3531):
   cold-def count × turns and flagging that the token drop is **OBSERVED** on
   `/metrics` (provider-side), never a request-byte shrink like the prune lever.
 
-## Default OFF — the validation gates before flipping it on
+## Default state and the gates behind it
 
-`--defer-cold-tools` / `Config.DeferColdTools` (also `FAK_DEFER_COLD_TOOLS=1`);
-ablate an A/B arm with `FAK_ABLATE_DEFER_TOOLS=1`. It is **off by default** because
-this is the epic's highest-risk lever. Before the default flips on:
+`--defer-cold-tools` / `Config.DeferColdTools`; ablate an A/B arm with
+`FAK_ABLATE_DEFER_TOOLS=1`. The `fak guard` front door defaults **on**
+(`DefaultDeferColdTools`, the #3537 flip); `fak serve` defaults **off**
+(`DefaultServeDeferColdTools`); the embedded `Config` zero value is off. The flip
+records #3532 (token delta), #3533 (held accuracy) and #3534 (poison no-bypass)
+as closed. The #3536 live-dogfood soak is **still open**: no live Anthropic-wire
+A/B receipt exists yet, so treat the guard default as provisional and roll back
+with `--defer-cold-tools=false`. The original gates:
 
-1. **Wire constants** — `toolSearchToolType` (`tool_search_tool_20250917`) and
-   `toolSearchBeta` (`tool-search-2025-09-17`) must match the account's enabled
-   Tool Search revision. A mismatch is a 400 upstream, which the fail-open path
+1. **Wire constants** — `toolSearchToolType` (`tool_search_tool_regex_20251119`,
+   no beta header) must match the account's enabled Tool Search revision. A mismatch is a 400 upstream, which the fail-open path
    turns into a silent identity (never a broken session) — but also never a
    reduction. Confirm against a live account and update the two named constants.
 2. **A/B** — arm-on vs `FAK_ABLATE_DEFER_TOOLS`: the OBSERVED provider input

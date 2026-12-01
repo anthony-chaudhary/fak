@@ -69,14 +69,37 @@ func ResidentToolDefs(body []byte) []agent.ToolDef {
 	if err != nil {
 		return nil
 	}
-	out := make([]agent.ToolDef, 0, len(req.Tools))
+	out := make([]agent.ToolDef, 0, len(req.Tools)+1)
 	for _, t := range req.Tools {
 		if deferred[t.Function.Name] {
 			continue
 		}
 		out = append(out, t)
 	}
+	// The decoder drops the hosted tool-search descriptor, but the provider keeps it resident.
+	for _, name := range toolSearchDescriptorNames(body) {
+		out = append(out, agent.ToolDef{Type: "function", Function: agent.ToolDefFunction{Name: name}})
+	}
 	return out
+}
+
+func toolSearchDescriptorNames(body []byte) []string {
+	var obj struct {
+		Tools []struct {
+			Type string `json:"type"`
+			Name string `json:"name"`
+		} `json:"tools"`
+	}
+	if json.Unmarshal(body, &obj) != nil {
+		return nil
+	}
+	var names []string
+	for _, t := range obj.Tools {
+		if agent.IsToolSearchDescriptor(t.Type, t.Name) {
+			names = append(names, t.Name)
+		}
+	}
+	return names
 }
 
 // deferredToolNames returns the set of advertised tool names marked defer_loading:true

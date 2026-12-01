@@ -912,6 +912,13 @@ type Server struct {
 	prunedToolDefs           map[string]map[string]struct{}
 	notedPrunedToolProposals map[string]map[string]struct{}
 
+	// deferredToolDefs remembers, per served trace, the tool definitions fak marked
+	// defer_loading, so the cold set is logged once per trace and a later proposal of a
+	// deferred name is counted once as a tool-search fault-in.
+	deferredToolDefsMu         sync.Mutex
+	deferredToolDefs           map[string]map[string]struct{}
+	notedDeferredToolProposals map[string]map[string]struct{}
+
 	// contextQueryAudit is the managed-context clarification journal (#1622): every
 	// context question minted by the gateway records the answer source/default and
 	// the assumption source ref it produced, so a replay can attribute a later

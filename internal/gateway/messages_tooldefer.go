@@ -20,15 +20,14 @@ package gateway
 // byte-identical deferred tools[] every turn — so the cache_control prefix stays
 // stable turn-over-turn and the session cache survives (a turn-0-only rewrite would
 // mismatch the client's non-deferred turn-1 body and bust the cache every turn). The
-// non-tools body bytes (system, messages) are spliced through VERBATIM, and the result
-// is proven byte-identical outside the tools[] span AND re-decoded before it ships.
+// non-tools body bytes (system, messages) are spliced through VERBATIM around the
+// top-level tools[] value, and the result is re-decoded before it ships.
 // Fail-safe identity on ANY ambiguity.
 //
-// DEFAULT OFF (Config.DeferColdTools / --defer-cold-tools; ablation FAK_ABLATE_DEFER_TOOLS):
-// this is the epic's highest-risk lever. The exact Anthropic tool_search_tool wire type
-// + beta value (toolSearchToolType / toolSearchBeta below) and the A/B (token-delta ×
-// held-accuracy × poison-rate) are the validation gates before the default flips on;
-// #3200's pin/quarantine guards the fault-in. The mechanism, its determinism, and its
+// DEFAULTS (Config.DeferColdTools / --defer-cold-tools; ablation FAK_ABLATE_DEFER_TOOLS):
+// on at the guard front door (DefaultDeferColdTools), off for fak serve and the embedded
+// Config zero value; the #3536 live soak is still open. toolSearchToolType below must
+// match the account's Tool Search revision. #3200's pin/quarantine guards the fault-in. The mechanism, its determinism, and its
 // fail-safety are witnessed by messages_tooldefer_test.go.
 
 import (
@@ -56,19 +55,18 @@ const (
 // managed-cache 1h upgrade (maybeUpgradeAnthropicCacheTTL1H) sets that ttl — when the managed-cache transform sets defer_loading.
 const extendedCacheTTLBeta = "extended-cache-ttl-2025-04-11"
 
-// defaultHotToolSet is the eager core kept resident: the guard floor's built-in
-// system tools (Read/Edit/Write/Bash/Grep/Glob/Task/TodoWrite + web) plus the search
-// tool itself. Everything else custom is cold and deferred. Anthropic-hosted TYPED
-// server tools (a non-custom "type") are also kept eager — they cannot be deferred.
-var defaultHotToolSet = map[string]bool{
-	"Bash": true, "Read": true, "Edit": true, "Write": true, "MultiEdit": true,
-	"Glob": true, "Grep": true, "TodoWrite": true, "Task": true,
-	"WebFetch": true, "WebSearch": true, "NotebookEdit": true,
-	"ToolSearch": true, toolSearchToolName: true,
-	// Subagent and workflow spawners stay eager: a deferred spawner is never loaded by
-	// the model that was asked to use it, so the run silently makes zero spawn calls.
-	"Agent": true, "Workflow": true, "Skill": true,
-}
+// defaultHotToolSet is the eager core kept resident. It is agent.DefaultHotToolNames,
+// the one list the in-kernel path also uses, plus the search tool itself; a second
+// hand-kept list here drifted and deferred SendMessage, Monitor and ListAgents.
+// Everything else custom is cold. Anthropic-hosted TYPED server tools (a non-custom
+// "type") are kept eager because they cannot be deferred.
+var defaultHotToolSet = func() map[string]bool {
+	hot := map[string]bool{toolSearchToolName: true}
+	for name := range agent.DefaultHotToolNames {
+		hot[name] = true
+	}
+	return hot
+}()
 
 // deferResult is the outcome of a defer transform: Changed with the spliced Body on a
 // fired turn, else a named Reason for the fail-safe identity.
@@ -108,6 +106,7 @@ func (s *Server) maybeDeferColdTools(req *agent.AnthropicMessagesRequest, trace 
 	// surfaces reported a shed count with no answer to WHICH tools went cold. The unit tests could
 	// not catch it: they populate the name set at levels above this seam.
 	s.metrics.observeToolDefer(res.ColdCount, res.Changed, res.ColdNames...)
+	s.recordDeferredToolDefinitions(trace, res.ColdNames)
 	if !res.Changed {
 		// #3621: book the eligible-but-inert turn. Everything above this line is the
 		// eligibility gate (lever on, Anthropic passthrough, ablation off), so reaching here
@@ -133,18 +132,16 @@ func deferColdToolsInBody(raw []byte, hot map[string]bool, decode func([]byte) e
 	if json.Unmarshal(raw, &obj) != nil {
 		return deferResult{Reason: "not_json_object"}
 	}
-	toolsRaw, ok := obj["tools"]
-	if !ok {
+	if _, ok := obj["tools"]; !ok {
 		return deferResult{Reason: "no_tools"}
 	}
-	// Locate the tools[] value span in raw. json.Unmarshal of an object preserves each
-	// value's bytes verbatim, so a sub-search is exact; a wrong guess can only fail the
-	// prefix/suffix byte-equality proof below → identity, never breakage.
-	start := bytes.Index(raw, toolsRaw)
-	if start < 0 {
+	// Locate the top-level tools[] value by key, last key winning like the map decode
+	// above. A byte search would match an identical array nested earlier in the body.
+	start, end, ok := agent.TopLevelValueSpan(raw, "tools")
+	if !ok {
 		return deferResult{Reason: "tools_not_located"}
 	}
-	end := start + len(toolsRaw)
+	toolsRaw := raw[start:end]
 
 	var elems []json.RawMessage
 	if json.Unmarshal(toolsRaw, &elems) != nil {
@@ -155,8 +152,8 @@ func deferColdToolsInBody(raw []byte, hot map[string]bool, decode func([]byte) e
 	}
 
 	// Idempotent stand-down: if the body is ALREADY deferred (any def carries
-	// defer_loading, or a tool_search_tool is present — the Claude Code ENABLE_TOOL_SEARCH
-	// case), do not double-apply.
+	// defer_loading:true, or a tool_search_tool is present — the Claude Code
+	// ENABLE_TOOL_SEARCH case), do not double-apply.
 	parsed := make([]map[string]json.RawMessage, len(elems))
 	for i, el := range elems {
 		var m map[string]json.RawMessage
@@ -164,13 +161,14 @@ func deferColdToolsInBody(raw []byte, hot map[string]bool, decode func([]byte) e
 			return deferResult{Reason: "undecodable_elem"}
 		}
 		parsed[i] = m
-		if _, has := m["defer_loading"]; has {
+		if string(bytes.TrimSpace(m["defer_loading"])) == "true" {
 			return deferResult{Reason: "already_deferred"}
 		}
-		if strings.HasPrefix(rawStringField(m, "type"), "tool_search_tool") || rawStringField(m, "name") == toolSearchToolName {
+		if agent.IsToolSearchDescriptor(rawStringField(m, "type"), rawStringField(m, "name")) {
 			return deferResult{Reason: "already_deferred"}
 		}
 	}
+	forced := forcedToolChoiceName(obj["tool_choice"])
 
 	// Build the new element list: hot / typed-server tools verbatim; cold custom tools
 	// gain defer_loading:true. Track whether the block was cached to carry the anchor.
@@ -185,7 +183,7 @@ func deferColdToolsInBody(raw []byte, hot map[string]bool, decode func([]byte) e
 		name := rawStringField(m, "name")
 		typ := rawStringField(m, "type")
 		isCustom := typ == "" || typ == "custom" || typ == "function"
-		if hot[name] || !isCustom {
+		if hot[name] || (forced != "" && name == forced) || !isCustom {
 			newElems = append(newElems, elems[i]) // verbatim
 			continue
 		}
@@ -216,18 +214,25 @@ func deferColdToolsInBody(raw []byte, hot map[string]bool, decode func([]byte) e
 	out = append(out, raw[:start]...)
 	out = append(out, newArr...)
 	out = append(out, raw[end:]...)
-
-	// Prove it: everything OUTSIDE the tools[] value must be byte-identical to the input.
-	suffix := raw[end:]
-	if !bytes.Equal(raw[:start], out[:start]) || !bytes.Equal(suffix, out[len(out)-len(suffix):]) {
-		return deferResult{Reason: "splice_unproven"}
-	}
 	if decode != nil {
 		if err := decode(out); err != nil {
 			return deferResult{Reason: "decode_failed"}
 		}
 	}
 	return deferResult{Body: out, Changed: true, ColdCount: cold, ColdNames: coldNames}
+}
+
+// forcedToolChoiceName returns the tool a {"type":"tool","name":X} tool_choice forces.
+// That tool must stay resident: the client demanded a call to it this turn.
+func forcedToolChoiceName(raw json.RawMessage) string {
+	var choice struct {
+		Type string `json:"type"`
+		Name string `json:"name"`
+	}
+	if json.Unmarshal(raw, &choice) != nil || choice.Type != "tool" {
+		return ""
+	}
+	return choice.Name
 }
 
 // toolSearchToolElement is the injected tool_search_tool descriptor, optionally

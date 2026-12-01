@@ -516,6 +516,25 @@ func (m *gatewayMetrics) toolDeferSnapshot() (turns, cold uint64) {
 	return m.deferFiredTurns, m.deferColdCount
 }
 
+// observeToolDeferProposal records one deferred tool the model went on to call.
+func (m *gatewayMetrics) observeToolDeferProposal() {
+	if m == nil {
+		return
+	}
+	m.deferMu.Lock()
+	m.deferColdProposed++
+	m.deferMu.Unlock()
+}
+
+func (m *gatewayMetrics) toolDeferProposedSnapshot() uint64 {
+	if m == nil {
+		return 0
+	}
+	m.deferMu.Lock()
+	defer m.deferMu.Unlock()
+	return m.deferColdProposed
+}
+
 // toolDeferNamesSnapshot returns the DISTINCT deferred custom tool names, sorted for a
 // stable operator render (#3647). Nil when the lever never fired.
 func (m *gatewayMetrics) toolDeferNamesSnapshot() []string {

@@ -167,6 +167,9 @@ type AdjudicationSummary struct {
 	// turns (#3647) — surfaced so the operator pane can name WHICH tools were made cold, not
 	// just how many. Sorted for a stable render; empty/absent when the lever never fired.
 	DeferColdToolNames []string `json:"defer_cold_tool_names,omitempty"`
+	// DeferColdProposed counts deferred tools the model later called (once per trace/tool),
+	// i.e. how often deferral forced a tool-search load of a tool the run needed.
+	DeferColdProposed uint64 `json:"defer_cold_proposed,omitempty"`
 	// DeferStandDownTurns / DeferStandDownReasons are the missing DENOMINATOR of the DeferCold*
 	// numerator above (#3621): turns on which the lever was armed and the transform ran, yet it
 	// stood down to identity, plus the per-reason breakdown (no_cold_tools, already_deferred,
@@ -288,6 +291,7 @@ func (m *gatewayMetrics) adjudicationSummary() AdjudicationSummary {
 	sum.ToolPruneTurns, sum.ToolPruneCount = m.inboundToolPruneSnapshot()
 	sum.DeferColdTurns, sum.DeferColdCount = m.toolDeferSnapshot()
 	sum.DeferColdToolNames = m.toolDeferNamesSnapshot()
+	sum.DeferColdProposed = m.toolDeferProposedSnapshot()
 	sum.DeferStandDownTurns, sum.DeferStandDownReasons = m.toolDeferStandDownSnapshot()
 	sum.AnchorPlacement = m.anchorRefusalReport()
 	sum.ToolRefTurns, sum.ToolRefConverted = m.toolRefSanitizeSnapshot()

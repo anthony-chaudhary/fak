@@ -835,6 +835,7 @@ func (s *Server) adjudicateProposed(ctx context.Context, calls []agent.ToolCall,
 		tool := advertisedClientToolName(ctx, originalTool)
 		tc.Function.Name = tool
 		s.observePrunedToolProposal(reqTrace, originalTool)
+		s.observeDeferredToolProposal(reqTrace, originalTool)
 		argsDigest := guardrsi.ArgsDigest(tc.Function.Arguments)
 		if conflictingClientToolArguments(tool, tc.Function.Arguments) {
 			dropped++

@@ -125,6 +125,7 @@ func (m *gatewayMetrics) writeCompactionMetrics(b *strings.Builder) {
 	// or when no turn had a cold tool tail to defer.
 	deferTurns, deferCold := m.toolDeferSnapshot()
 	writeCounter(b, "fak_gateway_tool_defer_cold_total", "WITNESSED (fak authored): cumulative cold tool DEFINITIONS marked defer_loading:true on the outbound Anthropic body across the session (the 10x floor lever, --defer-cold-tools #3232). Cache-safe by construction (deterministic, byte-stable tools[] turn-over-turn), so a counted deferral never bursts the upstream prompt cache. The provider-side context/token drop it drives is OBSERVED via input_tokens/cache_read, not claimed by this counter.", int64(deferCold))
+	writeCounter(b, "fak_gateway_tool_defer_cold_proposed_total", "WITNESSED (fak authored): deferred tool names the model later called, counted once per trace/tool. Each one needed a tool-search load first; a high value against fak_gateway_tool_defer_cold_total means the hot set is missing tools the runs use.", int64(m.toolDeferProposedSnapshot()))
 	writeCounter(b, "fak_gateway_tool_defer_turns_total", "WITNESSED (fak authored): turns on which fak deferred the cold tool tail (marked >=1 cold def defer_loading and injected a tool_search_tool). Zero when --defer-cold-tools is off (its default) or when every advertised tool was hot; nonzero means the lever fired that turn.", int64(deferTurns))
 	// The DENOMINATOR of the two counters above (#3621). Both of them are pure numerators, so a
 	// flat zero reads identically whether the lever was never armed or was armed and bit on

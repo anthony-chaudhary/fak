@@ -187,7 +187,7 @@ func formatAuditSummary(sum gateway.AdjudicationSummary, kcOpt ...kernel.Counter
 		for _, r := range sortedMapKeys(sum.DeferStandDownReasons) {
 			b.WriteString(guardRow("  stood down: "+r, fmt.Sprintf("x%d", sum.DeferStandDownReasons[r])))
 		}
-		b.WriteString(guardNote("--defer-cold-tools is ARMED but never bit: you are paying the full eager tool slice the lever claimed to shed. 'no_cold_tools' means every advertised tool was hot (benign); 'already_deferred' means the client deferred first; anything else (decode_failed, splice_unproven, remarshal_failed) is fak standing down from a body it could not prove — check the dated tool_search_tool type is one the account has enabled (also on /debug/vars cache_attribution.fak_defer_finding)"))
+		b.WriteString(guardNote("--defer-cold-tools is ARMED but never bit: you are paying the full eager tool slice the lever claimed to shed. 'no_cold_tools' means every advertised tool was hot (benign); 'already_deferred' means the client deferred first; anything else (decode_failed, tools_not_located, remarshal_failed) is fak standing down from a body it could not prove — check the dated tool_search_tool type is one the account has enabled (also on /debug/vars cache_attribution.fak_defer_finding)"))
 	}
 	// Volatile-head anchor-refusal watchdog (#3622): the offensive breakpoint placer splices a
 	// cache_control anchor onto a stable system[]/tools[] head, and the placement counters record

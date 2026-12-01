@@ -558,6 +558,11 @@ func objectValueSpanLastWins(obj json.RawMessage, key string) (start, end int, o
 	return objectValueSpanImpl(obj, key, true)
 }
 
+// TopLevelValueSpan exports objectValueSpanLastWins for byte-exact splices in other packages.
+func TopLevelValueSpan(obj json.RawMessage, key string) (start, end int, ok bool) {
+	return objectValueSpanLastWins(obj, key)
+}
+
 // objectValueSpanImpl is the shared streaming walk behind objectValueSpan (first match) and
 // objectValueSpanLastWins (last match). lastWins keeps scanning after a hit so the final
 // occurrence wins; otherwise it returns on the first hit.

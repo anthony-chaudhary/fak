@@ -95,6 +95,7 @@ type anthropicInboundBlock struct {
 }
 
 type anthropicInboundTool struct {
+	Type        string          `json:"type"`
 	Name        string          `json:"name"`
 	Description string          `json:"description"`
 	InputSchema json.RawMessage `json:"input_schema"`
@@ -134,6 +135,9 @@ func DecodeAnthropicMessagesRequest(raw []byte) (*AnthropicMessagesRequest, erro
 	}
 	bindAnthropicToolResultNames(out.Messages)
 	for _, t := range in.Tools {
+		if IsToolSearchDescriptor(t.Type, t.Name) {
+			continue
+		}
 		out.Tools = append(out.Tools, ToolDef{
 			Type: "function",
 			Function: ToolDefFunction{
@@ -144,6 +148,13 @@ func DecodeAnthropicMessagesRequest(raw []byte) (*AnthropicMessagesRequest, erro
 		})
 	}
 	return out, nil
+}
+
+// IsToolSearchDescriptor reports whether an Anthropic tools[] element is the
+// provider-hosted Tool Search tool. Only Anthropic executes it; any other wire
+// would see a schema-less function whose calls can never succeed.
+func IsToolSearchDescriptor(typ, name string) bool {
+	return strings.HasPrefix(typ, "tool_search_tool") || name == "tool_search_tool_regex" || name == "tool_search_tool_bm25"
 }
 
 // bindAnthropicToolResultNames restores the tool name that Anthropic tool_result

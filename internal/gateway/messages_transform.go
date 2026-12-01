@@ -173,8 +173,7 @@ func (s *Server) prepareServedAnthropicRequest(ctx context.Context, r *http.Requ
 	// Beta union (managed-cache 1h TTL): when this turn upgraded a stable-head breakpoint to
 	// the 1h tier, the body now carries cache_control ttl:"1h", which Anthropic accepts only
 	// with the extended-cache-ttl beta negotiated. The wrapped claude CLI defaults to the 5m
-	// tier and does not send it, so union it in ourselves — mirroring the toolSearchBeta union
-	// above. Without this a forced --managed-cache session 400s upstream as malformed (the
+	// tier and does not send it, so union it in ourselves. Without this a forced --managed-cache session 400s upstream as malformed (the
 	// subscription-OAuth "managed cache — ACTIVE (forced by --managed-cache on)" instant crash).
 	if ttl1hUpgraded {
 		upstreamBeta = unionBeta(upstreamBeta, extendedCacheTTLBeta)

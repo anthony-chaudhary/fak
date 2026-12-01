@@ -266,6 +266,9 @@ type gatewayMetrics struct {
 	// set so the deterministic per-turn defer of the same cold tail does not multiply-list a
 	// name; nil until the lever first fires.
 	deferColdNames map[string]struct{}
+	// deferColdProposed counts deferred tool names the model later called, once per
+	// trace/tool: each one cost the model a tool-search round trip to load.
+	deferColdProposed uint64
 	// deferStandDownTurns / deferStandDownReasons are the DENOMINATOR the #3621
 	// DEFER_ENABLED_BUT_INERT watchdog needs: turns on which the transform actually RAN — the
 	// lever on, the wire the Anthropic passthrough, the ablation arm off — and still stood down
