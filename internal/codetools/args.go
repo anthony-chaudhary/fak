@@ -77,7 +77,7 @@ func (a WriteArgs) Validate() *Refusal {
 		return nil
 	case "overwrite":
 		if a.ExpectedVersion == "" {
-			return refuse(CodeMalformed, "Write overwrite: missing required field: expected_version")
+			return refuse(CodeMalformed, "Write overwrite: missing required field: expected_version; Read the file first and pass the version it returns as expected_version")
 		}
 		return nil
 	case "upsert":
@@ -105,7 +105,7 @@ func (a EditArgs) Validate() *Refusal {
 		return refuse(CodeMalformed, "Edit: old_string must not be empty")
 	}
 	if a.ExpectedVersion == "" {
-		return refuse(CodeMalformed, "Edit: missing required field: expected_version")
+		return refuse(CodeMalformed, "Edit: missing required field: expected_version; Read the file first and pass the version it returns as expected_version")
 	}
 	return nil
 }

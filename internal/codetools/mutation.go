@@ -39,6 +39,9 @@ type mutationResult struct {
 	Bytes        int    `json:"bytes"`
 	Replacements int    `json:"replacements,omitempty"`
 	Version      string `json:"version"`
+	// Warnings are advisory post-mutation checks (today: Go formatting and
+	// syntax). The mutation already published; a warning never refuses it.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 func (t *Toolset) write(ctx context.Context, body []byte) ([]byte, bool) {
@@ -147,7 +150,7 @@ func (t *Toolset) writeLocked(ctx context.Context, a WriteArgs, target mutationT
 	if r != nil {
 		return r.JSON(), true
 	}
-	return okJSON(mutationResult{Path: fresh.Rel, Bytes: len(a.Content), Version: after.Version}), false
+	return okJSON(mutationResult{Path: fresh.Rel, Bytes: len(a.Content), Version: after.Version, Warnings: goSourceWarnings(fresh.Rel, []byte(a.Content))}), false
 }
 
 func (t *Toolset) edit(ctx context.Context, body []byte) ([]byte, bool) {
@@ -293,7 +296,7 @@ func (t *Toolset) finishEdit(ctx context.Context, a EditArgs, target mutationTar
 	if r != nil {
 		return r.JSON(), true
 	}
-	return okJSON(mutationResult{Path: fresh.Rel, Bytes: len(next), Replacements: repCount, Version: after.Version}), false
+	return okJSON(mutationResult{Path: fresh.Rel, Bytes: len(next), Replacements: repCount, Version: after.Version, Warnings: goSourceWarnings(fresh.Rel, next)}), false
 }
 
 // nearestHint renders a bounded, content-free location hint for an edit whose
