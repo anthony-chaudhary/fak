@@ -22,27 +22,29 @@ import (
 // the same graded streamed load. Each P/D session then gets the same plan through the cluster's
 // session hook, because P/D sessions are minted by the cluster rather than the in-kernel planner.
 
-// serveNCPUMoEHostGEMVEnv turns off the host compute for graded spilled experts. By default a graded
-// load selects the packed multithreaded host GEMV (Model.SetHostExpertPackedGEMV), so a spilled
-// layer is computed from host RAM, as llama.cpp's --n-cpu-moe does. "off", "0" or "false" keeps the
-// transient per-pick device upload instead. That is an A/B knob, not a correctness knob: both give
-// the same values.
+// serveNCPUMoEHostGEMVEnv opts graded spilled experts into host compute. By default a graded load
+// keeps the transient per-pick device upload, which is bit-exact with the device route. "1", "on" or
+// "true" selects the packed multithreaded host GEMV (Model.SetHostExpertPackedGEMV), so a spilled
+// layer is computed from host RAM, as llama.cpp's --n-cpu-moe does. It is opt-in because its f32
+// reduction order differs from the device IQ GEMV: on G4 the France greedy sha diverged from the
+// device route, and the climb requires exact greedy parity.
 const serveNCPUMoEHostGEMVEnv = "FAK_NCPUMOE_HOST_GEMV"
 
 // errServePDNCPUMoENeedsQ4K refuses a P/D grade without the q4k arm, the only P/D arm that can load
 // a streamed checkpoint tier.
 var errServePDNCPUMoENeedsQ4K = errors.New("fak serve pd: --n-cpu-moe needs --q4k (the graded spill loads through the resident K-quant arm)")
 
-// serveApplyNCPUMoEPlacement installs a pre-load graded plan on the loaded model and, unless the
-// operator turned it off, selects the packed host GEMV for the spilled layers. A plan that spills
-// nothing leaves the GEMV off: no expert is host-computed.
+// serveApplyNCPUMoEPlacement installs a pre-load graded plan on the loaded model and, only when the
+// operator opted in, selects the packed host GEMV for the spilled layers. A plan that spills nothing
+// leaves the GEMV off: no expert is host-computed.
 func serveApplyNCPUMoEPlacement(mm *fakmodel.Model, p fakmodel.ExpertSpillPlacement, getenv func(string) string) {
 	if mm == nil {
 		return
 	}
 	mm.SetExpertSpillPlacement(p)
 	switch strings.ToLower(strings.TrimSpace(getenv(serveNCPUMoEHostGEMVEnv))) {
-	case "0", "off", "false":
+	case "1", "on", "true":
+	default:
 		return
 	}
 	if p.Fit.SpillLayers > 0 {

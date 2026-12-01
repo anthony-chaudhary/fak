@@ -24,23 +24,27 @@ func servePDNCPUMoEEnv(kv map[string]string) func(string) string {
 	return func(k string) string { return kv[k] }
 }
 
-// TestServeApplyNCPUMoEPlacementSelectsHostGEMV: a graded load that spills layers selects the packed
-// host GEMV, so spilled experts are computed from host RAM; FAK_NCPUMOE_HOST_GEMV=off keeps the
-// transient upload, and a zero-layer spill host-computes nothing.
+// TestServeApplyNCPUMoEPlacementSelectsHostGEMV: the packed host GEMV is opt-in. By default a
+// graded spill keeps the bit-exact transient upload; FAK_NCPUMOE_HOST_GEMV=on selects host compute
+// for spilled layers, and a zero-layer spill host-computes nothing even when opted in.
 func TestServeApplyNCPUMoEPlacementSelectsHostGEMV(t *testing.T) {
 	spill := servePDNCPUMoETestSpill(t, 1)
-	m := &fakmodel.Model{}
-	serveApplyNCPUMoEPlacement(m, spill, servePDNCPUMoEEnv(nil))
-	if m.HostExpertPackedWorkers() <= 0 {
-		t.Fatal("graded spill of 1 layer left the packed host GEMV off")
+	for _, v := range []string{"", "off", "0", "false", "bogus"} {
+		m := &fakmodel.Model{}
+		serveApplyNCPUMoEPlacement(m, spill, servePDNCPUMoEEnv(map[string]string{serveNCPUMoEHostGEMVEnv: v}))
+		if w := m.HostExpertPackedWorkers(); w != 0 {
+			t.Fatalf("%s=%q selected %d host GEMV workers, want 0 (opt-in only)", serveNCPUMoEHostGEMVEnv, v, w)
+		}
 	}
-	off := &fakmodel.Model{}
-	serveApplyNCPUMoEPlacement(off, spill, servePDNCPUMoEEnv(map[string]string{serveNCPUMoEHostGEMVEnv: "off"}))
-	if w := off.HostExpertPackedWorkers(); w != 0 {
-		t.Fatalf("%s=off selected %d host GEMV workers, want 0", serveNCPUMoEHostGEMVEnv, w)
+	for _, v := range []string{"1", "on", "TRUE"} {
+		m := &fakmodel.Model{}
+		serveApplyNCPUMoEPlacement(m, spill, servePDNCPUMoEEnv(map[string]string{serveNCPUMoEHostGEMVEnv: v}))
+		if m.HostExpertPackedWorkers() <= 0 {
+			t.Fatalf("%s=%q left the packed host GEMV off for a 1-layer spill", serveNCPUMoEHostGEMVEnv, v)
+		}
 	}
 	none := &fakmodel.Model{}
-	serveApplyNCPUMoEPlacement(none, servePDNCPUMoETestSpill(t, 0), servePDNCPUMoEEnv(nil))
+	serveApplyNCPUMoEPlacement(none, servePDNCPUMoETestSpill(t, 0), servePDNCPUMoEEnv(map[string]string{serveNCPUMoEHostGEMVEnv: "on"}))
 	if w := none.HostExpertPackedWorkers(); w != 0 {
 		t.Fatalf("zero-layer spill selected %d host GEMV workers, want 0", w)
 	}

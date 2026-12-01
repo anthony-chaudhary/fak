@@ -974,7 +974,7 @@ func loadServeInKernelModelPlacedErr(modelPath string, backend compute.Backend, 
 		if loadErr == nil && gradedPlan != nil && mm != nil {
 			// The graded grade was resolved before the load; the planner's SetExpertSpill must consume
 			// this plan, not re-size against resident stores this streamed arm never materializes.
-			serveApplyNCPUMoEPlacement(mm, *gradedPlan, os.Getenv) // plan + packed host GEMV for spilled layers
+			serveApplyNCPUMoEPlacement(mm, *gradedPlan, os.Getenv) // plan; packed host GEMV only when opted in
 		}
 		return mm, q4k, profile, phase, plan, loadErr
 	case residentQ4K:
