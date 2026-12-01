@@ -174,8 +174,8 @@ func (s *Session) v41RoutedExpertFunc() v41RoutedExpertFunc {
 				}
 				defer releaseDown()
 				opened := s.M.v41NowNanos()
-				xd := s.uploadHostF32([]int{H}, input, compute.MemoryActivation, "moe expert gate/up activation")
-				defer s.Backend.Free(xd)
+				xd, releaseX := s.v41UploadActivation([]int{H}, input, "moe expert gate/up activation")
+				defer releaseX()
 				g := s.Backend.MatMul(gateW, xd)
 				defer s.Backend.Free(g)
 				u := s.Backend.MatMul(upW, xd)

@@ -255,8 +255,8 @@ func (s *Session) v41MHCProjectionFuncNamed(leaf string) v41MHCProjectionFunc {
 		})
 		run := func() ([]float32, error) {
 			stage = "activation upload"
-			x := s.uploadHostF32([]int{width}, input, compute.MemoryActivation, "V4.1 mHC projection activation")
-			defer s.Backend.Free(x)
+			x, releaseX := s.v41UploadActivation([]int{width}, input, "V4.1 mHC projection activation")
+			defer releaseX()
 			upload = int64(len(input)) * 4
 			stage = "matmul"
 			calls++

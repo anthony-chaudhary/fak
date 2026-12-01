@@ -312,8 +312,8 @@ func q4kExpertInputHALWithLimitAndBF16(s *Session, gateName, upName string, xn a
 	}
 	defer releaseGate()
 	defer releaseUp()
-	xd := s.uploadHostF32([]int{hidden}, x, compute.MemoryActivation, "moe expert gate/up activation")
-	defer s.Backend.Free(xd)
+	xd, releaseX := s.v41UploadActivation([]int{hidden}, x, "moe expert gate/up activation")
+	defer releaseX()
 	g := s.Backend.MatMul(gateW, xd)
 	defer s.Backend.Free(g)
 	u := s.Backend.MatMul(upW, xd)
@@ -459,8 +459,8 @@ func q4kExpertGateUpDownHAL(s *Session, gateName, upName, downName string, xn an
 		return nil, false
 	}
 	defer releaseDown()
-	xd := s.uploadHostF32([]int{hidden}, x, compute.MemoryActivation, "moe expert gate/up activation")
-	defer s.Backend.Free(xd)
+	xd, releaseX := s.v41UploadActivation([]int{hidden}, x, "moe expert gate/up activation")
+	defer releaseX()
 	g := s.Backend.MatMul(gateW, xd)
 	u := s.Backend.MatMul(upW, xd)
 	fused := s.Backend.SwiGLU(g, u)

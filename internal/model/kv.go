@@ -32,8 +32,10 @@ type Session struct {
 	// Public entrypoints acquire their domain regardless of this binding.
 	backendExecutionScope *backendExecutionScope
 	// One active cold grouped layer; drained before any selected retirement.
-	v41RoutedInputs     *v41RoutedInputOwner
-	v41RoutedOutputs    *v41RoutedOutputOwner
+	v41RoutedInputs  *v41RoutedInputOwner
+	v41RoutedOutputs *v41RoutedOutputOwner
+	// Step-resident read-only activation copies (FAK_V41_RESIDENT_LAYER_LOOP).
+	v41Inputs           *v41ResidentInputs
 	cacheGeometryMu     sync.RWMutex
 	cacheGeometryFailed bool
 	cacheGeometryEpoch  uint64

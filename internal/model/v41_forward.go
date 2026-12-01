@@ -918,6 +918,8 @@ func (s *Session) stepV41(id int) []float32 {
 			var logits []float32
 			var err error
 			func() {
+				// Registered first so it runs after the batch flush below.
+				defer s.v41BeginResidentInputs()()
 				endBatch := s.v41BeginStepBatch()
 				bodyComplete := false
 				defer func() {

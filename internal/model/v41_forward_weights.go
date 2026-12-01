@@ -1461,14 +1461,23 @@ func (s *Session) v41BindDenseProjection() v41BoundDenseProjection {
 							shape = []int{rows, in}
 						}
 						opStage = "activation upload"
-						x := s.uploadHostF32(shape, input, compute.MemoryActivation, "V4.1 dense projection activation")
-						if loan != nil {
+						var x compute.Tensor
+						switch {
+						case loan == nil && !head && rows == 1 && parityTile == nil:
+							// Read-only MatMul operand: may share a step-resident copy.
+							var release func()
+							x, release = s.v41UploadActivation(shape, input, "V4.1 dense projection activation")
+							defer release()
+						case loan != nil:
+							x = s.uploadHostF32(shape, input, compute.MemoryActivation, "V4.1 dense projection activation")
 							if !loan.own(x) {
 								return nil, errV41ProjectionResult
 							}
-						} else if head {
+						case head:
+							x = s.uploadHostF32(shape, input, compute.MemoryActivation, "V4.1 dense projection activation")
 							owned = append(owned, x)
-						} else {
+						default:
+							x = s.uploadHostF32(shape, input, compute.MemoryActivation, "V4.1 dense projection activation")
 							defer s.Backend.Free(x)
 						}
 						uploaded = int64(len(input)) * 4

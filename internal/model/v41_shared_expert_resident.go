@@ -842,6 +842,8 @@ func (s *Session) v41SharedExpertResident(layer int, input []float32, protected 
 		return p, nil
 	}
 	var xd compute.Tensor
+	releaseX := func() {}
+	defer func() { releaseX() }()
 	project := func(index int, x compute.Tensor) (compute.Tensor, error) {
 		leaf, site, stage = leaves[index], "", "weight upload"
 		opened := s.M.v41NowNanos()
@@ -865,9 +867,18 @@ func (s *Session) v41SharedExpertResident(layer int, input []float32, protected 
 		}
 		if index == 0 {
 			stage = "activation upload"
-			xd = s.uploadHostF32([]int{H}, input, compute.MemoryActivation, "V4.1 shared resident activation")
-			if !own(xd) || !valid(xd, H) {
-				return compute.Tensor{}, errV41ProjectionResult
+			if s.v41Inputs != nil {
+				// Read-only gate/up operand: may share a step-resident copy,
+				// which the step (not this chain) owns and frees.
+				xd, releaseX = s.v41UploadActivation([]int{H}, input, "V4.1 shared resident activation")
+				if protected[xd.Buf()] || !valid(xd, H) {
+					return compute.Tensor{}, errV41ProjectionResult
+				}
+			} else {
+				xd = s.uploadHostF32([]int{H}, input, compute.MemoryActivation, "V4.1 shared resident activation")
+				if !own(xd) || !valid(xd, H) {
+					return compute.Tensor{}, errV41ProjectionResult
+				}
 			}
 			x, uploaded = xd, int64(H)*4
 		}

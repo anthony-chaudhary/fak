@@ -156,8 +156,8 @@ func (s *Session) v41ExactRoutedLayer(op compute.V41ExactRoutedBatchBackend, lay
 		}
 	}()
 	opened := s.M.v41NowNanos()
-	xd := s.uploadHostF32([]int{H}, input, compute.MemoryActivation, "moe expert batch gate/up activation")
-	frees = append(frees, xd)
+	xd, releaseX := s.v41UploadActivation([]int{H}, input, "moe expert batch gate/up activation")
+	defer releaseX()
 	gates := make([]compute.Tensor, k)
 	ups := make([]compute.Tensor, k)
 	for p := 0; p < k; p++ {
