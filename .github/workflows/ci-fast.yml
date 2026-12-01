@@ -364,6 +364,18 @@ jobs:
           fetch-depth: 1
           fetch-tags: true
 
+      # internal/pythongate pins its reviewed #9233 cohort to one introducing commit
+      # (testcompanions.go) and runs `git diff-tree` against it. That commit sits far
+      # below the shallow tip above, so fetch it with one parent (depth 2): the diff
+      # against the parent stays exact without pulling the full history per shard.
+      - name: fetch pinned provenance commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha=$(grep -oE '[0-9a-f]{40}' internal/pythongate/testcompanions.go | sort -u)
+          test "$(printf '%s\n' "$sha" | wc -l)" -eq 1
+          git fetch --no-tags --depth=2 origin "$sha"
+
       - name: verify tested candidate identity
         id: source
         shell: bash

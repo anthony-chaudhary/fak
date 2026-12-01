@@ -26,6 +26,8 @@ cadence.yml:master
 capacity-feed.yml:master
 ci.yml:master
 ci-fast.yml:master
+cuda-build.yml:master
+reproducible.yml:master
 cross-platform.yml:master
 dogfood.yml:master
 dogfood-coverage.yml:master
@@ -56,6 +58,8 @@ negframe-ratchet.yml:master
 bench.yml:fak-v0.1
 ci.yml:fak-v0.1
 ci-fast.yml:fak-v0.1
+cuda-build.yml:fak-v0.1
+reproducible.yml:fak-v0.1
 cross-platform.yml:fak-v0.1
 security-audit.yml:fak-v0.1
 negframe-ratchet.yml:fak-v0.1
