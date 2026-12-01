@@ -366,6 +366,7 @@ func TestIsFailoverEligibleError(t *testing.T) {
 		{"502", &agent.UpstreamStatusError{Status: 502}, true},
 		{"503", &agent.UpstreamStatusError{Status: 503}, true},
 		{"504", &agent.UpstreamStatusError{Status: 504}, true},
+		{"template500", &agent.UpstreamStatusError{Status: 500, Body: `{"error":{"code":500,"message":"Jinja Exception: Unexpected message role."}}`}, false},
 	}
 	for _, tc := range cases {
 		if got := isFailoverEligibleError(tc.err); got != tc.want {
@@ -807,4 +808,103 @@ func TestChatRouteFailoverContextOverflowStream(t *testing.T) {
 	if primaryHits.Load() == 0 || largeHits.Load() != 1 {
 		t.Fatalf("hits primary=%d large=%d, want >=1/1", primaryHits.Load(), largeHits.Load())
 	}
+}
+
+// countingFailoverPlanner is a non-streaming candidate that counts upstream calls.
+type countingFailoverPlanner struct {
+	model string
+	calls *atomic.Int32
+	fn    func() (*agent.Completion, error)
+}
+
+func (c *countingFailoverPlanner) Model() string { return c.model }
+func (c *countingFailoverPlanner) Complete(context.Context, []agent.Message, []agent.ToolDef, ...agent.SampleOpt) (*agent.Completion, error) {
+	c.calls.Add(1)
+	return c.fn()
+}
+
+// fak-test:runtime fast est=20ms
+func TestFailoverSkipsChatTemplateRejectionWithoutCooldown(t *testing.T) {
+	templateErr := &agent.UpstreamStatusError{
+		Status: http.StatusInternalServerError,
+		Body:   `{"error":{"code":500,"message":"Jinja Exception: Unexpected message role."}}`,
+	}
+	msgs := []agent.Message{{Role: agent.RoleUser, Content: "hi"}}
+	okFallback := func() (*agent.Completion, error) {
+		return &agent.Completion{Message: agent.Message{Role: agent.RoleAssistant, Content: "fb"}}, nil
+	}
+
+	t.Run("complete", func(t *testing.T) {
+		var firstCalls, secondCalls atomic.Int32
+		fp := &failoverPlanner{
+			requestedModel: "default",
+			candidates: []failoverCandidate{
+				{
+					target:   modelroute.Target{Account: "local-gpu", Kind: modelroute.KindLocal, UpstreamModel: "p-model"},
+					planner:  &countingFailoverPlanner{model: "p-model", calls: &firstCalls, fn: func() (*agent.Completion, error) { return nil, templateErr }},
+					locality: localitySelfHosted,
+				},
+				{
+					target:   modelroute.Target{Account: "cloud-fb", Kind: modelroute.KindOpenAI, UpstreamModel: "fb-model"},
+					planner:  &countingFailoverPlanner{model: "fb-model", calls: &secondCalls, fn: okFallback},
+					locality: localityVendor,
+				},
+			},
+			circuit: newRouteCircuitTracker(30*time.Second, nil),
+		}
+		_, err := fp.Complete(context.Background(), msgs, nil)
+		var se *agent.UpstreamStatusError
+		if !errors.As(err, &se) || se != templateErr {
+			t.Fatalf("err=%v, want the template UpstreamStatusError unchanged", err)
+		}
+		if firstCalls.Load() != 1 || secondCalls.Load() != 0 {
+			t.Fatalf("calls first=%d second=%d, want 1/0", firstCalls.Load(), secondCalls.Load())
+		}
+		if cooling, _ := fp.circuit.isCoolingDown("local-gpu"); cooling {
+			t.Fatalf("template rejection must not put the primary in cooldown")
+		}
+	})
+
+	t.Run("stream_before_first_byte", func(t *testing.T) {
+		var firstCalls, secondCalls atomic.Int32
+		fp := &failoverPlanner{
+			requestedModel: "default",
+			candidates: []failoverCandidate{
+				{
+					target: modelroute.Target{Account: "local-gpu", Kind: modelroute.KindLocal, UpstreamModel: "p-model"},
+					planner: &stubStreamFailoverPlanner{
+						model: "p-model",
+						fn: func(context.Context, agent.StreamSink) (*agent.Completion, error) {
+							firstCalls.Add(1)
+							return nil, templateErr
+						},
+					},
+					locality: localitySelfHosted,
+				},
+				{
+					target: modelroute.Target{Account: "cloud-fb", Kind: modelroute.KindOpenAI, UpstreamModel: "fb-model"},
+					planner: &stubStreamFailoverPlanner{
+						model: "fb-model",
+						fn: func(context.Context, agent.StreamSink) (*agent.Completion, error) {
+							secondCalls.Add(1)
+							return okFallback()
+						},
+					},
+					locality: localityVendor,
+				},
+			},
+			circuit: newRouteCircuitTracker(30*time.Second, nil),
+		}
+		_, err := fp.CompleteStream(context.Background(), func(string) error { return nil }, msgs, nil)
+		var se *agent.UpstreamStatusError
+		if !errors.As(err, &se) || se != templateErr {
+			t.Fatalf("err=%v, want the template UpstreamStatusError unchanged", err)
+		}
+		if firstCalls.Load() != 1 || secondCalls.Load() != 0 {
+			t.Fatalf("calls first=%d second=%d, want 1/0", firstCalls.Load(), secondCalls.Load())
+		}
+		if cooling, _ := fp.circuit.isCoolingDown("local-gpu"); cooling {
+			t.Fatalf("template rejection must not put the primary in cooldown")
+		}
+	})
 }

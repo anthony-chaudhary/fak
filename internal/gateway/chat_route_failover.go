@@ -189,6 +189,12 @@ func isFailoverEligibleError(err error) bool {
 	}
 	var se *agent.UpstreamStatusError
 	if errors.As(err, &se) {
+		// A chat-template render refusal is deterministic input rejection: a sibling
+		// account renders the same template and refuses identically, so failover only
+		// burns calls and cools a healthy primary. Callers see the error unchanged.
+		if se.Status >= 400 && agent.IsChatTemplateRejected([]byte(se.Body)) {
+			return false
+		}
 		switch se.Status {
 		case 400, 401, 403, 404, 422:
 			return false
