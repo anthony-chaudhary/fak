@@ -202,6 +202,9 @@ type v41ForwardState struct {
 	// routedLayer is the OPTIONAL batched decode-layer routed seam (#13820);
 	// nil keeps the per-pick loop.
 	routedLayer v41RoutedLayerFunc
+	// exactRoutedLayer is the OPTIONAL FAK_V41_EXACT_ROUTED_BATCH decode seam,
+	// offered only when routedLayer is nil; nil keeps the per-pick loop.
+	exactRoutedLayer v41ExactRoutedLayerFunc
 	// routedPrefill binds full-forward EP work separately from incremental Step.
 	// It consumes original absolute positions and is never snapshot data.
 	routedPrefill v41RoutedPrefillFunc
@@ -339,7 +342,7 @@ func (m *Model) forwardV41WithHeadModeCore(ids []int, st *v41ForwardState, lastH
 		// The step-local run state carries the session-owned device gate/up callback
 		// (#13358) so the MoE loop offers each pick to the device seam. It is not
 		// step-local continuation data and is never written back below.
-		runState = &v41ForwardState{history: seq, expertGateUp: st.expertGateUp, expertDown: st.expertDown, projectionRoute: st.projectionRoute, groupedOutput: st.groupedOutput, engramProjection: st.engramProjection, mhcProjection: st.mhcProjection, mhcFFNProjection: st.mhcFFNProjection, headNorm: st.headNorm, logitScaleBinding: st.logitScaleBinding, attentionNormBinding: st.attentionNormBinding, queryNorm: st.queryNorm, queryPrefix: st.queryPrefix, kvNorm: st.kvNorm, ffnNorm: st.ffnNorm, compressorNorm: st.compressorNorm, indexKeyNorm: st.indexKeyNorm, indexerScoreBinding: st.indexerScoreBinding, indexScoreHealth: st.indexScoreHealth, sharedActivation: st.sharedActivation, tailRoPE: st.tailRoPE, gatherOps: st.gatherOps, routedSumBinding: st.routedSumBinding, sharedAdd: st.sharedAdd, routedExpert: st.routedExpert, routedLayer: st.routedLayer, cpuMiss: st.cpuMiss, routedPrefill: st.routedPrefill, expertPanel: st.expertPanel, mhcDevice: st.mhcDevice, callbackOwner: st.callbackOwner}
+		runState = &v41ForwardState{history: seq, expertGateUp: st.expertGateUp, expertDown: st.expertDown, projectionRoute: st.projectionRoute, groupedOutput: st.groupedOutput, engramProjection: st.engramProjection, mhcProjection: st.mhcProjection, mhcFFNProjection: st.mhcFFNProjection, headNorm: st.headNorm, logitScaleBinding: st.logitScaleBinding, attentionNormBinding: st.attentionNormBinding, queryNorm: st.queryNorm, queryPrefix: st.queryPrefix, kvNorm: st.kvNorm, ffnNorm: st.ffnNorm, compressorNorm: st.compressorNorm, indexKeyNorm: st.indexKeyNorm, indexerScoreBinding: st.indexerScoreBinding, indexScoreHealth: st.indexScoreHealth, sharedActivation: st.sharedActivation, tailRoPE: st.tailRoPE, gatherOps: st.gatherOps, routedSumBinding: st.routedSumBinding, sharedAdd: st.sharedAdd, routedExpert: st.routedExpert, routedLayer: st.routedLayer, exactRoutedLayer: st.exactRoutedLayer, cpuMiss: st.cpuMiss, routedPrefill: st.routedPrefill, expertPanel: st.expertPanel, mhcDevice: st.mhcDevice, callbackOwner: st.callbackOwner}
 		runState.copySharedAttentionFrom(st)
 		inputRun := st.beginAttentionInputRun(runState)
 		defer inputRun.close()
@@ -1011,6 +1014,10 @@ func (s *Session) v41State() *v41ForwardState {
 			s.v41Forward.setDenseProjection(s.v41ObserveDenseHost(s.v41Forward.denseProjection()))
 		}
 		s.v41Forward.cpuMiss = s.v41CPUMissArmFor(s.v41Forward)
+		s.v41Forward.exactRoutedLayer = nil
+		if s.v41Forward.routedLayer == nil && s.v41Forward.cpuMiss == nil {
+			s.v41Forward.exactRoutedLayer = s.v41ExactRoutedLayerFunc()
+		}
 		s.v41Forward.callbackOwner = s
 		s.bindV41ExpertParallel(s.v41Forward)
 	}

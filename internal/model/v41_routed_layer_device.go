@@ -888,6 +888,9 @@ func (s *Session) v41RoutedLayerRingFits(r *pagedRing, names [][3]string) bool {
 // batched routed layer. handled=false leaves the per-pick loop to run, which
 // also keeps every malformed-pick refusal on its original path.
 func (m *Model) v41RoutedLayerStep(l int, picks []routePick, ffnX []float32, scratch *v41ProjScratch) ([]float32, bool, error) {
+	if scratch != nil && scratch.routedLayer == nil && scratch.exactRoutedLayer != nil {
+		return m.v41ExactRoutedLayerStep(l, picks, ffnX, scratch)
+	}
 	if scratch == nil || scratch.routedLayer == nil || len(picks) == 0 {
 		return nil, false, nil
 	}
