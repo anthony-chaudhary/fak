@@ -101,3 +101,17 @@ func TestValidateSelfcheck(t *testing.T) {
 		t.Errorf("expected error on wrong dominant bottleneck, got nil")
 	}
 }
+
+// TestFixtureCarriesOwningSections guards the embedded fixture against the
+// perfrsiscore contract: a dimension may only pre-populate current when its
+// owning receipt section is present, so every section must be backed.
+func TestFixtureCarriesOwningSections(t *testing.T) {
+	evidence, err := perfrsiscore.Decode(strings.NewReader(deterministicFixture))
+	if err != nil {
+		t.Fatalf("Decode(deterministicFixture): %v", err)
+	}
+	if evidence.Cycle == nil || evidence.Improvement == nil || evidence.Provenance == nil ||
+		evidence.Learning == nil || evidence.Hardware == nil {
+		t.Fatalf("fixture must carry cycle, improvement, provenance, learning, and hardware sections")
+	}
+}

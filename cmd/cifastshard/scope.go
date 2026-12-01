@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/anthony-chaudhary/fak/internal/windowgate"
 )
 
 // GoPackage is the subset of `go list -json` fields used for scope closure.
@@ -63,6 +65,7 @@ func loadGoPackages(in io.Reader, repo string) ([]GoPackage, error) {
 	}
 	if len(bytes.TrimSpace(data)) == 0 {
 		cmd := exec.Command("go", "list", "-json", "./...")
+		windowgate.ConfigureBackgroundCommand(cmd)
 		cmd.Dir = repo
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
