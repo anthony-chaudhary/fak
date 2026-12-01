@@ -77,6 +77,39 @@ func TestSpawningInvariantRetainsEveryRawSample(t *testing.T) {
 	}
 }
 
+// TestSpawningInvariantArithmeticMeanKeepsSingleTailSpike guards against median
+// substitution: one late 5ms Acquire spike must move the arithmetic late mean
+// past the 1.05 ratio and fail the witness, while remaining visible in the raw
+// late samples. A median gate would hide this single outlier. The spike is large
+// enough to dominate scheduler noise in the early epoch on a loaded host.
+func TestSpawningInvariantArithmeticMeanKeepsSingleTailSpike(t *testing.T) {
+	const spikeCycle = spawningRegressionCycles - 50
+	seams := spawningWitnessSeams{beforeAcquire: func(cycle int) {
+		if cycle == spikeCycle {
+			spinUntilElapsed(5 * time.Millisecond)
+		}
+	}}
+	receipt, err := runSpawningInvariantWitness(spawningRegressionCycles, t.TempDir(), seams)
+	if err != nil {
+		t.Fatalf("runSpawningInvariantWitness: %v", err)
+	}
+	var maxLate int64
+	for _, ns := range receipt.LateSamplesNS {
+		if ns > maxLate {
+			maxLate = ns
+		}
+	}
+	if maxLate < 100_000 {
+		t.Fatalf("single late spike not retained in raw samples: max late %d ns", maxLate)
+	}
+	if receipt.LatencyRatio <= 1.05 {
+		t.Fatalf("arithmetic mean hid single tail spike: ratio %.3f", receipt.LatencyRatio)
+	}
+	if receipt.Pass {
+		t.Fatalf("single tail spike passed the arithmetic-mean witness: %+v", receipt)
+	}
+}
+
 func spinUntilElapsed(d time.Duration) {
 	start := time.Now()
 	for time.Since(start) < d {
