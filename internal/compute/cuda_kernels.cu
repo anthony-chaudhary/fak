@@ -253,6 +253,7 @@ static int g_qwen35_gdn_test_fault_stage = 0;
 #include "cuda/iq_gemv.cuh"
 #include "cuda/iq23s_gemv.cuh"
 #include "cuda/v41_exact_routed_batch.cuh"
+#include "cuda/v41_sparse_sink_exact.cuh"
 #include "cuda/situ_moe.cuh"
 #include "cuda/nvfp4_warp_gemv.cuh"
 // Embedding IQ4_NL reuses iq_gemv's canonical device codebook definition.
