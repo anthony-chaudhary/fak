@@ -335,9 +335,14 @@ func v41SparseAttentionSinkChecked(q, sink []float32, idx []int32, opt V41Sparse
 	return v41SparseAttentionSinkPooled(q, sink, idx, opt, rows, work, workers)
 }
 
+// v41SparseSinkStackScratch bounds the per-position scratch that the serial
+// path keeps on the stack. Go heap-allocates a variable-length make larger than
+// 32 bytes, so the HeadDim replay tail alone would cost one allocation per call.
+const v41SparseSinkStackScratch = 512
+
 // v41SparseAttentionSinkSerial runs every head inline. It owns no closures, so
 // none of its parameters escape: the decode-hot small-work path pays exactly
-// the output tensor and one shared score/exp scratch.
+// the output tensor and no scratch allocation for the usual geometry.
 func v41SparseAttentionSinkSerial(q, sink []float32, idx []int32, opt V41SparseAttentionSinkOptions, rows v41SparseSinkRows) ([]float32, error) {
 	o := make([]float32, opt.B*opt.M*opt.Heads*opt.HeadDim)
 	for b := 0; b < opt.B; b++ {
@@ -349,7 +354,13 @@ func v41SparseAttentionSinkSerial(q, sink []float32, idx []int32, opt V41SparseA
 				validCount = int(opt.TopKLength[b*opt.M+m])
 			}
 			// One score/exp scratch per position, reused across its heads.
-			terms := make([]float32, min(opt.TopK, len(idx))+opt.HeadDim)
+			var stack [v41SparseSinkStackScratch]float32
+			var terms []float32
+			if need := min(opt.TopK, len(idx)) + opt.HeadDim; need <= len(stack) {
+				terms = stack[:need]
+			} else {
+				terms = make([]float32, need)
+			}
 			for h := 0; h < opt.Heads; h++ {
 				if err := v41SparseSinkContractHead(o, q, sink, idx, opt, rows, b, m, h, validCount, terms); err != nil {
 					return nil, err

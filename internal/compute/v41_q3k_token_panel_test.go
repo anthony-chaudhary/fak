@@ -286,7 +286,7 @@ func v41Q3TokenGridNativeSource(source string) error {
 	// successful pipeline build. A filename or mere framing is insufficient.
 	for name, want := range map[string]string{
 		"inline int v41TokenGridModuleABI(": "a15cd183827c99f1b029b608ba14ac765cf29069eed0ea245006b6b504f9694d",
-		"bool buildKernel(":                 "2878df63aafd34bf6aca3fbc9ad92f4f30b3a3ca1a1e524913d415c36d5f7512",
+		"bool buildKernel(":                 "a72b7716b5a95cda7625fb09d87ef2f2dceeeb70850c08307418e39a4ffe5e7c",
 	} {
 		body, err := extract(name)
 		if err != nil {
