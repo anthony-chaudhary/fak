@@ -1159,6 +1159,28 @@ var admittedPostFreeze = []string{
 	// (e.g. force_chunk vs FCFS default). A scheduler policy setting, not a credential.
 	// Relocates to: a typed native-scheduler prefill config field.
 	"FAK_NATIVE_CHUNK_POLICY",
+
+	// EIGHTEENTH OCCURRENCE (2026-12-01 release-unblock): five non-secret reads shipped
+	// after v0.61.1 while public ci-fast was red for other reasons, so the ratchet refused
+	// nothing. Admitted by name so the gate holds again for the next release; relocating them
+	// needs the #2862 config surface (fak.toml is at its key budget) and GPU-witnessed rewiring
+	// of the kernel toggles. This decision authorizes no further admissions.
+	//
+	// internal/trajectory/audit.go (71c732d5dd) — DSH_SESSION_ROOT, else DSH_HOME, locates the
+	// DSH harness's own session-log directory for the cross-harness audit, the same way that
+	// harness resolves it. Path discovery, not a credential.
+	// Relocates to: a typed trajectory source-root option once #2862 lands.
+	"DSH_HOME",
+	"DSH_SESSION_ROOT",
+
+	// internal/compute (7ec1e4bd39) — three opt-in Inkling-2 CUDA kernel-selection toggles:
+	// FAK_INKLING2_C2_WIDE_KQUANT=1 (wide Q5_K/Q6_K prefill tile at T=10/14),
+	// FAK_INKLING2_PACKED_ATTN_TREE=1 (tree reduction in packed attention) and
+	// FAK_INKLING2_PACKED_KQUANT_TILE=28 (wide packed K-quant tile). Defaults are unchanged.
+	// Relocates to: a typed Inkling-2 CUDA kernel config.
+	"FAK_INKLING2_C2_WIDE_KQUANT",
+	"FAK_INKLING2_PACKED_ATTN_TREE",
+	"FAK_INKLING2_PACKED_KQUANT_TILE",
 }
 
 // helperReadCorroboration declares that an admitted name is still read at runtime through
