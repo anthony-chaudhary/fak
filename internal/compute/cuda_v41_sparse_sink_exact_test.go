@@ -157,3 +157,83 @@ func TestV41SparseSinkExactCUDAFaultAttribution(t *testing.T) {
 	}
 	t.Fatal("no value-overflow case in the fault corpus")
 }
+
+// GPU witness for the prefill batch: one V41SharedAttentionBatch call equals a
+// per-position V41SharedAttention call on each position's gathered rows bit for
+// bit (same kernels, same per-position order), including empty positions and a
+// batch large enough to launch in several score-scratch chunks.
+// fak-test:runtime fast est=5s lane=default
+func TestV41SparseSinkExactCUDABatchMatchesPerPosition(t *testing.T) {
+	c := v41SparseSinkExactCUDABackend(t)
+	t.Setenv(V41DeviceSparseAttentionEnv, "1")
+	if !c.SupportsV41SharedAttentionBatch() {
+		t.Fatal("batch refused with FAK_V41_DEVICE_SPARSE_ATTN=1 on a live device")
+	}
+	rng := rand.New(rand.NewSource(4096))
+	fill := func(n int) []float32 {
+		out := make([]float32, n)
+		for i := range out {
+			out[i] = float32(rng.NormFloat64())
+		}
+		return out
+	}
+	type geometry struct{ positions, heads, dim, bankRows, maxRows int }
+	for _, g := range []geometry{{5, 3, 7, 9, 6}, {33, 64, 512, 200, 140}, {520, 64, 512, 700, 640}} {
+		q, bank, sink := fill(g.positions*g.heads*g.dim), fill(g.bankRows*g.dim), fill(g.heads)
+		rows := make([]int32, g.positions*g.maxRows)
+		counts := make([]int32, g.positions)
+		for p := range counts {
+			counts[p] = int32(g.maxRows - rng.Intn(g.maxRows/2+1))
+			if p == 1 {
+				counts[p] = 0
+			}
+			for i := range g.maxRows {
+				rows[p*g.maxRows+i] = int32(rng.Intn(g.bankRows))
+			}
+		}
+		scale := float32(1 / math.Sqrt(float64(g.dim)))
+		qt := v41SparseSinkExactUpload(t, c, []int{g.positions, g.heads, g.dim}, q)
+		bt := v41SparseSinkExactUpload(t, c, []int{g.bankRows, g.dim}, bank)
+		st := v41SparseSinkExactUpload(t, c, []int{g.heads}, sink)
+		before := V41SparseSinkExactBatches()
+		out, err := c.V41SharedAttentionBatch(qt, bt, st, rows, counts, g.positions, g.maxRows, g.heads, g.dim, scale, V41SharedAttentionPlain, true)
+		if err != nil {
+			t.Fatalf("%+v: %v", g, err)
+		}
+		got := append([]float32(nil), c.Read(out)...)
+		c.Free(out)
+		if V41SparseSinkExactBatches()-before != 1 {
+			t.Fatal("batch witness did not advance")
+		}
+		width := g.heads * g.dim
+		chunk := max(1, cudaV41SparseSinkScoreBudget/(g.heads*g.maxRows*4))
+		check := []int{0, 1, g.positions - 1}
+		if chunk < g.positions {
+			check = append(check, chunk-1, chunk)
+		}
+		for _, p := range check {
+			gotP := got[p*width : (p+1)*width]
+			if counts[p] == 0 {
+				for i, v := range gotP {
+					if v != 0 {
+						t.Fatalf("%+v empty position %d out[%d]=%g", g, p, i, v)
+					}
+				}
+				continue
+			}
+			var gathered []float32
+			for _, r := range rows[p*g.maxRows : p*g.maxRows+int(counts[p])] {
+				gathered = append(gathered, bank[int(r)*g.dim:(int(r)+1)*g.dim]...)
+			}
+			want, err := v41SparseSinkExactRun(t, c, q[p*width:(p+1)*width], gathered, sink, g.heads, g.dim, scale, V41SharedAttentionPlain)
+			if err != nil {
+				t.Fatalf("%+v position %d per-position: %v", g, p, err)
+			}
+			for i := range want {
+				if math.Float32bits(gotP[i]) != math.Float32bits(want[i]) {
+					t.Fatalf("%+v position %d out[%d]=%g per-position=%g", g, p, i, gotP[i], want[i])
+				}
+			}
+		}
+	}
+}

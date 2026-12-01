@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-// Exact V4.1 sparse sink attention on CUDA (ds41-g4-device-sparse-attn-20261201).
-// Port of internal/compute/v41_sparse_sink_exact.go (V41SparseSinkExactReference),
+// Exact V4.1 sparse sink attention on CUDA (ds41-g4-device-sparse-attn-20261201,
+// position batching ds41-g4-device-sparse-attn-prefill-batch-20261201).
+// Device form of internal/compute/v41_sparse_sink_exact.go (V41SparseSinkExactReference),
 // the V41SharedAttentionBackend three-pass contract. Every product, sum and
 // quotient is an explicit round-to-nearest intrinsic (never contracted to FMA);
 // every reduction whose result depends on order (dot, denominator, value
@@ -16,7 +17,11 @@
 #define FAK_V41S_VALUE_THREADS 128
 #define FAK_V41S_HEAD_WORDS 8
 
-/* Per-head scratch words: [0] weight limit, [1] weight fault slot+1,
+/* Batching: blockIdx.z (softmax: blockIdx.y) is the position p. Position p reads
+ * q[p], contracts the cnt = counts ? counts[p] : k rows rowidx[p*k + r] (or r
+ * when rowidx is null) of the shared kv bank in slot order, and writes out[p].
+ * Per (p, head) the arithmetic is the single-position contraction exactly.
+ * Per-head scratch words: [0] weight limit, [1] weight fault slot+1,
  * [2] weight fault bits, [4..5] u64 first value fault key
  * ((r*D+d) << 32 | bits), ~0 when none. */
 
@@ -26,18 +31,23 @@ __device__ static __forceinline__ bool v41s_finite(float v) {
 
 /* score[h,r] = (sequential sum_d q[h,d]*kv[r,d]) * scale. Block: 32 rows x 16 heads. */
 __global__ void k_v41s_score(const float *__restrict__ q, const float *__restrict__ kv,
-                             float *__restrict__ scores, int heads, int dim, int rows, float scale) {
+                             const int *__restrict__ rowidx, const int *__restrict__ counts,
+                             float *__restrict__ scores, int heads, int dim, int k, float scale) {
   __shared__ float kvs[FAK_V41S_TILE_ROWS][FAK_V41S_TILE_D + 1];
   __shared__ float qs[FAK_V41S_HEADS][FAK_V41S_TILE_D + 1];
   const int tx = threadIdx.x, ty = threadIdx.y, tid = ty * FAK_V41S_TILE_ROWS + tx;
-  const int r0 = blockIdx.x * FAK_V41S_TILE_ROWS, h0 = blockIdx.y * FAK_V41S_HEADS;
+  const int r0 = blockIdx.x * FAK_V41S_TILE_ROWS, h0 = blockIdx.y * FAK_V41S_HEADS, p = blockIdx.z;
   const int nthreads = FAK_V41S_TILE_ROWS * FAK_V41S_HEADS;
+  const int rows = counts ? counts[p] : k;
+  if (r0 >= rows) return; /* block-uniform: no barrier is skipped by part of a block */
+  q += (long long)p * heads * dim;
   float dot = 0.0f;
   for (int d0 = 0; d0 < dim; d0 += FAK_V41S_TILE_D) {
     for (int t = tid; t < FAK_V41S_TILE_ROWS * FAK_V41S_TILE_D; t += nthreads) {
       int i = t / FAK_V41S_TILE_D, j = t - i * FAK_V41S_TILE_D;
       int rr = r0 + i, dd = d0 + j;
-      kvs[i][j] = (rr < rows && dd < dim) ? kv[(long long)rr * dim + dd] : 0.0f;
+      int br = rr < rows ? (rowidx ? rowidx[(long long)p * k + rr] : rr) : 0;
+      kvs[i][j] = (rr < rows && dd < dim) ? kv[(long long)br * dim + dd] : 0.0f;
     }
     for (int t = tid; t < FAK_V41S_HEADS * FAK_V41S_TILE_D; t += nthreads) {
       int i = t / FAK_V41S_TILE_D, j = t - i * FAK_V41S_TILE_D;
@@ -50,22 +60,24 @@ __global__ void k_v41s_score(const float *__restrict__ q, const float *__restric
     __syncthreads();
   }
   int r = r0 + tx, h = h0 + ty;
-  if (r < rows && h < heads) scores[(long long)h * rows + r] = __fmul_rn(dot, scale);
+  if (r < rows && h < heads) scores[((long long)p * heads + h) * k + r] = __fmul_rn(dot, scale);
 }
 
 /* One block per head: score faults, max, exp terms, sequential denominator,
  * weights. scores is rewritten in place to terms, then to weights. */
 __global__ void k_v41s_softmax(float *__restrict__ scores, const float *__restrict__ sink,
-                               unsigned *__restrict__ headw, unsigned *__restrict__ status,
-                               int rows, int mode, int has_sink) {
+                               const int *__restrict__ counts, unsigned *__restrict__ headw,
+                               unsigned *__restrict__ status, int heads, int k, int mode, int has_sink) {
   __shared__ float red[FAK_V41S_SOFTMAX_THREADS];
   __shared__ int first_score, first_exp, first_weight;
   __shared__ float s_max, s_den;
   __shared__ int s_skip;
-  const int h = blockIdx.x, tid = threadIdx.x;
-  float *s = scores + (long long)h * rows;
-  unsigned *st = status + h * 4;
-  unsigned *hw = headw + h * FAK_V41S_HEAD_WORDS;
+  const int h = blockIdx.x, p = blockIdx.y, tid = threadIdx.x;
+  const int rows = counts ? counts[p] : k;
+  const long long ph = (long long)p * heads + h;
+  float *s = scores + ph * k;
+  unsigned *st = status + ph * 4;
+  unsigned *hw = headw + ph * FAK_V41S_HEAD_WORDS;
   const float seed = mode == 1 ? -FLT_MAX : -INFINITY;
   if (tid == 0) {
     first_score = rows; first_exp = rows; first_weight = rows;
@@ -150,18 +162,19 @@ __global__ void k_v41s_softmax(float *__restrict__ scores, const float *__restri
 
 /* out[h,d] = sequential sum_{r < limit[h]} weight[h,r]*kv[r,d]. Block: 128 elements x 16 heads. */
 __global__ void k_v41s_value(const float *__restrict__ weights, const float *__restrict__ kv,
-                             unsigned *__restrict__ headw, float *__restrict__ out,
-                             int heads, int dim, int rows) {
+                             const int *__restrict__ rowidx, unsigned *__restrict__ headw,
+                             float *__restrict__ out, int heads, int dim, int kslots) {
   __shared__ float ws[FAK_V41S_HEADS][FAK_V41S_TILE_ROWS];
   __shared__ int lims[FAK_V41S_HEADS];
   __shared__ int maxlim;
   const int tid = threadIdx.x, d = blockIdx.x * FAK_V41S_VALUE_THREADS + tid;
-  const int h0 = blockIdx.y * FAK_V41S_HEADS;
+  const int h0 = blockIdx.y * FAK_V41S_HEADS, p = blockIdx.z;
   const int nh = heads - h0 < FAK_V41S_HEADS ? heads - h0 : FAK_V41S_HEADS;
+  const long long ph0 = (long long)p * heads + h0;
   if (tid == 0) maxlim = 0;
   __syncthreads();
   if (tid < nh) {
-    int l = (int)headw[(h0 + tid) * FAK_V41S_HEAD_WORDS];
+    int l = (int)headw[(ph0 + tid) * FAK_V41S_HEAD_WORDS];
     lims[tid] = l;
     atomicMax(&maxlim, l);
   }
@@ -174,14 +187,15 @@ __global__ void k_v41s_value(const float *__restrict__ weights, const float *__r
   for (int r0 = 0; r0 < limit; r0 += FAK_V41S_TILE_ROWS) {
     for (int t = tid; t < FAK_V41S_HEADS * FAK_V41S_TILE_ROWS; t += blockDim.x) {
       int k = t / FAK_V41S_TILE_ROWS, i = t - k * FAK_V41S_TILE_ROWS;
-      ws[k][i] = (k < nh && r0 + i < lims[k]) ? weights[(long long)(h0 + k) * rows + r0 + i] : 0.0f;
+      ws[k][i] = (k < nh && r0 + i < lims[k]) ? weights[(ph0 + k) * kslots + r0 + i] : 0.0f;
     }
     __syncthreads();
     if (d < dim) {
       int rend = limit - r0 < FAK_V41S_TILE_ROWS ? limit - r0 : FAK_V41S_TILE_ROWS;
       for (int i = 0; i < rend; ++i) {
         const int r = r0 + i;
-        const float v = kv[(long long)r * dim + d];
+        const int br = rowidx ? rowidx[(long long)p * kslots + r] : r;
+        const float v = kv[(long long)br * dim + d];
 #pragma unroll
         for (int k = 0; k < FAK_V41S_HEADS; ++k) {
           if (k < nh && r < lims[k] && !bad[k]) {
@@ -190,7 +204,7 @@ __global__ void k_v41s_value(const float *__restrict__ weights, const float *__r
             if (!v41s_finite(a)) {
               bad[k] = true;
               unsigned long long key = ((unsigned long long)((long long)r * dim + d) << 32) | __float_as_uint(a);
-              atomicMin((unsigned long long *)(headw + (h0 + k) * FAK_V41S_HEAD_WORDS + 4), key);
+              atomicMin((unsigned long long *)(headw + (ph0 + k) * FAK_V41S_HEAD_WORDS + 4), key);
             }
           }
         }
@@ -201,15 +215,15 @@ __global__ void k_v41s_value(const float *__restrict__ weights, const float *__r
   if (d < dim) {
 #pragma unroll
     for (int k = 0; k < FAK_V41S_HEADS; ++k)
-      if (k < nh) out[(long long)(h0 + k) * dim + d] = acc[k];
+      if (k < nh) out[(ph0 + k) * dim + d] = acc[k];
   }
 }
 
 /* Compose the per-head status record from the value/weight scratch. */
 __global__ void k_v41s_status(const unsigned *__restrict__ headw, unsigned *__restrict__ status,
-                              int heads, int dim) {
-  int h = blockIdx.x * blockDim.x + threadIdx.x;
-  if (h >= heads) return;
+                              int records, int dim) {
+  long long h = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+  if (h >= records) return;
   unsigned *st = status + h * 4;
   if (st[0] != 0u) return;
   const unsigned *hw = headw + h * FAK_V41S_HEAD_WORDS;
@@ -225,40 +239,52 @@ __global__ void k_v41s_status(const unsigned *__restrict__ headw, unsigned *__re
   }
 }
 
-/* One exact contraction on g_stream, then a blocking status readback ordered on
- * g_stream. scratch holds heads*rows floats; headw heads*8 words; dstatus
- * heads*4 words; hstatus is the host copy. Returns 0, -1 (bad arguments),
- * 30000+e (launch) or 40000+e (execution/readback: output may be in flight). */
-extern "C" int fak_v41s_sink_exact_f32(const float *q, const float *kv, const float *sink, float *out,
-                                       float *scratch, unsigned *headw, unsigned *dstatus,
-                                       unsigned *hstatus, int heads, int dim, int rows, int mode,
-                                       int has_sink, float scale) {
-  if (!q || !kv || !sink || !out || !scratch || !headw || !dstatus || !hstatus || heads <= 0 ||
-      dim <= 0 || rows <= 0 || (mode != 0 && mode != 1))
+/* Launch the exact contraction for positions positions of k slots each on
+ * g_stream; no host wait. scratch holds positions*heads*k floats, headw
+ * positions*heads*8 words, dstatus positions*heads*4 words. rowidx/counts are
+ * null for the single-position identity selection. Returns 0, -1 (bad
+ * arguments) or 30000+e (launch). */
+extern "C" int fak_v41s_sink_exact_launch(const float *q, const float *kv, const float *sink, float *out,
+                                          float *scratch, unsigned *headw, unsigned *dstatus,
+                                          const int *rowidx, const int *counts, int heads, int dim,
+                                          int k, int positions, int mode, int has_sink, float scale) {
+  if (!q || !kv || !sink || !out || !scratch || !headw || !dstatus || heads <= 0 || dim <= 0 ||
+      k < 0 || positions <= 0 || positions > 65535 || (k == 0 && !counts) || (mode != 0 && mode != 1) ||
+      (!rowidx && !counts && positions != 1))
     return -1;
-  dim3 sgrid((unsigned)((rows + FAK_V41S_TILE_ROWS - 1) / FAK_V41S_TILE_ROWS),
-             (unsigned)((heads + FAK_V41S_HEADS - 1) / FAK_V41S_HEADS));
-  dim3 sblock(FAK_V41S_TILE_ROWS, FAK_V41S_HEADS);
-  FCUDA_TS("k_v41s_score", sgrid,
-           k_v41s_score<<<sgrid, sblock, 0, g_stream>>>(q, kv, scratch, heads, dim, rows, scale));
-  cudaError_t e = cudaGetLastError();
-  if (e != cudaSuccess) return 30000 + (int)e;
-  FCUDA_TS("k_v41s_softmax", heads,
-           k_v41s_softmax<<<heads, FAK_V41S_SOFTMAX_THREADS, 0, g_stream>>>(scratch, sink, headw, dstatus, rows, mode, has_sink));
+  cudaError_t e;
+  if (k > 0) {
+    dim3 sgrid((unsigned)((k + FAK_V41S_TILE_ROWS - 1) / FAK_V41S_TILE_ROWS),
+               (unsigned)((heads + FAK_V41S_HEADS - 1) / FAK_V41S_HEADS), (unsigned)positions);
+    dim3 sblock(FAK_V41S_TILE_ROWS, FAK_V41S_HEADS);
+    FCUDA_TS("k_v41s_score", sgrid,
+             k_v41s_score<<<sgrid, sblock, 0, g_stream>>>(q, kv, rowidx, counts, scratch, heads, dim, k, scale));
+    e = cudaGetLastError();
+    if (e != cudaSuccess) return 30000 + (int)e;
+  }
+  dim3 mgrid((unsigned)heads, (unsigned)positions);
+  FCUDA_TS("k_v41s_softmax", mgrid,
+           k_v41s_softmax<<<mgrid, FAK_V41S_SOFTMAX_THREADS, 0, g_stream>>>(scratch, sink, counts, headw, dstatus, heads, k, mode, has_sink));
   e = cudaGetLastError();
   if (e != cudaSuccess) return 30000 + (int)e;
   dim3 vgrid((unsigned)((dim + FAK_V41S_VALUE_THREADS - 1) / FAK_V41S_VALUE_THREADS),
-             (unsigned)((heads + FAK_V41S_HEADS - 1) / FAK_V41S_HEADS));
+             (unsigned)((heads + FAK_V41S_HEADS - 1) / FAK_V41S_HEADS), (unsigned)positions);
   FCUDA_TS("k_v41s_value", vgrid,
-           k_v41s_value<<<vgrid, FAK_V41S_VALUE_THREADS, 0, g_stream>>>(scratch, kv, headw, out, heads, dim, rows));
+           k_v41s_value<<<vgrid, FAK_V41S_VALUE_THREADS, 0, g_stream>>>(scratch, kv, rowidx, headw, out, heads, dim, k));
   e = cudaGetLastError();
   if (e != cudaSuccess) return 30000 + (int)e;
-  unsigned sblocks = (unsigned)((heads + 127) / 128);
+  long long records = (long long)heads * positions;
+  unsigned sblocks = (unsigned)((records + 127) / 128);
   FCUDA_TS("k_v41s_status", sblocks,
-           k_v41s_status<<<sblocks, 128, 0, g_stream>>>(headw, dstatus, heads, dim));
+           k_v41s_status<<<sblocks, 128, 0, g_stream>>>(headw, dstatus, (int)records, dim));
   e = cudaGetLastError();
-  if (e != cudaSuccess) return 30000 + (int)e;
-  e = cudaMemcpyAsync(hstatus, dstatus, (size_t)heads * 16, cudaMemcpyDeviceToHost, g_stream);
+  return e == cudaSuccess ? 0 : 30000 + (int)e;
+}
+
+/* Blocking status readback ordered on g_stream after every launched chunk.
+ * Returns 0 or 40000+e (execution/readback: output may be in flight). */
+extern "C" int fak_v41s_status_readback(unsigned *hstatus, const unsigned *dstatus, size_t bytes) {
+  cudaError_t e = cudaMemcpyAsync(hstatus, dstatus, bytes, cudaMemcpyDeviceToHost, g_stream);
   if (e == cudaSuccess) e = cudaStreamSynchronize(g_stream);
   return e == cudaSuccess ? 0 : 40000 + (int)e;
 }

@@ -840,6 +840,30 @@ func (m *Model) v41LayerAttentionContractWithQueryScratch(l, seq, nH, hd int, sr
 	cfg := m.Cfg
 	plan := src.plan
 	sharedKV := src.sharedKV
+	// A batch-capable canonical device binding contracts every position in one
+	// call with per-position-identical arithmetic; otherwise the loop below runs.
+	// The clock hook runs only once a batch is selected, as it would before a
+	// per-position dispatch. The attribution ledger then counts the one batched
+	// dispatch (not seq contractions), and the cold layer does not seed the
+	// session KV mirror: the first decode step reseeds it once per layer, which
+	// the mirror does on any position mismatch.
+	if s, op := v41ColdBatchedAttentionOp(seq, scratch); op != nil {
+		batchOpened := m.v41NowNanos()
+		batched, err := m.v41ColdBatchedAttention(s, op, l, seq, nH, hd, src, qkv, indexList, sink)
+		m.v41NoteAttentionContraction(batchOpened)
+		if err != nil {
+			return nil, v41StageErr(v41StageAttention, l, err)
+		}
+		attnProjectionInput := make([][]float32, seq)
+		for t, o := range batched {
+			o, err = v41RotatedOutputForProjection(cfg, l, t, o, nH, hd, scratch.gatherOps)
+			if err != nil {
+				return nil, err
+			}
+			attnProjectionInput[t] = v41ColdAttentionRetainOutput(qkv.qHeads[t], o, ownedQueries)
+		}
+		return attnProjectionInput, nil
+	}
 	// Keep the exact seeded owner that a successful forward commits for Step.
 	// Decline the whole cold layer before device effects if its window or bank
 	// would exceed the existing mirror's capacity or increase KV upload volume.
@@ -856,10 +880,9 @@ func (m *Model) v41LayerAttentionContractWithQueryScratch(l, seq, nH, hd int, sr
 	if coldAttentionOwner != nil && (plan.Ratio > 0 || plan.Role == V41AttentionRoleReader) {
 		coldProof = newV41ColdSharedAttentionContinuation(m, l, plan, st, coldAttentionOwner, scratch)
 	}
-	// The position loop stays scalar per token: no landed bit-preserving
-	// multi-row attention panel kernel exists for this contraction (the PHL-147
-	// prototype is unmerged), and score/softmax/value must keep their exact
-	// per-position reduction order. Routed-expert prefill batching lives in the
+	// Without a batch-capable device binding the position loop stays scalar per
+	// token: score/softmax/value must keep their exact per-position reduction
+	// order (the batched device kernel keeps it per position too). Routed-expert prefill batching lives in the
 	// cohort's grouped GEMM arm instead; attention projections already batch
 	// through the dense funnel when rows > 1.
 	for t := 0; t < seq; t++ {
