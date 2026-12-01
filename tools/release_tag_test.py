@@ -914,5 +914,24 @@ class CIFastRequiredJobsTest(unittest.TestCase):
                          "ci-fast.yml go-test-shard job count drifted from release_tag.CI_FAST_GO_TEST_JOBS")
 
 
+class RunTimeoutTest(unittest.TestCase):
+    def test_timeout_with_partial_bytes_output_returns_124_text(self) -> None:
+        # On POSIX, TimeoutExpired carries the partial output as raw bytes even
+        # with text=True; run() must still hand back str, not raise TypeError.
+        rt = load()
+
+        def fake_run(cmd, **kwargs):
+            raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout"), output=b"partial watch output")
+
+        original = rt.subprocess.run
+        rt.subprocess.run = fake_run
+        try:
+            code, out = rt.run(["gh", "run", "watch", "1"], timeout=900)
+        finally:
+            rt.subprocess.run = original
+        self.assertEqual(code, 124)
+        self.assertEqual(out, "partial watch output\n(timed out after 900s)")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

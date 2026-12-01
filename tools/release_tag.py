@@ -112,7 +112,13 @@ def run(cmd: list[str], *, cwd: Path | None = None, timeout: int = 600) -> tuple
         )
         return proc.returncode, proc.stdout or ""
     except subprocess.TimeoutExpired as exc:
-        return 124, (exc.output or "") + f"\n(timed out after {timeout}s)"
+        # TimeoutExpired.output is raw bytes even when text=True, so decode it
+        # before appending the marker; a str + bytes concat here crashed the
+        # whole tag run once a `gh run watch` outlived its bound.
+        partial = exc.output or b""
+        if isinstance(partial, bytes):
+            partial = partial.decode("utf-8", errors="replace")
+        return 124, partial + f"\n(timed out after {timeout}s)"
     except OSError as exc:
         return 127, str(exc)
 
