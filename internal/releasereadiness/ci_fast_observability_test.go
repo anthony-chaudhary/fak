@@ -202,8 +202,11 @@ func TestFastReleaseGateRequiresCompleteSourceBoundProvenance(t *testing.T) {
 			f.receipts[f.shards+2]["coverage"].(map[string]any)["all_tests"] = []string{"TestA", "TestB"}
 		}},
 		{name: "split list disagrees with bucket jobs", mutate: func(f *fastProvenanceFixture) {
+			// Name a split package no bucket job ran. Reusing the fixture's own first
+			// split name ("big") left the list unchanged once ci-fast had exactly one
+			// split package, so this case stopped exercising the verifier.
 			for _, receipt := range f.receipts[1 : f.shards+1] {
-				receipt["coverage"].(map[string]any)["split_packages"] = []string{"example.invalid/project/big"}
+				receipt["coverage"].(map[string]any)["split_packages"] = []string{"example.invalid/project/unbucketed"}
 			}
 		}},
 		{name: "duplicate replaces missing shard", mutate: func(f *fastProvenanceFixture) { f.receipts[4] = f.receipts[3] }},
