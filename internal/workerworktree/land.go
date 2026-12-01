@@ -1177,10 +1177,10 @@ func landIsolatedProspectivePrepared(root, wtPath, diff, msgFile string, paths [
 				if !prospectiveResult.OK {
 					return prospectiveResult, true
 				}
-				return isolatedLandReconciliationResult(wtPath, Result{
+				return isolatedLandReconciliationResult(wtPath, validationDeadlineResult(Result{
 					Reason: "post-merge compilation verification failed, refusing CAS update: " + detail,
 					Detail: detail,
-				}), true
+				}, detail)), true
 			}
 			lastVerifiedBase = oldHEAD
 			previousVerdictGreen = prospectiveResult.OK && prospectiveRan
@@ -1227,12 +1227,12 @@ func landIsolatedProspectivePrepared(root, wtPath, diff, msgFile string, paths [
 			ok, detail := cand.verify(newCommit, "", verify)
 			finishVerify()
 			if !ok {
-				return isolatedLandReconciliationResult(wtPath, Result{
+				return isolatedLandReconciliationResult(wtPath, validationDeadlineResult(Result{
 					Reason:         "post-merge compilation verification failed, refusing CAS update: " + detail,
 					Detail:         detail,
 					RecoveryRef:    recoveryRef,
 					RemoteRecovery: remoteReceipt,
-				}), true
+				}, detail)), true
 			}
 		}
 

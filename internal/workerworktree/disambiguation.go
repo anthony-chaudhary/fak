@@ -555,6 +555,21 @@ func readOneBounded(ctx context.Context, witness, repo, tree string, timeout tim
 	}
 }
 
+// validationDeadlineResult types a post-merge validation context deadline as the
+// same recoverable DISAMBIGUATION_TIMEOUT class used by the whole-tree oracle
+// (#13830). A load-caused expiry names the phase and the sanctioned knob instead
+// of an opaque compilation failure; any real verdict keeps its reconciliation
+// code and detail unchanged, and trunk is never moved either way.
+func validationDeadlineResult(result Result, detail string) Result {
+	if !strings.Contains(detail, context.DeadlineExceeded.Error()) {
+		return result
+	}
+	result.Code = DisambiguationTimeoutCode
+	result.Reason = "post-merge validation deadline exceeded; analysis incomplete, trunk unchanged"
+	result.Detail = detail + "; analysis incomplete; inspect host contention, then rerun the same managed land with --validate-timeout <duration> on a quieter host; the verdict is not recorded as a failure"
+	return result
+}
+
 func timeoutResult(tree, witness, subphase string, timeout time.Duration, err error) DisambiguationWitness {
 	timeoutMS := timeout.Milliseconds()
 	detail := fmt.Sprintf("%s: witness=%s subphase=%s timeout_ms=%d", DisambiguationTimeoutCode, witness, subphase, timeoutMS)
