@@ -32,6 +32,9 @@ type v41PlainLayerStep struct {
 	ffnMix      v41MHCMix
 	picks       []routePick
 	kvCommitted bool
+	// spill is the pending host routed sum of a graded spilled layer
+	// (v41_spill_overlap.go); routed sets it and finish joins it.
+	spill *v41SpillOverlap
 }
 
 func (m *Model) prepareV41PlainLayerStep(l int, x []float32, streams [][]float32, pos int, layerState *V41AttentionState, scratch *v41ProjScratch) (work *v41LayerStepWork, err error) {
@@ -445,6 +448,9 @@ func (st *v41PlainLayerStep) routed() ([]float32, error) {
 		if batched {
 			return routed, nil
 		}
+		if st.spill = m.v41StartSpillOverlap(l, st.picks, st.ffnX, scratch); st.spill != nil {
+			return nil, nil
+		}
 	}
 	routed := make([]float32, H)
 	var fullOutputs [][]float32
@@ -472,6 +478,9 @@ func (st *v41PlainLayerStep) routed() ([]float32, error) {
 }
 
 func (st *v41PlainLayerStep) finish(routed []float32) error {
+	pending := st.spill
+	st.spill = nil
+	defer pending.settle()
 	m, l, cfg, scratch := st.m, st.l, st.m.Cfg, st.scratch
 	posted := false
 	var owner *Session
@@ -486,7 +495,13 @@ func (st *v41PlainLayerStep) finish(routed []float32) error {
 			return nil
 		}
 	}
-	moe, err := m.v41SharedExpertAddThenForStep(l, st.ffnX, routed, cfg, st.routeCfg, scratch, owner, post)
+	var moe []float32
+	var err error
+	if pending != nil {
+		moe, err = m.v41SpillOverlapSharedAdd(pending, l, st.ffnX, cfg, st.routeCfg, scratch)
+	} else {
+		moe, err = m.v41SharedExpertAddThenForStep(l, st.ffnX, routed, cfg, st.routeCfg, scratch, owner, post)
+	}
 	if err != nil {
 		return err
 	}

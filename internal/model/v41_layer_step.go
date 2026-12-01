@@ -674,12 +674,18 @@ func (m *Model) prepareV41LayerStepRoleFinishInto(l, pos int, x []float32, strea
 		work = into
 		work.layer, work.input, work.picks, work.full, work.scratch = l, ffnX, picks, true, scratch
 	}
+	// spill is a graded spilled layer's host routed sum, running while finish
+	// runs the device shared expert (FAK_V41_SPILL_OVERLAP, v41_spill_overlap.go).
+	var spill *v41SpillOverlap
 	work.scalar = func() ([]float32, error) {
 		routed, batched, err := m.v41RoutedLayerStep(l, picks, ffnX, scratch)
 		if err != nil {
 			return nil, err
 		}
 		if !batched {
+			if spill = m.v41StartSpillOverlap(l, picks, ffnX, scratch); spill != nil {
+				return nil, nil
+			}
 			fullOutputs := make([][]float32, len(picks))
 			for slot, pick := range picks {
 				stem := "ffn.experts." + itoa(pick.expert)
@@ -698,6 +704,9 @@ func (m *Model) prepareV41LayerStepRoleFinishInto(l, pos int, x []float32, strea
 		return routed, nil
 	}
 	work.finish = func(routed []float32) error {
+		pending := spill
+		spill = nil
+		defer pending.settle()
 		posted := false
 		var owner *Session
 		var post func(compute.Tensor) error
@@ -711,7 +720,13 @@ func (m *Model) prepareV41LayerStepRoleFinishInto(l, pos int, x []float32, strea
 				return nil
 			}
 		}
-		moe, err := m.v41SharedExpertAddThenForStep(l, ffnX, routed, cfg, routeCfg, scratch, owner, post)
+		var moe []float32
+		var err error
+		if pending != nil {
+			moe, err = m.v41SpillOverlapSharedAdd(pending, l, ffnX, cfg, routeCfg, scratch)
+		} else {
+			moe, err = m.v41SharedExpertAddThenForStep(l, ffnX, routed, cfg, routeCfg, scratch, owner, post)
+		}
 		if err != nil {
 			return err
 		}
