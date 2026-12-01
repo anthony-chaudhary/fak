@@ -162,6 +162,15 @@ var reversibilityFamilies = []reversibilityFamily{
 		toolContains: []string{"git_push"},
 		hint:         "push with the safe compiled verb: fak sync push (a trusted-binary non-force push the kernel admits), or preview first with git push --dry-run",
 	},
+	// git push behind global options (`git -C <dir> push`, `git -c k=v push`)
+	// is the same outward-facing push: the prefix matcher above reads only the
+	// literal `git push` head pair, so a -C/-c override slipped past it (#3935).
+	{
+		name:     "git-push-global",
+		class:    ReversibilityOutwardFacing,
+		matchCmd: func(in familyMatchInput) bool { return gitPushWithGlobalOptions(in.cmd) },
+		hint:     "push with the safe compiled verb: fak sync push (a trusted-binary non-force push the kernel admits); git -C/-c overrides do not make the push safer",
+	},
 	{
 		name:         "git-pull",
 		class:        ReversibilityOutwardFacing,
@@ -179,6 +188,23 @@ var reversibilityFamilies = []reversibilityFamily{
 		class:    ReversibilityOutwardFacing,
 		matchCmd: func(in familyMatchInput) bool { return ghWriteMutation(in.cmd) },
 		hint:     "gh api writes and gh repo fork/rename/delete reach arbitrary GitHub repos with a larger blast radius than the git-CLI path; read instead (gh api with GET / no --method), or review the exact repo, endpoint, and method before confirming the live mutation",
+	},
+	// A gist upload publishes local file content to a third-party host, even
+	// when secret; `gh gist list`/`view` stay reversible reads (#3935).
+	{
+		name:     "gh-gist-create",
+		class:    ReversibilityOutwardFacing,
+		matchCmd: func(in familyMatchInput) bool { return ghSubcommandInSegs(in.segs, "gist", "create") },
+		hint:     "upload nothing to a third-party host: inspect the file locally first, and confirm the exact gist content before creating it",
+	},
+	// Credential egress: a secret-bearing environment dump streamed into a raw
+	// network socket. The pipeline ordering is conservative: any source segment
+	// earlier in the same command followed by a network sink escalates.
+	{
+		name:     "credential-egress",
+		class:    ReversibilityOutwardFacing,
+		matchCmd: func(in familyMatchInput) bool { return credentialToNetworkSink(in.segs) },
+		hint:     "do not stream environment variables or secrets into a network socket; inspect the variable names locally with printenv NAME | wc -c instead",
 	},
 	{
 		name:     "npm-publish",
@@ -440,7 +466,9 @@ func reversibilityShellWord(raw string) (string, bool) {
 	return b.String(), quote == 0
 }
 
-var curlWriteFlagRE = regexp.MustCompile(`(?i)(^|[;&|()]|[[:space:]])curl(\.exe)?\b.*([[:space:]]-[Xx][[:space:]]*(POST|PUT|PATCH|DELETE)\b|[[:space:]]--request(=|[[:space:]]+)(POST|PUT|PATCH|DELETE)\b|[[:space:]](-d|--data|--data-raw|--data-binary|--form)(=|[[:space:]]|$))`)
+// The -F multipart flag is matched case-sensitively: under (?i) it would read
+// `curl -fsSL` (fail, silent, show-error, location) as a form upload.
+var curlWriteFlagRE = regexp.MustCompile(`(?i)(^|[;&|()]|[[:space:]])curl(\.exe)?\b.*([[:space:]]-[Xx][[:space:]]*(POST|PUT|PATCH|DELETE)\b|[[:space:]]--request(=|[[:space:]]+)(POST|PUT|PATCH|DELETE)\b|[[:space:]](-d|--data|--data-raw|--data-binary|--data-urlencode|--form|--form-string)(=|[[:space:]]|$)|[[:space:]](?-i:-F))`)
 
 func curlWrites(cmd string) bool {
 	return curlWriteFlagRE.MatchString(cmd)
@@ -581,4 +609,83 @@ func ghRepoSubMutates(sub string) bool {
 	default:
 		return false
 	}
+}
+
+// segAfterWrappers drops leading env assignments and wrapper heads (sudo, nohup,
+// ...) so a matcher reads the real command head, as ghPRCreate does.
+func segAfterWrappers(seg []string) []string {
+	i := 0
+	for i < len(seg) && (envAssignmentRE.MatchString(seg[i]) || commandWrapperHeads[strings.ToLower(seg[i])]) {
+		i++
+	}
+	return seg[i:]
+}
+
+// gitPushWithGlobalOptions reports whether any command segment is `git … push`
+// with git's global options before the subcommand. It reads raw whitespace
+// fields, not commandSegments: that view strips dash words, so it cannot tell
+// that `-C` consumes the next word. `-C <dir>` and `-c <k=v>` each consume one
+// word; other leading dash words (--no-pager, --git-dir=…) are single words.
+// `git -C dir status` stays clear because only the subcommand word is compared.
+func gitPushWithGlobalOptions(cmd string) bool {
+	for _, raw := range commandSegmentRE.Split(cmd, -1) {
+		rest := segAfterWrappers(strings.Fields(raw))
+		if len(rest) < 2 || ghHead(rest[0]) != "git" {
+			continue
+		}
+		j := 1
+		for j < len(rest) && strings.HasPrefix(rest[j], "-") {
+			if rest[j] == "-C" || rest[j] == "-c" {
+				j += 2
+			} else {
+				j++
+			}
+		}
+		if j < len(rest) && rest[j] == "push" {
+			return true
+		}
+	}
+	return false
+}
+
+// ghSubcommandInSegs reports whether any segment is `gh <noun> <verb> …`,
+// the shared shape behind ghPRCreate (pr create) and gist create.
+func ghSubcommandInSegs(segs [][]string, noun, verb string) bool {
+	for _, seg := range segs {
+		rest := segAfterWrappers(seg)
+		if len(rest) >= 3 && ghHead(rest[0]) == "gh" &&
+			strings.EqualFold(rest[1], noun) && strings.EqualFold(rest[2], verb) {
+			return true
+		}
+	}
+	return false
+}
+
+// credentialSourceHeads print environment values; credentialSinkHeads are raw
+// network writers that would carry them off-host.
+var (
+	credentialSourceHeads = map[string]bool{"printenv": true, "env": true}
+	credentialSinkHeads   = map[string]bool{"nc": true, "ncat": true, "netcat": true, "socat": true, "telnet": true}
+)
+
+// credentialToNetworkSink reports a source segment (printenv/env) followed later
+// in the same command by a raw network sink (nc/ncat/netcat/socat/telnet). A
+// benign pipeline such as `printenv PATH | grep -c bin` has no sink and stays clear.
+func credentialToNetworkSink(segs [][]string) bool {
+	sawSource := false
+	for _, seg := range segs {
+		rest := segAfterWrappers(seg)
+		if len(rest) == 0 {
+			continue
+		}
+		head := ghHead(rest[0])
+		if credentialSourceHeads[head] {
+			sawSource = true
+			continue
+		}
+		if sawSource && credentialSinkHeads[head] {
+			return true
+		}
+	}
+	return false
 }
