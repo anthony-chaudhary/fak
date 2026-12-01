@@ -296,6 +296,10 @@ BINDINGS_LABEL = ", ".join(BINDINGS)
 # Inkling-2 declares its C seam in a dedicated header that its own CGo bindings
 # include; enroll the header and both bindings rather than exempting the exports.
 HEADERS += ("internal/compute/cuda_inkling2_prefill.h", "internal/compute/cuda_inkling2_prefill_dense.h")
+# Certified Q5_K, DFlash2 and packed verify exports (cuda/certified_q5_*.cuh, cuda/inkling2_dflash_*.cuh,
+# cuda/inkling2_verify_*.cuh, ...) are defined in device units that cuda_kernels.cu includes; their
+# prototypes live in one dedicated ABI header rather than in each .cuh source body.
+HEADERS += ("internal/compute/cuda_inkling2_kernels.h",)
 HEADERS_LABEL = ", ".join(HEADERS)
 BINDINGS += ("internal/compute/cuda_inkling2.go", "internal/compute/cuda_inkling2_prefill.go",
              "internal/compute/cuda_inkling2_batch.go")
