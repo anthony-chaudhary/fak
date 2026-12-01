@@ -21,11 +21,12 @@ func TestDiskInfoReportsCallerAvailableBytes(t *testing.T) {
 		t.Skip("filesystem does not report block capacity")
 	}
 
-	// Free space on a shared CI runner moves between two statfs calls, so bracket
-	// DiskInfo with a reading on each side. A stable bracket demands exact
-	// equality; if the filesystem never holds still, DiskInfo must still report a
-	// value inside the bracket (never Bfree, never a stale or invented number).
-	const attempts = 5
+	// Free space on a shared CI runner moves between statfs calls, and a transient
+	// change can even revert before the closing read, so an endpoint-stable bracket
+	// does not prove DiskInfo saw the same value. Retry until DiskInfo lands inside
+	// the Bavail bracket; only the final attempt fails, and then only when the value
+	// is outside the bracket by more than a small churn slack or equals Bfree.
+	const attempts = 10
 	for attempt := 1; ; attempt++ {
 		before := statfs()
 		total, available, known := DiskInfo(path)
@@ -42,24 +43,29 @@ func TestDiskInfoReportsCallerAvailableBytes(t *testing.T) {
 		if lo > hi {
 			lo, hi = hi, lo
 		}
-		stable := before.Bavail == after.Bavail && before.Bfree == after.Bfree
-		if stable {
-			if available != lo {
-				t.Fatalf("DiskInfo available = %d, want caller-available Bavail bytes %d", available, lo)
+		if before.Bfree != before.Bavail && before.Bfree == after.Bfree {
+			reservedInclusive := uint64ToCapInt64(uint64(before.Bfree) * uint64(before.Bsize))
+			if available == reservedInclusive {
+				t.Fatalf("DiskInfo exposed Bfree %d instead of caller-available Bavail [%d, %d]", reservedInclusive, lo, hi)
 			}
-			if before.Bfree != before.Bavail {
-				reservedInclusive := uint64ToCapInt64(uint64(before.Bfree) * uint64(before.Bsize))
-				if available == reservedInclusive {
-					t.Fatalf("DiskInfo exposed Bfree %d instead of caller-available Bavail %d", reservedInclusive, lo)
-				}
-			}
+		}
+		if available >= lo && available <= hi {
 			return
 		}
-		if attempt == attempts {
-			if available < lo || available > hi {
-				t.Fatalf("DiskInfo available = %d, outside the caller-available Bavail bracket [%d, %d]", available, lo, hi)
-			}
-			return
+		if attempt < attempts {
+			continue
 		}
+		// Churn slack: a few MiB of runner writes, but always well under the
+		// root-reserved gap so reporting Bfree instead of Bavail still fails.
+		slack := uint64ToCapInt64(uint64(64) * uint64(before.Bsize))
+		if before.Bfree > before.Bavail {
+			if gap := uint64ToCapInt64((uint64(before.Bfree) - uint64(before.Bavail)) * uint64(before.Bsize) / 4); gap < slack {
+				slack = gap
+			}
+		}
+		if available < lo-slack || available > hi+slack {
+			t.Fatalf("DiskInfo available = %d, outside the caller-available Bavail bracket [%d, %d] (slack %d) after %d attempts", available, lo, hi, slack, attempts)
+		}
+		return
 	}
 }

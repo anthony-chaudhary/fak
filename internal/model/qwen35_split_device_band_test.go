@@ -52,13 +52,24 @@ func (d *qwen35SplitDeviceDouble) Qwen35SequencePrefill(req compute.Qwen35Sequen
 	}, nil
 }
 
+// pinQwen35SplitBandParityKernelsForTest pins the kernels these split-route parity tests compare
+// across: the f32 decode GEMV (SDOT off, like the sibling prefill parity tests) and, per arch,
+// a prefill GEMM whose drift against decode is tier-independent (pinQwen35SplitBandGEMMForTest).
+// Prior values are restored exactly rather than forced on.
+func pinQwen35SplitBandParityKernelsForTest(t *testing.T) {
+	t.Helper()
+	prevSDOT := q4kSDOTForce
+	setQ4KSDOTForTest(false)
+	t.Cleanup(func() { q4kSDOTForce = prevSDOT })
+	pinQwen35SplitBandGEMMForTest(t)
+}
+
 // TestQwen35SplitDeviceBandMatchesTokenLoop proves the split route end to end through
 // prefillHALContext with the switch on: the device band (a prefix sequence request over layers
 // [0,4)) feeds its raw-hidden residual to the host band [4,8), and the result matches the
 // per-token Q4K loop on prefill logits, argmax, cache state and four greedy decode steps.
 func TestQwen35SplitDeviceBandMatchesTokenLoop(t *testing.T) {
-	setQ4KSDOTForTest(false)
-	t.Cleanup(func() { setQ4KSDOTForTest(true) })
+	pinQwen35SplitBandParityKernelsForTest(t)
 	SetQwen35SplitPrefill(true)
 	t.Cleanup(func() { SetQwen35SplitPrefill(false) })
 
@@ -196,8 +207,7 @@ func TestQwen35SplitPrefillDeclinesMoE(t *testing.T) {
 // the route must resume both bands at the restored position. Two chunks through the split route
 // match the per-token Q4K loop over the concatenated prompt on logits, argmax and cache state.
 func TestQwen35SplitDeviceBandContinuationMatchesTokenLoop(t *testing.T) {
-	setQ4KSDOTForTest(false)
-	t.Cleanup(func() { setQ4KSDOTForTest(true) })
+	pinQwen35SplitBandParityKernelsForTest(t)
 	SetQwen35SplitPrefill(true)
 	t.Cleanup(func() { SetQwen35SplitPrefill(false) })
 

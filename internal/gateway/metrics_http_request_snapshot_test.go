@@ -217,6 +217,9 @@ func TestObservationRequestsProgressMerge(t *testing.T) {
 
 	// Direct-set ticks provenance equivalent to what the heartbeat path folds:
 	m.SetInflightProgress(id, 1, 3)
+	// Age the first tick well past HTTP round-trip latency so the touch check
+	// below compares against a margin the loaded runner cannot erase.
+	time.Sleep(50 * time.Millisecond)
 
 	wire, _ := getObservationRequestsQuery(t, srv, "progress=1")
 	if wire.Count != 1 {
@@ -247,8 +250,11 @@ func TestObservationRequestsProgressMerge(t *testing.T) {
 	// Touch refreshes liveness without tick counts.
 	m.TouchInflightProgress(id)
 	touched, _ := getObservationRequestsQuery(t, srv, "progress=1")
-	if touched.Requests[0].LastProgressAgeMs == nil || *touched.Requests[0].LastProgressAgeMs > *row.LastProgressAgeMs+1 {
-		t.Fatalf("touch did not refresh last_progress_age: first %v, after %v", *row.LastProgressAgeMs, touched.Requests[0].LastProgressAgeMs)
+	if touched.Requests[0].LastProgressAgeMs == nil {
+		t.Fatal("last_progress_age_ms missing after touch, want a number")
+	}
+	if after := *touched.Requests[0].LastProgressAgeMs; after >= *row.LastProgressAgeMs {
+		t.Fatalf("touch did not refresh last_progress_age: first %d, after %d", *row.LastProgressAgeMs, after)
 	}
 }
 
