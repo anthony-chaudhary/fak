@@ -139,7 +139,9 @@ func scanTestOnlyEnableFields(dir string) ([]string, error) {
 var testOnlyEnableAllowlist = map[string]string{
 	"EnableResidualHook": "public model.Config seam: production writer is the embedding caller, which materializes the field off-package; consumed by rawdecode/executor.go and the model residual seam",
 	"HostCPUEnabled":     "caller-supplied MoEBandwidthProfile measurement field: the production writer is the profile probe outside this package's AST",
-	"IndexerBudget":      "Qwen4ExpFlashNextConfig JSON field: production writer is internal/metalgemm (qwen4exp_plan.go), a cross-package struct literal invisible to this scan",
+	// CohortEngineConfig.MemoryBudgetBytes (generalized cohort engine, cohortbatch #14558 / 932b09f4ee): caller-supplied KV budget. No production CohortEngine caller exists yet; the serve wiring that derives it from the hardware envelope is the follow-up, so the derived cohort cap stays off (0) until then.
+	"MemoryBudgetBytes": "CohortEngineConfig caller-supplied KV budget (cohortbatch #14558): no production CohortEngine caller yet; serve wiring that derives it is the follow-up",
+	"IndexerBudget":     "Qwen4ExpFlashNextConfig JSON field: production writer is internal/metalgemm (qwen4exp_plan.go), a cross-package struct literal invisible to this scan",
 	// Documented residual of the sweep class this gate exists for. indexerKeyBudgetBytes was the
 	// live instance until TICKET-01 landed its writer (v41IndexerKeyAdmissionBytes wiring,
 	// 8e664ed4d); the entry is kept to name that history and to re-exempt it if the writer regresses.

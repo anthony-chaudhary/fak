@@ -15,24 +15,24 @@ The driver is the UNBOUNDED disambiguation-debt (drive it to 0) plus the positiv
 
 | Metric (primary = unbounded driver) | Value |
 |---|---|
-| **Disambiguation-debt (drive to 0)** | **179** (clarity 13 + coverage 166) |
-| **Crystal-clear concepts (and climbing)** | **1760** crystal of 4238 positioned |
-| **Confusable tokens positioned (covered / discovered)** | **4317 / 4483** (96.3% of the discovered confusable space) |
+| **Disambiguation-debt (drive to 0)** | **203** (clarity 17 + coverage 186) |
+| **Crystal-clear concepts (and climbing)** | **1770** crystal of 4250 positioned |
+| **Confusable tokens positioned (covered / discovered)** | **4327 / 4513** (95.9% of the discovered confusable space) |
 | **Undrawn twin-pairs (drive to 0)** | **3** of 322 confusable name-pairs |
-| **Ambiguous lookup names (drive to 0)** | **97** of 5593 indexed names |
+| **Ambiguous lookup names (drive to 0)** | **97** of 5605 indexed names |
 | As of | 2026-08-05 (fak 0.43.0) |
-| Legacy bounded score (saturates; not the driver) | 91.6/100 (grade A) |
+| Legacy bounded score (saturates; not the driver) | 90.4/100 (grade A) |
 
 > **Read this right.** The metric to optimize is the UNBOUNDED disambiguation-debt (drive it toward 0) and the counters that climb without a ceiling (crystal concepts, confusable tokens positioned). The bounded /100 score SATURATES - once the catalogued namespace is clean it sits near 100 and can no longer tell you how much confusable space is still un-disambiguated - so it is kept only as a labeled legacy line, not the driver.
 
 ## Standing at a glance
 
 ```text
-concept-disambiguation chart - 4238 concepts - score 91.6/100 (grade A) - disambiguation-debt 179
+concept-disambiguation chart - 4250 concepts - score 90.4/100 (grade A) - disambiguation-debt 203
 
 clarity ladder (count of concepts, best -> fog):
-  * crystal       ####################........ 1760
-  o defined       ############################ 2478
+  * crystal       ####################........ 1770
+  o defined       ############################ 2480
   ~ drifting      ............................ 0
   = entangled     ............................ 0
   x colliding     ............................ 0
@@ -40,51 +40,51 @@ clarity ladder (count of concepts, best -> fog):
 
 clarity mix by family (each cell = one concept):
   attention        ******************************************************************************************************ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (249 concept(s); 102 crystal)
-  cache            **********************************************************************************************************************************************************************************oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (424 concept(s); 178 crystal)
+  cache            **********************************************************************************************************************************************************************************ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (425 concept(s); 178 crystal)
   context-ctx      *******************************************************************************************************************ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (320 concept(s); 115 crystal)
   cross-cluster    **************     (14 concept(s); 14 crystal)
   decision         ****************************************ooooooooooooooooooooooooo (65 concept(s); 40 crystal)
   dev-tier         ****               (4 concept(s); 4 crystal)
-  evict            **************************ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (89 concept(s); 26 crystal)
+  evict            ****************************oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (92 concept(s); 28 crystal)
   gateway-engine   **************************************************************************************************oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (278 concept(s); 98 crystal)
   guard-gate       ****************************************************************************************************************************************************************************************************************************************oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (520 concept(s); 232 crystal)
   layout           *************************************oooooooooooooooooooooooo (61 concept(s); 37 crystal)
   loop             ***********************************************************************************ooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (140 concept(s); 83 crystal)
   plan             **************************************************************************************************************************************************************************************************************************************************************ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (597 concept(s); 254 crystal)
   policy-capability ****************************************************************************************************************************************ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (267 concept(s); 136 crystal)
-  pool             ****************************************ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (111 concept(s); 40 crystal)
+  pool             *********************************************ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (116 concept(s); 45 crystal)
   render-materialize ****************************************************ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (239 concept(s); 52 crystal)
   score-debt       ************************************oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (126 concept(s); 36 crystal)
-  session-runtime  ***********************************************************************************************************************************************oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (371 concept(s); 143 crystal)
+  session-runtime  **************************************************************************************************************************************************oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (374 concept(s); 146 crystal)
   support-maturity ********************************************************************oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (132 concept(s); 68 crystal)
   trajectory-control *****              (5 concept(s); 5 crystal)
   vfs              ******             (6 concept(s); 6 crystal)
   witness-proof    *******************************************************************************************ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (220 concept(s); 91 crystal)
 
 coverage by family (positioned / discovered):
-  session-runtime  ##########################.. 393/421
-  context-ctx      ##########################.. 350/377
+  context-ctx      #########################... 348/385
+  session-runtime  ##########################.. 401/432
   plan             ###########################. 667/685
-  pool             #########################... 117/131
+  pool             #########################... 122/138
   cache            ###########################. 474/487
-  gateway-engine   ###########################. 327/337
-  loop             ##########################.. 155/165
-  guard-gate       ############################ 583/592
+  attention        ###########################. 244/255
+  gateway-engine   ###########################. 327/338
+  guard-gate       ############################ 583/593
+  loop             ##########################.. 154/164
   layout           ########################.... 58/67
-  attention        ###########################. 244/251
   policy-capability ###########################. 294/300
   support-maturity ###########################. 146/151
-  evict            ###########################. 97/101
+  evict            ###########################. 101/105
   render-materialize ############################ 257/260
   witness-proof    ############################ 208/211
   decision         ###########################. 69/71
-  score-debt       ############################ 143/144
+  score-debt       ############################ 144/145
   cross-cluster    ............................ 0/0
   dev-tier         ............................ 0/0
   trajectory-control ............................ 0/0
   vfs              ............................ 0/0
 
-namespace coverage  [###############################.] 96.3%  (4317/4483 confusable tokens positioned)
+namespace coverage  [###############################.] 95.9%  (4327/4513 confusable tokens positioned)
 
 pairwise separation (of the name-pairs a reader cannot keep apart):
   mutual       ############################ 319
@@ -92,7 +92,7 @@ pairwise separation (of the name-pairs a reader cannot keep apart):
   undrawn      #........................... 3
   pairs separated   [################################] 319/322
 
-name index: 5593 lookup name(s) -> 4238 concept(s), 97 ambiguous
+name index: 5605 lookup name(s) -> 4250 concept(s), 97 ambiguous
 
 legend: * crystal   o defined   ~ drifting   = entangled   x colliding   . undocumented
 ```
@@ -118,7 +118,7 @@ Per-concept clarity is not the same question as pairwise separation. A concept i
 | **Separated from each other (drive to all)** | **319 / 322** (319 mutual, 0 one-sided) |
 | **Undrawn twin-pairs (drive to 0)** | **3** |
 | Entangled concepts (own twin undrawn) | 6 |
-| Boundaries drawn (mutual / total) | 3756 / 8157 |
+| Boundaries drawn (mutual / total) | 3758 / 8171 |
 | Dangling `distinct_from` references (drive to 0) | 0 |
 
 ## Indexing - can a reader who meets a NAME find the concept?
@@ -127,10 +127,10 @@ The catalog is organised by concept; a reader arrives with a **spelling**. [`IND
 
 | Index metric | Value |
 |---|---|
-| Lookup names indexed | 5593 over 4238 concepts |
+| Lookup names indexed | 5605 over 4250 concepts |
 | Lookup names landing on several concepts | 97 |
 | **Shared names whose concepts stay unseparated (drive to 0)** | **0** |
-| Concepts carrying a contrast set | 4238 |
+| Concepts carrying a contrast set | 4250 |
 
 ## The concepts (best verdict first)
 
@@ -609,6 +609,8 @@ The catalog is organised by concept; a reader arrives with a **spelling**. [`IND
 | * | crystal | symbol | evict | **evict (session pool)** - Model instance eviction from a bounded LRU session pool |
 | * | crystal | config | evict | **kvSpanEvict (planner KV-quarantine bridge gate)** - kvSpanEvict is the planner-scoped enablement bit set only when FAK_INKERNEL_KVMMU opts in on the CPU model path; guarded eviction code checks it before rebuilding a session and evicting a quarantined tool-result K/V span. |
 | * | crystal | symbol | evict | **evictKVOwned** - Private Session store-aware KV-span eviction body used inside an already-owned backend operation; coordinates host or HAL eviction and token-lineage indices without reacquiring the recording-domain mutex. |
+| * | crystal | symbol | evict | **EvictedExpertID** - Field on ExpertSlotRefill identifying the MoE expert ID evicted from a VRAM slot to make room for a promoted expert, or -1 if the slot was free. |
+| * | crystal | symbol | evict | **EvictionBlocked** - Counter recording how many MoE expert/page/adapter promotions were skipped because all candidate VRAM slots were pinned or active. |
 | * | crystal | symbol | evict | **INSUFFICIENT_NONEVICTING_HBM** - The #4801 typed refusal verdict returned when accelerator memory reachable WITHOUT evicting any peer workload is below the artifact size plus runtime headroom. |
 | * | crystal | doc-term | evict | **non-evicting (placement constraint)** - The #4801 placement constraint that accelerator capacity may only be counted when it is reachable WITHOUT displacing any peer workload, making eviction unavailable as a way to close a shortfall. |
 | * | crystal | symbol | evict | **evictLedger (radix KV tree)** - Stores bounded eviction records pending confirmation on the radix KV tree. |
@@ -1470,6 +1472,11 @@ The catalog is organised by concept; a reader arrives with a **spelling**. [`IND
 | * | crystal | symbol | pool | **HostPoolUsableBytes** - fitplan Hardware and Evidence field set only for a discrete topology: the headroom-adjusted host RAM that host-scoped weight rows (CPU-offloaded experts, streamed working sets) draw on; overflow refuses weights_exceed_pool with host_pool=true. |
 | * | crystal | symbol | pool | **PoolSignals** - Observed aggregate serving measurements for one role pool: queue depth, KV utilization, goodput and TTFT/TPOT; the supplied-observation shadow adapter uses the validated queue/KV subset. |
 | * | crystal | symbol | pool | **PoolObjective** - Configured bounded serving targets for one role pool: replica minimum/maximum and step, queue/KV high-low bands, goodput and TTFT/TPOT SLOs, and survivor scale-down sensitivity. |
+| * | crystal | symbol | pool | **ExpertSlotPool** - Per-layer bounded LRU cache of VRAM expert slots that tracks active expert residencies, selects LRU victims on miss, and records slot refills and eviction-blocked counts. |
+| * | crystal | symbol | pool | **ExpertPoolSizingConfig** - Configuration struct specifying free VRAM budget, per-expert byte size, and safety headroom used to compute dynamic expert slot capacity per layer. |
+| * | crystal | symbol | pool | **MultiLayerExpertSlotPool** - Coordinator holding one ExpertSlotPool per MoE layer, aggregating hit/miss/refill/eviction-blocked statistics and batching cross-layer slot lookups. |
+| * | crystal | symbol | pool | **NewExpertSlotPoolWithAdmit** - Constructor for ExpertSlotPool that attaches an admission predicate controlling which expert misses may occupy a VRAM slot. |
+| * | crystal | symbol | pool | **NewMultiLayerExpertSlotPool** - Constructor allocating a MultiLayerExpertSlotPool across all MoE layers with uniform per-layer slot capacity. |
 | * | crystal | symbol | pool | **DeviceTransientPoolStats** - Optional backend observation of request-transient buffers currently parked for reuse: backend name, current parked buffer count and bytes, and parked-byte high-water mark since backend start. Unsupported planners report absence; the counters do not grant memory capacity. |
 | * | crystal | symbol | pool | **cpuRefScratchPool** - The CPU reference backend's sync.Pool of fixed 256-element float32 dequantization panels, borrowed by quantized MatMul/BatchedMatMul row-dot work and returned after use to avoid a fresh panel allocation per call. |
 | * | crystal | symbol | pool | **NewMultiTensorSlotPoolForDevice** - Constructor that sizes a MultiTensorSlotPool against a device's reported total VRAM via VRAMBudgetForDevice instead of the 24 GiB fallback. |
@@ -1614,6 +1621,9 @@ The catalog is organised by concept; a reader arrives with a **spelling**. [`IND
 | * | crystal | symbol | session-runtime | **NewBackendSessionCheckedDeferredState (deferred-state HAL construction)** - Model.NewBackendSessionCheckedDeferredState constructs a checked HAL model.Session without the eager Qwen3.5-hybrid zero conv/recurrent upload; the caller must install snapshot device state through PrefixSnapshot.Restore before forward, otherwise the first forward fails closed with the missing-Qwen35-GDN-backend-state refusal. |
 | * | crystal | symbol | session-runtime | **suffixPrefillSession** - Modelbench interface for owned prefix prefill, suffix continuation, next-token step, between-call sequence position and terminal close in checkpoint replay comparisons. |
 | * | crystal | symbol | session-runtime | **residentSlots (ExpertCacheLRFU constructor)** - NewExpertCacheLRFU constructor parameter fixing the number of logical resident expert slots across the policy layers; it must be positive and no greater than layers times experts. |
+| * | crystal | symbol | session-runtime | **CopyExpertSlotAsync** - HAL method issuing an asynchronous host-to-device bulk DMA transfer of an MoE expert weight tensor into a target VRAM slot. |
+| * | crystal | symbol | session-runtime | **ExpertSlotAddr** - Method returning the device or host-mapped address of a cached MoE expert VRAM slot. |
+| * | crystal | symbol | session-runtime | **SlotOf** - Lookup method returning the VRAM slot index currently holding a given expert or item ID, or -1 if uncached. |
 | * | crystal | symbol | session-runtime | **residentSlots** - Third parameter of NewExpertCacheLRFU in internal/modelloadplan/expert_cache_lrfu.go fixing how many logical expert slots the bounded ClassLRU policy holds resident across its layers; it must be positive and no greater than layers times experts. Plan refuses a selection whose distinct experts exceed it with ErrExpertCacheLRFUCapacity. |
 | * | crystal | symbol | session-runtime | **ErrSessionReleased (ctxmmu)** - Signals that an operation encountered a session branch that has already been released. |
 | * | crystal | symbol | session-runtime | **LoadSessionCheckpoint (agent)** - Reads a session checkpoint from an explicit path or a session ID resolved under the default directory. |
@@ -2242,6 +2252,7 @@ The catalog is organised by concept; a reader arrives with a **spelling**. [`IND
 | o | defined | symbol | cache | **prefixcachehitratio (cache identifier)** - prefixcachehitratio is the concrete cache identifier discovered in the tree and positioned here so the scorecard distinguishes it from neighboring cache concepts. |
 | o | defined | symbol | cache | **providerpromptcachereadtokenequiv (cache identifier)** - providerpromptcachereadtokenequiv is the concrete cache identifier discovered in the tree and positioned here so the scorecard distinguishes it from neighboring cache concepts. |
 | o | defined | symbol | cache | **providerpromptcachewritepremiumtokenequiv (cache identifier)** - providerpromptcachewritepremiumtokenequiv is the concrete cache identifier discovered in the tree and positioned here so the scorecard distinguishes it from neighboring cache concepts. |
+| o | defined | symbol | cache | **arenasCached (cohortbatch retained arena flag)** - internal/cohortbatch/engine.go & cmd/fak/serve_inkling2_batch.go: boolean flag tracking whether cohort scratchpad arenas are currently retained between cohorts for reuse rather than released back to the unified byte ledger. |
 | o | defined | subsystem | cache | **cache_break.go (per-session cache-break witness)** - internal/metrics/cache_break.go (#2916): the observability half of the cache-integrity invariant - a first-class runtime counter of how often the prompt prefix actually broke and what each break cost, under a CLOSED cause label, so a cache regression is caught by a gate rather than by the invoice. |
 | o | defined | symbol | cache | **CacheBreakCause (closed break-cause vocabulary)** - internal/metrics/cache_break.go: the CLOSED vocabulary for why a cached prompt prefix broke; a closed set (rather than free text) is what lets a regression gate reason by cause, and anything outside it folds to CacheBreakUnknown. |
 | o | defined | symbol | cache | **FoldCacheBreaks (session break fold)** - internal/metrics/cache_break.go: folds a session's cache-break witnesses into the CacheBreakReport, enumerating causes in a canonical deterministic order so the witnessed output is stable across runs. |
@@ -2527,6 +2538,7 @@ The catalog is organised by concept; a reader arrives with a **spelling**. [`IND
 | o | defined | symbol | evict | **CAP_EVICT (journal event kind)** - internal/journal CAP_EVICT is the durable journal event-kind constant recording a capability-eviction lifecycle event in the append-only audit trail. |
 | o | defined | symbol | evict | **EvictedCount (deletion-cert field)** - EvictedCount (cmd/deletioncert) is the self-reported number-of-positions-removed field stamped into the signed KV deletion certificate, explicitly fenced as a self-report whose real proof is the max|delta|=0 parity, not the count. |
 | o | defined | symbol | evict | **decisionevict (evict identifier)** - decisionevict is the concrete evict identifier discovered in the tree and positioned here so the scorecard distinguishes it from neighboring evict concepts. |
+| o | defined | symbol | evict | **EvictIdleSlots (cohortbatch idle-slot eviction hook)** - internal/cohortbatch/engine.go, internal/cohortbatch/ledger.go & cmd/fak/serve_inkling2_batch.go: callback hook invoked by AdmitCohortMemory to evict unpinned scalar slots in LRU order so a pending cohort fits within the unified byte ledger. |
 | o | defined | symbol | evict | **evictionStrategy (radix tree victim rule)** - internal/radixkv/eviction_strategy.go: the tree's CURRENT victim rule accessor - it defaults an unset tree (a bare New()) to pure LRU so the zero value keeps its historical behaviour. |
 | o | defined | doc-term | evict | **Evictor (informal role term)** - The informal noun kvcost.go's doc comments and the docs corpus use for whichever eviction mechanism is currently making a keep/drop decision (radixkv's LRU pass, the kvmmu coldest-by-EMA policy, or #2239's cost-aware picker) - a role description, not one Go symbol. |
 | o | defined | symbol | evict | **evictToBudget (radixkv Tree LRU budget pass)** - radixkv.(*Tree).evictToBudget is the unexported method that repeatedly picks a victim leaf (LRU by default, or cost-aware under policy EvictionCostAware) and removes it via removeLeaf until the tree's cached token count is back within maxTokens. |
@@ -4522,42 +4534,42 @@ abstraction overclaims (20) - head reads clearer than its subtree supports:
 | Group | KPI | Score | Debt | Detail |
 |---|---|---:|:--:|---|
 | honesty | `clarity_consistent` | 0 | 6 | 6 verdict overclaim(s) |
+| grounded | `grounded` | 36 | 4 | 4 ungrounded concept(s) |
+| grounded | `alias_resolved` | 52 | 4 | 4 unresolvable alias(es) |
 | separation | `pair_separated` | 40 | 3 | 3 confusable pair(s) with no line drawn |
-| grounded | `grounded` | 68 | 2 | 2 ungrounded concept(s) |
-| grounded | `alias_resolved` | 76 | 2 | 2 unresolvable alias(es) |
 | honesty | `kind_grounding_soft` | 60 | 0 | 32 kind/grounding mismatch |
 | honesty | `hierarchy_soft` | 70 | 0 | 34 hierarchy issue(s) |
-| separation | `mutuality_soft` | 80 | 0 | 4401/8157 boundaries drawn one-way only |
-| well-formed | `well_formed` | 100 | 0 | all 4238 rows well-formed |
+| separation | `mutuality_soft` | 80 | 0 | 4413/8171 boundaries drawn one-way only |
+| well-formed | `well_formed` | 100 | 0 | all 4250 rows well-formed |
 | distinctness | `canonical_unique` | 100 | 0 | every concept has a unique canonical name |
 | distinctness | `defined` | 100 | 0 | every concept has a definition |
 | distinctness | `disambiguated` | 100 | 0 | every confusable concept names what it is NOT |
 | separation | `reference_resolves` | 100 | 0 | every distinct_from reference resolves to a real concept |
 | separation | `pair_mutual` | 100 | 0 | every confusable pair draws its line from both sides |
 | grounded | `anchored` | 100 | 0 | every crystal concept's distinction is anchored on disk |
-| indexed | `index_resolves` | 100 | 0 | every one of 5593 lookup name(s) resolves - 97 land on several concepts, all separated |
+| indexed | `index_resolves` | 100 | 0 | every one of 5605 lookup name(s) resolves - 97 land on several concepts, all separated |
 
 ## Coverage by family (how much of each confusable space is positioned)
 
 | Family | Positioned | Discovered | Unpositioned |
 |---|---:|---:|---:|
-| session-runtime | 393 | 421 | 28 |
-| context-ctx | 350 | 377 | 27 |
+| context-ctx | 348 | 385 | 37 |
+| session-runtime | 401 | 432 | 31 |
 | plan | 667 | 685 | 18 |
-| pool | 117 | 131 | 14 |
+| pool | 122 | 138 | 16 |
 | cache | 474 | 487 | 13 |
-| gateway-engine | 327 | 337 | 10 |
-| loop | 155 | 165 | 10 |
-| guard-gate | 583 | 592 | 9 |
+| attention | 244 | 255 | 11 |
+| gateway-engine | 327 | 338 | 11 |
+| guard-gate | 583 | 593 | 10 |
+| loop | 154 | 164 | 10 |
 | layout | 58 | 67 | 9 |
-| attention | 244 | 251 | 7 |
 | policy-capability | 294 | 300 | 6 |
 | support-maturity | 146 | 151 | 5 |
-| evict | 97 | 101 | 4 |
+| evict | 101 | 105 | 4 |
 | render-materialize | 257 | 260 | 3 |
 | witness-proof | 208 | 211 | 3 |
 | decision | 69 | 71 | 2 |
-| score-debt | 143 | 144 | 1 |
+| score-debt | 144 | 145 | 1 |
 | cross-cluster | 0 | 0 | 0 |
 | dev-tier | 0 | 0 | 0 |
 | trajectory-control | 0 | 0 | 0 |

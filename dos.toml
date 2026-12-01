@@ -597,6 +597,9 @@ concurrent = [
   "envchild", "noticeguard", "policygoal", "servereceipt", "slackquiet",
   # Committed internal leaves that had a [lanes.trees] entry but no concurrent seat.
   "benchsweep", "conceptdrift", "opencoderesume", "servelaunch", "cohortbatch",
+  # Committed leaves that carried a tier declaration (architest) but no lane seat, or a tree
+  # owner with no [lanes] declaration: each lane is declared exactly once here.
+  "epistemicscore", "kvcache", "timingspan", "launchvisual", "routing",
   # new-leaf:lane -- `fak new-leaf` inserts a generated leaf lane above
 ]
 # `dos.toml` edits change the lane/refusal taxonomy that dispatchers rely on, so
@@ -1505,6 +1508,9 @@ mixedprecision = ["internal/mixedprecision/**"] # #6407: see the [lanes].concurr
 depthadmit = ["internal/depthadmit/**"]
 managedocs = ["internal/managedocs/**"]
 launchvisual = ["internal/launchvisual/**"]
+epistemicscore = ["internal/epistemicscore/**"]
+kvcache = ["internal/kvcache/**"]
+timingspan = ["internal/timingspan/**"]
 toolcatalog = ["internal/toolcatalog/**"]
 toolcallcontrol = ["internal/toolcallcontrol/**"]
 harnesskit = ["pkg/harnesskit/**", "docs/harness-kit-contract.md", "docs/_witnesses/harness-kit-contract*"]
