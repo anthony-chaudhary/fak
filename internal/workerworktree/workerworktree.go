@@ -112,6 +112,12 @@ const (
 	ReapCodeTimeout                = "REAP_TIMEOUT"
 	ReapCodeRemoved                = "WORKTREE_REAPED"
 	ReapCodeReleased               = "WORKTREE_RELEASED"
+	// ReapCodeContentProven is the read-only preview result: the source's tracked and
+	// nonignored content is proven. It is not writer, lease or publication clearance.
+	ReapCodeContentProven = "REAP_CONTENT_PROVEN"
+	// ReapCodeUnanchoredTip refuses a source whose detached HEAD is reachable from no
+	// durable owner ref. Its unique commits would be orphaned by release (clean or dirty).
+	ReapCodeUnanchoredTip = "REAP_UNANCHORED_TIP"
 	// ReapCodeInterruptedResidueReaped is the closed receipt for the exact-path
 	// interrupted-reap recovery: a managed worker whose .git marker and Git
 	// registration are gone but whose owner and pool sidecars remain, with a dead
@@ -958,29 +964,14 @@ func cleanStatusWithoutLease(status string) string {
 // worktree is preserved unless the caller names a commit that is independently
 // proven to be on current trunk ancestry and to contain the exact checkout state.
 // The caller supplies BoundedGitRunner when it needs a wall-clock deadline.
+// Every source is re-proven immediately before release or removal.
 func ReapChecked(root, wtPath, supersededBy string, git GitRunner) Result {
-	wtPath = filepath.Clean(strings.TrimSpace(wtPath))
-	refuse := func(code, reason, detail string) Result {
-		return Result{
-			OK: false, Code: code, Path: wtPath, Preserved: true,
-			Reason: reason, Detail: strings.TrimSpace(detail),
-		}
+	proof, clean := proveReap(root, wtPath, supersededBy, git)
+	if !proof.OK {
+		return proof
 	}
-	gitFailure := func(reason string, rc int, detail string) Result {
-		if rc == ReapTimeoutExitCode {
-			return refuse(ReapCodeTimeout, "single-worktree reap deadline exceeded", detail)
-		}
-		return refuse(ReapCodeProofRefused, reason, detail)
-	}
-	if !IsWorkerWorktree(wtPath) {
-		return refuse("REAP_PATH_REFUSED", "refusing to reap a non-worker worktree", "")
-	}
-
-	rc, status := run(git, wtPath, []string{"status", "--porcelain=v1", "--untracked-files=all"})
-	if rc != 0 {
-		return gitFailure("cannot inspect worktree status", rc, status)
-	}
-	if strings.TrimSpace(cleanStatusWithoutLease(status)) == "" {
+	wtPath = proof.Path
+	if clean {
 		res := Reap(root, wtPath, git)
 		if res.Code == "" {
 			switch {
@@ -998,10 +989,80 @@ func ReapChecked(root, wtPath, supersededBy string, git GitRunner) Result {
 		return res
 	}
 
+	res := ForceReap(root, wtPath, git)
+	if !res.OK {
+		if res.Code == "" {
+			res.Code = "REAP_FAILED"
+		}
+		res.Preserved = !res.Removed
+		return res
+	}
+	res.Code = ReapCodeVerifiedWorktreeReaped
+	res.SupersededBy = proof.SupersededBy
+	return res
+}
+
+// InspectReap is the read-only preview of ReapChecked. It runs the identical proof
+// and refusals but never calls a release, pool-return or removal primitive. It
+// returns ReapCodeContentProven only when the source's content is proven; Preserved
+// is always true and Removed is always false. Content proof is not writer, lease,
+// consumer or publication clearance, which the apply route still requires.
+func InspectReap(root, wtPath, supersededBy string, git GitRunner) Result {
+	proof, _ := proveReap(root, wtPath, supersededBy, git)
+	proof.Removed = false
+	proof.Preserved = true
+	if proof.OK {
+		proof.Reason = "preview only: source preserved; content proof is not lease or publication clearance"
+	}
+	return proof
+}
+
+// proveReap is the shared read-only proof behind ReapChecked and InspectReap. It
+// reports clean=true for a source with no tracked or untracked changes (release
+// path) and clean=false for a dirty source proven by trunk supersession (force path).
+// On success the returned Result has OK, ReapCodeContentProven, Path and Preserved
+// set, plus SupersededBy for the dirty path.
+func proveReap(root, wtPath, supersededBy string, git GitRunner) (Result, bool) {
+	wtPath = filepath.Clean(strings.TrimSpace(wtPath))
+	refuse := func(code, reason, detail string) (Result, bool) {
+		return Result{
+			OK: false, Code: code, Path: wtPath, Preserved: true,
+			Reason: reason, Detail: strings.TrimSpace(detail),
+		}, false
+	}
+	gitFailure := func(reason string, rc int, detail string) (Result, bool) {
+		if rc == ReapTimeoutExitCode {
+			return refuse(ReapCodeTimeout, "single-worktree reap deadline exceeded", detail)
+		}
+		return refuse(ReapCodeProofRefused, reason, detail)
+	}
+	if !IsWorkerWorktree(wtPath) {
+		return refuse("REAP_PATH_REFUSED", "refusing to reap a non-worker worktree", "")
+	}
+	rc, status := run(git, wtPath, []string{"status", "--porcelain=v1", "--untracked-files=all"})
+	if rc != 0 {
+		return gitFailure("cannot inspect worktree status", rc, status)
+	}
+	// A detached tip reachable from no durable ref is the only anchor of its unique
+	// commits. Refuse it for both clean and dirty sources before any release call.
+	// The probe runs after the status read so a dirty source without supersession keeps
+	// its cheaper refusal path inside the caller's shared deadline.
+	if strings.TrimSpace(cleanStatusWithoutLease(status)) == "" {
+		if !TipIsAnchored(git, root, wtPath) {
+			return refuse(ReapCodeUnanchoredTip,
+				"worktree HEAD is not reachable from a durable owner ref; unique commits would be orphaned", "")
+		}
+		return Result{OK: true, Code: ReapCodeContentProven, Path: wtPath, Preserved: true}, true
+	}
+
 	supersededBy = strings.TrimSpace(supersededBy)
 	if supersededBy == "" {
 		return refuse(ReapCodeDirtyWorktreeRefused,
 			"dirty worktree preserved; pass --superseded-by only after its effect is independently present on trunk", "")
+	}
+	if !TipIsAnchored(git, root, wtPath) {
+		return refuse(ReapCodeUnanchoredTip,
+			"dirty worktree HEAD is not reachable from a durable owner ref; unique commits would be orphaned", "")
 	}
 	rc, resolved := run(git, root, []string{"rev-parse", "--verify", "--end-of-options", supersededBy + "^{commit}"})
 	if rc != 0 {
@@ -1080,17 +1141,7 @@ func ReapChecked(root, wtPath, supersededBy string, git GitRunner) Result {
 		}
 	}
 
-	res := ForceReap(root, wtPath, git)
-	if !res.OK {
-		if res.Code == "" {
-			res.Code = "REAP_FAILED"
-		}
-		res.Preserved = !res.Removed
-		return res
-	}
-	res.Code = ReapCodeVerifiedWorktreeReaped
-	res.SupersededBy = resolved
-	return res
+	return Result{OK: true, Code: ReapCodeContentProven, Path: wtPath, Preserved: true, SupersededBy: resolved}, false
 }
 
 func rcOrRefusal(rc int) int {

@@ -58,10 +58,8 @@ func RunSingle(stdout, stderr io.Writer, root, target, superseded string, maxWai
 	}
 	// Fail closed rather than mutate process-global Git configuration. Every Git
 	// child must observe the explicit root/target, not a hook's inherited selectors.
-	for _, key := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX", "GIT_NAMESPACE", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"} {
-		if os.Getenv(key) != "" {
-			return refuse("REAP_PATH_REFUSED", "inherited Git repository selector is not admitted", key)
-		}
+	if key := inheritedGitSelector(); key != "" {
+		return refuse("REAP_PATH_REFUSED", "inherited Git repository selector is not admitted", key)
 	}
 	if maxWait <= 0 {
 		return emit(workerworktree.Result{Code: workerworktree.ReapCodeTimeout, Path: target, Preserved: true, Reason: "--max-wait must be positive"}, 2)
@@ -134,6 +132,62 @@ func RunSingle(stdout, stderr io.Writer, root, target, superseded string, maxWai
 		return emit(result, 1)
 	}
 	return emit(result, 0)
+}
+
+// RunSinglePreview is the read-only form of RunSingle for --dry-run. It applies the
+// same path, registration and proof refusals, then reports the proof through
+// workerworktree.InspectReap. It captures no lifecycle receipt, runs no interrupted
+// residue recovery, and never releases or removes the worker.
+func RunSinglePreview(stdout, stderr io.Writer, root, target, superseded string, maxWait time.Duration) int {
+	emit := func(result workerworktree.Result, code int) int {
+		enc := json.NewEncoder(stdout)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(result); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		return code
+	}
+	refuse := func(code, reason, detail string) int {
+		return emit(workerworktree.Result{OK: false, Code: code, Path: target, Preserved: true, Reason: reason, Detail: detail}, 1)
+	}
+	if key := inheritedGitSelector(); key != "" {
+		return refuse("REAP_PATH_REFUSED", "inherited Git repository selector is not admitted", key)
+	}
+	if maxWait <= 0 {
+		return emit(workerworktree.Result{Code: workerworktree.ReapCodeTimeout, Path: target, Preserved: true, Reason: "--max-wait must be positive"}, 2)
+	}
+	var err error
+	root, err = filepath.Abs(strings.TrimSpace(root))
+	if err != nil {
+		return refuse("REAP_PATH_REFUSED", "cannot resolve root", err.Error())
+	}
+	target, err = filepath.Abs(strings.TrimSpace(target))
+	if err != nil {
+		return refuse("REAP_PATH_REFUSED", "cannot resolve target", err.Error())
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), maxWait)
+	defer cancel()
+	git := workerworktree.BoundedGitRunner(ctx)
+	if err := registeredTarget(root, target, git); err != nil {
+		return refuse("REAP_PATH_REFUSED", "preview refused: worker is not an exact registered managed worktree", err.Error())
+	}
+	result := workerworktree.InspectReap(root, target, strings.TrimSpace(superseded), git)
+	if !result.OK {
+		return emit(result, 1)
+	}
+	return emit(result, 0)
+}
+
+// inheritedGitSelector returns the first Git repository selector set in the
+// environment, or "" when none is set.
+func inheritedGitSelector() string {
+	for _, key := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX", "GIT_NAMESPACE", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"} {
+		if os.Getenv(key) != "" {
+			return key
+		}
+	}
+	return ""
 }
 
 // Focused inventory is not registration authority. Require a current exact

@@ -27,6 +27,7 @@ func worktreeWorkerReap(argv []string) {
 	worktree := flags.String("worktree", "", "the worker's managed worktree dir (single-worktree mode)")
 	supersededBy := flags.String("superseded-by", "", "single-worktree mode: authorize dirty cleanup only when this commit is on trunk and byte-equivalent to the worktree")
 	maxWait := flags.Duration("max-wait", 10*time.Second, "single-worktree mode: shared wall-clock deadline for inspection, verification, and removal")
+	dryRun := flags.Bool("dry-run", false, "single-worktree mode: read-only proof preview (registration, anchor and content proof); releases and removes nothing")
 	allCold := flags.Bool("all-cold", false, "bulk mode: enumerate ALL worker worktrees and reap only the COLD ones (dead lane lease, past the age floor, and clean). DRY-RUN unless --apply")
 	apply := flags.Bool("apply", false, "with --all-cold, actually delete the cold worktrees (default: dry-run report only). Env "+worktreeColdApplyEnv+"=apply is equivalent")
 	ageFloorMin := flags.Int("age-floor-min", int(workerworktree.DefaultColdAgeFloor/time.Minute), "with --all-cold, the age grace floor in minutes — a dead-lease worktree younger than this is kept")
@@ -46,6 +47,12 @@ func worktreeWorkerReap(argv []string) {
 	if strings.TrimSpace(*worktree) == "" {
 		fmt.Fprintln(os.Stderr, "fak worktree worker reap: --worktree is required (or pass --all-cold for the bulk cold sweep)")
 		os.Exit(2)
+	}
+	if *dryRun {
+		if code := worktreereapcli.RunSinglePreview(os.Stdout, os.Stderr, repoRoot, strings.TrimSpace(*worktree), strings.TrimSpace(*supersededBy), *maxWait); code != 0 {
+			os.Exit(code)
+		}
+		return
 	}
 	if code := worktreereapcli.RunSingle(os.Stdout, os.Stderr, repoRoot, strings.TrimSpace(*worktree), strings.TrimSpace(*supersededBy), *maxWait); code != 0 {
 		os.Exit(code)
