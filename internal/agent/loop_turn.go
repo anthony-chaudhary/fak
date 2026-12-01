@@ -639,6 +639,7 @@ func (r *armRunner) requestModel(ctx context.Context, turn, perTurnCap int) (Mes
 		// The turn is already in r.messages; nudge the model and let the loop continue.
 		// The retry spends one turn of maxTurns, so the cap still bounds the run.
 		r.reasoningOnlyStreak++
+		r.metrics.ReasoningOnlyRetries++
 		r.retireReasoningOnlyWork(ctx, "reasoning-only turn; retrying")
 		r.messages = append(r.messages, Message{Role: RoleUser, Content: reasoningOnlyNudge})
 		r.cfg.emitProgress(ProgressEvent{Kind: ProgressTurnDone, Turn: turn + 1, Reason: "REASONING_ONLY_TURN"})

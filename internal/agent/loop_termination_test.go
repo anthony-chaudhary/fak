@@ -174,6 +174,32 @@ func TestReasoningOnlyTurnIsNudgedThenCompletes(t *testing.T) {
 }
 
 // fak-test:runtime fast est=2s
+func TestReasoningOnlyRetriesMetric(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
+			p, _ := reasoningHTTPPlanner(t, Message{ReasoningContent: reasoningOnlyFixtureText}, Message{ReasoningContent: reasoningOnlyFixtureText}, Message{Content: "final answer"})
+			m, err := runReasoningFixture(t, stream, p, 5)
+			if err != nil || m.ReasoningOnlyRetries != 2 {
+				t.Fatalf("two reasoning-only turns: retries=%d err=%v", m.ReasoningOnlyRetries, err)
+			}
+			raw, err := json.Marshal(m)
+			if err != nil || !strings.Contains(string(raw), `"reasoning_only_retries":2`) {
+				t.Fatalf("marshalled metrics lack reasoning_only_retries: %s err=%v", raw, err)
+			}
+		})
+	}
+	p, _ := reasoningHTTPPlanner(t, Message{Content: "final answer"})
+	m, err := runReasoningFixture(t, false, p, 5)
+	if err != nil || m.ReasoningOnlyRetries != 0 {
+		t.Fatalf("plain run: retries=%d err=%v", m.ReasoningOnlyRetries, err)
+	}
+	raw, err := json.Marshal(m)
+	if err != nil || !strings.Contains(string(raw), `"reasoning_only_retries":0`) {
+		t.Fatalf("plain run marshal must keep the key: %s err=%v", raw, err)
+	}
+}
+
+// fak-test:runtime fast est=2s
 func TestReasoningOnlyNudgeRespectsTurnCap(t *testing.T) {
 	// Every turn is reasoning-only and maxTurns=2 is smaller than the retry budget: the
 	// turn cap, not the retry budget, bounds the run, and it ends without a false success.

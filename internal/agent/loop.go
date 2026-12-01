@@ -81,6 +81,9 @@ type ArmMetrics struct {
 	GracefulDrained         bool `json:"graceful_drained,omitempty"`
 	SynthesizedFinalTurn    bool `json:"synthesized_final_turn,omitempty"`
 	GoalAnchorRecoveryTurns int  `json:"goal_anchor_recovery_turns,omitempty"`
+	// ReasoningOnlyRetries counts reasoning-only turns that were nudged back into the loop.
+	// No omitempty: key presence tells new reports from old ones.
+	ReasoningOnlyRetries int `json:"reasoning_only_retries"`
 	// InfraReprompts counts how many times the outer loop re-prompted the model after a
 	// RECOVERABLE infrastructure failure (infra_reprompt.go) instead of hard-stopping the
 	// arm. Zero on the historical loop and whenever the arm is disabled.
