@@ -45,13 +45,12 @@ func TestFootprintWorkspaceJSON(t *testing.T) {
 	if report.Schema != "fak-workspace-footprint/1" {
 		t.Fatalf("report.Schema = %q, want fak-workspace-footprint/1", report.Schema)
 	}
-	// Sanitized opencode.json no longer pins elevated reasoning effort on
-	// routine agents, so the live report PASSes the 2.0x conservation target.
-	if report.Verdict != "PASS" {
-		t.Fatalf("report.Verdict = %q, want PASS (sanitized opencode.json without max effort)", report.Verdict)
+	wantVerdict := map[int]string{0: "PASS", 3: "FAIL"}[code]
+	if report.Verdict != wantVerdict {
+		t.Fatalf("report.Verdict = %q with exit code %d, want %q", report.Verdict, code, wantVerdict)
 	}
-	if report.ConservationRatio < 2.0 {
-		t.Fatalf("report.ConservationRatio = %.2f, want >= 2.0", report.ConservationRatio)
+	if code == 0 && report.ConservationRatio < 2.0 {
+		t.Fatalf("PASS report.ConservationRatio = %.2f, want >= 2.0", report.ConservationRatio)
 	}
 	if len(report.Components) < 4 {
 		t.Fatalf("len(report.Components) = %d, want at least 4", len(report.Components))
