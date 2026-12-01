@@ -36,8 +36,8 @@ go test ./internal/skillfootprint   # the enforcing test; -v logs the same figur
 ## Baseline (measured)
 
 ```
-skill footprint [interactive]: 74 skill(s); resident floor = 33970 bytes (~8492 tokens);
-  description floor = 33970 B; name-only floor = 991 B; at-rest card floor = 17421 bytes
+skill footprint [interactive]: 74 skill(s); resident floor = 33934 bytes (~8483 tokens);
+  description floor = 33934 B; name-only floor = 991 B; at-rest card floor = 17421 bytes
   at-rest intent slice (#5560): 12810 B across 74 skill(s)
 ```
 

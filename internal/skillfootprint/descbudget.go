@@ -35,9 +35,9 @@ import "fmt"
 // change to the resident userland tax. Raise it only alongside the skill
 // description that grew it; lower it whenever a trim banks a win. Pinned at the
 // measured floor (see the baseline doc for the exact skill count and the regeneration
-// command). Re-pinned 34533 → 33970: description trims shrank the measured floor 563 B,
+// command). Re-pinned 33970 → 33934: description trims shrank the measured floor 36 B,
 // so the ceiling banks the reduction.
-const SkillDescriptionBudgetBytes = 33970
+const SkillDescriptionBudgetBytes = 33934
 
 // SkillDescriptionRatchetSlackBytes is how far the measured floor may sit BELOW the
 // budget before the gate demands the ceiling be re-pinned. It absorbs incidental
