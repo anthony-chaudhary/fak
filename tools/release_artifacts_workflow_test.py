@@ -242,6 +242,16 @@ class ReleaseArtifactsWorkflowTest(unittest.TestCase):
         self.assertIn("not visible yet", self.text)
         self.assertIn("gh release view", UPLOAD_ACTION.read_text(encoding="utf-8"))
 
+    def test_release_page_wait_is_long_and_names_recovery(self) -> None:
+        # The release page comes from release_publish.py after the tag lands; the
+        # 2-minute wait was too short under load. Both poll every 15s: the action 15 min (fits its 30 min job), checksums 30 min.
+        for text in (self.text, UPLOAD_ACTION.read_text(encoding="utf-8")):
+            self.assertIn("sleep 15", text)
+            self.assertIn("release_publish.py --version", text)
+        self.assertIn("page_deadline=$(( $(date +%s) + 1800 ))", self.text)
+        self.assertIn("wait-seconds:", UPLOAD_ACTION.read_text(encoding="utf-8"))
+        self.assertIn('default: "900"', UPLOAD_ACTION.read_text(encoding="utf-8"))
+
     def test_verify_settles_asset_propagation_before_judging(self) -> None:
         # Regression (v0.37.0): the verify job downloaded assets once, immediately
         # after upload, and raced GitHub's non-read-your-writes asset store — a

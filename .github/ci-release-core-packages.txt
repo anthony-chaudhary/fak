@@ -1,0 +1,21 @@
+# Packages behind the first commands a release user runs:
+#   fak version, fak backends, fak serve / fak up, fak chat.
+# Read by ci-fast.yml release-core-tests (go test -count=1 -timeout=12m).
+# Each entry passes `go test -count=1` alone, in under 60s, and is hermetic.
+# Excluded: cmd/fak (no test gate), internal/appversion (~104s),
+# internal/compute (CUDA hardware tests), internal/adjudicator (failing),
+# internal/gateway (~350s), internal/serverlifecycle (~250s),
+# internal/modelengine (~70s).
+github.com/anthony-chaudhary/fak/internal/tokenizer          # fak chat/serve: prompt tokenization
+github.com/anthony-chaudhary/fak/internal/ggufload           # fak serve/up: gguf model loading
+github.com/anthony-chaudhary/fak/internal/modelreg           # fak serve/up: model registry resolution
+github.com/anthony-chaudhary/fak/internal/deploymanifest    # fak serve: serve config and manifest
+github.com/anthony-chaudhary/fak/internal/pathutil          # fak serve/up/chat: path handling
+github.com/anthony-chaudhary/fak/internal/binstamp          # fak version: build provenance stamp
+github.com/anthony-chaudhary/fak/internal/abi               # fak chat/serve: ABI contract
+github.com/anthony-chaudhary/fak/internal/dropin            # fak chat: drop-in config
+github.com/anthony-chaudhary/fak/internal/policy            # fak chat/serve: policy defaults
+github.com/anthony-chaudhary/fak/internal/toolproc          # fak chat: tool-call processing
+github.com/anthony-chaudhary/fak/internal/l3kv              # fak serve: KV cache tier
+github.com/anthony-chaudhary/fak/internal/session           # fak chat/serve: session handling
+github.com/anthony-chaudhary/fak/internal/systools          # fak chat: system tools

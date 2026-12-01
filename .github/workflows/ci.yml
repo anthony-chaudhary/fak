@@ -3,6 +3,11 @@
 # WSL test runner (see fak/CLAUDE.md / fak/test.sh) — so this is the public,
 # reproducible form of the "CI green" claim: build + vet + test + the CLAIMS
 # honesty-ledger lint, the same gate as `make ci` / `scripts/ci.ps1`.
+#
+# Status: ADVISORY trunk hygiene. No release reads this workflow; a public
+# release is gated only by ci-fast.yml's release-gate job set. Kept (not deleted
+# or merged) because its gates/coverage/race jobs have no other home and ~25
+# tests pin it. Decision and rationale: docs/ci/release-gate.md.
 name: ci
 run-name: ${{ github.event_name == 'workflow_dispatch' && 'ci diagnostic (non-release)' || 'ci' }} · ${{ github.sha }}
 

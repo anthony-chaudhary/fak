@@ -13,11 +13,18 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Callable
 
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
 Runner = Callable[[list[str]], tuple[int, str]]
+Sleep = Callable[[float], None]
+# gh release view/create retry budget: attempts, then linear backoff (5s, 10s, ...).
+GH_ATTEMPTS = 3
+GH_BACKOFF_SECONDS = 5.0
+TAG_POLL_SECONDS = 5.0
+DEFAULT_WAIT_TAG_SECONDS = 300
 
 
 def public_notes_errors(text: str, version: str) -> list[str]:
@@ -51,7 +58,11 @@ def run(cmd: list[str], *, cwd: Path | None = None, timeout: int = 300) -> tuple
         )
         return proc.returncode, proc.stdout or ""
     except subprocess.TimeoutExpired as exc:
-        return 124, (exc.output or "") + f"\n(timed out after {timeout}s)"
+        # TimeoutExpired.output is raw bytes (or None) even when text=True.
+        partial = exc.output or b""
+        if isinstance(partial, bytes):
+            partial = partial.decode("utf-8", errors="replace")
+        return 124, partial + f"\n(timed out after {timeout}s)"
     except OSError as exc:
         return 127, str(exc)
 
@@ -97,26 +108,64 @@ def _json_value(text: str) -> Any:
         return None
 
 
-def github_release_view(root: Path, tag: str, *, runner: Runner | None = None) -> dict:
+def remote_tag_visible(root: Path, tag: str, remote: str = "origin") -> bool:
+    code, out = git(root, ["ls-remote", "--tags", remote, f"refs/tags/{tag}"], timeout=120)
+    # Exact ref match: "refs/tags/v0.1.0" is a substring of "refs/tags/v0.1.0-rc1".
+    refs = {line.split()[-1] for line in out.splitlines() if line.strip()}
+    return code == 0 and f"refs/tags/{tag}" in refs
+
+
+def wait_for_remote_tag(
+    root: Path,
+    tag: str,
+    *,
+    seconds: float,
+    visible: Callable[[], bool] | None = None,
+    sleep: Sleep = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> bool:
+    """Poll the remote until `tag` is visible or `seconds` elapse (one check when 0)."""
+    check = visible or (lambda: remote_tag_visible(root, tag))
+    deadline = clock() + max(0.0, seconds)
+    while True:
+        if check():
+            return True
+        if clock() >= deadline:
+            return False
+        sleep(TAG_POLL_SECONDS)
+
+
+def github_release_view(root: Path, tag: str, *, runner: Runner | None = None,
+                        attempts: int = GH_ATTEMPTS, sleep: Sleep = time.sleep) -> dict:
     runner = runner or (lambda cmd: run(cmd, cwd=root, timeout=120))
-    code, out = runner([
-        "gh",
-        "release",
-        "view",
-        tag,
-        "--json",
-        "tagName,url,publishedAt,isDraft,isPrerelease",
-    ])
-    if code == 0:
-        payload = _json_value(out)
-        if isinstance(payload, dict):
-            payload["status"] = "present"
-            return payload
-        return {"status": "unknown", "tag": tag, "reason": "gh emitted non-JSON output"}
-    lowered = out.lower()
-    if "not found" in lowered or "could not resolve" in lowered or "no release found" in lowered:
-        return {"status": "missing", "tag": tag, "reason": out.strip()[-300:]}
-    return {"status": "unknown", "tag": tag, "reason": out.strip()[-300:] or "gh release view failed"}
+    result: dict = {"status": "unknown", "tag": tag, "reason": "gh release view not run"}
+    for attempt in range(1, max(1, attempts) + 1):
+        code, out = runner([
+            "gh",
+            "release",
+            "view",
+            tag,
+            "--json",
+            "tagName,url,publishedAt,isDraft,isPrerelease",
+        ])
+        if code == 0:
+            payload = _json_value(out)
+            if isinstance(payload, dict):
+                payload["status"] = "present"
+                return payload
+            result = {"status": "unknown", "tag": tag, "reason": "gh emitted non-JSON output"}
+        else:
+            lowered = out.lower()
+            if "not found" in lowered or "could not resolve" in lowered or "no release found" in lowered:
+                return {"status": "missing", "tag": tag, "reason": out.strip()[-300:]}
+            result = {"status": "unknown", "tag": tag, "reason": out.strip()[-300:] or "gh release view failed"}
+        if attempt < attempts:
+            sleep(GH_BACKOFF_SECONDS * attempt)
+    return result
+
+
+def recovery_command(version: str) -> str:
+    return f"python tools/release_publish.py --version {version} --execute"
 
 
 def build_context(
@@ -186,7 +235,12 @@ def build_context(
 
 
 def publish_release(root: Path, context: dict, *, execute: bool = False,
-                    runner: Runner | None = None) -> dict:
+                    runner: Runner | None = None,
+                    wait_tag_seconds: float = DEFAULT_WAIT_TAG_SECONDS,
+                    tag_visible: Callable[[], bool] | None = None,
+                    sleep: Sleep = time.sleep,
+                    clock: Callable[[], float] = time.monotonic,
+                    create_attempts: int = GH_ATTEMPTS) -> dict:
     result = dict(context)
     result["dry_run"] = not execute
     result["release_created"] = False
@@ -218,32 +272,60 @@ def publish_release(root: Path, context: dict, *, execute: bool = False,
         result.setdefault("errors", []).extend(note_errors)
         return result
 
+    # `gh release create --verify-tag` fails when the tag push has not propagated
+    # yet; wait for the remote tag instead of burning create attempts on it.
+    if not wait_for_remote_tag(root, tag_name, seconds=wait_tag_seconds, visible=tag_visible,
+                               sleep=sleep, clock=clock):
+        return _refuse(result, "remote_tag_not_visible",
+                       f"tag {tag_name} not visible on origin after {wait_tag_seconds:g}s",
+                       recovery_command(str(context.get("version") or "")))
+
     runner = runner or (lambda cmd: run(cmd, cwd=root, timeout=300))
+    version = str(context.get("version") or "")
+    last_tail = ""
     with tempfile.TemporaryDirectory(prefix="fleet-release-notes-") as tmp:
         notes_path = Path(tmp) / f"{tag_name}.md"
         notes_path.write_text(note_text, encoding="utf-8", newline="")
         # A new page is pending until every required CPU/GPU artifact is published
         # and verified. release-artifacts.yml is the sole promotion authority; it
         # clears prerelease and assigns Latest only after the complete release gate.
-        code, out = runner([
-            "gh",
-            "release",
-            "create",
-            tag_name,
-            "--title",
-            tag_name,
-            "--notes-file",
-            str(notes_path),
-            "--verify-tag",
-            "--prerelease",
-            "--latest=false",
-        ])
-    if code != 0:
-        result["ok"] = False
-        result.setdefault("errors", []).append("github_release_create_failed:" + out.strip()[-300:])
-        return result
-    result["release_created"] = True
-    result["github_release_create"] = {"exit_code": code, "tail": out.strip()[-300:]}
+        for attempt in range(1, max(1, create_attempts) + 1):
+            code, out = runner([
+                "gh",
+                "release",
+                "create",
+                tag_name,
+                "--title",
+                tag_name,
+                "--notes-file",
+                str(notes_path),
+                "--verify-tag",
+                "--prerelease",
+                "--latest=false",
+            ])
+            if code == 0:
+                result["release_created"] = True
+                result["github_release_create"] = {"exit_code": code, "tail": out.strip()[-300:],
+                                                   "attempts": attempt}
+                return result
+            last_tail = out.strip()[-300:]
+            # A failed create may still have landed (or a peer created it): re-check.
+            view = github_release_view(root, tag_name, runner=runner, attempts=1, sleep=sleep)
+            if view.get("status") == "present":
+                result.setdefault("idempotent_skips", []).append("release_present_after_create_failure")
+                result["github_release"] = view
+                return result
+            if attempt < create_attempts:
+                sleep(GH_BACKOFF_SECONDS * attempt)
+    return _refuse(result, "github_release_create_failed", last_tail,
+                   recovery_command(version))
+
+
+def _refuse(result: dict, code: str, detail: str, recovery: str) -> dict:
+    """Typed refusal: never raises; the caller prints the exact recovery command."""
+    result["ok"] = False
+    result["refusal"] = {"code": code, "detail": detail, "recovery": recovery}
+    result.setdefault("errors", []).append(f"{code}:{detail}")
     return result
 
 
@@ -253,13 +335,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tag", default=None, help="target vX.Y.Z; defaults from --version")
     parser.add_argument("--execute", action="store_true", help="create the GitHub release if it is missing")
     parser.add_argument("--skip-gh", action="store_true", help="skip gh release view/create; intended for tests")
+    parser.add_argument("--wait-tag-seconds", type=float, default=DEFAULT_WAIT_TAG_SECONDS,
+                        help="with --execute, wait up to N seconds for the remote tag before create (default 300)")
     parser.add_argument("--json", action="store_true", dest="as_json")
     args = parser.parse_args(argv)
 
     root = repo_root()
     try:
         context = build_context(root, version=args.version, tag=args.tag, skip_gh=args.skip_gh)
-        result = publish_release(root, context, execute=args.execute) if args.execute else context
+        result = (publish_release(root, context, execute=args.execute,
+                                  wait_tag_seconds=args.wait_tag_seconds)
+                  if args.execute else context)
     except Exception as exc:
         result = {"ok": False, "errors": [str(exc)]}
 
@@ -276,6 +362,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  warning: {warning}")
         for error in result.get("errors") or []:
             print(f"  ERROR: {error}", file=sys.stderr)
+        refusal = result.get("refusal")
+        if refusal:
+            print(f"  recovery: {refusal['recovery']}", file=sys.stderr)
     return 0 if result.get("ok") else 1
 
 

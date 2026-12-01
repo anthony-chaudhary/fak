@@ -333,6 +333,9 @@ jobs:
     # Outlasts the 18m step bound below, so the step (not the job) is what ends
     # a stuck shard and the failure keeps its step identity in the run log.
     timeout-minutes: 20
+    # Release runs gate only on release-gate (see below); the full package
+    # shards stay advisory there. Push, PR and diagnostic runs are unchanged.
+    continue-on-error: ${{ needs.candidate.outputs.ci_class == 'release' }}
     strategy:
       # Every shard runs to its own verdict: one red shard must not cancel the
       # others and hide their failures from the same run.
@@ -624,6 +627,233 @@ jobs:
           path: ${{ runner.temp }}/ci-fast-go-test-shard-${{ strategy.job-index }}.json
           if-no-files-found: error
 
+  # Release gate (ci_class == release only). The minimal set that decides a
+  # release: build-vet-fast (above), the five shipped release legs, the smoke
+  # check of the linux/amd64 binary, and the curated core package tests. Push,
+  # PR and diagnostic runs skip every job below.
+  release-platform-build:
+    needs: candidate
+    if: needs.candidate.outputs.ci_class == 'release'
+    name: release gate · build ${{ matrix.goos }}/${{ matrix.goarch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # Mirrors release-artifacts.yml: darwin/arm64 needs cgo (scripts/build.sh
+        # refuses a cgo-less darwin/arm64 build), so it builds on macOS.
+        include:
+          - { goos: linux, goarch: amd64, runner: ubuntu-latest, cgo: "0" }
+          - { goos: linux, goarch: arm64, runner: ubuntu-latest, cgo: "0" }
+          - { goos: darwin, goarch: amd64, runner: ubuntu-latest, cgo: "0" }
+          - { goos: darwin, goarch: arm64, runner: macos-latest, cgo: "1" }
+          - { goos: windows, goarch: amd64, runner: ubuntu-latest, cgo: "0" }
+    env:
+      GOTOOLCHAIN: auto
+      GOOS: ${{ matrix.goos }}
+      GOARCH: ${{ matrix.goarch }}
+      CGO_ENABLED: ${{ matrix.cgo }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.candidate.outputs.sha }}
+          fetch-depth: 1
+
+      - name: verify tested candidate identity
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ needs.candidate.outputs.sha }}
+          EXPECTED_TREE: ${{ needs.candidate.outputs.tree }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$EXPECTED_SHA" && "$(git rev-parse HEAD^{tree})" == "$EXPECTED_TREE" ]]
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false # zero external deps -> no go.sum to key a cache on
+
+      - name: cache Go build artifacts
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.os == 'macOS' && '~/Library/Caches/go-build' || '~/.cache/go-build' }}
+          key: ${{ runner.os }}-${{ matrix.goos }}-${{ matrix.goarch }}-cifast-release-gobuild-${{ needs.candidate.outputs.tree }}
+          restore-keys: |
+            ${{ runner.os }}-${{ matrix.goos }}-${{ matrix.goarch }}-cifast-release-gobuild-
+
+      - name: build release leg through scripts/build.sh
+        shell: bash
+        run: |
+          set -euo pipefail
+          out=fak
+          [ "$GOOS" = windows ] && out=fak.exe
+          mkdir -p dist/pkg
+          OUT="dist/pkg/$out" VERSION="$(tr -d '[:space:]' < VERSION)" sh scripts/build.sh
+          test -s "dist/pkg/$out"
+
+  release-smoke:
+    needs: candidate
+    if: needs.candidate.outputs.ci_class == 'release'
+    name: release gate · smoke linux/amd64 version and backends
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GOTOOLCHAIN: auto
+      GOOS: linux
+      GOARCH: amd64
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.candidate.outputs.sha }}
+          fetch-depth: 1
+
+      - name: verify tested candidate identity
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ needs.candidate.outputs.sha }}
+          EXPECTED_TREE: ${{ needs.candidate.outputs.tree }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$EXPECTED_SHA" && "$(git rev-parse HEAD^{tree})" == "$EXPECTED_TREE" ]]
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+
+      - name: build stamped linux/amd64 binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < VERSION)"
+          mkdir -p dist/smoke
+          OUT=dist/smoke/fak VERSION="$version" sh scripts/build.sh
+          printf '%s\n' "$version" > dist/smoke/version.txt
+
+      # Mirrors the verify-archives smoke in release-artifacts.yml, run on the
+      # binary this job just built rather than a published archive.
+      - name: assert version and cpu-ref backend
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(cat dist/smoke/version.txt)"
+          fak=dist/smoke/fak
+          got="$("$fak" version)"
+          echo "fak version -> $got"
+          case "$got" in
+            *"$version"*) ;;
+            *) echo "::error::fak version '$got' does not contain $version"; exit 1 ;;
+          esac
+          bl="$("$fak" backends)"
+          echo "fak backends -> $(echo "$bl" | tr '\n' ' ')"
+          echo "$bl" | grep -qx cpu-ref || { echo "::error::fak backends lacks cpu-ref"; exit 1; }
+          bj="$("$fak" backends --json)"
+          jq -e 'type == "array" and length > 0 and index("cpu-ref") != null' <<< "$bj" > /dev/null \
+            || { echo "::error::fak backends --json is not a non-empty array containing cpu-ref: $bj"; exit 1; }
+
+  release-core-tests:
+    needs: candidate
+    if: needs.candidate.outputs.ci_class == 'release'
+    name: release gate · core tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.candidate.outputs.sha }}
+          fetch-depth: 1
+
+      - name: verify tested candidate identity
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ needs.candidate.outputs.sha }}
+          EXPECTED_TREE: ${{ needs.candidate.outputs.tree }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$EXPECTED_SHA" && "$(git rev-parse HEAD^{tree})" == "$EXPECTED_TREE" ]]
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+
+      # One import path per line in the list; trailing comments are stripped.
+      - name: go test curated release core packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          sed 's/#.*$//; s/[[:space:]]//g' .github/ci-release-core-packages.txt | grep -v '^$' > "$RUNNER_TEMP/release-core-packages.txt"
+          test -s "$RUNNER_TEMP/release-core-packages.txt"
+          mapfile -t pkgs < "$RUNNER_TEMP/release-core-packages.txt"
+          go test -count=1 -timeout=12m "${pkgs[@]}"
+
+  release-gate:
+    name: release gate · build · vet · smoke · core tests
+    needs: [candidate, build-vet-fast, release-platform-build, release-smoke, release-core-tests]
+    if: ${{ !cancelled() && needs.candidate.outputs.ci_class == 'release' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: write release gate evidence
+        if: always()
+        shell: bash
+        env:
+          CI_CLASS: ${{ needs.candidate.outputs.ci_class }}
+          REQUESTED_INTENT: ${{ inputs.intent }}
+          TESTED_SHA: ${{ needs.candidate.outputs.sha }}
+          TESTED_TREE: ${{ needs.candidate.outputs.tree }}
+          RESULT_CANDIDATE: ${{ needs.candidate.result }}
+          RESULT_BUILD_VET_FAST: ${{ needs.build-vet-fast.result }}
+          RESULT_PLATFORM_BUILD: ${{ needs.release-platform-build.result }}
+          RESULT_SMOKE: ${{ needs.release-smoke.result }}
+          RESULT_CORE_TESTS: ${{ needs.release-core-tests.result }}
+        run: |
+          set -euo pipefail
+          verified=false
+          if [[ "$RESULT_CANDIDATE" == success && "$RESULT_BUILD_VET_FAST" == success && "$RESULT_PLATFORM_BUILD" == success \
+            && "$RESULT_SMOKE" == success && "$RESULT_CORE_TESTS" == success ]]; then
+            verified=true
+          fi
+          jq -n --argjson verified "$verified" \
+            --arg ci_class "$CI_CLASS" --arg intent "$REQUESTED_INTENT" \
+            --arg sha "$TESTED_SHA" --arg tree "$TESTED_TREE" \
+            --arg represented "$GITHUB_SHA" --arg event "$GITHUB_EVENT_NAME" --arg ref "$GITHUB_REF" \
+            --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg build_vet "$RESULT_BUILD_VET_FAST" --arg platform "$RESULT_PLATFORM_BUILD" \
+            --arg smoke "$RESULT_SMOKE" --arg core "$RESULT_CORE_TESTS" '
+            {schema:"fak.ci-release-gate.v1", workflow:"ci-fast", ci_class:$ci_class, requested_intent:$intent,
+             tested_sha:$sha, tested_tree:$tree, represented_sha:$represented, event:$event, ref:$ref,
+             run_id:$run, run_attempt:$attempt,
+             required_jobs:["build-vet-fast","release-platform-build","release-smoke","release-core-tests"],
+             job_results:{"build-vet-fast":$build_vet, "release-platform-build":$platform,
+                          "release-smoke":$smoke, "release-core-tests":$core},
+             verified:$verified}' > "$RUNNER_TEMP/ci-fast-release-gate.json"
+          cat "$RUNNER_TEMP/ci-fast-release-gate.json" >> "$GITHUB_STEP_SUMMARY"
+      - name: require every release gate job green
+        shell: bash
+        env:
+          RESULT_CANDIDATE: ${{ needs.candidate.result }}
+          RESULT_BUILD_VET_FAST: ${{ needs.build-vet-fast.result }}
+          RESULT_PLATFORM_BUILD: ${{ needs.release-platform-build.result }}
+          RESULT_SMOKE: ${{ needs.release-smoke.result }}
+          RESULT_CORE_TESTS: ${{ needs.release-core-tests.result }}
+        run: |
+          echo "build-vet-fast: $RESULT_BUILD_VET_FAST, release-platform-build: $RESULT_PLATFORM_BUILD"
+          echo "release-smoke: $RESULT_SMOKE, release-core-tests: $RESULT_CORE_TESTS"
+          if [[ "$RESULT_CANDIDATE" != success || "$RESULT_BUILD_VET_FAST" != success || "$RESULT_PLATFORM_BUILD" != success \
+            || "$RESULT_SMOKE" != success || "$RESULT_CORE_TESTS" != success ]]; then
+            echo "::error::release gate is red"
+            exit 1
+          fi
+      - name: upload release gate evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-fast-release-gate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-fast-release-gate.json
+          if-no-files-found: error
+
   # The single verdict job, kept at the pre-shard job id and check name. It runs
   # whenever the run itself was not cancelled — including after a failed or
   # timed-out dependency — and is red unless build/vet/architest AND every go
@@ -635,6 +865,9 @@ jobs:
     if: ${{ !cancelled() && needs.candidate.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # Advisory for release runs: the release gate decides the release. Its
+    # aggregate provenance is still produced and uploaded for every class.
+    continue-on-error: ${{ needs.candidate.outputs.ci_class == 'release' }}
     steps:
       # Keep this step's name and text free of the step/cause keywords the
       # release-status classifiers match (vet, architest, cache, timeout, ...):

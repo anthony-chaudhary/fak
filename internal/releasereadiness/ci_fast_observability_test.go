@@ -987,8 +987,12 @@ func TestFastReleaseGateWritesFailureEvidenceAfterRedGate(t *testing.T) {
 			t.Fatalf("%s must declare if: always(); otherwise GitHub skips it after the red gate", scheduled.name)
 		}
 	}
-	if regexp.MustCompile(`(?m)^ {4,8}continue-on-error:`).MatchString(job) {
-		t.Fatal("aggregate must not mask the failed gate or verifier with continue-on-error")
+	// Only the release-scoped advisory form is allowed: release runs are decided by
+	// release-gate, every other class keeps the aggregate fully gating.
+	for _, m := range regexp.MustCompile(`(?m)^ {4,8}continue-on-error:(.*)$`).FindAllStringSubmatch(job, -1) {
+		if strings.TrimSpace(m[1]) != "${{ needs.candidate.outputs.ci_class == 'release' }}" {
+			t.Fatal("aggregate must not mask the failed gate or verifier with continue-on-error outside release runs")
+		}
 	}
 	if !strings.Contains("\n"+upload, "\n          path: ${{ runner.temp }}/ci-fast-provenance.json\n") {
 		t.Fatal("upload must consume the aggregate evidence written by the verifier")

@@ -19,6 +19,14 @@ inputs:
     description: Upload attempts before failing.
     required: false
     default: "3"
+  wait-seconds:
+    description: >-
+      How long to wait for the release PAGE to appear (polled every 15s). The page
+      is created by release_publish.py after the tag lands, which can take well over
+      2 minutes under load. 900s fits inside the 30-minute upload jobs after their
+      build. This action never creates the page itself.
+    required: false
+    default: "900"
 runs:
   using: composite
   steps:
@@ -27,15 +35,24 @@ runs:
         TAG: ${{ inputs.tag }}
         FILES: ${{ inputs.files }}
         ATTEMPTS: ${{ inputs.attempts }}
+        WAIT_SECONDS: ${{ inputs.wait-seconds }}
       run: |
         set -euo pipefail
         # The tag push also fires the workflow that creates the release PAGE; wait
         # for it rather than 404ing on "release not found" (issue #369).
-        for i in $(seq 1 24); do
-          gh release view "$TAG" >/dev/null 2>&1 && break
-          echo "release $TAG not visible yet (attempt $i/24); waiting 5s..."
-          sleep 5
+        deadline=$(( $(date +%s) + WAIT_SECONDS ))
+        polls=0
+        until gh release view "$TAG" >/dev/null 2>&1; do
+          now="$(date +%s)"
+          if [ "$now" -ge "$deadline" ]; then
+            echo "::error::release-upload: release page $TAG not visible after ${WAIT_SECONDS}s. Recovery: run 'python tools/release_publish.py --version ${TAG#v} --execute' (tag must be on origin), then re-run this failed job."
+            exit 1
+          fi
+          polls=$((polls + 1))
+          echo "release $TAG not visible yet (poll ${polls}, $((deadline - now))s left); waiting 15s..."
+          sleep 15
         done
+        echo "release $TAG visible after ${polls} poll(s)"
         gh release view "$TAG" >/dev/null
         read -r -a files <<<"$FILES"
         [ "${#files[@]}" -gt 0 ] || { echo "::error::release-upload: no files given"; exit 1; }

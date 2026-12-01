@@ -443,7 +443,8 @@ jobs:
       cpu_digest: ${{ steps.fold.outputs.cpu_digest }}
       cuda_digest: ${{ steps.fold.outputs.cuda_digest }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Must outlast the 30-min release-page wait below, or the job is cancelled first.
+    timeout-minutes: 40
     permissions:
       contents: write
       packages: read # verify the same-tag CUDA image before release promotion
@@ -468,10 +469,18 @@ jobs:
           CPU_VARIANT_IMAGE="ghcr.io/${OWNER}/fak:${VERSION}-cpu"
           # `needs: build` means the page should already exist, but guard anyway so
           # a manual workflow_dispatch re-run can't race a freshly created release.
-          for i in $(seq 1 24); do
-            gh release view "$TAG" >/dev/null 2>&1 && break
-            echo "release $TAG not visible yet (attempt $i/24); waiting 5s..."
-            sleep 5
+          # Poll up to 30 min (every 15s): the page comes from release_publish.py, which
+          # runs only after the tag lands, so 2 min was too short under load.
+          page_deadline=$(( $(date +%s) + 1800 ))
+          page_polls=0
+          until gh release view "$TAG" >/dev/null 2>&1; do
+            if [ "$(date +%s)" -ge "$page_deadline" ]; then
+              echo "::error::release $TAG page not visible after 1800s. Recovery: python tools/release_publish.py --version ${VERSION} --execute, then re-run this job."
+              exit 1
+            fi
+            page_polls=$((page_polls + 1))
+            echo "release $TAG not visible yet (poll ${page_polls}); waiting 15s..."
+            sleep 15
           done
           gh release view "$TAG" >/dev/null
           tmp="$(mktemp -d)"

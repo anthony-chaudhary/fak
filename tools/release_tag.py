@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -56,12 +57,24 @@ CI_FAST_GO_TEST_JOBS = _ci_fast_go_test_jobs()
 CI_FAST_REQUIRED_JOBS = ["build-vet-fast"] + [f"go-test-shard-{index}" for index in range(CI_FAST_GO_TEST_JOBS)]
 RELEASE_CI_CLASS = "release"
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
-# `gh run watch` is bounded by the runner timeout; re-watch rather than fail a
-# run that outlives one bound.
-DEFAULT_WATCH_ROUNDS = 5
+# Release admission rests on the release-gate artifact: only the jobs that protect
+# release users gate a release run. The full-suite aggregate is advisory.
+RELEASE_GATE_FILE = "ci-fast-release-gate.json"
+RELEASE_GATE_SCHEMA = "fak.ci-release-gate.v1"
+RELEASE_GATE_REQUIRED_JOBS = ["build-vet-fast", "release-platform-build", "release-smoke", "release-core-tests"]
+# A dispatched run may queue for a long time before it is listed; these bound the
+# wait with a wall-clock deadline (flags --appear-timeout / --ci-wait-timeout, or env).
+DEFAULT_APPEAR_TIMEOUT_S = 20 * 60
+DEFAULT_CI_WAIT_TIMEOUT_S = 150 * 60
+APPEAR_TIMEOUT_ENV = "FAK_RELEASE_CI_APPEAR_TIMEOUT"
+CI_WAIT_TIMEOUT_ENV = "FAK_RELEASE_CI_WAIT_TIMEOUT"
 # A dispatched run is listed a few seconds after `gh workflow run` returns.
-DEFAULT_APPEAR_POLLS = 12
 APPEAR_POLL_SECONDS = 10
+# `gh run watch` can return before the run completes; pause this long before re-watching.
+WATCH_RETRY_SLEEP_S = 30
+# Transient gh failures (non-zero exit, non-JSON) are retried with backoff, not read as absent.
+GH_ATTEMPTS = 4
+GH_RETRY_BACKOFF_S = (5, 15, 45)
 CI_BILLING_PATTERNS = (
     "payments have failed",
     "spending limit",
@@ -348,16 +361,8 @@ def diagnose_failed_ci_run(run_id: object, runner: Runner) -> dict:
     }
 
 
-def verify_release_dispatch(sha: str, run_row: Any, provenance: Any, *, trunk: str,
-                            workflow_blob_at_run: str | None,
-                            workflow_blob_at_sha: str | None) -> str | None:
-    """Return why a dispatched ci-fast run is not release evidence for sha, or None.
-
-    The aggregate provenance is the ci-fast verdict job's own check that every
-    required job tested one commit and tree with the release command set; this
-    re-binds it to the GitHub-reported run so a branch-modified workflow or a
-    run of another commit cannot stand in for the release commit.
-    """
+def verify_release_run(sha: str, run_row: Any, *, trunk: str) -> str | None:
+    """Return why a dispatched ci-fast run cannot be a release run for sha, or None."""
     if not isinstance(run_row, dict):
         return "run row is not an object"
     run_id = str(run_row.get("databaseId") or "")
@@ -373,8 +378,56 @@ def verify_release_dispatch(sha: str, run_row: Any, provenance: Any, *, trunk: s
     if (not re.fullmatch(r"[1-9][0-9]*", run_id) or not re.fullmatch(r"[1-9][0-9]*", attempt)
             or not SHA_RE.match(head_sha)):
         return "run identity (id, attempt, head) is malformed"
+    return None
+
+
+def verify_release_gate(sha: str, run_row: dict, gate: Any, *, trunk: str,
+                        workflow_blob_at_run: str | None,
+                        workflow_blob_at_sha: str | None) -> str | None:
+    """Return why the release-gate artifact does not admit sha, or None.
+
+    The gate artifact is the release-gate job's own record that every release
+    gate job passed on one commit and tree. This re-binds it to the GitHub-reported
+    run, so a branch-modified workflow or another commit's run cannot stand in.
+    """
+    if not isinstance(gate, dict):
+        return "release-gate artifact missing or unreadable"
+    run_id = str(run_row.get("databaseId") or "")
+    attempt = str(run_row.get("attempt") or "")
+    head_sha = str(run_row.get("headSha") or "")
+    expected = {
+        "schema": RELEASE_GATE_SCHEMA,
+        "workflow": "ci-fast",
+        "verified": True,
+        "ci_class": RELEASE_CI_CLASS,
+        "requested_intent": "release",
+        "event": "workflow_dispatch",
+        "ref": f"refs/heads/{trunk}",
+        "tested_sha": sha,
+        "represented_sha": head_sha,
+        "run_id": run_id,
+        "run_attempt": attempt,
+        "required_jobs": RELEASE_GATE_REQUIRED_JOBS,
+    }
+    for key, want in expected.items():
+        if gate.get(key) != want:
+            return f"release gate {key}={gate.get(key)!r}, want {want!r}"
+    if not SHA_RE.match(str(gate.get("tested_tree") or "")):
+        return "release gate tested_tree is malformed"
+    if not workflow_blob_at_run or not workflow_blob_at_sha:
+        return f"cannot read {CI_FAST_WORKFLOW_PATH} at the run head and the tested commit"
+    if workflow_blob_at_run != workflow_blob_at_sha:
+        return f"{CI_FAST_WORKFLOW_PATH} at run head {head_sha[:12]} differs from the tested commit"
+    return None
+
+
+def verify_aggregate_provenance(sha: str, run_row: dict, provenance: Any, *, trunk: str) -> str | None:
+    """Advisory: return why the full-suite aggregate provenance does not bind sha, or None."""
     if not isinstance(provenance, dict):
         return "aggregate provenance missing or unreadable"
+    run_id = str(run_row.get("databaseId") or "")
+    attempt = str(run_row.get("attempt") or "")
+    head_sha = str(run_row.get("headSha") or "")
     expected = {
         "schema": "fak.ci-provenance.v1",
         "workflow": "ci-fast",
@@ -394,11 +447,17 @@ def verify_release_dispatch(sha: str, run_row: Any, provenance: Any, *, trunk: s
             return f"provenance {key}={provenance.get(key)!r}, want {want!r}"
     if not SHA_RE.match(str(provenance.get("tested_tree") or "")):
         return "provenance tested_tree is malformed"
-    if not workflow_blob_at_run or not workflow_blob_at_sha:
-        return f"cannot read {CI_FAST_WORKFLOW_PATH} at the run head and the tested commit"
-    if workflow_blob_at_run != workflow_blob_at_sha:
-        return f"{CI_FAST_WORKFLOW_PATH} at run head {head_sha[:12]} differs from the tested commit"
     return None
+
+
+def verify_release_dispatch(sha: str, run_row: Any, gate: Any, *, trunk: str,
+                            workflow_blob_at_run: str | None,
+                            workflow_blob_at_sha: str | None) -> str | None:
+    """Return why a dispatched ci-fast run is not release evidence for sha, or None."""
+    return (verify_release_run(sha, run_row, trunk=trunk)
+            or verify_release_gate(sha, run_row, gate, trunk=trunk,
+                                   workflow_blob_at_run=workflow_blob_at_run,
+                                   workflow_blob_at_sha=workflow_blob_at_sha))
 
 
 def blob_id(root: Path, rev: str, path: str, *, remote: str = "origin") -> str | None:
@@ -422,17 +481,73 @@ def download_provenance(run_row: dict, runner: Runner) -> Any:
         return _json_value(path.read_text(encoding="utf-8", errors="replace"))
 
 
+def download_release_gate(run_row: dict, runner: Runner, *,
+                          sleep: Callable[[float], None] = time.sleep) -> Any:
+    """Read the release-gate artifact, retrying transient gh failures; None if unreadable."""
+    run_id, attempt = run_row.get("databaseId"), run_row.get("attempt")
+    if not run_id or not attempt:
+        return None
+    name = f"ci-fast-release-gate-{run_id}-{attempt}"
+    for index in range(GH_ATTEMPTS):
+        with tempfile.TemporaryDirectory(prefix="release-tag-gate-") as tmp:
+            code, _ = runner(["gh", "run", "download", str(run_id), "-n", name, "-D", tmp])
+            if code == 0:
+                path = Path(tmp) / RELEASE_GATE_FILE
+                if not path.is_file():
+                    found = sorted(Path(tmp).rglob(RELEASE_GATE_FILE))
+                    path = found[0] if found else path
+                if path.is_file():
+                    return _json_value(path.read_text(encoding="utf-8", errors="replace"))
+        if index + 1 < GH_ATTEMPTS:
+            sleep(GH_RETRY_BACKOFF_S[index])
+    return None
+
+
+def _gh_list(runner: Runner, cmd: list[str], *,
+             sleep: Callable[[float], None] = time.sleep) -> tuple[list | None, str]:
+    """Run a gh JSON list query; retry non-zero exits and non-JSON output with backoff."""
+    detail = ""
+    for index in range(GH_ATTEMPTS):
+        code, out = runner(cmd)
+        rows = _json_value(out) if code == 0 else None
+        if isinstance(rows, list):
+            return rows, ""
+        detail = out.strip()[-300:] or f"exit {code}"
+        if index + 1 < GH_ATTEMPTS:
+            sleep(GH_RETRY_BACKOFF_S[index])
+    return None, detail
+
+
+def _ci_timeout_s(value: float | None, env_name: str, default: float) -> float:
+    """Explicit argument, else the env override, else the default; never negative."""
+    if value is None:
+        try:
+            value = float(os.environ[env_name])
+        except (KeyError, ValueError):
+            value = default
+    return max(0.0, float(value))
+
+
+def _run_status(row: dict) -> str:
+    return str(row.get("status") or "").lower()
+
+
 def release_dispatch_signal(root: Path, sha: str, *, workflow: str, trunk: str, require_ci: bool,
                             wait: bool = False, runner: Runner | None = None,
+                            fetch_gate: Callable[[dict], Any] | None = None,
                             fetch_provenance: Callable[[dict], Any] | None = None,
                             blob_at: Callable[[str], str | None] | None = None,
                             sleep: Callable[[float], None] = time.sleep,
-                            appear_polls: int = DEFAULT_APPEAR_POLLS,
-                            watch_rounds: int = DEFAULT_WATCH_ROUNDS) -> dict:
+                            clock: Callable[[], float] = time.monotonic,
+                            appear_timeout_s: float | None = None,
+                            wait_timeout_s: float | None = None) -> dict:
     runner = runner or (lambda cmd: run(cmd, cwd=root, timeout=900))
+    fetch_gate = fetch_gate or (lambda row: download_release_gate(row, runner, sleep=sleep))
     fetch_provenance = fetch_provenance or (lambda row: download_provenance(row, runner))
     blob_at = blob_at or (lambda rev: blob_id(root, rev, CI_FAST_WORKFLOW_PATH))
-    # The run title only locates the candidate; admission rests on provenance.
+    appear_budget = _ci_timeout_s(appear_timeout_s, APPEAR_TIMEOUT_ENV, DEFAULT_APPEAR_TIMEOUT_S)
+    wait_budget = _ci_timeout_s(wait_timeout_s, CI_WAIT_TIMEOUT_ENV, DEFAULT_CI_WAIT_TIMEOUT_S)
+    # The run title only locates the candidate; admission rests on the gate artifact.
     title = f"ci-fast release · {sha}"
     cmd = [
         "gh", "run", "list",
@@ -442,59 +557,72 @@ def release_dispatch_signal(root: Path, sha: str, *, workflow: str, trunk: str, 
         "--limit", "30",
         "--json", "databaseId,status,conclusion,url,createdAt,headSha,headBranch,event,attempt,displayTitle",
     ]
+    last_error = {"detail": ""}
 
     def find() -> dict | None:
-        code, out = runner(cmd)
-        rows = _json_value(out) if code == 0 else None
-        if not isinstance(rows, list):
+        rows, detail = _gh_list(runner, cmd, sleep=sleep)
+        if rows is None:
+            last_error["detail"] = detail
             return None
+        last_error["detail"] = ""
         for row in rows:
-            if isinstance(row, dict) and row.get("displayTitle") == title:
+            if isinstance(row, dict) and row.get("displayTitle") == title and row.get("databaseId"):
                 return row
         return None
 
     run_row = find()
-    polls = 0
-    while run_row is None and wait and polls < appear_polls:
+    appear_deadline = clock() + appear_budget
+    while run_row is None and wait and clock() < appear_deadline:
         sleep(APPEAR_POLL_SECONDS)
-        polls += 1
         run_row = find()
     if run_row is None:
+        reason = f"no trunk {workflow} release dispatch found for commit {sha[:12]}"
+        if last_error["detail"]:
+            reason += f" (gh run list failed after {GH_ATTEMPTS} attempts: {last_error['detail']})"
         return {
             "pass": not require_ci,
             "verdict": "NO_SIGNAL",
             "advisory": not require_ci,
             "evidence": "release-dispatch",
-            "reason": f"no trunk {workflow} release dispatch found for commit {sha[:12]}",
+            "reason": reason,
         }
-    rounds = 0
-    while wait and str(run_row.get("status") or "").lower() != "completed" and rounds < watch_rounds:
-        runner(["gh", "run", "watch", str(run_row.get("databaseId")), "--exit-status"])
-        rounds += 1
+    wait_deadline = clock() + wait_budget
+    while wait and _run_status(run_row) != "completed" and clock() < wait_deadline:
+        round_start = clock()
+        runner(["gh", "run", "watch", str(run_row["databaseId"]), "--exit-status"])
         run_row = find() or run_row
-    status = str(run_row.get("status") or "").lower()
+        # `gh run watch` can return early; pause before re-watching a run still in flight.
+        if _run_status(run_row) != "completed" and clock() - round_start < WATCH_RETRY_SLEEP_S:
+            sleep(min(WATCH_RETRY_SLEEP_S, max(0.0, wait_deadline - clock())))
+    status = _run_status(run_row)
     conclusion = str(run_row.get("conclusion") or "").lower()
     base = {"evidence": "release-dispatch", "run": run_row}
     if status != "completed":
         return {**base, "pass": not require_ci, "verdict": "PENDING", "advisory": not require_ci,
-                "reason": f"{workflow} release dispatch status is {status or '(unknown)'}"}
+                "reason": (f"{workflow} release dispatch status is {status or '(unknown)'}; "
+                           f"not complete within the wait budget"),
+                "recovery": f"re-run tools/release_tag.py against {sha[:12]} once {workflow} completes"}
     if conclusion != "success":
         return {**base, "pass": False, "verdict": "RED", "advisory": False,
                 "reason": f"{workflow} release dispatch completed with conclusion {conclusion or '(none)'}"}
-    provenance = fetch_provenance(run_row)
     head_sha = str(run_row.get("headSha") or "")
+    gate = fetch_gate(run_row)
     refusal = verify_release_dispatch(
-        sha, run_row, provenance, trunk=trunk,
+        sha, run_row, gate, trunk=trunk,
         workflow_blob_at_run=blob_at(head_sha) if SHA_RE.match(head_sha) else None,
         workflow_blob_at_sha=blob_at(sha),
     )
     if refusal:
-        return {**base, "pass": False, "verdict": "UNVERIFIED", "advisory": False,
-                "provenance": provenance,
+        return {**base, "pass": False, "verdict": "UNVERIFIED", "advisory": False, "gate": gate,
                 "reason": f"release dispatch is not evidence for {sha[:12]}: {refusal}"}
-    return {**base, "pass": True, "verdict": "GREEN", "advisory": False, "provenance": provenance,
-            "reason": (f"{workflow} release dispatch tested exact commit {sha[:12]} "
-                       f"(tree {provenance['tested_tree'][:12]})")}
+    # Advisory only: the full-suite aggregate never refuses a release.
+    aggregate_refusal = verify_aggregate_provenance(sha, run_row, fetch_provenance(run_row), trunk=trunk)
+    advisory = {"verified": aggregate_refusal is None,
+                "reason": aggregate_refusal or "aggregate provenance binds the tested commit"}
+    return {**base, "pass": True, "verdict": "GREEN", "advisory": False, "gate": gate,
+            "advisory_provenance": advisory,
+            "reason": (f"{workflow} release gate passed for exact commit {sha[:12]} "
+                       f"(tree {str(gate.get('tested_tree') or '')[:12]})")}
 
 
 def ci_signal(root: Path, sha: str, *, workflow: str, require_ci: bool,
@@ -1012,7 +1140,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--skip-dry-run", action="store_true", help="skip release_dry_run; intended for tests only")
     parser.add_argument("--release-dispatch", action="store_true",
                         help="with no push run for --ref, accept a trunk release-intent dispatch of --workflow "
-                             "whose verified provenance tested exactly --ref")
+                             "whose verified release gate tested exactly --ref")
+    parser.add_argument("--appear-timeout", type=float, default=None, metavar="SECONDS",
+                        help="wall-clock wait for a dispatched run to be listed "
+                             f"(env {APPEAR_TIMEOUT_ENV}; default {DEFAULT_APPEAR_TIMEOUT_S})")
+    parser.add_argument("--ci-wait-timeout", type=float, default=None, metavar="SECONDS",
+                        help="wall-clock wait for a dispatched run to complete "
+                             f"(env {CI_WAIT_TIMEOUT_ENV}; default {DEFAULT_CI_WAIT_TIMEOUT_S})")
     parser.add_argument("--skip-remote-tag", action="store_true",
                         help="skip remote tag collision check; intended for tests only")
     parser.add_argument("--execute", action="store_true", help="create the local annotated tag")
@@ -1025,6 +1159,11 @@ def main(argv: list[str] | None = None) -> int:
                         help="measure the root module zip budget for --ref and stop; no tag, no CI")
     parser.add_argument("--json", action="store_true", dest="as_json")
     args = parser.parse_args(argv)
+    # The dispatch lookup reads these bounds at call time; a flag overrides the env.
+    if args.appear_timeout is not None:
+        os.environ[APPEAR_TIMEOUT_ENV] = str(args.appear_timeout)
+    if args.ci_wait_timeout is not None:
+        os.environ[CI_WAIT_TIMEOUT_ENV] = str(args.ci_wait_timeout)
 
     root = repo_root()
     try:

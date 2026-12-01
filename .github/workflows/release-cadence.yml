@@ -59,7 +59,8 @@ jobs:
     name: decide, plan, and optionally release
     if: github.ref_name == 'main' || github.ref_name == 'master'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    # Worst case: module zip + dry-run + CI wait (up to 150 min) + tag + publish retries.
+    timeout-minutes: 240
     env:
       GOTOOLCHAIN: auto
       FAK_RELEASE_OWNER: release-cadence-${{ github.run_id }}-${{ github.run_attempt }}
@@ -312,8 +313,9 @@ jobs:
         run: |
           set -euo pipefail
           set +e
+          # TTL 220 min: covers the CI wait (20 + 150 min) plus cut and publish, inside the 240 min job.
           python tools/release_lock.py acquire \
-            --ttl 5400 \
+            --ttl 13200 \
             --note "release-cadence ${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}" > release-lock.json
           code=$?
           set -e
@@ -446,19 +448,33 @@ jobs:
           fi
 
       - name: GitHub release
-        if: steps.cut.outputs.sha != ''
+        # Runs only after the tag step succeeded. release_publish is idempotent (an
+        # existing page is a skip), so the step retries it before giving up.
+        id: publish
+        if: steps.cut.outputs.sha != '' && steps.tag.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ steps.cut.outputs.version }}
         run: |
           set -euo pipefail
-          python tools/release_publish.py \
-            --version "${{ steps.cut.outputs.version }}" \
-            --execute \
-            --json > release-publish.json
-          cat release-publish.json
-          ok="$(python -c 'import json; print(json.load(open("release-publish.json"))["ok"])')"
-          if [ "$ok" != "True" ]; then
-            echo "::error::release_publish refused"
+          published=0
+          for attempt in 1 2 3; do
+            rc=0
+            python tools/release_publish.py \
+              --version "$RELEASE_VERSION" \
+              --execute \
+              --json > release-publish.json || rc=$?
+            cat release-publish.json || true
+            ok="$(python -c 'import json; print(json.load(open("release-publish.json"))["ok"])' 2>/dev/null || echo False)"
+            if [ "$rc" -eq 0 ] && [ "$ok" = "True" ]; then
+              published=1
+              break
+            fi
+            echo "::warning::release_publish attempt ${attempt}/3 refused (exit ${rc})"
+            [ "$attempt" -lt 3 ] && sleep 60
+          done
+          if [ "$published" -ne 1 ]; then
+            echo "::error::release_publish refused after 3 attempts. Recovery: python tools/release_publish.py --version ${RELEASE_VERSION} --execute (tag v${RELEASE_VERSION} is already on origin)"
             exit 1
           fi
 

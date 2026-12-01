@@ -402,6 +402,15 @@ class ReleaseTagTest(unittest.TestCase):
         row.update(overrides)
         return row
 
+    def _gate(self, **overrides) -> dict:
+        gate = {"schema": "fak.ci-release-gate.v1", "workflow": "ci-fast", "verified": True,
+                "ci_class": "release", "requested_intent": "release", "event": "workflow_dispatch",
+                "ref": "refs/heads/main", "tested_sha": self.SHA, "tested_tree": "b" * 40,
+                "represented_sha": self.HEAD, "run_id": "4242", "run_attempt": "1",
+                "required_jobs": list(load().RELEASE_GATE_REQUIRED_JOBS)}
+        gate.update(overrides)
+        return gate
+
     def _provenance(self, **overrides) -> dict:
         prov = {"schema": "fak.ci-provenance.v1", "workflow": "ci-fast", "verified": True,
                 "ci_class": "release", "requested_intent": "release", "event": "workflow_dispatch",
@@ -412,9 +421,21 @@ class ReleaseTagTest(unittest.TestCase):
         prov.update(overrides)
         return prov
 
-    def _dispatch_signal(self, rt, rows, provenance, *, blobs=None, wait=False, sleeps=None):
+    def _signal(self, rt, runner, fake, gate, *, provenance="default", blobs=None, wait=True, **kw):
         blobs = blobs if blobs is not None else {self.SHA: "blob1", self.HEAD: "blob1"}
+        provenance = self._provenance() if provenance == "default" else provenance
+        folded = rt.release_dispatch_signal(
+            Path("repo"), self.SHA, workflow="ci-fast.yml", trunk="main", require_ci=True,
+            wait=wait, runner=runner, fetch_gate=lambda row: gate,
+            fetch_provenance=lambda row: provenance, blob_at=lambda rev: blobs.get(rev),
+            sleep=fake.sleep, clock=fake.clock, **kw)
+        return folded
+
+    def _dispatch_signal(self, rt, rows, gate, *, provenance="default", blobs=None, wait=False,
+                         **kw):
+        """Stub gh: `rows` is one run-list payload, or a list of payloads per poll."""
         calls: list[list[str]] = []
+        fake = _FakeClock()
         rows_iter = list(rows) if isinstance(rows, list) and rows and isinstance(rows[0], list) else None
 
         def runner(cmd: list[str]) -> tuple[int, str]:
@@ -429,41 +450,55 @@ class ReleaseTagTest(unittest.TestCase):
                 return 0, "done"
             raise AssertionError(cmd)
 
-        folded = rt.release_dispatch_signal(
-            Path("repo"), self.SHA, workflow="ci-fast.yml", trunk="main", require_ci=True,
-            wait=wait, runner=runner, fetch_provenance=lambda row: provenance,
-            blob_at=lambda rev: blobs.get(rev), sleep=(sleeps.append if sleeps is not None else lambda s: None))
+        folded = self._signal(rt, runner, fake, gate, provenance=provenance, blobs=blobs, wait=wait, **kw)
+        self.fake = fake
         return folded, calls
 
-    def test_release_dispatch_accepts_exact_sha_verified_provenance(self) -> None:
+    def test_release_dispatch_accepts_exact_sha_verified_gate(self) -> None:
         rt = load()
-        folded, _ = self._dispatch_signal(rt, [self._dispatch_row()], self._provenance())
+        folded, _ = self._dispatch_signal(rt, [self._dispatch_row()], self._gate())
         self.assertEqual(folded["verdict"], "GREEN", folded)
         self.assertTrue(folded["pass"])
         self.assertEqual(folded["evidence"], "release-dispatch")
+        self.assertEqual(folded["advisory_provenance"], {"verified": True,
+                         "reason": "aggregate provenance binds the tested commit"})
+
+    def test_green_gate_is_not_refused_by_unverified_advisory_provenance(self) -> None:
+        rt = load()
+        for provenance in (None, self._provenance(verified=False), self._provenance(tested_sha="d" * 40)):
+            with self.subTest(provenance=provenance and provenance.get("tested_sha")):
+                folded, _ = self._dispatch_signal(rt, [self._dispatch_row()], self._gate(),
+                                                  provenance=provenance)
+                self.assertEqual(folded["verdict"], "GREEN", folded)
+                self.assertTrue(folded["pass"])
+                self.assertFalse(folded["advisory_provenance"]["verified"])
 
     def test_release_dispatch_rejects_wrong_sha_or_foreign_binding(self) -> None:
         rt = load()
-        for name, prov, row, blobs in (
-            ("tested another commit", self._provenance(tested_sha="d" * 40), self._dispatch_row(), None),
-            ("represented sha is not the run head", self._provenance(represented_sha="e" * 40), self._dispatch_row(), None),
-            ("other run's provenance", self._provenance(run_id="9999"), self._dispatch_row(), None),
-            ("stale attempt", self._provenance(run_attempt="2"), self._dispatch_row(), None),
-            ("unverified aggregate", self._provenance(verified=False), self._dispatch_row(), None),
-            ("missing shard job", self._provenance(required_jobs=["build-vet-fast"]), self._dispatch_row(), None),
-            ("off-trunk run", self._provenance(ref="refs/heads/feature"), self._dispatch_row(headBranch="feature"), None),
-            ("workflow differs at run head", self._provenance(), self._dispatch_row(),
+        for name, gate, row, blobs in (
+            ("tested another commit", self._gate(tested_sha="d" * 40), self._dispatch_row(), None),
+            ("represented sha is not the run head", self._gate(represented_sha="e" * 40), self._dispatch_row(), None),
+            ("other run's gate", self._gate(run_id="9999"), self._dispatch_row(), None),
+            ("stale attempt", self._gate(run_attempt="2"), self._dispatch_row(), None),
+            ("unverified gate", self._gate(verified=False), self._dispatch_row(), None),
+            ("missing shard job", self._gate(required_jobs=["build-vet-fast"]), self._dispatch_row(), None),
+            ("aggregate job list is not the gate", self._gate(required_jobs=list(rt.CI_FAST_REQUIRED_JOBS)),
+             self._dispatch_row(), None),
+            ("off-trunk run", self._gate(ref="refs/heads/feature"), self._dispatch_row(headBranch="feature"), None),
+            ("workflow differs at run head", self._gate(), self._dispatch_row(),
              {self.SHA: "blob1", self.HEAD: "blob2"}),
-            ("workflow unreadable", self._provenance(), self._dispatch_row(), {}),
-            ("no provenance", None, self._dispatch_row(), None),
+            ("workflow unreadable", self._gate(), self._dispatch_row(), {}),
+            ("no gate artifact", None, self._dispatch_row(), None),
+            ("gate is not an object", ["verified"], self._dispatch_row(), None),
         ):
             with self.subTest(name):
-                folded, _ = self._dispatch_signal(rt, [row], prov, blobs=blobs)
+                folded, _ = self._dispatch_signal(rt, [row], gate, blobs=blobs)
                 self.assertEqual(folded["verdict"], "UNVERIFIED", folded)
                 self.assertFalse(folded["pass"])
+                self.assertFalse(folded["advisory"])
         # A run titled for another sha is never selected.
         folded, _ = self._dispatch_signal(
-            rt, [self._dispatch_row(displayTitle=f"ci-fast release · {'d' * 40}")], self._provenance())
+            rt, [self._dispatch_row(displayTitle=f"ci-fast release · {'d' * 40}")], self._gate())
         self.assertEqual(folded["verdict"], "NO_SIGNAL")
         self.assertFalse(folded["pass"])
 
@@ -472,34 +507,126 @@ class ReleaseTagTest(unittest.TestCase):
         for conclusion in ("failure", "cancelled", "timed_out", None):
             with self.subTest(conclusion=conclusion):
                 folded, _ = self._dispatch_signal(
-                    rt, [self._dispatch_row(conclusion=conclusion)], self._provenance())
+                    rt, [self._dispatch_row(conclusion=conclusion)], self._gate())
                 self.assertEqual(folded["verdict"], "RED", folded)
                 self.assertFalse(folded["pass"])
 
     def test_release_dispatch_rejects_plain_diagnostic_dispatch(self) -> None:
         rt = load()
-        for prov in (self._provenance(ci_class="diagnostic"),
-                     self._provenance(ci_class="diagnostic", requested_intent="diagnostic"),
-                     self._provenance(ci_class="fast")):
-            with self.subTest(prov["ci_class"], intent=prov["requested_intent"]):
-                folded, _ = self._dispatch_signal(rt, [self._dispatch_row()], prov)
+        for gate in (self._gate(ci_class="diagnostic"),
+                     self._gate(ci_class="diagnostic", requested_intent="diagnostic"),
+                     self._gate(ci_class="fast")):
+            with self.subTest(ci_class=gate["ci_class"], intent=gate["requested_intent"]):
+                folded, _ = self._dispatch_signal(rt, [self._dispatch_row()], gate)
                 self.assertEqual(folded["verdict"], "UNVERIFIED", folded)
                 self.assertFalse(folded["pass"])
         # A diagnostic run's title never names the release form.
         folded, _ = self._dispatch_signal(
             rt, [self._dispatch_row(displayTitle=f"ci-fast diagnostic (non-release) · {self.HEAD}")],
-            self._provenance())
+            self._gate())
         self.assertEqual(folded["verdict"], "NO_SIGNAL")
 
-    def test_release_dispatch_waits_for_appearance_and_completion(self) -> None:
+    def test_release_dispatch_waits_for_late_appearance_and_completion(self) -> None:
         rt = load()
-        sleeps: list[float] = []
         pending = self._dispatch_row(status="in_progress", conclusion="")
         folded, calls = self._dispatch_signal(
-            rt, [[], [pending], [self._dispatch_row()]], self._provenance(), wait=True, sleeps=sleeps)
+            rt, [[], [], [], [pending], [self._dispatch_row()]], self._gate(), wait=True)
         self.assertEqual(folded["verdict"], "GREEN", folded)
-        self.assertEqual(len(sleeps), 1)
+        # Three empty polls before the run is listed, then no watch-retry pause once completed.
+        self.assertEqual(self.fake.sleeps, [rt.APPEAR_POLL_SECONDS] * 3)
         self.assertIn(["gh", "run", "watch", "4242", "--exit-status"], calls)
+
+    def test_release_dispatch_retries_transient_gh_failures(self) -> None:
+        rt = load()
+        fake = _FakeClock()
+        replies = iter([(1, "HTTP 502"), (0, "<html>not json</html>"),
+                        (0, json.dumps([self._dispatch_row()]))])
+
+        def runner(cmd: list[str]) -> tuple[int, str]:
+            if cmd[:3] == ["gh", "run", "list"]:
+                return next(replies)
+            raise AssertionError(cmd)
+
+        folded = self._signal(rt, runner, fake, self._gate(), wait=False)
+        self.assertEqual(folded["verdict"], "GREEN", folded)
+        self.assertEqual(fake.sleeps, list(rt.GH_RETRY_BACKOFF_S[:2]))
+
+    def test_release_dispatch_gh_failing_every_attempt_is_no_signal_not_crash(self) -> None:
+        rt = load()
+        fake = _FakeClock()
+
+        def runner(cmd: list[str]) -> tuple[int, str]:
+            return 1, "gh: rate limited"
+
+        folded = self._signal(rt, runner, fake, self._gate(), wait=False)
+        self.assertEqual(folded["verdict"], "NO_SIGNAL", folded)
+        self.assertIn("gh run list failed after", folded["reason"])
+        self.assertEqual(fake.sleeps, list(rt.GH_RETRY_BACKOFF_S))
+
+    def test_release_dispatch_null_database_id_is_never_selected(self) -> None:
+        rt = load()
+        folded, calls = self._dispatch_signal(rt, [self._dispatch_row(databaseId=None)], self._gate(), wait=True,
+                                              appear_timeout_s=0)
+        self.assertEqual(folded["verdict"], "NO_SIGNAL", folded)
+        self.assertFalse(any(cmd[:3] == ["gh", "run", "watch"] for cmd in calls))
+
+    def test_release_dispatch_appear_deadline_is_no_signal(self) -> None:
+        rt = load()
+        folded, _ = self._dispatch_signal(rt, [[]], self._gate(), wait=True, appear_timeout_s=35)
+        self.assertEqual(folded["verdict"], "NO_SIGNAL", folded)
+        self.assertEqual(self.fake.sleeps, [rt.APPEAR_POLL_SECONDS] * 4)
+
+    def test_release_dispatch_watch_deadline_is_pending_with_recovery(self) -> None:
+        rt = load()
+        in_flight = self._dispatch_row(status="in_progress", conclusion="")
+        folded, calls = self._dispatch_signal(rt, [in_flight], self._gate(), wait=True,
+                                              wait_timeout_s=100)
+        self.assertEqual(folded["verdict"], "PENDING", folded)
+        self.assertFalse(folded["pass"])
+        self.assertIn(f"re-run tools/release_tag.py against {self.SHA[:12]}", folded["recovery"])
+        self.assertLessEqual(sum(self.fake.sleeps), 100)
+        self.assertTrue(any(cmd[:3] == ["gh", "run", "watch"] for cmd in calls))
+
+    def test_release_dispatch_env_budget_bounds_the_appear_wait(self) -> None:
+        rt = load()
+        old = os.environ.get(rt.APPEAR_TIMEOUT_ENV)
+        os.environ[rt.APPEAR_TIMEOUT_ENV] = "25"
+        try:
+            folded, _ = self._dispatch_signal(rt, [[]], self._gate(), wait=True)
+        finally:
+            if old is None:
+                os.environ.pop(rt.APPEAR_TIMEOUT_ENV, None)
+            else:
+                os.environ[rt.APPEAR_TIMEOUT_ENV] = old
+        self.assertEqual(folded["verdict"], "NO_SIGNAL", folded)
+        self.assertEqual(self.fake.sleeps, [rt.APPEAR_POLL_SECONDS] * 3)
+
+    def test_download_release_gate_retries_then_reads_artifact(self) -> None:
+        rt = load()
+        fake = _FakeClock()
+        attempts = {"n": 0}
+
+        def runner(cmd: list[str]) -> tuple[int, str]:
+            if cmd[:3] == ["gh", "run", "download"]:
+                attempts["n"] += 1
+                if attempts["n"] == 1:
+                    return 1, "transient"
+                target = Path(cmd[cmd.index("-D") + 1])
+                write(target / rt.RELEASE_GATE_FILE, json.dumps(self._gate()))
+                return 0, ""
+            raise AssertionError(cmd)
+
+        gate = rt.download_release_gate({"databaseId": 4242, "attempt": 1}, runner, sleep=fake.sleep)
+        self.assertEqual(gate, self._gate())
+        self.assertEqual(fake.sleeps, [rt.GH_RETRY_BACKOFF_S[0]])
+
+    def test_download_release_gate_missing_is_none(self) -> None:
+        rt = load()
+        fake = _FakeClock()
+        gate = rt.download_release_gate({"databaseId": 4242, "attempt": 1},
+                                        lambda cmd: (1, "not found"), sleep=fake.sleep)
+        self.assertIsNone(gate)
+        self.assertEqual(fake.sleeps, list(rt.GH_RETRY_BACKOFF_S))
 
     def test_push_run_evidence_unchanged_with_release_dispatch_enabled(self) -> None:
         rt = load()
@@ -931,6 +1058,81 @@ class RunTimeoutTest(unittest.TestCase):
             rt.subprocess.run = original
         self.assertEqual(code, 124)
         self.assertEqual(out, "partial watch output\n(timed out after 900s)")
+
+
+class _FakeClock:
+    """Injected clock: sleeping advances time, so deadlines are exercised without waiting."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.sleeps: list[float] = []
+
+    def clock(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+class ReleaseGateWorkflowTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.rt = load()
+        self.text = (ROOT / ".github" / "workflows" / "ci-fast.yml").read_text(encoding="utf-8")
+
+    def _job(self, job_id: str) -> str:
+        start = self.text.index(f"\n  {job_id}:\n") + 1
+        following = re.compile(r"^  [A-Za-z][\w-]*:$", re.MULTILINE).search(self.text, start + 1)
+        return self.text[start:following.start() if following else len(self.text)]
+
+    def test_release_gate_declares_required_needs_and_release_condition(self) -> None:
+        block = self._job("release-gate")
+        self.assertIn("needs: [candidate, build-vet-fast, release-platform-build, release-smoke, release-core-tests]",
+                      block)
+        self.assertIn("if: ${{ !cancelled() && needs.candidate.outputs.ci_class == 'release' }}", block)
+        self.assertIn("name: ci-fast-release-gate-${{ github.run_id }}-${{ github.run_attempt }}", block)
+        self.assertIn("ci-fast-release-gate.json", block)
+
+    def test_release_gate_jobs_only_run_for_release_class(self) -> None:
+        for job in ("release-platform-build", "release-smoke", "release-core-tests"):
+            with self.subTest(job=job):
+                self.assertIn("needs.candidate.outputs.ci_class == 'release'", self._job(job))
+
+    def test_release_gate_required_jobs_match_workflow(self) -> None:
+        required = self.rt.RELEASE_GATE_REQUIRED_JOBS
+        for job in required:
+            with self.subTest(job=job):
+                self.assertRegex(self.text, rf"(?m)^  {re.escape(job)}:$")
+        literal = json.dumps(required, separators=(",", ":"))
+        self.assertIn(f"required_jobs:{literal}", self._job("release-gate"))
+
+    def test_advisory_jobs_carry_release_continue_on_error(self) -> None:
+        expr = "continue-on-error: ${{ needs.candidate.outputs.ci_class == 'release' }}"
+        for job in ("go-test-shard", "build-vet-test-fast"):
+            with self.subTest(job=job):
+                self.assertEqual(self._job(job).count(expr), 1)
+        # The release-gate verdict itself is never advisory.
+        self.assertNotIn("continue-on-error", self._job("release-gate"))
+
+    def test_release_core_package_list_is_small_and_excludes_cmd_fak(self) -> None:
+        lines = (ROOT / ".github" / "ci-release-core-packages.txt").read_text(encoding="utf-8").splitlines()
+        packages = [line.split("#", 1)[0].strip() for line in lines]
+        packages = [p for p in packages if p]
+        self.assertGreaterEqual(len(packages), 8)
+        self.assertLessEqual(len(packages), 20)
+        self.assertEqual(len(packages), len(set(packages)))
+        for package in packages:
+            self.assertTrue(package.startswith("github.com/anthony-chaudhary/fak/internal/"), package)
+
+    def test_ci_fast_workflow_yaml_parses_and_declares_release_gate(self) -> None:
+        try:
+            import yaml
+        except ImportError:
+            self.skipTest("PyYAML not installed")
+        jobs = yaml.safe_load(self.text)["jobs"]
+        self.assertIn("release-gate", jobs)
+        self.assertEqual(set(jobs["release-gate"]["needs"]),
+                         {"candidate", *self.rt.RELEASE_GATE_REQUIRED_JOBS})
 
 
 if __name__ == "__main__":

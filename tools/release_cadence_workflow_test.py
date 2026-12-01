@@ -119,6 +119,18 @@ class ReleaseCadenceWorkflowTest(unittest.TestCase):
         guard = text.rindex("github.event_name == 'schedule'", 0, escalate)
         self.assertLess(guard, escalate, "the escalate step must be gated to schedule events")
 
+    def test_publish_is_gated_on_tag_and_retried_idempotently(self) -> None:
+        text = WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("timeout-minutes: 240", text)
+        self.assertNotIn("timeout-minutes: 90", text)
+        publish = text.split("      - name: GitHub release\n", 1)[1].split("      - name: Release release lock", 1)[0]
+        self.assertIn("steps.tag.outcome == 'success'", publish)
+        self.assertIn("for attempt in 1 2 3", publish)
+        self.assertIn("python tools/release_publish.py", publish)
+        self.assertIn("Recovery: python tools/release_publish.py --version", publish)
+        # The dispatch and tag contracts are owned by release_dispatch_test.go and release_tag.py.
+        self.assertIn("gh workflow run ci-fast.yml --ref main -f intent=release", text)
+
     def test_workflow_does_not_bypass_tag_helper(self) -> None:
         text = WORKFLOW.read_text(encoding="utf-8")
         self.assertNotIn("git push --tags", text)

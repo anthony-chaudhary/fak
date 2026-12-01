@@ -122,7 +122,8 @@ class ReleasePublishTest(unittest.TestCase):
             raise AssertionError(cmd)
 
         context = rp.build_context(root, version="0.1.0", runner=runner)
-        result = rp.publish_release(root, context, execute=True, runner=runner)
+        result = rp.publish_release(root, context, execute=True, runner=runner,
+                                    tag_visible=lambda: True, sleep=lambda _s: None)
 
         self.assertTrue(result["ok"], result["errors"])
         self.assertTrue(result["release_created"])
@@ -172,6 +173,145 @@ class ReleasePublishTest(unittest.TestCase):
         self.assertEqual(result["reason"], "release notes failed public quality gate")
         self.assertTrue(any("H1" in error for error in result["errors"]))
         self.assertTrue(any("YAML" in error for error in result["errors"]))
+
+    def test_run_timeout_decodes_partial_output_without_type_error(self) -> None:
+        rp = load()
+        for partial in (b"partial \xff output", None, "text output"):
+            exc = subprocess.TimeoutExpired(cmd=["gh"], timeout=5, output=partial)
+            with mock.patch.object(rp.subprocess, "run", side_effect=exc):
+                code, out = rp.run(["gh", "release", "view"], timeout=5)
+            self.assertEqual(code, 124)
+            self.assertIn("(timed out after 5s)", out)
+
+    def test_view_retries_transient_failure_then_succeeds(self) -> None:
+        rp = load()
+        responses = [
+            (1, "HTTP 503: service unavailable"),
+            (1, "HTTP 502: bad gateway"),
+            (0, json.dumps({"tagName": "v0.1.0"})),
+        ]
+        sleeps: list[float] = []
+        view = rp.github_release_view(
+            self.tmp, "v0.1.0", runner=lambda _cmd: responses.pop(0), sleep=sleeps.append,
+        )
+        self.assertEqual(view["status"], "present")
+        self.assertEqual(sleeps, [5.0, 10.0])
+
+    def test_create_retries_transient_failure_then_succeeds(self) -> None:
+        rp = load()
+        root = self._repo()
+        creates = [(1, "HTTP 500: internal error"), (0, "https://example.test/release/v0.1.0")]
+        sleeps: list[float] = []
+
+        def runner(cmd: list[str]) -> tuple[int, str]:
+            if cmd[:3] == ["gh", "release", "view"]:
+                return 1, "release not found"
+            if cmd[:3] == ["gh", "release", "create"]:
+                return creates.pop(0)
+            raise AssertionError(cmd)
+
+        context = rp.build_context(root, version="0.1.0", runner=runner)
+        result = rp.publish_release(root, context, execute=True, runner=runner,
+                                    tag_visible=lambda: True, sleep=sleeps.append)
+        self.assertTrue(result["ok"], result["errors"])
+        self.assertTrue(result["release_created"])
+        self.assertEqual(result["github_release_create"]["attempts"], 2)
+        self.assertEqual(sleeps, [5.0])
+
+    def test_failed_create_but_present_is_success(self) -> None:
+        rp = load()
+        root = self._repo()
+        views = [(1, "release not found"), (0, json.dumps({"tagName": "v0.1.0"}))]
+
+        def runner(cmd: list[str]) -> tuple[int, str]:
+            if cmd[:3] == ["gh", "release", "view"]:
+                return views.pop(0)
+            if cmd[:3] == ["gh", "release", "create"]:
+                return 1, "HTTP 422: Release.tag_name already exists"
+            raise AssertionError(cmd)
+
+        context = rp.build_context(root, version="0.1.0", runner=runner)
+        result = rp.publish_release(root, context, execute=True, runner=runner,
+                                    tag_visible=lambda: True, sleep=lambda _s: None)
+        self.assertTrue(result["ok"], result["errors"])
+        self.assertFalse(result["release_created"])
+        self.assertIn("release_present_after_create_failure", result["idempotent_skips"])
+        self.assertNotIn("refusal", result)
+
+    def test_create_exhaustion_returns_typed_refusal_with_recovery(self) -> None:
+        rp = load()
+        root = self._repo()
+
+        def runner(cmd: list[str]) -> tuple[int, str]:
+            if cmd[:3] == ["gh", "release", "view"]:
+                return 1, "release not found"
+            if cmd[:3] == ["gh", "release", "create"]:
+                return 1, "HTTP 500: boom"
+            raise AssertionError(cmd)
+
+        context = rp.build_context(root, version="0.1.0", runner=runner)
+        result = rp.publish_release(root, context, execute=True, runner=runner,
+                                    tag_visible=lambda: True, sleep=lambda _s: None,
+                                    create_attempts=2)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["refusal"]["code"], "github_release_create_failed")
+        self.assertEqual(result["refusal"]["recovery"],
+                         "python tools/release_publish.py --version 0.1.0 --execute")
+
+    def test_tag_wait_polls_until_visible_then_creates(self) -> None:
+        rp = load()
+        root = self._repo()
+        seen = iter([False, False, True])
+        sleeps: list[float] = []
+        calls: list[list[str]] = []
+
+        def runner(cmd: list[str]) -> tuple[int, str]:
+            calls.append(cmd)
+            if cmd[:3] == ["gh", "release", "view"]:
+                return 1, "release not found"
+            return 0, "https://example.test/release/v0.1.0"
+
+        context = rp.build_context(root, version="0.1.0", runner=runner)
+        result = rp.publish_release(root, context, execute=True, runner=runner,
+                                    tag_visible=lambda: next(seen), sleep=sleeps.append)
+        self.assertTrue(result["ok"], result["errors"])
+        self.assertEqual(sleeps, [rp.TAG_POLL_SECONDS, rp.TAG_POLL_SECONDS])
+        self.assertTrue(any(cmd[:3] == ["gh", "release", "create"] for cmd in calls))
+
+    def test_tag_never_visible_refuses_before_create(self) -> None:
+        rp = load()
+        root = self._repo()
+        now = [0.0]
+        calls: list[list[str]] = []
+
+        def runner(cmd: list[str]) -> tuple[int, str]:
+            calls.append(cmd)
+            return 1, "release not found"
+
+        context = rp.build_context(root, version="0.1.0", runner=runner)
+        result = rp.publish_release(
+            root, context, execute=True, runner=runner, wait_tag_seconds=10,
+            tag_visible=lambda: False,
+            sleep=lambda s: now.__setitem__(0, now[0] + s), clock=lambda: now[0],
+        )
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["refusal"]["code"], "remote_tag_not_visible")
+        self.assertEqual(result["refusal"]["recovery"],
+                         "python tools/release_publish.py --version 0.1.0 --execute")
+        self.assertFalse(any(cmd[:3] == ["gh", "release", "create"] for cmd in calls))
+
+    def test_remote_tag_visible_reads_a_real_remote(self) -> None:
+        rp = load()
+        root = self._repo()
+        bare = self.tmp / "remote.git"
+        git(self.tmp, "init", "--bare", str(bare))
+        git(root, "push", str(bare), "v0.1.0")
+        self.assertTrue(rp.remote_tag_visible(root, "v0.1.0", remote=str(bare)))
+        self.assertFalse(rp.remote_tag_visible(root, "v9.9.9", remote=str(bare)))
+        # A prerelease sibling must not satisfy the exact-tag check.
+        git(root, "tag", "v0.9.0-rc1")
+        git(root, "push", str(bare), "v0.9.0-rc1")
+        self.assertFalse(rp.remote_tag_visible(root, "v0.9.0", remote=str(bare)))
 
     def test_live_cli_dry_run_no_mutation(self) -> None:
         before = subprocess.run(

@@ -107,3 +107,60 @@ func TestOperatorApprovalOccurrencesAreClassified(t *testing.T) {
 		}
 	}
 }
+
+// writeScanRoot builds a temp repo root with README.md, docs/, and examples/,
+// writing each rel->content pair. Audit's stale-entry findings are expected
+// here (RetainedOccurrences belongs to the real repo), so tests assert only on
+// unclassified-occurrence findings.
+func writeScanRoot(t *testing.T, files map[string]string) string {
+	t.Helper()
+	root := t.TempDir()
+	for _, dir := range []string{"docs", "examples"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for rel, content := range files {
+		path := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+func TestReleaseNoteGuardSubjectIsExempt(t *testing.T) {
+	root := writeScanRoot(t, map[string]string{
+		"docs/releases/v0.62.0.md": "- fix(guard): cleaned subject mentions fak guard verbatim\n",
+	})
+	err := Audit(root)
+	if err != nil && strings.Contains(err.Error(), "docs/releases/v0.62.0.md") {
+		t.Fatalf("Audit() error = %v, want versioned release note exempt", err)
+	}
+}
+
+func TestNonReleaseDocGuardLineStillFails(t *testing.T) {
+	root := writeScanRoot(t, map[string]string{
+		"docs/other.md": "run `fak guard claude`\n",
+	})
+	err := Audit(root)
+	if err == nil || !strings.Contains(err.Error(), "docs/other.md:1: unclassified") {
+		t.Fatalf("Audit() error = %v, want unclassified docs/other.md occurrence", err)
+	}
+}
+
+func TestReleaseNoteNearMissPathStillFails(t *testing.T) {
+	root := writeScanRoot(t, map[string]string{
+		"docs/releases/notes.md": "run `fak guard claude`\n",
+	})
+	err := Audit(root)
+	if err == nil || !strings.Contains(err.Error(), "docs/releases/notes.md:1: unclassified") {
+		t.Fatalf("Audit() error = %v, want unclassified docs/releases/notes.md occurrence", err)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -268,7 +269,6 @@ var RetainedOccurrences = []RetainedOccurrence{
 	{Path: "docs/notes/VOCAB-DISAMBIGUATION-WORKLIST-2026-06-24.md", Line: "`recall.Session` as \"the session\" or `internal/agent` as \"the agent fak guards\" has", Reason: "Guard-specific hook, metric, symbol, package, historical title, legacy compatibility reference, or generated reference; it is not a canonical launch example."},
 	{Path: "docs/notes/study-puppetmaster-borrow-scout-2026-07-10.md", Line: "\"the direct Anthropic API requires,\" so its 1h was \"silently 5m,\" a bug fak guards against. When the", Reason: "Guard-specific hook, metric, symbol, package, historical title, legacy compatibility reference, or generated reference; it is not a canonical launch example."},
 	{Path: "docs/project-work-backlog-census-2026-07-15.json", Line: "      \"title\": \"bench(vfs): the VM-vs-boundary witness — fak guards FS syscalls inside a microVM without being the FS provider\",", Reason: "Guard-specific hook, metric, symbol, package, historical title, legacy compatibility reference, or generated reference; it is not a canonical launch example."},
-	{Path: "docs/releases/v0.43.0.md", Line: "- refactor(guardcomplaint): export the occurrence-count reader so other issue producers can share one marker parser (fak guardcomplaint)", Reason: "Guard-specific hook, metric, symbol, package, historical title, legacy compatibility reference, or generated reference; it is not a canonical launch example."},
 	{Path: "docs/notes/graft-study-2026-08-18.md", Line: "| Kernel/MCP exposure | `fak guard` registers capability, feature-query, memory, and tool-search MCP tools, but not structural code retrieval. | **PARTIAL** — the safe exposure seam exists. |", Reason: "Guard launcher posture or descriptive reference; it intentionally names guard rather than presenting manage as the front door."},
 	{Path: "docs/response-profiles.md", Line: "- **Using Claude Code, Codex, Cursor, or another external harness through `fak guard`** � the current profile flag does not propagate there yet. Do not set unrelated environment variables and assume coverage; use the owned `fak agent` loop until the guard integration ships.", Reason: "Guard launcher posture or descriptive reference; it intentionally names guard rather than presenting manage as the front door."},
 	{Path: "docs/response-profiles.md", Line: "`fak guard -- claude ...` defaults to `caveman:medium` plus `ponytail:medium` and injects one composed governed fragment through Claude's owned `--append-system-prompt` seam. This matches the owned `fak agent` posture without requiring configuration in the repository being worked on.", Reason: "Guard launcher posture or descriptive reference; it intentionally names guard rather than presenting manage as the front door."},
@@ -431,8 +431,6 @@ var RetainedOccurrences = []RetainedOccurrence{
 	{Path: "docs/cli-reference.md", Line: "Under `default_open`, `fak guard` evaluates command arguments against the fail-closed Dangerous Gotchas catalog (`internal/adjudicator/gotchas.go`), denying matching calls with `POLICY_BLOCK` (`by: monitor/gotchas`):", Reason: "Guard launcher posture or descriptive reference; it intentionally names guard rather than presenting manage as the front door."},
 	{Path: "docs/notes/2026-09-05-frontier-model-evolution-audit-astra-and-beyond.md", Line: "    return \"operator choice (outside this wrapped agent): run `fak guard allow --ttl 15m \" + tool +", Reason: "Guard launcher posture or descriptive reference; it intentionally names guard rather than presenting manage as the front door."},
 	{Path: "docs/notes/2026-09-05-frontier-model-evolution-audit-astra-and-beyond.md", Line: "When the agent attempts to run `fak guard allow`, the kernel's self-protection gate intercepts the call (`POLICY_BLOCK` or `SELF_MODIFY`), producing another refusal. The agent becomes trapped in a recursive self-granting loop.", Reason: "Guard launcher posture or descriptive reference; it intentionally names guard rather than presenting manage as the front door."},
-	{Path: "docs/releases/v0.49.0.md", Line: "- Unify lifecycle stop gates across fak guard and fak agent native harness.", Reason: "Guard-specific hook, metric, symbol, package, historical title, legacy compatibility reference, or generated reference; it is not a canonical launch example."},
-	{Path: "docs/releases/v0.62.0.md", Line: "- Refresh retained fak guard front-door occurrences after the claim-doc rewrites.", Reason: "Guard-specific hook, metric, symbol, package, historical title, legacy compatibility reference, or generated reference; it is not a canonical launch example."},
 	{Path: "docs/supported/agent-harnesses.md", Line: "> **Building your own harness?** See the architectural evaluation: [When to use `fak guard` vs native `harnesskit`](../architecture/when-to-use-fak-guard-for-harnesses.md) and the [Public-harness vs. private-factory boundary](../architecture/public-private-harness-boundary.md).", Reason: "Guard launcher posture or descriptive reference; it intentionally names guard rather than presenting manage as the front door."},
 	{Path: "docs/supported/agent-harnesses.md", Line: "- [When to use fak guard vs native harnesskit](../architecture/when-to-use-fak-guard-for-harnesses.md) — architectural evaluation and trade-off analysis for custom harness builders", Reason: "Guard launcher posture or descriptive reference; it intentionally names guard rather than presenting manage as the front door."},
 	{Path: "docs/README-legacy.md", Line: "already use → [`fak guard`](../README.md#governance-for-external-agents-fak-guard) ·", Reason: "Guard launcher posture or descriptive reference; it intentionally names guard rather than presenting manage as the front door."},
@@ -493,6 +491,13 @@ var RetainedOccurrences = []RetainedOccurrence{
 	{Path: "docs/supported/features.md", Line: "| Provable-deny / unprovable-defer | Shipped | Provable refusal returns Deny, anything unprovable returns Defer; `default_open` by default (`adjudicator.DefaultPolicy()` / `fak guard`), with opt-in `fail_closed` (`--posture fail_closed` / `--profile strict`) or empty `kernel.Fold` failing closed (`DEFAULT_DENY`). |", Reason: "Supported-features row naming the fak guard default posture and its opt-in strict profile; intentional product reference."},
 }
 
+// immutableReleaseNotePattern matches cut, versioned release notes. They quote
+// historical commit subjects verbatim and are never edited after the cut, so
+// they are exempt from the ratchet, including a single-token pre-release suffix
+// (v1.2.3-rc1.md). Files with any other shape (v0.9.0-candidate-strategy.md,
+// NEXT.md, README.md) stay scanned.
+var immutableReleaseNotePattern = regexp.MustCompile(`^docs/releases/v\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?\.md$`)
+
 // Audit scans user-facing repository surfaces. It reports every unclassified
 // old spelling, every stale allowlist rule, and every ambiguous rule.
 func Audit(repoRoot string) error {
@@ -510,6 +515,9 @@ func Audit(repoRoot string) error {
 			}
 			switch strings.ToLower(filepath.Ext(path)) {
 			case ".pyc", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".zip", ".gz":
+				return nil
+			}
+			if rel, err := filepath.Rel(repoRoot, path); err == nil && immutableReleaseNotePattern.MatchString(filepath.ToSlash(rel)) {
 				return nil
 			}
 			file, err := os.Open(path)
