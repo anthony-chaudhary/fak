@@ -116,7 +116,7 @@ env:
   CI_FAST_UNIT_OVERHEAD_S: "150"
   CI_FAST_TEST_BUDGET_S: "740"
   CI_FAST_SHARDS: "5"
-  CI_FAST_BUCKETS: "2"
+  CI_FAST_BUCKETS: "4"
 
 # These receipts bind checkout commits and reported job execution. They do not
 # seal generated/untracked files or external Go inputs, and grant no release
@@ -351,8 +351,10 @@ jobs:
           - { shard: 3, shards: 5 }
           - { shard: 4, shards: 5 }
           - { shard: 5, shards: 5 }
-          - { split: ./cmd/fak, bucket: 1, buckets: 2 }
-          - { split: ./cmd/fak, bucket: 2, buckets: 2 }
+          - { split: ./cmd/fak, bucket: 1, buckets: 4 }
+          - { split: ./cmd/fak, bucket: 2, buckets: 4 }
+          - { split: ./cmd/fak, bucket: 3, buckets: 4 }
+          - { split: ./cmd/fak, bucket: 4, buckets: 4 }
     steps:
       - uses: actions/checkout@v4
         with:

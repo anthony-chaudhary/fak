@@ -944,7 +944,11 @@ func TestRaceConcurrencyCoalescesOrdinaryMainAndIsolatesPRs(t *testing.T) {
 		// The race job is guarded to push/PR events, so a release-intent
 		// workflow_dispatch never enters its concurrency domain at all: there is
 		// no release-intent race run that a later push could supersede.
-		if !strings.Contains(block, "if: github.event_name != 'workflow_dispatch'") {
+		// The guard may be a one-line `if:` or a folded `if: >-` scalar, so
+		// compare the whitespace-normalized block, not one line's exact spelling.
+		norm := strings.Join(strings.Fields(block), " ")
+		if !strings.Contains(norm, "if: github.event_name != 'workflow_dispatch'") &&
+			!strings.Contains(norm, "if: >- github.event_name != 'workflow_dispatch'") {
 			t.Fatalf("race-detector must be guarded to non-dispatch events so release-intent evidence cannot be superseded")
 		}
 	})

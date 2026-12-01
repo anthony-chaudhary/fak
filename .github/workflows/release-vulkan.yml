@@ -53,7 +53,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/go-build
-          key: ${{ runner.os }}-linux-amd64-vulkan-workflow-gobuild-${{ github.sha }}
+          key: ${{ runner.os }}-linux-amd64-vulkan-workflow-gobuild-${{ hashFiles('go.mod', 'go.sum') }}
           restore-keys: |
             ${{ runner.os }}-linux-amd64-vulkan-workflow-gobuild-
       - name: Install Vulkan build tools and packaging smoke driver

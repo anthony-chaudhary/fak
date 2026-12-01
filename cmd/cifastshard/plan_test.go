@@ -27,6 +27,11 @@ const (
 var (
 	shardEntryRE = regexp.MustCompile(`(?m)^\s*- \{ shard: (\d+), shards: (\d+) \}\s*$`)
 	splitEntryRE = regexp.MustCompile(`(?m)^\s*- \{ split: (\./\S+), bucket: (\d+), buckets: (\d+) \}\s*$`)
+
+	// ciFastBucketFloors raises a split above the cost model's count. cmd/fak
+	// has ~386 KB of -run names, and one bucket's regex must stay under the
+	// 120000-byte argv cap that ci-fast enforces, so it needs at least 4 buckets.
+	ciFastBucketFloors = map[string]int{modulePath + "/cmd/fak": 4}
 )
 
 // fak-test:runtime fast est=10ms
@@ -182,7 +187,7 @@ func TestCommittedCIFastPlanFitsBudget(t *testing.T) {
 	w := committedWeights(t)
 	m := CostModel{Weights: w, Parallel: ciFastParallel, UnitOverhead: envNumber(t, text, "CI_FAST_UNIT_OVERHEAD_S"), Skew: ciFastBucketSkew}
 	shape := parseShape(t, jobBlock(t, text, "go-test-shard"))
-	assertCommittedPlan(t, m, weightPackages(w), Budgets{Test: envNumber(t, text, "CI_FAST_TEST_BUDGET_S")}, ciFastMaxParallel, nil, shape)
+	assertCommittedPlan(t, m, weightPackages(w), Budgets{Test: envNumber(t, text, "CI_FAST_TEST_BUDGET_S")}, ciFastMaxParallel, nil, ciFastBucketFloors, shape)
 	assertEnvMatchesShape(t, text, "CI_FAST_SHARDS", "CI_FAST_BUCKETS", "CI_FAST_SPLIT_PACKAGES", shape)
 }
 
@@ -197,7 +202,7 @@ func TestCommittedRacePlanFitsBudget(t *testing.T) {
 	}
 	m := CostModel{Weights: w, Parallel: raceParallel, UnitOverhead: envNumber(t, text, "RACE_UNIT_OVERHEAD_S"), Skew: committedBucketSkew}
 	shape := parseShape(t, jobBlock(t, text, "race-detector"))
-	assertCommittedPlan(t, m, weightPackages(w), Budgets{Total: envNumber(t, text, "RACE_UNIT_BUDGET_S")}, raceMaxParallel, nil, shape)
+	assertCommittedPlan(t, m, weightPackages(w), Budgets{Total: envNumber(t, text, "RACE_UNIT_BUDGET_S")}, raceMaxParallel, nil, nil, shape)
 	assertEnvMatchesShape(t, text, "", "", "RACE_SPLIT_PACKAGES", shape)
 }
 
@@ -328,14 +333,26 @@ func parseShape(t *testing.T, block string) matrixShape {
 	return shape
 }
 
-func assertCommittedPlan(t *testing.T, m CostModel, pkgs []string, b Budgets, maxParallel int, forced map[string]int, got matrixShape) {
+func assertCommittedPlan(t *testing.T, m CostModel, pkgs []string, b Budgets, maxParallel int, forced, floors map[string]int, got matrixShape) {
 	t.Helper()
 	auto, err := AutoSplit(pkgs, m, b, forced)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(auto, got.split) {
-		t.Fatalf("matrix splits %v, planner wants %v (weights or overhead changed without regenerating the matrix)", got.split, auto)
+	// A floor is a bucket count the cost model cannot see: ci-fast also caps
+	// each bucket's -run regex under the Linux argv limit. The expected split is
+	// the planner's count raised to any floor, and the matrix must match it exactly.
+	expect := map[string]int{}
+	for p, k := range auto {
+		expect[p] = k
+	}
+	for p, k := range floors {
+		if k > expect[p] {
+			expect[p] = k
+		}
+	}
+	if !reflect.DeepEqual(expect, got.split) {
+		t.Fatalf("matrix splits %v, planner wants %v with floors %v (weights or overhead changed without regenerating the matrix)", got.split, auto, floors)
 	}
 	n, err := MinShards(pkgs, m, got.split, b, 512)
 	if err != nil {
