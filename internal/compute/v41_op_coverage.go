@@ -101,6 +101,7 @@ var v41OpProbes = []v41OpProbe{
 			V41EngramRowDecodeSupportsEncoding(decode, V41EngramRowF32))
 	})},
 	{"V41ExactRMSNormBackend", v41Avail(func(b V41ExactRMSNormBackend) bool { return b.SupportsV41ExactRMSNorm(4096, 1e-6) })},
+	{"V41ExactRoutedBatchBackend", v41Avail(func(b V41ExactRoutedBatchBackend) bool { return b.V41ExactRoutedBatchAvailable() })},
 	{"V41F32FiniteBackend", v41Avail(func(b V41F32FiniteBackend) bool { return b.SupportsV41F32Finite(1) })},
 	{"V41FP8WKVBackend", v41Avail(func(b V41FP8WKVBackend) bool { return b.V41FP8WKVSupported() })},
 	{"V41IndexScaleBF16Backend", v41Present[V41IndexScaleBF16Backend](V41ProbeShapeGated)},

@@ -463,6 +463,7 @@ func TestLaunchSitePartialWarpLanes(t *testing.T) {
 // launchSitePartialWarpPins names the launches whose literal thread count is a single thread, which
 // leaves 31 idle lanes in the only warp of every block.
 var launchSitePartialWarpPins = []string{
+	"internal/compute/cuda/certified_q5_dense_fallback.cuh compact",
 	"internal/compute/cuda/graph_capture_once.cuh k_graph_once_position",
 	"internal/compute/cuda/inkling2_loop.cuh k_ink2_argkey_index",
 	"internal/compute/cuda/inkling2_prefill_nvfp4.cuh k_ink2p_nvf4_probe",
