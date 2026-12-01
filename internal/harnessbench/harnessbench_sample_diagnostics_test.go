@@ -32,9 +32,9 @@ func requireSpawningDiagnosticSourcePins(t *testing.T) {
 		path string
 		sha  string
 	}{
-		{"harnessbench.go", "5083b527109eb660758817924f300f69aeae86f77385a755d096c7473297fcca"},
+		{"harnessbench.go", "b34960d9bdaf5e2a76284c7f48ba727c9098f3e23ba4bd548478cc8b78c2f5c9"},
 		{"harnessbench_test.go", "8463ca49b529641ee17bb1fe56ff4d04100efb0d90b716f1f030c7d8566119a7"},
-		{"receipt.go", "76d321482105eafac86810f56fdfa47a9bbe4c3a1359fe5b89b06d1fccc8311a"},
+		{"receipt.go", "aadb286050879ea1cabdc0aa16c3b02149bcff8be443ec860e1a1b0e9c5993b5"},
 		{"../workspaceslot/workspaceslot.go", "08475b5bd631320b8e187be8e01acd5ea0cc66fa8c9a35a8d2ab865f716f1e65"},
 	}
 	for _, pin := range pins {

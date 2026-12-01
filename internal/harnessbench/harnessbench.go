@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -115,15 +116,21 @@ func runSpawningInvariantWitness(cycles int, baseDir string, seams spawningWitne
 
 	avgEpoch1 := epoch1TotalNS / sampleCount
 	avgEpochN := epochNTotalNS / sampleCount
-	ratio := float64(avgEpochN) / float64(avgEpoch1)
-	if avgEpoch1 == 0 {
-		ratio = 1.0
+	// The gate compares per-epoch medians: a coarse clock can report a zero early
+	// epoch (which must not force the ratio to 1.0), and one scheduler or GC spike
+	// in a 100-sample window must not fail an otherwise flat epoch.
+	medEarly := medianNS(earlySamples)
+	medLate := medianNS(lateSamples)
+	denom := medEarly
+	if denom <= 0 {
+		denom = 1
 	}
+	ratio := float64(medLate) / float64(denom)
 
 	drift := int64(allocAtEnd) - int64(allocAt1000)
 
 	// Invariant: O(1) launch latency - ratio <= 1.05 (allowing for sub-microsecond timer noise floor within 500ns)
-	passLatency := ratio <= 1.05 || (avgEpochN-avgEpoch1) < 500
+	passLatency := ratio <= 1.05 || (medLate-medEarly) < 500
 	// Invariant: zero net memory leak (< 5MB heap growth after GC across cycles)
 	passMemory := drift < 5*1024*1024
 
@@ -298,4 +305,14 @@ func RunThermalTelemetryWitness() (*ThermalSheddingReceipt, error) {
 		Pass:            pass,
 		CompletedAt:     time.Now().UTC(),
 	}, nil
+}
+
+// medianNS returns the median of samples, or 0 when there are none.
+func medianNS(samples []int64) int64 {
+	if len(samples) == 0 {
+		return 0
+	}
+	s := append([]int64(nil), samples...)
+	sort.Slice(s, func(i, j int) bool { return s[i] < s[j] })
+	return s[len(s)/2]
 }
