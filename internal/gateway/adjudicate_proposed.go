@@ -88,6 +88,12 @@ const ReasonSubagentDepthExceeded = "SUBAGENT_DEPTH_EXCEEDED"
 // the model can re-address the affordance correctly (or drop the call) next turn.
 const ReasonRestoreAffordanceUnadvertised = "RESTORE_AFFORDANCE_UNADVERTISED"
 
+// ReasonRestoreAdjudicateError is the explicit-deny gate's fail-closed refusal: an
+// adjudicate error on a restore call while an operator rule is configured. A
+// configured rule the gateway cannot evaluate must not be read as "no deny", so the
+// restore is refused with this typed reason rather than served.
+const ReasonRestoreAdjudicateError = "RESTORE_ADJUDICATE_ERROR"
+
 // adjudicateProposedServed is the served-turn vDSO fast path (issue: vDSO live in
 // the hot path). It is adjudicateProposed plus a vDSO Lookup probe FIRST for every
 // read-only-shaped proposed call: on a fresh cache hit the answer is served LOCALLY
@@ -398,14 +404,24 @@ func (s *Server) admitServedHit(ctx context.Context, tc agent.ToolCall, argsDige
 // restoreExplicitDeny returns a refusal when an explicit operator Deny (POLICY_BLOCK)
 // binds a fak_context_restore call that would otherwise be served inline. Any other
 // verdict, including the default-posture DEFAULT_DENY, returns nil so the restore
-// serve proceeds as before; so does an adjudication error (no explicit deny observed).
+// serve proceeds as before. An adjudication error fails CLOSED when an adjudicator
+// is configured: the error may hide an operator Deny, so the restore is refused with
+// ReasonRestoreAdjudicateError. With no adjudicator registered there is no rule to
+// bind and the restore keeps serving.
 func (s *Server) restoreExplicitDeny(ctx context.Context, tc agent.ToolCall, argsDigest, reqTrace string) *ToolAdjudication {
 	if s.k == nil {
 		return nil
 	}
 	tool := advertisedClientToolName(ctx, tc.Function.Name)
 	wv, _, err := s.adjudicate(ctx, tool, clientToolPolicyArguments(tool, tc.Function.Arguments), false, "", reqTrace)
-	if err != nil || wv.Kind != "DENY" || wv.Reason != "POLICY_BLOCK" {
+	if err != nil {
+		if len(abi.Adjudicators()) > 0 {
+			return &ToolAdjudication{ToolCallID: tc.ID, Tool: tool, ArgsDigest: argsDigest, Admitted: false,
+				Verdict: WireVerdict{Kind: "DENY", Reason: ReasonRestoreAdjudicateError, By: "restore-explicit-deny"}}
+		}
+		return nil
+	}
+	if wv.Kind != "DENY" || wv.Reason != "POLICY_BLOCK" {
 		return nil
 	}
 	return &ToolAdjudication{ToolCallID: tc.ID, Tool: tool, ArgsDigest: argsDigest, Admitted: false, Verdict: wv}
