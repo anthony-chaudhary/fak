@@ -72,7 +72,7 @@ static int ink2df_tc_ensure_scratch(size_t xbytes, size_t ybytes) {
       g_ink2df_tc_xcap = 0;
     }
     const size_t alloc = xbytes < (2u << 20) ? (2u << 20) : xbytes;
-    cudaError_t e = cudaMalloc(&g_ink2df_tc_xbuf, alloc);
+    cudaError_t e = fcuda_alloc_status(cudaMalloc(&g_ink2df_tc_xbuf, alloc));
     if (e != cudaSuccess) return int(e);
     g_ink2df_tc_xcap = alloc;
   }
@@ -83,7 +83,7 @@ static int ink2df_tc_ensure_scratch(size_t xbytes, size_t ybytes) {
       g_ink2df_tc_ycap = 0;
     }
     const size_t alloc = ybytes < (4u << 20) ? (4u << 20) : ybytes;
-    cudaError_t e = cudaMalloc(&g_ink2df_tc_ybuf, alloc);
+    cudaError_t e = fcuda_alloc_status(cudaMalloc(&g_ink2df_tc_ybuf, alloc));
     if (e != cudaSuccess) return int(e);
     g_ink2df_tc_ycap = alloc;
   }
@@ -125,7 +125,7 @@ extern "C" int fcuda_ink2df_linear_batch_tc(
 
   const float one = 1.0f, zero = 0.0f;
   cublasStatus_t st = CUBLAS_STATUS_SUCCESS;
-  FCUDA_TS("k_ink2df_linear_batch_tc", dim3(out_rows, total_m),
+  FCUDA_TS("cublas_gemm_ink2df_linear_batch_tc", dim3(out_rows, total_m),
       st = cublasGemmEx(
           g_blas, CUBLAS_OP_T, CUBLAS_OP_N,
           out_rows, total_m, in_cols,

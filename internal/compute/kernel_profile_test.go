@@ -562,6 +562,28 @@ func cudaLaunchTimingName(path, launch, kernel string) string {
 		"cuda/q4k_fp8lt.cuh:finish_scales":                                                                           "q4k_fp8lt_scales",
 		"cuda/q4k_fp8lt.cuh:convert<true>":                                                                           "q4k_fp8lt_dequant",
 		"cuda/q4k_fp8lt.cuh:convert<false>":                                                                          "q4k_fp8lt_quantize",
+		"cuda/inkling2_verify_rows.cuh:k_q5k_gemm<10>":                                                               "k_q5k_gemm_wide10",
+		"cuda/inkling2_verify_rows.cuh:k_q5k_gemm<14>":                                                               "k_q5k_gemm_wide14",
+		"cuda/inkling2_verify_rows.cuh:k_q6k_gemm<10>":                                                               "k_q6k_gemm_wide10",
+		"cuda/inkling2_verify_rows.cuh:k_q6k_gemm<14>":                                                               "k_q6k_gemm_wide14",
+		"cuda/inkling2_kquant_packed.cuh:k_q5k_gemm<Tile>":                                                           "k_q5k_gemm_packed",
+		"cuda/inkling2_kquant_packed.cuh:k_q6k_gemm<Tile>":                                                           "k_q6k_gemm_packed",
+		"cuda/certified_q5_dense_fallback.cuh:compact":                                                               "k_ink2_cert_fallback_compact",
+		"cuda/certified_q5_dense_fallback.cuh:dense":                                                                 "k_ink2_cert_fallback_dense",
+		"cuda/certified_q5_dense_fallback.cuh:finalize":                                                              "k_ink2_cert_fallback_finalize",
+		"cuda/certified_q5_filter.cuh:weight_norms":                                                                  "k_ink2_cert_q5_weight_norms",
+		"cuda/certified_q5_filter.cuh:input_norms":                                                                   "k_ink2_cert_q5_input_norms",
+		"cuda/certified_q5_filter.cuh:lower_bound":                                                                   "k_ink2_cert_q5_lower_bound",
+		"cuda/certified_q5_filter.cuh:cutoff":                                                                        "k_ink2_cert_q5_cutoff",
+		"cuda/certified_q5_filter.cuh:shortlist":                                                                     "k_ink2_cert_q5_shortlist",
+		"cuda/certified_q5_filter_tiled.cuh:input_norms":                                                             "k_ink2_cert_q5_input_norms",
+		"cuda/certified_q5_filter_tiled.cuh:tiled_bounds":                                                            "k_ink2_cert_q5_tiled_bounds",
+		"cuda/certified_q5_filter_tiled.cuh:cutoff":                                                                  "k_ink2_cert_q5_cutoff",
+		"cuda/certified_q5_filter_tiled.cuh:tiled_shortlist":                                                         "k_ink2_cert_q5_tiled_shortlist",
+		"cuda/certified_q5_prepared.cuh:quantize_mmq_q8_1<5>":                                                        "k_ink2_cert_q5_quantize",
+		"cuda/certified_q5_prepared.cuh:mul_mat_q<5,J,fallback>":                                                     "k_ink2_cert_q5_mul_mat_q",
+		"cuda/certified_q5_prepared.cuh:mul_mat_q_stream_k_fixup<J,fallback>":                                        "k_ink2_cert_q5_mul_mat_q_stream_k_fixup",
+		"cuda/certified_q5_probe.cuh:quantize_mmq_q8_1<5>":                                                           "k_ink2_cert_q5_quantize",
 	}
 	if name, ok := aliases[path+":"+launch]; ok {
 		return name
@@ -1252,6 +1274,16 @@ var cudaKernelOtherAllowlist = map[string]bool{
 	"k_ink2d_markov_in": true, "k_ink2d_markov_gate": true,
 	// Inkling-2 NVFP4 slab-major weight/scale repack.
 	"k_ink2p_nvfp4_repack_packed_slab128": true, "k_ink2p_nvfp4_repack_scales_slab128": true,
+	// Inkling-2 DFlash pack/unpack staging, convolution and top-M select glue.
+	"k_ink2df_pack_paths": true, "k_ink2df_pack_rows": true, "k_ink2df_pack_x_bf16": true,
+	"k_ink2df_unpack_y_f32": true, "k_ink2df_conv_two": true, "k_ink2df_select_chain": true,
+	"k_ink2m_conv_log": true, "k_ink2m_conv_log_batch": true,
+	// Inkling-2 attention prep and ring-store base variants, siblings of the rows above.
+	"k_ink2d_qk_base": true, "k_ink2d_ring_store_base": true,
+	// Certified Q5 head: gather, bound, cutoff, shortlist, tiling and activation quantize glue.
+	"k_ink2_cert_fallback_compact": true, "k_ink2_cert_fallback_dense": true, "k_ink2_cert_fallback_finalize": true,
+	"k_ink2_cert_q5_lower_bound": true, "k_ink2_cert_q5_cutoff": true, "k_ink2_cert_q5_shortlist": true,
+	"k_ink2_cert_q5_tiled_bounds": true, "k_ink2_cert_q5_tiled_shortlist": true, "k_ink2_cert_q5_quantize": true,
 }
 
 // fak-test:runtime fast est=20ms lane=default

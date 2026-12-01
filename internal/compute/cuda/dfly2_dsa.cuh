@@ -195,9 +195,10 @@ extern "C" int fak_dfly2_lightning_indexer_logits_f32(
   if (total == 0) return 0;
   int block = 128;
   int grid = (int)((total + (size_t)block - 1) / (size_t)block);
-  k_dfly2_lightning_indexer_logits_f32<<<grid, block, 0, g_stream>>>(
-      q, k, weights, key_starts, key_ends, logits,
-      query_len, key_len, heads, index_dim);
+  FCUDA_TS("k_dfly2_lightning_indexer_logits_f32", grid,
+      k_dfly2_lightning_indexer_logits_f32<<<grid, block, 0, g_stream>>>(
+          q, k, weights, key_starts, key_ends, logits,
+          query_len, key_len, heads, index_dim));
   cudaError_t err = cudaGetLastError();
   if (err != cudaSuccess) return (int)err;
   err = cudaStreamSynchronize(g_stream);
@@ -211,9 +212,10 @@ extern "C" int fak_dfly2_sparse_mla_fwd_f32(
     int dim, int tail_dim, int top_k, double sm_scale_log2) {
   size_t total_qh = (size_t)batch * (size_t)seq_len * (size_t)heads;
   if (total_qh == 0) return 0;
-  k_dfly2_sparse_mla_fwd_f32<<<(unsigned int)total_qh, 256, 0, g_stream>>>(
-      q, kv, indices, sink, out, lse,
-      batch, seq_len, seq_len_kv, heads, dim, tail_dim, top_k, sm_scale_log2);
+  FCUDA_TS("k_dfly2_sparse_mla_fwd_f32", (unsigned int)total_qh,
+      k_dfly2_sparse_mla_fwd_f32<<<(unsigned int)total_qh, 256, 0, g_stream>>>(
+          q, kv, indices, sink, out, lse,
+          batch, seq_len, seq_len_kv, heads, dim, tail_dim, top_k, sm_scale_log2));
   cudaError_t err = cudaGetLastError();
   if (err != cudaSuccess) return (int)err;
   err = cudaStreamSynchronize(g_stream);

@@ -178,7 +178,8 @@ __global__ void shortlist(const float *scores, const norms *w, const norms *x,
 extern "C" int fcuda_certified_q5_weight_norms(const unsigned char *w, float *out) {
     using namespace fak_cert_q5;
     if (!w || !out) return -1;
-    weight_norms<<<(stride+7)/8, threads, 0, g_stream>>>(w, (norms *)out);
+    FCUDA_TS("k_ink2_cert_q5_weight_norms", (stride+7)/8,
+        weight_norms<<<(stride+7)/8, threads, 0, g_stream>>>(w, (norms *)out));
     return (int)cudaGetLastError();
 }
 
@@ -187,17 +188,23 @@ extern "C" int fcuda_certified_q5_filter(const float *x, const void *ds4, const 
     using namespace fak_cert_q5;
     if (!x || !ds4 || !approx || !w || !xn || !best || !cut || !ids || !counts ||
         rows < 8 || rows > 56 || capacity < 1 || capacity > 256 || !isfinite(cap) || cap < 0) return -1;
-    cudaError_t err = cudaMemsetAsync(best, 0, rows * sizeof(*best), g_stream);
-    if (err == cudaSuccess) err = cudaMemsetAsync(counts, 0, rows * sizeof(*counts), g_stream);
+    cudaError_t err = cudaSuccess;
+    FCUDA_TS("fill", dim3(0, 0), err = cudaMemsetAsync(best, 0, rows * sizeof(*best), g_stream));
+    if (err == cudaSuccess)
+        FCUDA_TS("fill", dim3(0, 0), err = cudaMemsetAsync(counts, 0, rows * sizeof(*counts), g_stream));
     if (err != cudaSuccess) return (int)err;
-    input_norms<<<rows, 32, 0, g_stream>>>(x, (const unsigned char *)ds4, (norms *)xn, rows);
+    FCUDA_TS("k_ink2_cert_q5_input_norms", rows,
+        input_norms<<<rows, 32, 0, g_stream>>>(x, (const unsigned char *)ds4, (norms *)xn, rows));
     if ((err = cudaGetLastError()) != cudaSuccess) return (int)err;
     constexpr int scan_tile = 8 * threads;
     const dim3 grid((active_vocab + scan_tile - 1) / scan_tile, rows, 1);
-    lower_bound<<<grid, threads, 0, g_stream>>>(approx, (const norms *)w, (const norms *)xn, best, counts, capacity);
+    FCUDA_TS("k_ink2_cert_q5_lower_bound", grid,
+        lower_bound<<<grid, threads, 0, g_stream>>>(approx, (const norms *)w, (const norms *)xn, best, counts, capacity));
     if ((err = cudaGetLastError()) != cudaSuccess) return (int)err;
-    cutoff<<<1, 64, 0, g_stream>>>(best, cut, counts, rows, capacity, cap);
+    FCUDA_TS("k_ink2_cert_q5_cutoff", 1,
+        cutoff<<<1, 64, 0, g_stream>>>(best, cut, counts, rows, capacity, cap));
     if ((err = cudaGetLastError()) != cudaSuccess) return (int)err;
-    shortlist<<<grid, threads, 0, g_stream>>>(approx, (const norms *)w, (norms *)xn, cut, ids, counts, capacity);
+    FCUDA_TS("k_ink2_cert_q5_shortlist", grid,
+        shortlist<<<grid, threads, 0, g_stream>>>(approx, (const norms *)w, (norms *)xn, cut, ids, counts, capacity));
     return (int)cudaGetLastError();
 }

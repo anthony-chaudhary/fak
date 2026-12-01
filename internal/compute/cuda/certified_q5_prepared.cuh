@@ -17,25 +17,29 @@ int reserve(device_info &device) {
 template <int J, bool fallback>
 int multiply(const unsigned char *w, const float *x, float *y, void *activation,
              float *fixup, const fak_certified_q5_prepared &plan) {
-    auto rc = cudaMemsetAsync(activation, 0, plan.activation_bytes, g_stream);
+    auto rc = cudaSuccess;
+    FCUDA_TS("fill", dim3(0, 0), rc = cudaMemsetAsync(activation, 0, plan.activation_bytes, g_stream));
     if (rc != cudaSuccess) return (int)rc;
     constexpr int padded = FAK_Q56K_MMQ_PAD(hidden, MATRIX_ROW_PADDING);
     const int p = plan.rows;
     const dim3 qgrid(p, padded / (4 * CUDA_QUANTIZE_BLOCK_SIZE_MMQ), 1);
-    quantize_mmq_q8_1<5><<<qgrid, CUDA_QUANTIZE_BLOCK_SIZE_MMQ, 0, g_stream>>>
-        (x, activation, hidden, hidden, padded, p);
+    FCUDA_TS("k_ink2_cert_q5_quantize", qgrid,
+        quantize_mmq_q8_1<5><<<qgrid, CUDA_QUANTIZE_BLOCK_SIZE_MMQ, 0, g_stream>>>
+            (x, activation, hidden, hidden, padded, p));
     if ((rc = cudaGetLastError()) != cudaSuccess) return (int)rc;
     const uint3 kb = init_fastdiv_values(hidden / QK_K);
     const uint3 nx = init_fastdiv_values((p + J - 1) / J);
     const dim3 grid(plan.blocks, 1, 1), block(warp_size, nwarps, 1);
-    mul_mat_q<5,J,fallback><<<grid, block, nbytes_shared(J), g_stream>>>
-        ((const char *)w, (const int *)activation, y, fixup, kb, vocab, p,
-         hidden / QK_K, p, vocab, nx);
+    FCUDA_TS("k_ink2_cert_q5_mul_mat_q", grid,
+        mul_mat_q<5,J,fallback><<<grid, block, nbytes_shared(J), g_stream>>>
+            ((const char *)w, (const int *)activation, y, fixup, kb, vocab, p,
+             hidden / QK_K, p, vocab, nx));
     if ((rc = cudaGetLastError()) != cudaSuccess) return (int)rc;
     if (plan.fixup_bytes) {
         const dim3 fgrid(plan.blocks, I / warp_size, 1), fblock(warp_size, nwarps / 2, 1);
-        mul_mat_q_stream_k_fixup<J,fallback><<<fgrid, fblock, 0, g_stream>>>
-            (y, fixup, kb, vocab, p, vocab, nx);
+        FCUDA_TS("k_ink2_cert_q5_mul_mat_q_stream_k_fixup", fgrid,
+            mul_mat_q_stream_k_fixup<J,fallback><<<fgrid, fblock, 0, g_stream>>>
+                (y, fixup, kb, vocab, p, vocab, nx));
     }
     return (int)cudaGetLastError();
 }

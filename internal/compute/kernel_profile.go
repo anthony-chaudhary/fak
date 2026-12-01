@@ -247,6 +247,8 @@ func KernelOpClass(name string) string {
 		return KernelOpCopy
 	case strings.Contains(name, "attention"), strings.Contains(name, "fattn"), strings.Contains(name, "attend"),
 		strings.Contains(name, "spec_verify"), strings.Contains(name, "dsa_index"),
+		// DFly2 DSA: the lightning indexer scores keys and the sparse MLA forward attends over them.
+		strings.Contains(name, "lightning_indexer"), strings.Contains(name, "sparse_mla"),
 		// The split-KV LSE merge completes the partial attention reduction.
 		name == "k_qwen38_splitkv_lse_merge_hd256":
 		return KernelOpAttention
@@ -258,13 +260,18 @@ func KernelOpClass(name string) string {
 		strings.Contains(name, "expert_iq"), strings.Contains(name, "expert_nvfp4"),
 		strings.Contains(name, "ctrl_down"), strings.Contains(name, "ctrl_apply"),
 		// The draft pick is a shortlist of lm_head row products; its argmax is the tail.
-		name == "k_ink2d_markov_pick":
+		name == "k_ink2d_markov_pick",
+		// The certified Q5 rescore is one dot product per shortlisted row.
+		name == "k_ink2_cert_q5_rescore":
 		return KernelOpMatvec
 	case strings.Contains(name, "matmul"), strings.Contains(name, "token_panel"), strings.Contains(name, "token_pair"),
 		strings.Contains(name, "gemm"), strings.Contains(name, "mul_mat"), strings.Contains(name, "q3k_panel"),
 		strings.Contains(name, "w4a16"), strings.Contains(name, "ink2v_q"),
 		// The Inkling-2 dense prefill projections: int8 tensor-core and fp32 GEMMs.
-		name == "k_ink2d_mmq", name == "k_ink2d_f32":
+		name == "k_ink2d_mmq", name == "k_ink2d_f32",
+		// The Inkling-2 DFlash linear tiles and the packed f32 verify projection.
+		name == "k_ink2df_linear_rows", name == "k_ink2df_linear_pair", name == "k_ink2df_linear_quad",
+		name == "k_ink2v_f32_packed":
 		return KernelOpMatmul
 	case strings.Contains(name, "swiglu"):
 		return KernelOpSwiGLU

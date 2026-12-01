@@ -82,16 +82,22 @@ extern "C" int fcuda_certified_q5_filter_tiled(const float *x, const void *ds4, 
     using namespace fak_cert_q5;
     if (!x || !ds4 || !approx || !w || !xn || !best || !cut || !tileMax || !ids || !counts ||
         rows < 8 || rows > 56 || capacity < 1 || capacity > 256 || !isfinite(cap) || cap < 0) return -1;
-    cudaError_t err = cudaMemsetAsync(best, 0, rows * sizeof(*best), g_stream);
-    if (err == cudaSuccess) err = cudaMemsetAsync(counts, 0, rows * sizeof(*counts), g_stream);
+    cudaError_t err = cudaSuccess;
+    FCUDA_TS("fill", dim3(0, 0), err = cudaMemsetAsync(best, 0, rows * sizeof(*best), g_stream));
+    if (err == cudaSuccess)
+        FCUDA_TS("fill", dim3(0, 0), err = cudaMemsetAsync(counts, 0, rows * sizeof(*counts), g_stream));
     if (err != cudaSuccess) return (int)err;
-    input_norms<<<rows, 32, 0, g_stream>>>(x, (const unsigned char *)ds4, (norms *)xn, rows);
+    FCUDA_TS("k_ink2_cert_q5_input_norms", rows,
+        input_norms<<<rows, 32, 0, g_stream>>>(x, (const unsigned char *)ds4, (norms *)xn, rows));
     if ((err = cudaGetLastError()) != cudaSuccess) return (int)err;
     const dim3 grid(tile_count, rows, 1);
-    tiled_bounds<<<grid, threads, 0, g_stream>>>(approx, (const norms *)w, (const norms *)xn, best, tileMax, counts, capacity);
+    FCUDA_TS("k_ink2_cert_q5_tiled_bounds", grid,
+        tiled_bounds<<<grid, threads, 0, g_stream>>>(approx, (const norms *)w, (const norms *)xn, best, tileMax, counts, capacity));
     if ((err = cudaGetLastError()) != cudaSuccess) return (int)err;
-    cutoff<<<1, 64, 0, g_stream>>>(best, cut, counts, rows, capacity, cap);
+    FCUDA_TS("k_ink2_cert_q5_cutoff", 1,
+        cutoff<<<1, 64, 0, g_stream>>>(best, cut, counts, rows, capacity, cap));
     if ((err = cudaGetLastError()) != cudaSuccess) return (int)err;
-    tiled_shortlist<<<grid, threads, 0, g_stream>>>(approx, (const norms *)w, (const norms *)xn, cut, tileMax, ids, counts, capacity);
+    FCUDA_TS("k_ink2_cert_q5_tiled_shortlist", grid,
+        tiled_shortlist<<<grid, threads, 0, g_stream>>>(approx, (const norms *)w, (const norms *)xn, cut, tileMax, ids, counts, capacity));
     return (int)cudaGetLastError();
 }

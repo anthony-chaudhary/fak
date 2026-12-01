@@ -1,6 +1,7 @@
 // Same per-warp FMA and reduction order as k_ink2p_gemm_f32.
 __global__ void k_ink2v_f32_packed(const float *W, const float *X, float *Y,
                                      int rows, int cols, int T, int panel) {
+  ink2_pdl_enter();
   extern __shared__ float weights[];
   const int r = blockIdx.x;
   const float *wr = W + (size_t)r * cols;
