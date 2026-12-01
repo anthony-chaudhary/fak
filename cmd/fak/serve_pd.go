@@ -47,6 +47,7 @@ import (
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
+	"github.com/anthony-chaudhary/fak/internal/agent"
 	"github.com/anthony-chaudhary/fak/internal/cachemeta"
 	"github.com/anthony-chaudhary/fak/internal/compute"
 	"github.com/anthony-chaudhary/fak/internal/ggufload"
@@ -161,8 +162,17 @@ func runServePD(stdout, stderr io.Writer, argv []string) int {
 	q4k := fs.Bool("q4k", os.Getenv("FAK_Q4K") != "", "load the resident Q4_K arm (default: FAK_Q4K env)")
 	tokPath := fs.String("tokenizer", "", "explicit tokenizer.json or directory (prefill role; default: the GGUF's embedded tokenizer)")
 	httpAddr := fs.String("http-addr", "", "optional HTTP control plane for the decode role (/healthz + /metrics)")
+	nCPUMoE := fs.String(serveNCPUMoEFlag, "", "with --q4k --backend: grade the streamed expert spill as `fak serve --n-cpu-moe` does (auto, off or a MoE layer count); equivalent to "+agent.ExpertSpillEnv)
 	if rc, ok := parseFlagsOrHelp(fs, argv); !ok {
 		return rc
+	}
+	if err := applyServeNCPUMoE(*nCPUMoE); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
+	if err := servePDNCPUMoEPreflight(*q4k, os.Getenv); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
 	}
 	wireAddrs, err := parseCSVHostPortList("--decode-addr", *decodeAddrs)
 	if err != nil {
@@ -203,6 +213,7 @@ func runServePDRole(stdout, stderr io.Writer, cfg servePDConfig) int {
 	}
 
 	var m *fakmodel.Model
+	var gradedSpill *fakmodel.ExpertSpillPlacement
 	var loadErr error
 	if cfg.Q4K {
 		// The P/D q4k arm takes the single-worker serve's device-placement policy:
@@ -213,7 +224,7 @@ func runServePDRole(stdout, stderr io.Writer, cfg servePDConfig) int {
 		// checkpoint lifetime to the model, so the deferred CloseWeights below retires
 		// the shard handles at shutdown — the V4.1 Engram row sources borrow those
 		// readers for the life of the model (blocker 1).
-		m, loadErr = loadServePDQ4KModel(backend, cfg.GGUF)
+		m, gradedSpill, loadErr = loadServePDQ4KModel(backend, cfg.GGUF)
 	} else {
 		m, loadErr = ggufload.LoadModelQuant(cfg.GGUF)
 	}
@@ -229,10 +240,14 @@ func runServePDRole(stdout, stderr io.Writer, cfg servePDConfig) int {
 	var opts []modelengine.NativePDOption
 	if backend != nil {
 		q4k := cfg.Q4K
+		place := servePDSessionPlacement(gradedSpill)
 		opts = append(opts, modelengine.WithNativePDSessionHook(func(sess *fakmodel.Session) {
 			sess.Backend = backend
 			sess.Quant = true
 			sess.Q4K = q4k
+			if place != nil {
+				place(sess) // graded --n-cpu-moe: the plan the load was sized for (ds41 ncpumoe)
+			}
 		}))
 	}
 
@@ -261,31 +276,40 @@ func runServePDRole(stdout, stderr io.Writer, cfg servePDConfig) int {
 // transfers the checkpoint lifetime to the model, so the caller's deferred
 // CloseWeights retires the shard handles at shutdown — the V4.1 Engram row
 // sources borrow those readers for the life of the model.
-func loadServePDQ4KModel(backend compute.Backend, ggufPath string) (*fakmodel.Model, error) {
+func loadServePDQ4KModel(backend compute.Backend, ggufPath string) (*fakmodel.Model, *fakmodel.ExpertSpillPlacement, error) {
 	if backend == nil {
-		return ggufload.LoadModelQ4KRetained(ggufPath)
+		if _, _, taken, err := loadServePDGradedModel(nil, ggufPath, 0, nil); taken {
+			return nil, nil, err
+		}
+		m, err := ggufload.LoadModelQ4KRetained(ggufPath)
+		return m, nil, err
 	}
 	ws, err := ggufload.OpenWeights(ggufPath)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer ws.Close()
 	weights, fit, err := serveNativeContextSizingInputs(ws, backend, false, false, 1, 0, ggufPath)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	ringSize, err := resolveServeExpertRingSize("", os.Getenv)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if ringWeights, ok := serveExpertRingContextWeights(ws, backend, serveExpertRingEligible(backend, false), ringSize, weights, fit); ok {
 		weights = ringWeights
 	}
 	resolution, _, err := resolveServeNativeContext(ws, backend, weights, fit, 0)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return loadServePDQ4KModelPlaced(backend, ggufPath, resolution.ResolvedTokens, &fit)
+	// A graded --n-cpu-moe takes the streamed graded arm; with no grade the placement below is unchanged.
+	if mm, plan, taken, err := loadServePDGradedModel(backend, ggufPath, resolution.ResolvedTokens, &fit); taken {
+		return mm, plan, err
+	}
+	m, err := loadServePDQ4KModelPlaced(backend, ggufPath, resolution.ResolvedTokens, &fit)
+	return m, nil, err
 }
 
 // loadServePDQ4KModelPlaced is the P/D q4k arm's placement decision and load for a resolved

@@ -105,6 +105,10 @@ func (s *Session) v41RoutedExpertFunc() v41RoutedExpertFunc {
 					s.M.has(downName[:len(downName)-weightSuffix]+"bias") {
 					return nil, v41RoutedExpertDeclined, nil
 				}
+				if s.expertSpilledHostCompute(gateName) {
+					// A graded spilled layer is computed by the packed host GEMV (#ds41 ncpumoe).
+					return nil, v41RoutedExpertDeclined, nil
+				}
 				packedStem := "layers." + itoa(layer) + "." + stem
 				packedW1Name := packedStem + ".w1.weight"
 				packedUpName := packedStem + ".w3.weight"

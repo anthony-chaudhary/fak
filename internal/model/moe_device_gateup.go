@@ -107,6 +107,9 @@ func (s *Session) expertInputDeviceWeight(name string) (compute.Tensor, func(), 
 	// stage-and-hold discipline as expertSwiGLUHAL, including reentrant shared spans.
 	if s.expertSpilledTransient(name) {
 		// A graded spilled layer never enters the bounded device ring (#ds41 ncpumoe).
+		if s.expertSpilledHostCompute(name) {
+			return compute.Tensor{}, nil, false // the packed host GEMV computes it from RAM
+		}
 		return s.transientExpertDeviceWeight(name, w)
 	}
 	r := s.routedExpertRing(name)
@@ -181,6 +184,9 @@ func (s *Session) q4kExpertDownDeviceWeight(downName string) (compute.Tensor, fu
 	// and pinning in one shared span, just like gate/up acquisition above.
 	if s.expertSpilledTransient(downName) {
 		// A graded spilled layer never enters the bounded device ring (#ds41 ncpumoe).
+		if s.expertSpilledHostCompute(downName) {
+			return compute.Tensor{}, nil, false // the packed host GEMV computes it from RAM
+		}
 		return s.transientExpertDeviceWeight(downName, w)
 	}
 	r := s.routedExpertRing(downName)

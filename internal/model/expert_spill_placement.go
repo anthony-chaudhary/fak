@@ -461,6 +461,15 @@ func (s *Session) expertSpilledTransient(name string) bool {
 		isRoutedExpertWeight(name) && s.expertSpillOnHost()(name)
 }
 
+// expertSpilledHostCompute reports whether a graded spilled pick is computed on the HOST instead of
+// uploaded transiently: true only when the model opted into the packed host GEMV
+// (SetHostExpertPackedGEMV). The device seams then decline the pick, and the V4.1 host triple runs
+// the packed multithreaded projection over the tier's host-retained bytes, as llama.cpp's
+// --n-cpu-moe computes its spilled experts on the CPU. With the GEMV off, the transient upload stays.
+func (s *Session) expertSpilledHostCompute(name string) bool {
+	return s.expertSpilledTransient(name) && s.M != nil && s.M.HostExpertPackedWorkers() > 0
+}
+
 // SpilledLayerOrdinals returns the MoE layer ordinals this placement moves to host RAM, ascending.
 // It is the set a streamed load passes to the checkpoint tier (ggufload.WithSpilledExpertLayers), so
 // the tier's retention and the session's placement grade come from one resolved source. nil means

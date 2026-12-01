@@ -360,3 +360,46 @@ func TestCPUOffloadNCPUMoEGradedPrefetchSkipsSpilledLayer(t *testing.T) {
 	s.Close()
 	gateUpRingFreedOnce(t, b)
 }
+
+// TestCPUOffloadNCPUMoEPackedHostGEMVDeclinesSpilledSeam: with the packed host GEMV selected
+// (SetHostExpertPackedGEMV), a graded spilled layer's pick is DECLINED by both device seams, so the
+// V4.1 host triple computes it from the tier's host bytes, while a resident layer still runs on the
+// device ring. Clearing the GEMV restores the transient device upload for the spilled layer.
+func TestCPUOffloadNCPUMoEPackedHostGEMVDeclinesSpilledSeam(t *testing.T) {
+	if compute.Default().Name() != "cpu-ref" || compute.Default().Caps().DeviceMemory {
+		t.Fatal("requires the actual cpu-ref backend; recorder is software evidence only")
+	}
+	const H, L, E = 256, 3, 1
+	m := expertSeamMultiLayerModel(t, H, L, E)
+	wb := expertRingWeightBytes(t, m)
+	p, err := NewGradedExpertSpillPlacement([]int{0, 1, 2}, []int64{3 * wb, 3 * wb, 3 * wb}, 0, 1<<40, 1)
+	if err != nil {
+		t.Fatalf("placement: %v", err)
+	}
+	s, b := gateUpRingSession(m, p.RingBytes)
+	s.ApplyExpertSpillPlacement(p)
+	x := expertRingTestInput(H)
+	seams := func(layer int) (gateUp, down bool) {
+		t.Helper()
+		gate, up, dn := expertName(layer, 0, "gate_proj.weight"), expertName(layer, 0, "up_proj.weight"), expertName(layer, 0, "down_proj.weight")
+		fused, ok := q4kExpertInputHALWithLimitAndBF16(s, gate, up, x, H, H, 0, true, layer)
+		if !ok {
+			fused = make([]float32, H)
+		}
+		_, dok := q4kExpertDownHALWithBF16(s, dn, fused, H, H, true, layer)
+		return ok, dok
+	}
+	m.SetHostExpertPackedGEMV(2)
+	if g, d := seams(0); g || d {
+		t.Fatalf("packed host GEMV on: spilled layer 0 seams handled (gate/up=%v down=%v), want both declined", g, d)
+	}
+	if g, d := seams(1); !g || !d {
+		t.Fatalf("packed host GEMV on: resident layer 1 seams declined (gate/up=%v down=%v), want device", g, d)
+	}
+	m.ClearHostExpertPackedGEMV()
+	if g, d := seams(0); !g || !d {
+		t.Fatalf("packed host GEMV off: spilled layer 0 seams declined (gate/up=%v down=%v), want transient upload", g, d)
+	}
+	s.Close()
+	gateUpRingFreedOnce(t, b)
+}
