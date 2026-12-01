@@ -65,7 +65,8 @@ func TestBenchmarksV41EPOwnerRegisteredAdapter(t *testing.T) {
 			ExecutionPerformed bool   `json:"execution_performed"`
 		}
 		want, _ := localbench.V41EPOwnerRequestDigest(req)
-		if code != 0 || stderr.Len() != 0 || json.Unmarshal(stdout.Bytes(), &got) != nil || got.Schema != "fak.v41-ep-owner.command-diagnostic/v1" || got.Status != "request_valid" || got.Rank != 2 || got.RequestSHA256 != want || got.ExecutionAvailable || got.ExecutionPerformed {
+		// The only permitted stderr is the LEVEL SMOKE run warning (v41-ep-owner is a smoke bench).
+		if code != 0 || stderr.String() != benchSmokeRunWarning("v41-ep-owner") || json.Unmarshal(stdout.Bytes(), &got) != nil || got.Schema != "fak.v41-ep-owner.command-diagnostic/v1" || got.Status != "request_valid" || got.Rank != 2 || got.RequestSHA256 != want || got.ExecutionAvailable || got.ExecutionPerformed {
 			t.Fatalf("registered validation failed: code=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
 		}
 	})

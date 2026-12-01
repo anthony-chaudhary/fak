@@ -67,7 +67,38 @@ usage:
 
 Start here if you have never run a fak benchmark:
   fak benchmarks list --offline              the benchmarks that run NOW with no weights, GPU, dataset, or key
+
+LEVEL: SMOKE marks a mock/synthetic check (an offline micro/component check,
+rollup, or converter). A SMOKE bench guards a boundary and does NOT produce a
+headline hardware or graded-task number; only serving and e2e benches do.
 `)
+}
+
+// benchLevelLabel is the short LEVEL column value. The zero value is SMOKE, so
+// an unannotated bench is never shown as a headline number.
+func benchLevelLabel(l benchcatalog.Level) string {
+	switch l {
+	case benchcatalog.LevelServing:
+		return "serving"
+	case benchcatalog.LevelE2E:
+		return "e2e"
+	default:
+		return "SMOKE"
+	}
+}
+
+// benchSmokeRunWarning is the stderr line `fak benchmarks run` prints before a
+// LEVEL SMOKE bench. stderr keeps stdout machine-parseable for receipt verbs.
+func benchSmokeRunWarning(name string) string {
+	return fmt.Sprintf("WARNING: fak benchmarks run %s is LEVEL SMOKE: a mock/synthetic check. Its output is NOT a headline hardware or graded-task number.\n", name)
+}
+
+// benchLevelMeaning spells out what a level means for the reader of a result.
+func benchLevelMeaning(l benchcatalog.Level) string {
+	if l == benchcatalog.LevelSmoke {
+		return "SMOKE (mock/synthetic check: guards a boundary, NOT a headline hardware or graded-task number)"
+	}
+	return benchLevelLabel(l)
 }
 
 // benchmarksList prints the catalog as a table (or JSON). The table is the
@@ -103,12 +134,21 @@ func benchmarksList(stdout, stderr io.Writer, argv []string) int {
 	if !offlineOnly {
 		fmt.Fprintf(stdout, "Tip: `fak benchmarks list --offline` for the zero-asset set; `fak benchmarks describe <name>` for one.\n")
 	}
+	smoke := 0
+	for _, b := range list {
+		if b.Level == benchcatalog.LevelSmoke {
+			smoke++
+		}
+	}
+	if smoke > 0 {
+		fmt.Fprintf(stdout, "WARNING: %d of %d benchmarks are LEVEL SMOKE (mock/synthetic checks). They do NOT produce a headline hardware or graded-task number.\n", smoke, len(list))
+	}
 	fmt.Fprintln(stdout)
 
 	tw := tabwriter.NewWriter(stdout, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "NAME\tKIND\tNEEDS\tWHAT IT MEASURES")
+	fmt.Fprintln(tw, "NAME\tKIND\tNEEDS\tLEVEL\tWHAT IT MEASURES")
 	for _, b := range list {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", b.Name, b.Kind, b.Need, truncate(b.Summary, 72))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", b.Name, b.Kind, b.Need, benchLevelLabel(b.Level), truncate(b.Summary, 72))
 	}
 	_ = tw.Flush()
 	return 0
@@ -132,6 +172,7 @@ func benchmarksDescribe(stdout, stderr io.Writer, argv []string) int {
 	}
 
 	fmt.Fprintf(stdout, "%s  (%s, needs: %s)\n", b.Name, b.Kind, b.Need)
+	fmt.Fprintf(stdout, "Level: %s\n", benchLevelMeaning(b.Level))
 	fmt.Fprintf(stdout, "%s\n\n", b.Summary)
 	fmt.Fprintf(stdout, "Run:\n  %s\n", b.Run)
 	if len(b.Flags) > 0 {
@@ -274,6 +315,9 @@ func benchmarksRun(stdout, stderr io.Writer, argv []string) int {
 	if !ok {
 		fmt.Fprintf(stderr, "fak benchmarks: no benchmark named %q. Run `fak benchmarks list`.\n", name)
 		return 1
+	}
+	if b.Level == benchcatalog.LevelSmoke {
+		fmt.Fprint(stderr, benchSmokeRunWarning(b.Name))
 	}
 	if receiptPath != "" || b.Environment != nil {
 		if receiptPath == "" {
