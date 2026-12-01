@@ -1270,7 +1270,7 @@ func (s *Server) TransientWireErrorSnapshot() uint64 {
 }
 
 // UpstreamErrorKindsSnapshot returns a copy of the FULL cumulative upstream-error tally by
-// kind — every label upstreamErrorKind mints ("stalled", "oom", "unreachable",
+// kind — every label upstreamErrorKind mints ("stalled", "oom", "unreachable", "idle_reset",
 // "rate_limited", "auth", "forbidden", "overloaded", "status_4xx", "status_5xx",
 // "transport", "other"), not the two-kind rotation subset (RotationEvidenceSnapshot) or the
 // single transport scalar (TransientWireErrorSnapshot). It is the accessor the durable

@@ -1156,6 +1156,7 @@ func (p *HTTPPlanner) completeOnce(ctx context.Context, messages []Message, tool
 		if call.responsesStreamed {
 			req.Header.Set("Accept", "text/event-stream")
 		}
+		rs.markAttemptStart()
 		resp, err := p.Client.Do(req)
 		finishProvider(providerResponseStatus(resp), err)
 		if err != nil {

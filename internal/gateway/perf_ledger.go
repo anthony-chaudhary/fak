@@ -448,6 +448,7 @@ const statusClientClosedRequest = 499
 func perfErrorClass(ctx context.Context, err error) string {
 	var stalled *agent.UpstreamStalledError
 	var unreachable *agent.UpstreamUnreachableError
+	var idleReset *agent.UpstreamIdleResetError
 	var upstreamStatus *agent.UpstreamStatusError
 	// Typed upstream failures win over a canceled ctx: the gateway may cancel the
 	// turn's context itself while unwinding a stall, which is not a client cancel.
@@ -462,6 +463,8 @@ func perfErrorClass(ctx context.Context, err error) string {
 		return perfledger.ErrorDeadline
 	case errors.As(err, &unreachable):
 		return perfledger.ErrorUpstreamUnreachable
+	case errors.As(err, &idleReset):
+		return perfledger.ErrorUpstreamIdleReset
 	case errors.As(err, &upstreamStatus):
 		return perfledger.ErrorUpstreamStatus
 	case ctx != nil && errors.Is(ctx.Err(), context.Canceled):

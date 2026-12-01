@@ -388,8 +388,11 @@ const (
 	ErrorStall               = "stall"
 	ErrorDeadline            = "deadline"
 	ErrorUpstreamUnreachable = "upstream_unreachable"
-	ErrorUpstreamStatus      = "upstream_status"
-	ErrorUpstream            = "upstream_error"
+	// ErrorUpstreamIdleReset marks a reachable upstream that reset an accepted, silent
+	// connection before any header (likely a proxy idle timeout during prefill).
+	ErrorUpstreamIdleReset = "upstream_idle_reset"
+	ErrorUpstreamStatus    = "upstream_status"
+	ErrorUpstream          = "upstream_error"
 	// ErrorClientWriteTimeout marks a buffered turn that outlived the http.Server
 	// WriteTimeout: the gateway finished (or failed) it, but the connection was already
 	// past its write deadline, so the client received no status and no body.
@@ -401,7 +404,7 @@ const (
 // ErrorClasses is the closed Record.Error vocabulary in render order.
 var ErrorClasses = []string{
 	ErrorClientCanceled, ErrorClientWrite, ErrorFirstTokenTimeout, ErrorStall, ErrorDeadline,
-	ErrorUpstreamUnreachable, ErrorUpstreamStatus, ErrorUpstream, ErrorClientWriteTimeout,
+	ErrorUpstreamUnreachable, ErrorUpstreamIdleReset, ErrorUpstreamStatus, ErrorUpstream, ErrorClientWriteTimeout,
 }
 
 // NewFailureRecord builds the row for a turn that failed before completing. It

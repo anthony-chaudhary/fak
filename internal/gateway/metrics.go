@@ -809,6 +809,12 @@ func upstreamErrorKind(err error) string {
 	if errors.As(err, &ue) {
 		return "unreachable"
 	}
+	// A reset after a silent wait: the upstream was reachable, so this is not "unreachable".
+	// Lockstep with upstreamErrorStatus's upstream_idle_reset arm.
+	var ir *agent.UpstreamIdleResetError
+	if errors.As(err, &ir) {
+		return "idle_reset"
+	}
 	var se *agent.UpstreamStatusError
 	if errors.As(err, &se) {
 		// Split the operationally-distinct 4xx conditions into their own kinds so a

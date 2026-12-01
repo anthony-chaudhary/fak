@@ -322,6 +322,8 @@ func debugErrorReason(err error) string {
 		return "stalled"
 	case "unreachable":
 		return "unreachable"
+	case "idle_reset":
+		return "idle_reset"
 	case "rate_limited":
 		return "rate_limited"
 	case "auth":

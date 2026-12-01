@@ -148,6 +148,7 @@ func (p *HTTPPlanner) StreamAnthropicRaw(ctx context.Context, rawBody []byte, ap
 		finishProvider := BeginProviderCall(req)
 		req.Header.Set("Accept", "text/event-stream")
 
+		rs.markAttemptStart()
 		r, derr := p.streamingClient().Do(req)
 		finishProvider(providerResponseStatus(r), derr)
 		if derr != nil {

@@ -188,7 +188,20 @@ type retryState struct {
 	// one-shot flag that makes the next waitBeforeAttempt skip its backoff sleep.
 	earlyCloses    int
 	immediateRetry bool
+
+	// attemptStart is when the current Client.Do began. A pre-header close that arrives
+	// idleResetMinSilence or more after it came from an accepted connection that sat silent,
+	// which points at a proxy idle timeout rather than a dead far end. idleResets counts
+	// those: the first earns one normal backoff retry, the second fails as
+	// UpstreamIdleResetError. A zero attemptStart reads as an immediate close.
+	attemptStart    time.Time
+	idleResets      int
+	lastIdleSilence time.Duration
 }
+
+// markAttemptStart stamps the start of a Client.Do so classifyDoError can tell an
+// immediate pre-header close from one after a long silent wait.
+func (s *retryState) markAttemptStart() { s.attemptStart = time.Now() }
 
 // waitBeforeAttempt applies the common between-attempt wait. Under serial
 // dispatch, every pass also consumes an admitted attempt opportunity, including

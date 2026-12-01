@@ -120,6 +120,14 @@ func upstreamErrorStatus(err error) (status int, code, msg string) {
 		return http.StatusBadGateway, "upstream_unreachable",
 			"upstream unreachable — check that --base-url points at a running server"
 	}
+	// An upstream (or a proxy in front of it) that accepted the request, held it silent, then
+	// reset it before any header. The base URL is reachable, so pointing at --base-url would
+	// mislead; the usual cause is a proxy/tunnel idle timeout shorter than the prefill.
+	var ir *agent.UpstreamIdleResetError
+	if errors.As(err, &ir) {
+		return http.StatusBadGateway, "upstream_idle_reset",
+			"upstream reset the connection after a silent wait with no response headers — likely a proxy or tunnel idle timeout during a long prefill; raise that proxy's idle/read timeout"
+	}
 	// An upstream that opened the stream then went SILENT mid-turn (the idle-deadline trip in
 	// the streaming planner). This is a timeout, not a generic upstream failure: 504 Gateway
 	// Timeout with a distinct code so a client/harness can tell a stalled provider apart from a

@@ -84,12 +84,35 @@ func classifyDoError(err error, rs *retryState) error {
 		return &UpstreamUnreachableError{Err: err}
 	}
 	if preHeaderCloseError(err) {
-		// The peer accepted and then closed before sending headers. A live upstream that is
-		// merely slow never gets here (its read just waits), so this is a dead far end, e.g.
-		// an ssh -L tunnel with no server behind it. Allow ONE immediate resend, then fail.
+		if silence := rs.attemptSilence(); silence >= idleResetMinSilence {
+			// The peer accepted, stayed silent for a while, then closed before headers. A
+			// dead far end closes at once, so this is most likely a live proxy or tunnel
+			// dropping an idle connection during a long prefill. It gets ONE normal
+			// backoff retry (no immediate resend), then fails under its own class so the
+			// client is not told to check --base-url.
+			rs.idleResets++
+			rs.lastIdleSilence = silence
+			idle := &UpstreamIdleResetError{Err: err, Silence: silence}
+			if rs.idleResets > 1 {
+				return idle
+			}
+			// Record the typed error so a budget that runs out on this attempt still
+			// surfaces the idle-reset class through exhausted().
+			rs.noteTransportGlitch(idle)
+			return nil
+		}
+		// The peer accepted and then closed at once, before sending headers. A live upstream
+		// that is merely slow never gets here (its read just waits), so this is a dead far
+		// end, e.g. an ssh -L tunnel with no server behind it. Allow ONE immediate resend,
+		// then fail.
 		rs.earlyCloses++
 		rs.noteTransportGlitch(err)
 		if rs.earlyCloses > 1 {
+			if rs.idleResets > 0 {
+				// An earlier attempt was accepted and held silent, so the upstream is
+				// reachable: keep the idle-reset class instead of "check --base-url".
+				return &UpstreamIdleResetError{Err: err, Silence: rs.lastIdleSilence}
+			}
 			return &UpstreamUnreachableError{Err: err}
 		}
 		rs.immediateRetry = true
@@ -97,6 +120,24 @@ func classifyDoError(err error, rs *retryState) error {
 	}
 	rs.noteTransportGlitch(err)
 	return nil
+}
+
+// idleResetMinSilence splits a pre-header close into two cases. Below it, the close came
+// right after connect (a dead tunnel far end: fail fast as unreachable). At or above it,
+// the upstream accepted and held the connection silent first (likely a proxy idle timeout
+// during prefill). A dead ssh -L far end whose target refuses closes within one
+// channel-open round trip, well under this bound. A blackholed target can hold the channel
+// until sshd's connect timeout and then reads as an idle reset; that costs one backoff
+// retry, not the old multi-minute stall. Tests lower it to keep the delayed-close case fast.
+var idleResetMinSilence = 5 * time.Second
+
+// attemptSilence is how long the current Client.Do ran before it failed. It returns 0 when
+// no attempt start was stamped, so an unstamped caller keeps the immediate-close path.
+func (s *retryState) attemptSilence() time.Duration {
+	if s == nil || s.attemptStart.IsZero() {
+		return 0
+	}
+	return time.Since(s.attemptStart)
 }
 
 // preHeaderCloseError reports a transport failure that means the peer closed the

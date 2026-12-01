@@ -870,6 +870,7 @@ func (p *HTTPPlanner) streamConnect(ctx context.Context, call *upstreamCall) (*h
 		call.applyHeaders(req)
 		finishProvider := BeginProviderCall(req)
 		req.Header.Set("Accept", "text/event-stream")
+		rs.markAttemptStart()
 		r, err := p.streamingClient().Do(req)
 		finishProvider(providerResponseStatus(r), err)
 		if err != nil {

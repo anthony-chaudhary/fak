@@ -153,7 +153,7 @@ type Counters struct {
 
 	// UpstreamErrorKinds is the per-KIND breakdown of upstream/planner turn failures
 	// (#5487), keyed by the closed vocabulary the gateway's single classifier
-	// (gateway.upstreamErrorKind) already returns: "stalled", "oom", "unreachable",
+	// (gateway.upstreamErrorKind) already returns: "stalled", "oom", "unreachable", "idle_reset",
 	// "rate_limited", "auth", "forbidden", "overloaded", "status_4xx", "status_5xx",
 	// "transport", "other". It is OBSERVED at the upstream boundary and relayed — a
 	// nonzero count here is not a fak fault.

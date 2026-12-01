@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/httptrust"
 )
@@ -72,3 +73,23 @@ func (e *UpstreamUnreachableError) Error() string {
 
 // Unwrap returns the underlying dial-time transport error for errors.Is/As.
 func (e *UpstreamUnreachableError) Unwrap() error { return e.Err }
+
+// UpstreamIdleResetError is returned when the upstream accepted the request, held the
+// connection silent for at least Silence, and then reset or closed it before sending any
+// response header. A dead tunnel far end closes at once and stays UpstreamUnreachableError.
+// A close this late usually means a live proxy or tunnel hit its idle timeout while the
+// model was still in a long prefill, so the base URL is fine. The gateway gives it its own
+// code ("upstream_idle_reset") and points the operator at the proxy's idle or read timeout.
+type UpstreamIdleResetError struct {
+	Err     error
+	Silence time.Duration
+}
+
+// Error formats the silence and the underlying transport cause.
+func (e *UpstreamIdleResetError) Error() string {
+	return fmt.Sprintf("planner: upstream reset an accepted connection after %s with no response headers (likely a proxy idle timeout during prefill): %v",
+		e.Silence.Round(time.Second), e.Err)
+}
+
+// Unwrap returns the underlying transport error for errors.Is/As.
+func (e *UpstreamIdleResetError) Unwrap() error { return e.Err }

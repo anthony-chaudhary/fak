@@ -202,6 +202,10 @@ func isFailoverEligibleError(err error) bool {
 	if errors.As(err, &ue) {
 		return true
 	}
+	var ir *agent.UpstreamIdleResetError
+	if errors.As(err, &ir) {
+		return true
+	}
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return true
 	}
