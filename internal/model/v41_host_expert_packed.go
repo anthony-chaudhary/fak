@@ -12,11 +12,14 @@ import (
 // dequantized into a per-task buffer, reduced with fdot, and the rows are
 // split across workers.
 //
-// Bit identity: expertWeightF32Into writes row o as kQuantDequantSuperBlock over
-// the row's blocks, and matRows/parMatRows reduce it as fdot(row, x). This
-// kernel calls the same dequant into a buffer of the same length and the same
-// fdot. Each row belongs to exactly one worker, so the worker count changes
-// nothing. Mapped (FAK_GGUF_MMAP) faults are borrowed page-cache views, so a warm
+// Bit identity: for IQ2_XXS each row is iq2xxsDeviceOrderRowDot, the device
+// kernel's own order (v41_host_expert_device_order.go), so a host-computed
+// spilled expert matches the device route bit for bit. Every other kind keeps
+// the host f32 triple's order: expertWeightF32Into writes row o as
+// kQuantDequantSuperBlock over the row's blocks, and matRows/parMatRows reduce
+// it as fdot(row, x); this kernel calls the same dequant into a buffer of the
+// same length and the same fdot. Each row belongs to exactly one worker, so the
+// worker count changes nothing. Mapped (FAK_GGUF_MMAP) faults are borrowed page-cache views, so a warm
 // expert costs no disk read and no copy: the packed bytes are all it touches.
 
 // hostExpertPackedConfig is the per-model opt-in. workers == 0 is off. It is
@@ -29,7 +32,8 @@ type hostExpertPackedConfig struct {
 // SetHostExpertPackedGEMV selects the packed host GEMV for tier-faulted V4.1
 // routed experts on the incremental decode path. workers <= 0 means the
 // process worker budget; call ClearHostExpertPackedGEMV to restore the f32
-// triple. Results are bit-identical either way; only time and memory change.
+// triple. IQ2_XXS rows follow the device kernel's order, so they can differ from
+// the f32 triple in the last bits; every other kind is bit-identical to it.
 // Call it before inference, not concurrently with a forward pass.
 func (m *Model) SetHostExpertPackedGEMV(workers int) {
 	if m == nil {
@@ -73,7 +77,8 @@ const hostPackedMinWork = 1 << 16
 
 // kQuantPackedRowsInto writes y[o] = fdot(dequant(row o), x) for every row of
 // q, split across workers. It is bit-identical to
-// matRows(expertWeightF32Into(q), x) for any worker count. bufs is reusable
+// matRows(expertWeightF32Into(q), x) for any worker count, except IQ2_XXS,
+// whose rows are iq2xxsDeviceOrderRowDot (bit-identical to the device GEMV). bufs is reusable
 // scratch; the grown slice is returned.
 func kQuantPackedRowsInto(q *kQuantTensor, x, y []float32, workers int, bufs []float32) []float32 {
 	q.ensureRawCPU("routed-expert packed host GEMV")
@@ -95,9 +100,14 @@ func kQuantPackedRowsInto(q *kQuantTensor, x, y []float32, workers int, bufs []f
 		bufs = make([]float32, need)
 	}
 	bufs = bufs[:workers*q.in]
+	deviceOrder := hostPackedDeviceOrderKind(q.kind)
 	rowRange := func(buf []float32, lo, hi int) {
 		for o := lo; o < hi; o++ {
 			raw := q.raw[o*rb : (o+1)*rb]
+			if deviceOrder {
+				y[o] = iq2xxsDeviceOrderRowDot(raw, x)
+				continue
+			}
 			for b := 0; b < q.nblk; b++ {
 				kQuantDequantSuperBlock(buf[b*bw:(b+1)*bw], raw[b*bb:(b+1)*bb], q.kind)
 			}

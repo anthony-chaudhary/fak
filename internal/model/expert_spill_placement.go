@@ -462,12 +462,56 @@ func (s *Session) expertSpilledTransient(name string) bool {
 }
 
 // expertSpilledHostCompute reports whether a graded spilled pick is computed on the HOST instead of
-// uploaded transiently: true only when the model opted into the packed host GEMV
-// (SetHostExpertPackedGEMV). The device seams then decline the pick, and the V4.1 host triple runs
-// the packed multithreaded projection over the tier's host-retained bytes, as llama.cpp's
-// --n-cpu-moe computes its spilled experts on the CPU. With the GEMV off, the transient upload stays.
+// uploaded transiently. It is true only when all three hold:
+//   - the model opted into the packed host GEMV (SetHostExpertPackedGEMV);
+//   - the session is inside stepV41's single-token decode (expertHostDecodeStep), the only route
+//     whose host fallback is the packed decode triple (v41DecodeHostTriple);
+//   - the pick's layer has a bit-exact device-order host kernel
+//     (ExpertCheckpointTier.deviceOrderHostExpert: IQ2_XXS today).
+//
+// The device seams then decline the pick, and the V4.1 host triple runs the packed multithreaded
+// projection over the tier's host-retained bytes, as llama.cpp's --n-cpu-moe computes its spilled
+// experts on the CPU. Everything else keeps the transient upload, so host compute never changes
+// the greedy output.
 func (s *Session) expertSpilledHostCompute(name string) bool {
-	return s.expertSpilledTransient(name) && s.M != nil && s.M.HostExpertPackedWorkers() > 0
+	return s.expertSpilledTransient(name) && s.expertHostDecodeStep && s.M != nil &&
+		s.M.HostExpertPackedWorkers() > 0 && s.M.hostPackedTierOnly(name) && s.M.expertCheckpoint.deviceOrderHostExpert(name)
+}
+
+// hostPackedTierOnly mirrors the packed decode plan's per-name admission for all three
+// projections of name's expert: a manifest or resident hit on any of them makes the packed plan
+// decline, so neither seam may decline either.
+func (m *Model) hostPackedTierOnly(name string) bool {
+	for _, n := range expertProjectionSiblings(name) {
+		if _, present := m.manifest[n]; present {
+			return false
+		}
+		if _, _, resident := m.residentShape(n); resident {
+			return false
+		}
+		if !m.expertCheckpoint.Has(n) {
+			return false
+		}
+	}
+	return true
+}
+
+// expertProjectionSiblings returns the gate, up and down names of the expert that name belongs to,
+// for both the V4.1 spelling (w1/w3/w2) and the gate_proj/up_proj/down_proj spelling. An
+// unrecognized name returns just itself.
+func expertProjectionSiblings(name string) []string {
+	for _, set := range [...][3]string{
+		{".w1.weight", ".w3.weight", ".w2.weight"},
+		{".gate_proj.weight", ".up_proj.weight", ".down_proj.weight"},
+	} {
+		for _, suffix := range set {
+			if strings.HasSuffix(name, suffix) {
+				stem := name[:len(name)-len(suffix)]
+				return []string{stem + set[0], stem + set[1], stem + set[2]}
+			}
+		}
+	}
+	return []string{name}
 }
 
 // SpilledLayerOrdinals returns the MoE layer ordinals this placement moves to host RAM, ascending.

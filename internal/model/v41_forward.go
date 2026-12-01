@@ -928,6 +928,8 @@ func (s *Session) stepV41(id int) []float32 {
 						logits = nil
 					}
 				}()
+				s.expertHostDecodeStep = true
+				defer func() { s.expertHostDecodeStep = false }()
 				logits, _, err = s.M.forwardV41StepAdmitted(id, s.v41State(), &v41ProjScratch{})
 				bodyComplete = true
 			}()

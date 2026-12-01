@@ -208,6 +208,31 @@ func ncpumoeTierFixture(t *testing.T, hostBytes int64) (*ExpertCheckpointTier, i
 	return tier, stride
 }
 
+// ncpumoeQuantTier indexes gate, up and down for one expert per layer in the given encoding, one
+// super-block row each, so the tier reports each projection's quant without any payload IO.
+func ncpumoeQuantTier(t *testing.T, layers int, quant ExpertCheckpointQuant) *ExpertCheckpointTier {
+	t.Helper()
+	_, stride, ok := quant.blockGeometry()
+	if !ok {
+		t.Fatalf("no block geometry for %v", quant)
+	}
+	data := make([]byte, layers*3*stride)
+	tier := NewExpertCheckpointTier(0)
+	var fused []FusedExpertTensor
+	for layer := 0; layer < layers; layer++ {
+		for p, proj := range []string{"gate_proj", "up_proj", "down_proj"} {
+			fused = append(fused, FusedExpertTensor{
+				Name: fmt.Sprintf("blk.%d.%s_exps.weight", layer, proj), Layer: layer, Proj: proj,
+				Quant: quant, Experts: 1, Rows: 1, Cols: qkK, Offset: int64((layer*3 + p) * stride),
+			})
+		}
+	}
+	if err := tier.AddShard(bytes.NewReader(data), int64(len(data)), fused); err != nil {
+		t.Fatalf("index %v tier: %v", quant, err)
+	}
+	return tier
+}
+
 // TestCPUOffloadTierRetainsOnlySpilledLayers: with the graded set {0}, faulting one expert from each
 // layer retains only layer 0's bytes in the host pool. Layer 1 streams through and is never charged.
 func TestCPUOffloadTierRetainsOnlySpilledLayers(t *testing.T) {
@@ -390,11 +415,67 @@ func TestCPUOffloadNCPUMoEPackedHostGEMVDeclinesSpilledSeam(t *testing.T) {
 		return ok, dok
 	}
 	m.SetHostExpertPackedGEMV(2)
-	if g, d := seams(0); g || d {
-		t.Fatalf("packed host GEMV on: spilled layer 0 seams handled (gate/up=%v down=%v), want both declined", g, d)
+	// A spilled layer whose tier encoding has no device-order host kernel keeps the transient
+	// upload even with the GEMV on: host compute must never change the greedy output.
+	s.expertHostDecodeStep = true
+	m.expertCheckpoint = ncpumoeQuantTier(t, L, ExpertCheckpointQ4K)
+	if g, d := seams(0); !g || !d {
+		t.Fatalf("packed host GEMV on, Q4_K tier: spilled layer 0 seams declined (gate/up=%v down=%v), want transient upload", g, d)
 	}
+	// Outside stepV41's single-token decode (prefill, suffix, verify) the seams keep the device:
+	// those routes' host fallbacks are not in the device kernel's order.
+	s.expertHostDecodeStep = false
+	m.expertCheckpoint = ncpumoeQuantTier(t, L, ExpertCheckpointIQ2XXS)
+	if g, d := seams(0); !g || !d {
+		t.Fatalf("packed host GEMV on, outside decode: spilled layer 0 seams declined (gate/up=%v down=%v), want transient upload", g, d)
+	}
+	s.expertHostDecodeStep = true
 	if g, d := seams(1); !g || !d {
 		t.Fatalf("packed host GEMV on: resident layer 1 seams declined (gate/up=%v down=%v), want device", g, d)
+	}
+	// The guard mirrors the packed plan: a resident copy makes the plan decline, so the seam must
+	// not decline either. With the layer tier-only, a decode-step pick is host-computed.
+	gate := expertName(0, 0, "gate_proj.weight")
+	if s.expertSpilledHostCompute(gate) {
+		t.Fatal("resident spilled expert selected host compute; the packed plan would decline it")
+	}
+	manifest, q4k := map[string]tensorMeta{}, map[string]*q4kTensor{}
+	for _, suffix := range []string{"gate_proj.weight", "up_proj.weight", "down_proj.weight"} {
+		n := expertName(0, 0, suffix)
+		if meta, ok := m.manifest[n]; ok {
+			manifest[n] = meta
+			delete(m.manifest, n)
+		}
+		q4k[n] = m.q4kw[n]
+		delete(m.q4kw, n)
+	}
+	if !s.expertSpilledHostCompute(gate) {
+		t.Fatal("tier-only IQ2_XXS spilled expert in a decode step did not select host compute")
+	}
+	// A resident sibling (here the down projection) makes the plan decline the whole expert, so the
+	// gate seam must not decline either.
+	down := expertName(0, 0, "down_proj.weight")
+	m.q4kw[down] = q4k[down]
+	if s.expertSpilledHostCompute(gate) {
+		t.Fatal("gate selected host compute while its down sibling is resident")
+	}
+	delete(m.q4kw, down)
+	s.expertHostDecodeStep = false
+	if s.expertSpilledHostCompute(gate) {
+		t.Fatal("host compute selected outside a decode step")
+	}
+	m.expertCheckpoint = ncpumoeQuantTier(t, L, ExpertCheckpointQ4K)
+	s.expertHostDecodeStep = true
+	if s.expertSpilledHostCompute(gate) {
+		t.Fatal("Q4_K spilled expert selected host compute without a device-order kernel")
+	}
+	s.expertHostDecodeStep = false
+	m.expertCheckpoint = nil
+	for n, meta := range manifest {
+		m.manifest[n] = meta
+	}
+	for n, qt := range q4k {
+		m.q4kw[n] = qt
 	}
 	m.ClearHostExpertPackedGEMV()
 	if g, d := seams(0); !g || !d {

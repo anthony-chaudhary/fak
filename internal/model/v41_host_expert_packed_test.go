@@ -82,7 +82,8 @@ func requireSameBits(t *testing.T, label string, got, want []float32) {
 }
 
 // The packed kernel must equal the historical host math, f32 expansion then
-// matRows, bit for bit, at every worker count.
+// matRows, bit for bit, at every worker count. IQ2_XXS is the exception: it
+// must equal the device kernel's order (iq2xxsDeviceOrderRowDot) instead.
 //
 // fak-test:runtime fast est=300ms lane=default
 func TestHostExpertPackedRowsBitIdenticalIQ2XXSFamily(t *testing.T) {
@@ -97,6 +98,12 @@ func TestHostExpertPackedRowsBitIdenticalIQ2XXSFamily(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := matRows(f32, x, out, in)
+			if hostPackedDeviceOrderKind(tc.kind) {
+				rb := q.rowBytes()
+				for o := range want {
+					want[o] = iq2xxsDeviceOrderRowDot(q.raw[o*rb:(o+1)*rb], x)
+				}
+			}
 			var bufs []float32
 			for _, workers := range []int{1, 2, 3, 7, 16, 64} {
 				got := make([]float32, out)
@@ -136,7 +143,9 @@ func hostPackedExpertModel(t *testing.T, quant ExpertCheckpointQuant, kind kQuan
 
 // The decode host triple, swapped for the packed projection, must publish the
 // same routed-expert output bits as the f32 triple, never materialize the f32
-// blocks, and never reopen the device down seam the triple path skips.
+// blocks, and never reopen the device down seam the triple path skips. IQ2_XXS
+// follows the device order instead of the f32 triple, so there the reference is
+// the one-worker packed decode and the check is worker invariance.
 //
 // fak-test:runtime fast est=2s lane=default
 func TestHostExpertPackedDecodeMatchesF32TripleIQ2XXSFamily(t *testing.T) {
@@ -173,7 +182,11 @@ func TestHostExpertPackedDecodeMatchesF32TripleIQ2XXSFamily(t *testing.T) {
 				return y, scratch
 			}
 			for _, stem := range []string{"ffn.experts.0", "ffn.experts.1"} {
-				want, _ := run(stem, 0)
+				refWorkers := 0
+				if hostPackedDeviceOrderKind(tc.kind) {
+					refWorkers = 1
+				}
+				want, _ := run(stem, refWorkers)
 				for _, workers := range []int{1, 4, runtime.GOMAXPROCS(0)} {
 					got, scratch := run(stem, workers)
 					requireSameBits(t, fmt.Sprintf("%s %s workers=%d", tc.name, stem, workers), got, want)
@@ -289,8 +302,10 @@ func TestHostExpertDequantDestinationIsOneBlockIQ2XXS(t *testing.T) {
 	if _, err := expertWeightF32Into(expertWeight{kq: q}, nil); err != nil {
 		t.Fatal(err)
 	}
+	// The packed IQ2_XXS rows run the device-order dot, which reads the packed bytes directly
+	// and decodes no block, so only the f32 expansion above calls the hook.
 	kQuantPackedRowsInto(q, hostPackedInput(q.in, 0.3), make([]float32, out), 1, nil)
-	if want := 2 * out * nblk; calls != want {
+	if want := out * nblk; calls != want {
 		t.Fatalf("block decodes = %d, want %d", calls, want)
 	}
 }

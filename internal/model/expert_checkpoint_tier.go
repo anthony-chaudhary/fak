@@ -282,6 +282,14 @@ type ExpertCheckpointTier struct {
 	// carries no extra field traffic and fault is byte-identical to the dense-stride path.
 	overlays map[string]*ExpertSparseOverlay
 
+	// deviceOrderLayers caches, per MoE layer, whether every indexed projection has a bit-exact
+	// device-order host kernel and no overlay (deviceOrderHostExpert). deviceOrderIndexed and
+	// deviceOrderOverlays are the index and overlay counts it was built from, so a later AddShard or
+	// SetExpertSparseOverlay rebuilds it.
+	deviceOrderLayers   map[int]bool
+	deviceOrderIndexed  int
+	deviceOrderOverlays int
+
 	// pool bounds the RETAINED host copies. A zero budget retains nothing (every Admit reports
 	// ErrTooLarge and the faulted expert is simply handed to the caller and dropped), which is the
 	// stream-through default.

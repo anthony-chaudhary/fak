@@ -299,6 +299,12 @@ type Session struct {
 	// keep their historical ring path byte-for-byte.
 	expertSpillGraded bool
 
+	// expertHostDecodeStep is true only inside stepV41's incremental single-token decode. A graded
+	// spilled pick is host-computed only then (expertSpilledHostCompute): prefill, suffix and
+	// speculative-verify steps keep the device seams, because their host fallbacks are not in
+	// the device kernel's order.
+	expertHostDecodeStep bool
+
 	// PrecisionPolicy enables dynamic whole-token precision. When set, Prefill/Step
 	// speculatively run the Q8_0 path, inspect the returned distribution, and may roll the
 	// KV cache back to recompute the same token/span in f32. It is additive: nil preserves
