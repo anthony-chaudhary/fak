@@ -247,7 +247,11 @@ func TestDialectToolNormalizationParity(t *testing.T) {
 					t.Errorf("%s route: tool %q reached the planner %d times, want exactly 1", wire, name, count[name])
 					continue
 				}
-				if g := byName[name]; g.Function.Description != w.Function.Description || !reflect.DeepEqual(g.Function.Parameters, w.Function.Parameters) {
+				// The planner-facing schema is key-canonicalized on purpose (prefix-cache
+				// determinism, normalizeHarnessPrefix / CanonicalizeToolDefs), so compare the
+				// schema by canonical JSON rather than by the fixture's authored key order.
+				g := byName[name]
+				if g.Function.Description != w.Function.Description || !reflect.DeepEqual(canonicalizeJSONRaw(g.Function.Parameters), canonicalizeJSONRaw(w.Function.Parameters)) {
 					t.Errorf("%s route: tool %q content = desc=%q params=%s, want desc=%q params=%s", wire, name, g.Function.Description, g.Function.Parameters, w.Function.Description, w.Function.Parameters)
 				}
 			}

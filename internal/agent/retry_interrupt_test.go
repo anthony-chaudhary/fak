@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -77,8 +78,12 @@ func TestComplete_ClientCancelDuringCapWait_CarriesClassification(t *testing.T) 
 // status pending (a pure transport-glitch loop) surfaces the bare context error exactly
 // as before — a genuinely-unclassified failure must still read "error" downstream.
 func TestComplete_ClientCancelDuringGlitchBackoff_StaysBareContextError(t *testing.T) {
-	// A hijack-and-slam server: every attempt dies on a transient transport error
-	// (mid-flight reset/EOF) — never an HTTP status, so lastStatusErr stays nil.
+	// Attempt 1 is a pre-header close (accept-then-slam). That is the dead-far-end shape
+	// 36b792ed9e fails fast on its second occurrence, and its one resend is immediate, so
+	// it never reaches the backoff wait. Attempt 2 is a non-early-close transport glitch
+	// (an unparseable status line): it earns the ordinary backoff, where the cancel lands.
+	// No attempt yields an HTTP status, so lastStatusErr stays nil throughout.
+	var n int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hj, ok := w.(http.Hijacker)
 		if !ok {
@@ -88,7 +93,12 @@ func TestComplete_ClientCancelDuringGlitchBackoff_StaysBareContextError(t *testi
 		if err != nil {
 			t.Fatalf("hijack: %v", err)
 		}
-		conn.Close() // slam the connection: a transient transport error, no HTTP status
+		if atomic.AddInt32(&n, 1) == 1 {
+			conn.Close() // slam the connection: pre-header close, one immediate resend
+			return
+		}
+		_, _ = conn.Write([]byte("NOT-HTTP garbage\r\n\r\n")) // malformed response: transient glitch, no status
+		conn.Close()
 	}))
 	t.Cleanup(srv.Close)
 

@@ -428,6 +428,29 @@ func ReadToolTerminalWakeNextRecords(trace string) []NextRecord {
 	return toolTerminalWakeNext.drain(trace)
 }
 
+var reasoningOnlyNext = newNextMailbox()
+
+// RecordReasoningOnlyNudgeNext lowers one content-free continuation appended after a
+// reasoning-only turn onto the shared interactive Next contract: a user splice that asks
+// the model to continue with a tool call or a final answer.
+func RecordReasoningOnlyNudgeNext(trace, payload string) {
+	trace = strings.TrimSpace(trace)
+	if trace == "" || payload == "" {
+		return
+	}
+	reasoningOnlyNext.file(trace, Move{
+		Kind: MoveContinue, Render: RenderUserSplice,
+		Session: SessionInteractive, Gate: "reasoning-only",
+		Source: "agent-turn-boundary", Payload: payload,
+	}, ApplyResult{Applied: true})
+}
+
+// ReadReasoningOnlyNudgeNextRecords returns and clears independently re-readable
+// reasoning-only nudge Next witnesses for trace.
+func ReadReasoningOnlyNudgeNextRecords(trace string) []NextRecord {
+	return reasoningOnlyNext.drain(trace)
+}
+
 var infraRepromptNext = newNextMailbox()
 
 // RecordInfraRepromptNext lowers one bounded infrastructure re-prompt onto the

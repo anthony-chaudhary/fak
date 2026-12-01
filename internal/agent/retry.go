@@ -107,16 +107,22 @@ func classifyDoError(err error, rs *retryState) error {
 		// then fail.
 		rs.earlyCloses++
 		rs.noteTransportGlitch(err)
-		if rs.earlyCloses > 1 {
-			if rs.idleResets > 0 {
-				// An earlier attempt was accepted and held silent, so the upstream is
-				// reachable: keep the idle-reset class instead of "check --base-url".
-				return &UpstreamIdleResetError{Err: err, Silence: rs.lastIdleSilence}
-			}
-			return &UpstreamUnreachableError{Err: err}
+		if rs.earlyCloses == 1 {
+			rs.immediateRetry = true
+			return nil
 		}
-		rs.immediateRetry = true
-		return nil
+		if rs.lastStatusErr != nil {
+			// A real classified status is already pending (#1358): the early-close verdict
+			// must not shadow it with UpstreamUnreachableError. Keep retrying on the ordinary
+			// backoff so the status still surfaces on exhaustion.
+			return nil
+		}
+		if rs.idleResets > 0 {
+			// An earlier attempt was accepted and held silent, so the upstream is
+			// reachable: keep the idle-reset class instead of "check --base-url".
+			return &UpstreamIdleResetError{Err: err, Silence: rs.lastIdleSilence}
+		}
+		return &UpstreamUnreachableError{Err: err}
 	}
 	rs.noteTransportGlitch(err)
 	return nil

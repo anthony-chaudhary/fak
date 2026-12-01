@@ -641,6 +641,7 @@ func (r *armRunner) requestModel(ctx context.Context, turn, perTurnCap int) (Mes
 		r.reasoningOnlyStreak++
 		r.metrics.ReasoningOnlyRetries++
 		r.retireReasoningOnlyWork(ctx, "reasoning-only turn; retrying")
+		sessionctl.RecordReasoningOnlyNudgeNext(r.cfg.trace, reasoningOnlyNudge)
 		r.messages = append(r.messages, Message{Role: RoleUser, Content: reasoningOnlyNudge})
 		r.cfg.emitProgress(ProgressEvent{Kind: ProgressTurnDone, Turn: turn + 1, Reason: "REASONING_ONLY_TURN"})
 		return Message{}, armTurnContinue, nil
