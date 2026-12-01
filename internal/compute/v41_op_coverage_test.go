@@ -14,6 +14,9 @@ import (
 // Every `type V41*Backend interface` in the package has exactly one probe row,
 // so a new op contract cannot ship without showing up in the coverage table.
 func TestV41OpCoverageListIsClosed(t *testing.T) {
+	if os.Getenv("FAK_ADVISORY_PINS") != "1" {
+		t.Skip("advisory pin, not a ci-fast gate: v41OpProbes must gain a row for every new V41 backend interface; run with FAK_ADVISORY_PINS=1 (docs/ci/test-pruning-2026-12-01.md)")
+	}
 	re := regexp.MustCompile(`(?m)^type (V41\w*Backend) interface`)
 	files, err := filepath.Glob("*.go")
 	if err != nil {

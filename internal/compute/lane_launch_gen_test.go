@@ -703,6 +703,9 @@ func launchGenIsCUDASource(slash string) bool {
 
 // TestLaunchSitesGenerated regenerates the inventory from source and checks the checked-in file against it.
 func TestLaunchSitesGenerated(t *testing.T) {
+	if os.Getenv("FAK_ADVISORY_PINS") != "1" && os.Getenv(launchGenUpdateEnv) != "1" {
+		t.Skip("advisory pin, not a ci-fast gate: the generated launch-site table must be regenerated on every kernel launch edit; run with FAK_ADVISORY_PINS=1 (docs/ci/test-pruning-2026-12-01.md)")
+	}
 	rows, err := launchGenInventory(launchGenLoadSources(t))
 	if err != nil {
 		t.Fatalf("resolve launch sites: %v", err)

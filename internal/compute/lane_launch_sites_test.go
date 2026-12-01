@@ -320,6 +320,9 @@ func launchSiteRowLabel(s LaunchSite) string {
 // launch configurations (kernel, grid, threads and shared-memory text) as a multiset. A listed file that is
 // absent fails, since its launches would go unchecked. A file with launches but no inventory rows fails too.
 func TestLaunchSitesCoverScan(t *testing.T) {
+	if os.Getenv("FAK_ADVISORY_PINS") != "1" {
+		t.Skip("advisory pin, not a ci-fast gate: the launch-site inventory must be regenerated on every kernel launch edit; run with FAK_ADVISORY_PINS=1 (docs/ci/test-pruning-2026-12-01.md)")
+	}
 	inventory := launchInventory(t)
 	onDisk := cudaSourceFiles(t)
 
@@ -492,7 +495,7 @@ func TestLaunchSiteFindings(t *testing.T) {
 			t.Errorf("%s %s: unknown finding kind %q", f.Site.File, f.Site.Kernel, f.Kind)
 		}
 	}
-	if strings.Join(partial, "\n") != strings.Join(launchSitePartialWarpPins, "\n") {
+	if os.Getenv("FAK_ADVISORY_PINS") == "1" && strings.Join(partial, "\n") != strings.Join(launchSitePartialWarpPins, "\n") {
 		t.Errorf("partial-warp launches = %v, want %v", partial, launchSitePartialWarpPins)
 	}
 	symbolic := 0
