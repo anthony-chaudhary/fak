@@ -243,7 +243,9 @@ var kernelTransferNames = map[string]bool{
 // ink2v_q*, and its RMS norms rms.
 func KernelOpClass(name string) string {
 	switch {
-	case kernelTransferNames[name], name == "fak_paged_kv_copy_blocks":
+	case kernelTransferNames[name], name == "fak_paged_kv_copy_blocks",
+		// The V4.1 exact routed batch packs its picked expert rows into one buffer.
+		name == "k_v41x_gather":
 		return KernelOpCopy
 	case strings.Contains(name, "attention"), strings.Contains(name, "fattn"), strings.Contains(name, "attend"),
 		strings.Contains(name, "spec_verify"), strings.Contains(name, "dsa_index"),

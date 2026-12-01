@@ -394,6 +394,8 @@ internal/compute/cuda/v41_embed_gather.cuh	v41_eg_iq4nl_row	32	32	literal	1	0
 internal/compute/cuda/v41_embed_gather.cuh	v41_eg_q2	64	64	literal	blocks<65535?blocks:65535	0
 internal/compute/cuda/v41_embed_gather.cuh	v41_eg_q5	64	64	literal	blocks<65535?blocks:65535	0
 internal/compute/cuda/v41_embed_gather.cuh	v41_eg_rows	64	64	literal	blocks	0
+internal/compute/cuda/v41_exact_routed_batch.cuh	k_v41x_gather	256	256	literal	blocks	0
+internal/compute/cuda/v41_exact_routed_batch.cuh	k_v41x_routed_swiglu	256	256	literal	blocks	0
 internal/compute/cuda/weight_formats.cuh	k_awq_gemm	threads	256	resolved-chain	blocks	0
 internal/compute/cuda/weight_formats.cuh	k_awq_gemv	threads	256	resolved-chain	out	0
 internal/compute/cuda/weight_formats.cuh	k_gptq_gemv	threads	256	resolved-chain	out	0
