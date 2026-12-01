@@ -1357,7 +1357,7 @@ func TestUpServiceContractOnRefusesWhenLaunchdStateUnknown(t *testing.T) {
 func TestUpServiceContractLabelIsVerbatim(t *testing.T) {
 	const label = "dev.up-alt_2"
 	const target = "gui/501/" + label
-	const plist = fakeUpServiceHome + "/Library/LaunchAgents/" + label + ".plist"
+	plist := filepath.Join(fakeUpServiceHome, "Library", "LaunchAgents", label+".plist")
 	f := newFakeUpLaunchdRunning(fakeUpServicePlistArgs)
 	dir := t.TempDir()
 	deps := f.deps(t, dir)

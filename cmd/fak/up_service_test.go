@@ -16,11 +16,14 @@ import (
 )
 
 const (
-	fakeUpServiceUID   = 501
-	fakeUpServiceHome  = "/Users/example"
-	fakeUpServiceTgt   = "gui/501/com.fak.up"
-	fakeUpServicePlist = "/Users/example/Library/LaunchAgents/com.fak.up.plist"
+	fakeUpServiceUID  = 501
+	fakeUpServiceHome = "/Users/example"
+	fakeUpServiceTgt  = "gui/501/com.fak.up"
 )
+
+// fakeUpServicePlist is built with filepath.Join in production, so on Windows
+// it carries backslashes; FromSlash keeps the expectation host-separator-safe.
+var fakeUpServicePlist = filepath.FromSlash("/Users/example/Library/LaunchAgents/com.fak.up.plist")
 
 // The live #13535 shape: the plist on disk gained --gpu-idle-exit 0, but the job
 // launchd loaded before that edit still runs without it.
@@ -165,7 +168,7 @@ func (f *fakeUpLaunchd) deps(t *testing.T, stateDir string) upServiceDeps {
 		executable: func() (string, error) { return "/tmp/fak-test-bin", nil },
 		spawnLapse: func(exe string, args []string, logPath string) (int, error) {
 			f.spawned = append(f.spawned, append([]string{exe}, args...))
-			if filepath.Dir(logPath) != stateDir {
+			if filepath.Dir(logPath) != filepath.Clean(stateDir) {
 				t.Errorf("lapse log %q not under state dir %q", logPath, stateDir)
 			}
 			return 4242, nil
