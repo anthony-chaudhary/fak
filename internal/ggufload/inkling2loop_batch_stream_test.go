@@ -205,10 +205,11 @@ func TestInkling2ResolveServeContext(t *testing.T) {
 	if got := Inkling2ResolveServeContext(m, unknown, 0, unset); got != Inkling2LoopResidentContext {
 		t.Fatalf("unknown free = %d, want %d", got, Inkling2LoopResidentContext)
 	}
-	// Auto on 16 GiB-class GPU (~2.5 GiB free) with f16-capable backend -> 16384.
+	// Auto on 16 GiB-class GPU (~2.5 GiB free) with f16-capable backend auto-climbs
+	// to the exact VRAM fit (bef442cf06), never below the 16384 default.
 	half16G := fakeInk2HalfMemBackend{fakeInk2MemBackend: fakeInk2MemBackend{name: "cuda", total: 16 << 30, free: 2534 << 20, known: true}}
-	if got := Inkling2ResolveServeContext(m, half16G, 0, unset); got != 16384 {
-		t.Fatalf("auto 16GiB f16 backend = %d, want 16384", got)
+	if got := Inkling2ResolveServeContext(m, half16G, 0, unset); got < 16384 || got > Inkling2ResidentCtxFitMax {
+		t.Fatalf("auto 16GiB f16 backend = %d, want in [16384, %d]", got, Inkling2ResidentCtxFitMax)
 	}
 	// Auto on 24-32 GiB-class GPU (>= 8 GiB free) with f16-capable backend scales via fit planner up to 262144.
 	half32G := fakeInk2HalfMemBackend{fakeInk2MemBackend: fakeInk2MemBackend{name: "cuda", total: 32 << 30, free: 12 << 30, known: true}}

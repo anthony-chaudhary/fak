@@ -907,7 +907,9 @@ func inkling2AutoFitCtxFor(m *Inkling2LoopModel, be compute.Backend, free int64,
 	if batched && m.HP.Hidden > 0 {
 		prefillChunk = max(chunk, inkling2PrefillChunkBase)
 	}
-	other := inkling2ResidentOtherBytesFor(m.HP, inkling2ArenaFloats, prefillChunk, 0, inkling2PrefillFP8Enabled(be, lookup))
+	// padK = ExpertWidth: the F32 prefill arenas carry the ExpertWidth padding
+	// (7d037110cc); the auto-fit must reserve it like the envelope budget does.
+	other := inkling2ResidentOtherBytesFor(m.HP, inkling2ArenaFloats, prefillChunk, m.HP.ExpertWidth, inkling2PrefillFP8Enabled(be, lookup))
 	_, left := inkling2ResidentKVBudget(free, other)
 	localDtype, err := inkling2LocalSWAKVDType(be, lookup)
 	if err != nil {

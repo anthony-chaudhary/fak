@@ -50,7 +50,7 @@ func TestInkling2ServeEnvelope(t *testing.T) {
 			wantDefChunk: 512,
 			wantMinChunk: 128,
 			wantMinCtx:   4096,
-			wantMaxCtx:   16384,
+			wantMaxCtx:   Inkling2ResidentCtxFitMax, // auto-climb to exact VRAM fit (bef442cf06)
 			wantMinC:     1,
 			wantMaxC:     4,
 			checkC1Exact: true,
@@ -63,7 +63,7 @@ func TestInkling2ServeEnvelope(t *testing.T) {
 			wantDefChunk: 512,
 			wantMinChunk: 128,
 			wantMinCtx:   4096,
-			wantMaxCtx:   16384,
+			wantMaxCtx:   Inkling2ResidentCtxFitMax, // auto-climb (bef442cf06)
 			wantMinC:     1,
 			wantMaxC:     8,
 			checkC1Exact: true,
@@ -89,7 +89,7 @@ func TestInkling2ServeEnvelope(t *testing.T) {
 			wantDefChunk: 512,
 			wantMinChunk: 128,
 			wantMinCtx:   16384,
-			wantMaxCtx:   16384,
+			wantMaxCtx:   Inkling2ResidentCtxFitMax, // auto-climb (bef442cf06)
 			wantMinC:     2,
 			wantMaxC:     4,
 			checkC1Exact: true,
@@ -102,7 +102,7 @@ func TestInkling2ServeEnvelope(t *testing.T) {
 			wantDefChunk: 512,
 			wantMinChunk: 128,
 			wantMinCtx:   16384,
-			wantMaxCtx:   16384,
+			wantMaxCtx:   Inkling2ResidentCtxFitMax, // auto-climb (bef442cf06)
 			wantMinC:     2,
 			wantMaxC:     8,
 			checkC1Exact: true,
@@ -115,7 +115,7 @@ func TestInkling2ServeEnvelope(t *testing.T) {
 			wantDefChunk: 512,
 			wantMinChunk: 128,
 			wantMinCtx:   16384,
-			wantMaxCtx:   16384,
+			wantMaxCtx:   Inkling2ResidentCtxFitMax, // auto-climb (bef442cf06)
 			wantMinC:     2,
 			wantMaxC:     4,
 			checkC1Exact: true,
