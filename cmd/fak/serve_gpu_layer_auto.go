@@ -32,6 +32,22 @@ type serveAutoGPULayersInputs struct {
 	HostAvail func() (int64, bool)
 	// HostPeak overrides the header estimate of the load's host peak; nil estimates it.
 	HostPeak func() (ggufload.HostLoadPeak, error)
+	// Qwen35SplitPrefill is the --qwen35-split-prefill operator switch. When on, an automatic
+	// qwen35-hybrid split rounds its device band down to a whole number of 4-layer groups.
+	Qwen35SplitPrefill bool
+}
+
+// serveQwen35SplitAlignGPULayers rounds an automatic qwen35-hybrid device band down to a multiple
+// of 4, the group the split-placement sequence op requires (qwen35_split_prefill.go). A band of
+// fewer than 4 layers cannot be aligned and is kept: the route then declines with its typed reason.
+// It changes nothing when the switch is off or the model is not qwen35-hybrid.
+func serveQwen35SplitAlignGPULayers(n int, cfg fakmodel.Config, on bool) int {
+	if !on || !cfg.IsQwen35Hybrid() || n < 4 || n%4 == 0 {
+		return n
+	}
+	aligned := n - n%4
+	fmt.Fprintf(os.Stderr, "fak serve: qwen35 split prefill: rounded auto --gpu-layers %d down to %d (whole 4-layer groups)\n", n, aligned)
+	return aligned
 }
 
 func (in serveAutoGPULayersInputs) hostAvail() (int64, bool) {
@@ -157,7 +173,7 @@ func serveAutoGPULayers(ws *ggufload.WeightSource, be compute.Backend, in serveA
 	if n < 1 {
 		return 0, fmt.Errorf("%w at %d context tokens: %w", errServeAutoGPULayersNoFit, ctx, fullErr)
 	}
-	return n, nil
+	return serveQwen35SplitAlignGPULayers(n, cfg, in.Qwen35SplitPrefill), nil
 }
 
 // serveAutoGPULayersHostAdmission applies the load's own host-peak decision to the split. The
@@ -194,13 +210,14 @@ func (rt *serveRuntime) resolveAutoGPULayers(sf *serveFlags, ws *ggufload.Weight
 		return nil
 	}
 	n, err := serveAutoGPULayers(ws, rt.chatBackend, serveAutoGPULayersInputs{
-		CPUOffloadExperts: sf.cpuOffloadExperts != nil && *sf.cpuOffloadExperts,
-		UseMetal:          rt.useMetal,
-		RequireDevice:     rt.requireDeviceExecution,
-		Ranks:             ranks,
-		RequestedContext:  requestedContext,
-		Path:              path,
-		Getenv:            os.Getenv,
+		CPUOffloadExperts:  sf.cpuOffloadExperts != nil && *sf.cpuOffloadExperts,
+		UseMetal:           rt.useMetal,
+		RequireDevice:      rt.requireDeviceExecution,
+		Ranks:              ranks,
+		RequestedContext:   requestedContext,
+		Path:               path,
+		Getenv:             os.Getenv,
+		Qwen35SplitPrefill: sf.qwen35SplitPrefill != nil && *sf.qwen35SplitPrefill,
 	})
 	if err != nil {
 		return fmt.Errorf("fak serve: fit-with-offload: %w", err)

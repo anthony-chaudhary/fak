@@ -38,7 +38,7 @@ func (rt *serveRuntime) proxyOnlyCompute(sf *serveFlags, getenv func(string) str
 		"backend", "metal", "gpu-layers", "native-gpu-layers", "cpu-offload-experts", "n-cpu-moe", serveExpertRingBytesFlag,
 		"expert-parallel", "tensor-parallel", "cuda-graph", "native-context-tokens", "native-admission-token-budget",
 		"native-compact-history-budget", nativeQwenQ4KPrefillChunkFlag, "native-qwen35-metal-gdn-sequence",
-		"native-q4k-gateup-slab", "native-v41-prefill-sum-readback", "native-v41-engram-lookahead", "kv-precision", "native-prefix-profile", "vulkan-q4k-profile", "vulkan-stage-q4k",
+		"native-q4k-gateup-slab", "native-v41-prefill-sum-readback", "qwen35-split-prefill", "native-v41-engram-lookahead", "kv-precision", "native-prefix-profile", "vulkan-q4k-profile", "vulkan-stage-q4k",
 	} {
 		if sf.isExplicitFlag(name) {
 			return false, nil

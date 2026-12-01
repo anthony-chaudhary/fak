@@ -18,6 +18,7 @@ var (
 	configureNativeVulkanQ4K             = compute.ConfigureVulkanQ4K
 	configureNativeQ4KSlab               = modelengine.SetQ4KGateUpOutputSlab
 	configureNativeV41PrefillSumReadback = model.SetV41PrefillSumReadback
+	configureNativeQwen35SplitPrefill    = model.SetQwen35SplitPrefill
 )
 
 type nativeControlFlags struct {
@@ -37,6 +38,8 @@ type nativeControlConfig struct {
 	VulkanQ4KProfile      bool
 	VulkanStageQ4K        bool
 	V41PrefillSumReadback bool
+	// Qwen35SplitPrefill is the --qwen35-split-prefill switch (default off).
+	Qwen35SplitPrefill bool
 }
 
 func registerNativeControlFlags(fs *flag.FlagSet) nativeControlFlags {
@@ -76,6 +79,7 @@ func applyNativeControls(backend compute.Backend, cfg nativeControlConfig) error
 	configureNativePrefixProfile(cfg.PrefixProfile)
 	configureNativeQ4KSlab(cfg.Planner.Q4KGateUpOutputSlab)
 	configureNativeV41PrefillSumReadback(cfg.V41PrefillSumReadback)
+	configureNativeQwen35SplitPrefill(cfg.Qwen35SplitPrefill)
 	if !cfg.VulkanQ4KProfile && !cfg.VulkanStageQ4K {
 		return nil
 	}
@@ -131,6 +135,7 @@ func serveNativeControlConfig(sf *serveFlags) nativeControlConfig {
 			BatchDecode: true,
 		},
 		V41PrefillSumReadback: sf.nativeV41PrefillSumReadback != nil && *sf.nativeV41PrefillSumReadback,
+		Qwen35SplitPrefill:    sf.qwen35SplitPrefill != nil && *sf.qwen35SplitPrefill,
 		PrefixProfile:         *sf.nativePrefixProfile,
 		VulkanQ4KProfile:      *sf.vulkanQ4KProfile,
 		VulkanStageQ4K:        *sf.vulkanStageQ4K,

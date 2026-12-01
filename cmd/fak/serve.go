@@ -164,6 +164,7 @@ type serveFlags struct {
 	nCPUMoE                      *string
 	expertRingBytes              *string
 	nativeGPULayers              *int
+	qwen35SplitPrefill           *bool
 	nativeQwenQ4KPrefillChunk    *int
 	nativeQwen35MetalGDNSequence *bool
 	nativeQ4KGateUpOutputSlab    *bool
@@ -394,6 +395,7 @@ func newServeFlagSet() (*flag.FlagSet, *serveFlags) {
 	sf.nCPUMoE = fs.String(serveNCPUMoEFlag, "", "with --gguf --backend: GRADE the expert spill instead of taking --cpu-offload-experts' all-or-nothing split (#5628, epic #5606). `auto` sizes the number of host-spilled MoE layers against the device budget compute.DeviceMemoryInfo measures, keeping the rest device-resident behind a bounded expert ring; `N` spills exactly N MoE layers; `off` (the default) is the ungraded placement --cpu-offload-experts alone makes, byte-for-byte. Spelled as llama.cpp spells it, so a working --n-cpu-moe number carries over. A grade that is not auto/off/a count >= 0 REFUSES the launch here, before the multi-minute load — a misspelled grade must never fall back to a placement the operator did not choose. Equivalent to "+agent.ExpertSpillEnv+"; passing the flag WINS over that env var, including an explicit `off`.")
 	sf.nativeGPULayers = fs.Int("gpu-layers", 0, "number of contiguous layers [0, N) to place on the GPU (Backend), with the remainder executing on host CPU; alias for --native-gpu-layers")
 	fs.IntVar(sf.nativeGPULayers, "native-gpu-layers", 0, "number of contiguous layers [0, N) to place on the GPU (Backend), with the remainder executing on host CPU (alias for --gpu-layers)")
+	sf.qwen35SplitPrefill = fs.Bool("qwen35-split-prefill", false, "with a split qwen35-hybrid placement (--gpu-layers N, 0<N<L) on a CUDA backend: run the device band [0,N) as one batched sequence op and the host band as one batched walk, instead of the per-token split loop. N must be a multiple of 4 or the prompt keeps the token loop with a typed decline. The automatic fit-with-offload split is rounded down to a multiple of 4 while this is on. Default off.")
 	sf.metal = fs.Bool("metal", false, "with --gguf (no --base-url), require the Apple-Silicon Metal GPU forward — GPU prefill + GPU-resident Q8 decode (#67, ~0.99x of llama.cpp-Metal on dense Qwen2.5-7B Q8). Apple-Silicon+cgo builds auto-select Metal when a usable device is present; this flag/FAK_METAL=1 makes absence fail loud instead of falling back to CPU. Mutually exclusive with --backend (Metal is the CPU-session seam, not a compute HAL device). Dense Qwen-class Q8 GGUFs only — a MoE/hybrid model (GLM-5.2, GDN) self-declines to CPU decode.")
 	sf.memoryGovernor = fs.Bool("memory-governor", false, "enable dynamic zero-swap memory governor admission on Apple Silicon / Metal serving (auto-enabled with --metal or FAK_MEMORY_GOVERNOR=1)")
 	sf.gpudirectOverflow = fs.Bool("gpudirect-overflow", false, "reserved compatibility flag; GPU Direct overflow is not implemented on this command (default off)")
