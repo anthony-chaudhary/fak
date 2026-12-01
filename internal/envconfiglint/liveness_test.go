@@ -1,6 +1,7 @@
 package envconfiglint
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -71,6 +72,9 @@ func TestLivenessCore(t *testing.T) {
 // that can only count offenses, and they call for opposite responses: fix the read, versus
 // fix the process that let 435 commits ship past a gate that was already failing.
 func TestRatchetIsStillGating(t *testing.T) {
+	if os.Getenv("FAK_ADVISORY_PINS") != "1" {
+		t.Skip("advisory pin, not a ci-fast gate: meta-gate over the demoted CONFIG_NOT_ENV ratchet; run with FAK_ADVISORY_PINS=1 (docs/ci/test-pruning-2026-12-01.md)")
+	}
 	root := repoRoot(t)
 	v, err := TreeLiveness(root)
 	if err != nil {

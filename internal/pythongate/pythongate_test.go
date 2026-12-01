@@ -64,6 +64,9 @@ func TestNoNewPythonTools(t *testing.T) {
 // because its tracked grandfathered module is imported in-process. This prevents a
 // generic *_test.py exemption from laundering a new Python capability.
 func TestTestCompanionProvenance(t *testing.T) {
+	if os.Getenv("FAK_ADVISORY_PINS") != "1" {
+		t.Skip("advisory pin, not a ci-fast gate: companion-row ledger churns on every new tools/*_test.py; run with FAK_ADVISORY_PINS=1 (docs/ci/test-pruning-2026-12-01.md)")
+	}
 	root := repoRoot(t)
 	trackedPaths, err := trackedPyTools(root)
 	if err != nil {

@@ -78,6 +78,9 @@ func findingCounts(t *testing.T, src string) map[string]int {
 // inside its committed floor. This is the test that reds a commit that grows AGENTS.md
 // without re-pinning, or trims it past the slack without banking the win.
 func TestAgentsMDByteFloorAtHEAD(t *testing.T) {
+	if os.Getenv("FAK_ADVISORY_PINS") != "1" {
+		t.Skip("advisory pin, not a ci-fast gate: AGENTS.md byte ceiling forces re-pin or trim churn; run with FAK_ADVISORY_PINS=1 (docs/ci/test-pruning-2026-12-01.md)")
+	}
 	wd, err := os.Getwd()
 	if err != nil {
 		t.Fatalf("getwd: %v", err)

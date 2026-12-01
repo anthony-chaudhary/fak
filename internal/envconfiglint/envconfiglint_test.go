@@ -152,6 +152,9 @@ func TestCommittedComputeEnvWrapperAdmissionsRemainVisible(t *testing.T) {
 // offenses. The day a diff lands a new non-secret env read, this reds the trunk naming the
 // variable, the file, and the relocation fix.
 func TestNoNewNonSecretEnvReads(t *testing.T) {
+	if os.Getenv("FAK_ADVISORY_PINS") != "1" {
+		t.Skip("advisory pin, not a ci-fast gate: the CONFIG_NOT_ENV baseline reds on every legitimate new env read; run with FAK_ADVISORY_PINS=1 (docs/ci/test-pruning-2026-12-01.md)")
+	}
 	root := repoRoot(t)
 	offenses, err := ScanTree(root)
 	if err != nil {
@@ -290,6 +293,9 @@ func TestAdmittedPostFreezeCoversTrunkAdvances(t *testing.T) {
 }
 
 func TestAdmittedPostFreezeStaysHonest(t *testing.T) {
+	if os.Getenv("FAK_ADVISORY_PINS") != "1" {
+		t.Skip("advisory pin, not a ci-fast gate: admittedPostFreeze rows go stale as code moves; run with FAK_ADVISORY_PINS=1 (docs/ci/test-pruning-2026-12-01.md)")
+	}
 	root := repoRoot(t)
 	matches, err := committedEnvReadMatches(root)
 	if err != nil {

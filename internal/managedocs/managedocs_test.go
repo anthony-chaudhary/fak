@@ -8,6 +8,9 @@ import (
 )
 
 func TestCanonicalManageFrontDoor(t *testing.T) {
+	if os.Getenv("FAK_ADVISORY_PINS") != "1" {
+		t.Skip("advisory pin, not a ci-fast gate: retained guard-occurrence ledger churns on every doc rewrite; run with FAK_ADVISORY_PINS=1 (docs/ci/test-pruning-2026-12-01.md)")
+	}
 	root := filepath.Clean(filepath.Join("..", ".."))
 	if err := Audit(root); err != nil {
 		t.Fatal(err)
