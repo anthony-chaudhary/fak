@@ -1456,6 +1456,9 @@ func (s *Session) prefillHALContext(ctx context.Context, ids []int, wantLogits b
 	if len(ids) == 0 {
 		return nil
 	}
+	if logits, ok := s.prefillQwen35SplitRoute(ids, wantLogits); ok {
+		return logits
+	}
 	if result, used, err := s.tryQwen35SequencePrefill(ids, wantLogits); used {
 		if err != nil {
 			s.failBackendForward(-1, "sequence prefill", err)

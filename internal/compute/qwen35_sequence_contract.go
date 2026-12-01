@@ -233,6 +233,11 @@ type Qwen35SequencePrefillRequest struct {
 	// output normalization. Callers must first verify the raw-hidden capability
 	// and consume the device tensor before retiring request resources.
 	CaptureRawHidden bool
+	// SplitBand marks a CaptureRawHidden request that runs only the device layer prefix of a
+	// split placement; the host layers consume its residual rows. A backend advertising
+	// Qwen35SequenceSplitBandPath admits the capture for this request without the MTP opt-in
+	// that otherwise gates raw-hidden rows.
+	SplitBand bool
 	// FeatureLayers requests independent post-FFN residual panels in increasing,
 	// distinct layer order. Verify the exact feature-rows capability first.
 	FeatureLayers []int

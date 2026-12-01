@@ -274,6 +274,8 @@ func(e *CUDAOpError)Error()string{return e.Op}
 const cudaQwen35IQ2SequenceOp="iq2"
 const cudaQ56KMMQOp="q56"
 const Qwen35SequenceRawHiddenPath="qwen35-hybrid-sequence-raw-hidden-v1"
+const Qwen35SequenceSplitBandPath="qwen35-hybrid-sequence-split-band-v1"
+func(c *cudaBackend) Qwen35SequenceSplitBandPath()string{if c!=nil&&c==cudaDev{return Qwen35SequenceSplitBandPath};return ""}
 var cudaDev *cudaBackend
 var activeBackend *cudaBackend
 var qwen35SequenceIQ2Qualification, cudaQ56KMMQQualification bool
@@ -296,7 +298,7 @@ type dtype int
 const F32 dtype=0
 func(dtype)Bytes()int{return 4}
 type Qwen35SequencePrefillRequest struct{
-	CaptureRawHidden,CapturePrefixReplay,NeedAllLogits,NeedLogits bool
+	CaptureRawHidden,CapturePrefixReplay,NeedAllLogits,NeedLogits,SplitBand bool
 	FeatureLayers []int; Hidden int; TokenIDs []int
 	OutputNorm,Output Tensor; RMSNormEpsilon float32
 }

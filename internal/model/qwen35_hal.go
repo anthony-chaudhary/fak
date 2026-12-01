@@ -1260,61 +1260,17 @@ func (s *Session) qwen35SequencePrefillRequestWithEmbedding(ids []int, needLogit
 	return s.qwen35SequencePrefillRequestWithOutput(ids, needLogits, embedding, embeddingRows, embeddingVocab, true)
 }
 
-// buildQwen35HostMetadata builds the stable per-session half of a sequence
-// prefill request: weight descriptors and geometry that do not change between
-// requests. Per-request fields (tokens, position, KV, embedding, logits,
-// capture, output head) are filled by qwen35SequencePrefillRequestWithOutput
-// over the cached template.
-func (s *Session) buildQwen35HostMetadata() compute.Qwen35SequencePrefillRequest {
-	cfg := s.M.Cfg
-	nK, nV, kHd, vHd, _, _, _ := cfg.linearAttnDims()
-	req := compute.Qwen35SequencePrefillRequest{
-		Path:       compute.Qwen35SequencePrefillPath,
-		OutputNorm: s.normWeightHAL("model.norm.weight"),
-		Layers:     make([]compute.Qwen35SequenceLayer, cfg.NumLayers),
-		Hidden:     cfg.HiddenSize, Intermediate: cfg.IntermediateSize, NumHeads: cfg.NumHeads, NumKVHeads: cfg.NumKVHeads,
-		HeadDim: cfg.HeadDim, RotaryDim: cfg.rotaryDim(), NumKeyHeads: nK, NumValueHeads: nV, KeyHeadDim: kHd, ValueHeadDim: vHd,
-		ConvKernel: cfg.LinearConvKernelDim, RMSNormEpsilon: float32(cfg.RMSNormEps), RoPEThetaForLayer: make([]float64, cfg.NumLayers),
-	}
-	for l := 0; l < cfg.NumLayers; l++ {
-		req.RoPEThetaForLayer[l] = cfg.ropeThetaForLayer(l)
-		p := func(suffix string) string { return layerName(l, suffix) }
-		layer := compute.Qwen35SequenceLayer{InputNorm: s.normWeightHAL(p("input_layernorm.weight")), PostNorm: s.normWeightHAL(p("post_attention_layernorm.weight")), Gate: s.matWeightHAL(p("mlp.gate_proj.weight")), Up: s.matWeightHAL(p("mlp.up_proj.weight")), Down: s.matWeightHAL(p("mlp.down_proj.weight"))}
-		if cfg.isLinearAttnLayer(l) {
-			layer.Linear = true
-			layer.GDNInQKV = s.matWeightHAL(p("linear_attn.in_proj_qkv.weight"))
-			layer.GDNInZ = s.matWeightHAL(p("linear_attn.in_proj_z.weight"))
-			layer.GDNInB = s.matWeightHAL(p("linear_attn.in_proj_b.weight"))
-			layer.GDNInA = s.matWeightHAL(p("linear_attn.in_proj_a.weight"))
-			layer.GDNConv = s.weightHAL(p("linear_attn.conv1d.weight"))
-			layer.GDNALog = s.weightHAL(p("linear_attn.A_log"))
-			layer.GDNDTBias = s.weightHAL(p("linear_attn.dt_bias"))
-			layer.GDNNorm = s.weightHAL(p("linear_attn.norm.weight"))
-			layer.GDNOut = s.matWeightHAL(p("linear_attn.out_proj.weight"))
-			layer.GDNOutTiled = s.M.Qwen35OutProjTiled(p("linear_attn.out_proj.weight"))
-		} else {
-			layer.Q = s.matWeightHAL(p("self_attn.q_proj.weight"))
-			layer.K = s.matWeightHAL(p("self_attn.k_proj.weight"))
-			layer.V = s.matWeightHAL(p("self_attn.v_proj.weight"))
-			layer.O = s.matWeightHAL(p("self_attn.o_proj.weight"))
-			if s.M.hasWeight(p("self_attn.q_norm.weight")) {
-				layer.QNorm = s.normWeightHAL(p("self_attn.q_norm.weight"))
-			}
-			if s.M.hasWeight(p("self_attn.k_norm.weight")) {
-				layer.KNorm = s.normWeightHAL(p("self_attn.k_norm.weight"))
-			}
-		}
-		req.Layers[l] = layer
-	}
-	return req
-}
-
 func (s *Session) qwen35SequencePrefillRequest(ids []int, needLogits bool) compute.Qwen35SequencePrefillRequest {
 	return s.qwen35SequencePrefillRequestWithEmbedding(ids, needLogits, s.tokenEmbeddingHAL(), false, 0)
 }
 
 func (s *Session) tryQwen35SequencePrefill(ids []int, needLogits bool) (compute.Qwen35SequencePrefillResult, bool, error) {
 	if s == nil || s.M == nil || s.Backend == nil || !s.M.Cfg.IsQwen35Hybrid() || len(ids) < 2 {
+		return compute.Qwen35SequencePrefillResult{}, false, nil
+	}
+	// A split prompt the split-placement route owns (switch on) keeps the token loop without
+	// a second whole-sequence decline note.
+	if s.splitQwen35PrefillOwnsPrompt(ids) {
 		return compute.Qwen35SequencePrefillResult{}, false, nil
 	}
 	seq, advertised, err := qwen35SequencePrefillBackend(s.Backend)

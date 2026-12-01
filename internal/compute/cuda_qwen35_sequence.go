@@ -71,6 +71,15 @@ func (c *cudaBackend) Qwen35SequenceRawHiddenPath() string {
 	return ""
 }
 
+// Qwen35SequenceSplitBandPath admits raw-hidden capture for a split placement's device layer
+// prefix (SplitBand requests) on the default device, independent of the MTP opt-in.
+func (c *cudaBackend) Qwen35SequenceSplitBandPath() string {
+	if c != nil && c == cudaDev {
+		return Qwen35SequenceSplitBandPath
+	}
+	return ""
+}
+
 // Qwen35SequenceAllLogitsPath advertises the all-row final projection: with
 // NeedAllLogits the result carries a device-resident [tokens, vocab] panel.
 func (*cudaBackend) Qwen35SequenceAllLogitsPath() string { return Qwen35SequenceAllLogitsPath }
@@ -255,7 +264,8 @@ func (c *cudaBackend) validateQwen35SequenceRequestLocked(req Qwen35SequencePref
 }
 
 func (c *cudaBackend) validateQwen35SequenceStoreRequestLocked(req Qwen35SequencePrefillRequest, paged *cudaQwen35PagedSequence) (*cudaKV, error) {
-	if req.CaptureRawHidden && (c.Qwen35SequenceRawHiddenPath() != Qwen35SequenceRawHiddenPath ||
+	if req.CaptureRawHidden && (c.Qwen35SequenceRawHiddenPath() != Qwen35SequenceRawHiddenPath &&
+		!(req.SplitBand && c.Qwen35SequenceSplitBandPath() == Qwen35SequenceSplitBandPath) ||
 		c.capturing || c.graphOnce != nil || req.CapturePrefixReplay || len(req.FeatureLayers) != 0) {
 		return nil, qwen35SequenceFailure("raw-hidden-preflight", -1,
 			"raw-hidden capture requires explicit CUDA MTP admission without graph, prefix replay or feature capture")

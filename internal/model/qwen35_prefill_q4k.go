@@ -446,11 +446,26 @@ func (s *Session) prefillQwen35HybridQ4KHiddenWithNormWorkspace(ids []int, normW
 }
 
 func (s *Session) prefillQwen35HybridQ4KHiddenWithGDNMode(ids []int, normWorkspace *qwen35PrefillNormWorkspace, gdnMode qwen35GDNHostMode) []float32 {
+	if len(ids) == 0 {
+		return nil
+	}
+	base := s.Cache.Len()
+	X := s.prefillQwen35HybridQ4KBandRange(ids, nil, 0, s.M.Cfg.NumLayers, normWorkspace, gdnMode)
+	return s.finishQwen35HybridQ4KPanel(ids, X, base)
+}
+
+// prefillQwen35HybridQ4KBandRange runs the batched resident-Q4_K hybrid layers [lo,hi) over
+// the [P,H] residual panel and returns that panel (mutated in place). panel == nil embeds
+// ids and requires lo == 0, the historical full walk. A non-nil panel is the residual rows a
+// device band produced after layer lo-1, the split-placement handoff. This band neither
+// appends cache positions nor applies the final norm; finishQwen35HybridQ4KPanel does both
+// once the last band has run, so bands compose exactly as one full walk.
+func (s *Session) prefillQwen35HybridQ4KBandRange(ids []int, panel []float32, lo, hi int, normWorkspace *qwen35PrefillNormWorkspace, gdnMode qwen35GDNHostMode) []float32 {
 	m, cfg := s.M, s.M.Cfg
 	H := cfg.HiddenSize
 	P := len(ids)
-	if P == 0 {
-		return nil
+	if P == 0 || (panel == nil && lo != 0) || (panel != nil && len(panel) != P*H) || lo < 0 || hi > cfg.NumLayers || lo > hi {
+		panic(fmt.Sprintf("model: qwen35 q4k hybrid band [%d,%d) with panel %d floats for %d tokens x %d hidden", lo, hi, len(panel), P, H))
 	}
 	profile := os.Getenv("FAK_QPROFILE") != ""
 	var start time.Time
@@ -621,34 +636,38 @@ func (s *Session) prefillQwen35HybridQ4KHiddenWithGDNMode(ids []int, normWorkspa
 	}
 
 	t := s.phaseStart()
-	X := make([]float32, P*H)
-	if m.Q2KEmbedding != nil {
-		scale := cfg.embedScale()
-		for t, id := range ids {
-			if err := m.Q2KEmbedding.GatherRow(id, X[t*H:(t+1)*H], scale); err != nil {
-				panic(err)
-			}
-		}
-	} else {
-		embed := m.embedRows()
-		for t, id := range ids {
-			copy(X[t*H:(t+1)*H], embed[id*H:(id+1)*H])
-			m.prismInverseEmbeddingRow("model.embed_tokens.weight", X[t*H:(t+1)*H])
-			scaleEmbedInPlace(X[t*H:(t+1)*H], cfg)
-		}
+	X := panel
+	if X == nil {
+		X = s.qwen35HybridQ4KEmbedPanel(ids)
 	}
 	s.phaseEnd("embed", t)
 
 	s.prefillQwen35HybridQ4KMetalUpload()
 	ropeRows := s.newQwen35PrefillRopeRows(base, P)
 
-	for l := 0; l < cfg.NumLayers; l++ {
+	for l := lo; l < hi; l++ {
 		// These local builtin producers return fresh, separately owned outputs.
 		// The generic callback entry below never grants a disposable qf loan.
 		s.prefillQwen35HybridQ4KLayerWithGDNMode(l, X, P, base, eps, proj, pgroup, qz, !s.MetalQ4K && s.Backend == nil, ropeRows, normWorkspace, gdnMode)
 	}
 
-	t = s.phaseStart()
+	if profile {
+		// The profile covers the layer bands only; cache-position append and the final
+		// norm are O(P*H) bookkeeping and run in finishQwen35HybridQ4KPanel.
+		s.profileQwen35HybridQ4KPrefill(P, start, gemmTime, q4kTime, q8Time, q6kTime, q4kGPUCompute)
+	}
+	return X
+}
+
+// finishQwen35HybridQ4KPanel completes a batched resident-Q4_K hybrid prefill whose layers
+// have all run: it appends the P positions to the host Cache (the same bookkeeping the token
+// loop does per token) and returns the final-normed last row, the value the head consumes.
+func (s *Session) finishQwen35HybridQ4KPanel(ids []int, X []float32, base int) []float32 {
+	m, cfg := s.M, s.M.Cfg
+	H := cfg.HiddenSize
+	P := len(ids)
+	eps := float32(cfg.RMSNormEps)
+	t := s.phaseStart()
 	for t := 0; t < P; t++ {
 		s.Cache.appendPosition(base+t, ids[t])
 	}
@@ -656,12 +675,34 @@ func (s *Session) prefillQwen35HybridQ4KHiddenWithGDNMode(ids []int, normWorkspa
 	t = s.phaseStart()
 	xf := rmsnormCfg(X[(P-1)*H:P*H], m.tensor("model.norm.weight"), eps, cfg)
 	s.phaseEnd("final_norm", t)
-	if profile {
-		s.profileQwen35HybridQ4KPrefill(P, start, gemmTime, q4kTime, q8Time, q6kTime, q4kGPUCompute)
-	}
 	s.q4kHybridPrefillChunks++
 	s.q4kHybridPrefillLastBase = base
 	return xf
+}
+
+// qwen35HybridQ4KEmbedPanel gathers and scales the [P,H] embedding panel for ids, the
+// layer-0 input of the batched resident-Q4_K hybrid walk. The packed Q2K/Q4K embedding
+// gathers rows directly; the dense table is read through the prism-aware embedding view.
+func (s *Session) qwen35HybridQ4KEmbedPanel(ids []int) []float32 {
+	m, cfg := s.M, s.M.Cfg
+	H := cfg.HiddenSize
+	X := make([]float32, len(ids)*H)
+	if m.Q2KEmbedding != nil {
+		scale := cfg.embedScale()
+		for t, id := range ids {
+			if err := m.Q2KEmbedding.GatherRow(id, X[t*H:(t+1)*H], scale); err != nil {
+				panic(err)
+			}
+		}
+		return X
+	}
+	embed := m.embedRows()
+	for t, id := range ids {
+		copy(X[t*H:(t+1)*H], embed[id*H:(id+1)*H])
+		m.prismInverseEmbeddingRow("model.embed_tokens.weight", X[t*H:(t+1)*H])
+		scaleEmbedInPlace(X[t*H:(t+1)*H], cfg)
+	}
+	return X
 }
 
 // prefillQwen35HybridQ4KLayer runs one transformer layer of the batched resident-Q4_K hybrid

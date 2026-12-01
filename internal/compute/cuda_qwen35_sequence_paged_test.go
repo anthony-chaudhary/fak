@@ -42,7 +42,7 @@ func TestCUDAQwenPagedSequenceOwnership(t *testing.T) {
 	}
 	selectNames("cudaKVPagePool", "cudaPagedPoolKey", "cudaPagedPoolsMu", "cudaPagedKV", "cudaPagedKVCopyFailure", "*cudaPagedKVCopyFailure.Error", "*cudaKVPagePool.retainCopyOwnerLocked", "*cudaKVPagePool.stopCopyLocked", "*cudaKVPagePool.copyErrorLocked", "*cudaPagedKV.requireCopyHealthyLocked", "*cudaBackend.pagedPool", "*cudaBackend.newPagedKV", "*cudaPagedKV.Len", "*cudaPagedKV.stride", "*cudaPagedKV.Clone", "*cudaPagedKV.releaseLocked", "*cudaPagedKV.Free", "*cudaBackend.NewKV")
 	selectNames("Qwen35SequenceState", "Qwen35SequenceLayer", "Qwen35SequencePrefillRequest", "Qwen35SequencePrefillResult", "Qwen35SequenceTransferCounters", "Qwen35SequenceFeatureRows", "Qwen35SequencePrefixReplay", "Qwen35SequenceError", "*Qwen35SequenceError.Error", "*Qwen35SequenceError.Unwrap", "qwen35SequenceEmbeddingContract")
-	selectNames("qwen35SequenceFailure", "validateQwen35SequenceGeometry", "qwen35SequenceSameShape", "qwen35SequenceMatrixBytes", "*cudaBackend.validateQwen35SequenceTensor", "*cudaBackend.validateQwen35SequenceRequestLocked", "*cudaBackend.validateQwen35SequenceStoreRequestLocked", "*cudaBackend.Qwen35SequencePrefill", "*cudaBackend.qwen35SequenceReleaseSinceLocked", "*cudaBackend.qwen35SequencePoisonStates", "*cudaBackend.Qwen35SequenceRawHiddenPath")
+	selectNames("qwen35SequenceFailure", "validateQwen35SequenceGeometry", "qwen35SequenceSameShape", "qwen35SequenceMatrixBytes", "*cudaBackend.validateQwen35SequenceTensor", "*cudaBackend.validateQwen35SequenceRequestLocked", "*cudaBackend.validateQwen35SequenceStoreRequestLocked", "*cudaBackend.Qwen35SequencePrefill", "*cudaBackend.qwen35SequenceReleaseSinceLocked", "*cudaBackend.qwen35SequencePoisonStates", "*cudaBackend.Qwen35SequenceRawHiddenPath", "*cudaBackend.Qwen35SequenceSplitBandPath")
 	var body strings.Builder
 	body.WriteString(cudaPagedSequenceGoPreamble)
 	paths := []string{"cuda_qwen35_sequence_paged.go", "cuda_paged_kv_blocks.go", "cuda_paged_kv.go", "cuda_kv.go", "qwen35_sequence_contract.go", "cuda_qwen35_sequence.go"}
@@ -382,7 +382,7 @@ var cudaKernelProfileOn bool
 var cudaDev *cudaBackend
 var qwen35SequenceIQ2Qualification,cudaQ56KMMQQualification bool
 const(qwen35GDNMaxCInt=2147483647;qwen35GDNPanelMaxKeyHeadDim=256;qwen35GDNPanelKeyHeadReason="bounded";q8DeviceBlock=32;q3kSuperBlock=110;iq4xsSuperBlock=136)
-const(Qwen35SequencePrefillPath="qwen35-hybrid-sequence-prefill-v1";Qwen35SequenceRawHiddenPath="raw")
+const(Qwen35SequencePrefillPath="qwen35-hybrid-sequence-prefill-v1";Qwen35SequenceRawHiddenPath="raw";Qwen35SequenceSplitBandPath="split-band")
 const(Qwen35DenseMainLayers=64;Qwen35DenseHidden=5120;Qwen35DenseIntermediate=17408;Qwen35DenseQueryHeads=24;Qwen35DenseKVHeads=4;Qwen35DenseHeadDim=256;Qwen35DenseGDNGroups=16;Qwen35DenseGDNRank=48;Qwen35DenseGDNState=128;Qwen35DenseGDNInner=6144;Qwen35DenseGDNConv=4)
 const(cudaQwen35IQ2SequenceOp="iq2";cudaQ56KMMQOp="q56";DeviceFaultExecution=1)
 type CUDAOpError struct{Op,Site,Msg string;Code int;Class MemoryClass}
