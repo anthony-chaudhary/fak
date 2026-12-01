@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -367,6 +368,10 @@ func TestIsFailoverEligibleError(t *testing.T) {
 		{"503", &agent.UpstreamStatusError{Status: 503}, true},
 		{"504", &agent.UpstreamStatusError{Status: 504}, true},
 		{"template500", &agent.UpstreamStatusError{Status: 500, Body: `{"error":{"code":500,"message":"Jinja Exception: Unexpected message role."}}`}, false},
+		// Capacity signals stay failover-eligible even when the body mentions a template:
+		// the jinja skip is restricted to 500/422 render refusals.
+		{"template503_capacity", &agent.UpstreamStatusError{Status: 503, Body: `{"error":{"message":"upstream busy; jinja template cache warming"}}`}, true},
+		{"template429_capacity", &agent.UpstreamStatusError{Status: 429, Body: `{"error":{"message":"Jinja Exception: rate limited"}}`}, true},
 	}
 	for _, tc := range cases {
 		if got := isFailoverEligibleError(tc.err); got != tc.want {
@@ -907,4 +912,89 @@ func TestFailoverSkipsChatTemplateRejectionWithoutCooldown(t *testing.T) {
 			t.Fatalf("template rejection must not put the primary in cooldown")
 		}
 	})
+}
+
+// fak-test:runtime fast est=20ms
+func TestFailoverChatTemplateSkipCarriesTypedCodeAndLog(t *testing.T) {
+	templateErr := &agent.UpstreamStatusError{
+		Status: http.StatusInternalServerError,
+		Body:   `{"error":{"code":500,"message":"Jinja Exception: Unexpected message role."}}`,
+	}
+	var buf bytes.Buffer
+	prevOut := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(prevOut) })
+
+	var firstCalls, secondCalls atomic.Int32
+	fp := &failoverPlanner{
+		requestedModel: "default",
+		candidates: []failoverCandidate{
+			{
+				target:   modelroute.Target{Account: "local-gpu", Kind: modelroute.KindLocal, UpstreamModel: "p-model"},
+				planner:  &countingFailoverPlanner{model: "p-model", calls: &firstCalls, fn: func() (*agent.Completion, error) { return nil, templateErr }},
+				locality: localitySelfHosted,
+			},
+			{
+				target:   modelroute.Target{Account: "cloud-fb", Kind: modelroute.KindOpenAI, UpstreamModel: "fb-model"},
+				planner:  &countingFailoverPlanner{model: "fb-model", calls: &secondCalls, fn: func() (*agent.Completion, error) { return &agent.Completion{}, nil }},
+				locality: localityVendor,
+			},
+		},
+		circuit: newRouteCircuitTracker(30*time.Second, nil),
+	}
+	_, err := fp.Complete(context.Background(), []agent.Message{{Role: agent.RoleUser, Content: "hi"}}, nil)
+	if err == nil {
+		t.Fatalf("want template rejection error, got nil")
+	}
+	if !strings.Contains(err.Error(), "CHAT_TEMPLATE_REQUEST_REJECTED") {
+		t.Fatalf("err=%q, want typed code CHAT_TEMPLATE_REQUEST_REJECTED", err)
+	}
+	var se *agent.UpstreamStatusError
+	if !errors.As(err, &se) || se != templateErr {
+		t.Fatalf("err=%v, want the template UpstreamStatusError still reachable via errors.As", err)
+	}
+	line := buf.String()
+	if !strings.Contains(line, "code=CHAT_TEMPLATE_REQUEST_REJECTED") || !strings.Contains(line, "failover_skip_reason=chat_template_render") {
+		t.Fatalf("log=%q, want structured skip line with code and failover_skip_reason", line)
+	}
+	if snap := fp.circuit.snapshot(); snap.totalTemplateSkips != 1 {
+		t.Fatalf("totalTemplateSkips=%d, want 1", snap.totalTemplateSkips)
+	}
+	if secondCalls.Load() != 0 {
+		t.Fatalf("second calls=%d, want 0", secondCalls.Load())
+	}
+}
+
+// fak-test:runtime fast est=20ms
+func TestFailover503WithJinjaBodyStillFailsOver(t *testing.T) {
+	capacityErr := &agent.UpstreamStatusError{
+		Status: http.StatusServiceUnavailable,
+		Body:   `{"error":{"message":"overloaded while rendering jinja template"}}`,
+	}
+	var firstCalls, secondCalls atomic.Int32
+	fp := &failoverPlanner{
+		requestedModel: "default",
+		candidates: []failoverCandidate{
+			{
+				target:   modelroute.Target{Account: "local-gpu", Kind: modelroute.KindLocal, UpstreamModel: "p-model"},
+				planner:  &countingFailoverPlanner{model: "p-model", calls: &firstCalls, fn: func() (*agent.Completion, error) { return nil, capacityErr }},
+				locality: localitySelfHosted,
+			},
+			{
+				target:   modelroute.Target{Account: "cloud-fb", Kind: modelroute.KindOpenAI, UpstreamModel: "fb-model"},
+				planner:  &countingFailoverPlanner{model: "fb-model", calls: &secondCalls, fn: func() (*agent.Completion, error) { return &agent.Completion{}, nil }},
+				locality: localityVendor,
+			},
+		},
+		circuit: newRouteCircuitTracker(30*time.Second, nil),
+	}
+	if _, err := fp.Complete(context.Background(), []agent.Message{{Role: agent.RoleUser, Content: "hi"}}, nil); err != nil {
+		t.Fatalf("503 with jinja body must fail over to the sibling, got err=%v", err)
+	}
+	if firstCalls.Load() != 1 || secondCalls.Load() != 1 {
+		t.Fatalf("calls first=%d second=%d, want 1/1", firstCalls.Load(), secondCalls.Load())
+	}
+	if cooling, _ := fp.circuit.isCoolingDown("local-gpu"); !cooling {
+		t.Fatalf("capacity 503 must still cool the primary")
+	}
 }
