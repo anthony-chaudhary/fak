@@ -8,7 +8,7 @@
 
 ### Default scope and priorities
 
-Default broad or underspecified requests in this checkout to **FAK work in `fak`**; touch sibling repositories only when named or required by a `pkg/*` or companion contract. Under the **Companion-Aware Dev Harness** ([`docs/architecture/companion-dev-harness.md`](docs/architecture/companion-dev-harness.md)), `fak` pre-commit hooks run 5-gate boundary checks (`cmd/fak-boundary` in companion `fak-private`) and leak audits (`tools/scrub_public_copy.py`), while `fak-dev gate|provenance|audit-leak|ticket` bridge to companion tooling.
+Default broad or underspecified requests in this checkout to **FAK work in `fak`**; touch sibling repositories only when named or required by a `pkg/*` or companion contract. Under the **Companion-Aware Dev Harness** ([`docs/architecture/companion-dev-harness.md`](docs/architecture/companion-dev-harness.md)), `fak-dev gate|provenance|audit-leak|ticket` bridge to companion tooling.
 
 All new core engine work (inference runtime in `cmd/fak/serve.go` and `internal/engine`, context MMU in `internal/ctxmmu`, compute HALs in `internal/compute/`, weight loaders in `internal/model/`, tool capability floors, `pkg/abi`, `pkg/fakclient`, `pkg/scorecard`) belongs in public `fak` by default; commercial policy and autonomous factory tooling stay in `fak-private`.
 
@@ -79,7 +79,7 @@ Match the proof artifact to the failure class before claiming a fix:
 
 For new work, check P1-P4 in [`docs/problems-we-solve.md`](docs/problems-we-solve.md), state **For / Problem / Today / Better because / Witness**, ship the smallest working end-to-end spine first (`gen/now` issue if it cannot ship), and fan out follow-ons with `fak-dev issue fanout --title T --leaf L --spine <sha|cmd|doc> --json` ([`docs/spine-first-defaults.md`](docs/spine-first-defaults.md)).
 
-Promote reusable scratch via **scratchpad -> committed Go tool -> `fak` verb -> captured knowledge**; allocate and reap scratch with `fak tree-doctor` ([`docs/generated-output-defaults.md`](docs/generated-output-defaults.md)). Frame diagnostics around forward momentum and the next checkable lever.
+Promote reusable scratch toward a committed tool or `fak` verb; reap scratch with `fak tree-doctor` ([`docs/generated-output-defaults.md`](docs/generated-output-defaults.md)).
 
 There is no blocked state: name the next action (spawn / queue / route around / wait / hand off), never a terminal block.
 Checked by `fak headless-lint --next-action`.
