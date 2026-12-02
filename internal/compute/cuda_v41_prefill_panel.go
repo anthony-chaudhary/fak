@@ -2,7 +2,10 @@
 
 package compute
 
-import "fmt"
+import (
+	"fmt"
+	"os"
+)
 
 // cuda_v41_prefill_panel.go -- the CUDA backend for the batched DeepSeek-V4.1
 // routed-expert prefill panel (compute.V41PrefillExpertPanelBackend, seam
@@ -15,9 +18,10 @@ import "fmt"
 // as uploaded. Dequantize-to-fp16 plus cublasGemmEx, and per-ubatch staged
 // upload on a copy stream, are NOT in this file yet.
 //
-// Qualification is deliberately withheld: V41PrefillExpertPanelQualified
-// returns false, so the model seam keeps the per-row stream byte-for-byte
-// until a witnessed qualification flips it. Supports refuses dtypes outside
+// Qualification is opt-in: V41PrefillExpertPanelQualified returns true only
+// under FAK_V41_PREFILL_EXPERT_PANEL=1 (default off), so the model seam keeps
+// the per-row stream byte-for-byte unless the operator asks for the panel.
+// Supports refuses dtypes outside
 // the census slate (IQ1_M, IQ2_XXS, IQ2_XS), any row count above the kernel's
 // token ceiling, and any weight that is not a resident CUDA buffer.
 
@@ -31,9 +35,12 @@ func cudaV41PrefillPanelDtype(dt Dtype) bool {
 	return false
 }
 
-// V41PrefillExpertPanelQualified withholds serving admission. A CUDA build
-// implements the panel methods but does not yet qualify them for serving.
-func (c *cudaBackend) V41PrefillExpertPanelQualified() bool { return false }
+// V41PrefillExpertPanelQualified admits the panel for serving only when the
+// operator sets FAK_V41_PREFILL_EXPERT_PANEL=1. Any other value, including
+// unset, keeps the historical per-row stream.
+func (c *cudaBackend) V41PrefillExpertPanelQualified() bool {
+	return os.Getenv("FAK_V41_PREFILL_EXPERT_PANEL") == "1"
+}
 
 // SupportsV41PrefillExpertPanel admits a resident row-major 2-D IQ1_M/IQ2_XXS/
 // IQ2_XS weight with in % 256 == 0 for 2 through min(V41PrefillExpertPanelMaxRows,
@@ -71,6 +78,12 @@ func (c *cudaBackend) V41PrefillExpertPanel(weight, input Tensor, rows int) (Ten
 	defer cudaMu.Unlock()
 	wb := c.cudaBufForSubmit(weight)
 	y, _ := c.devTr([]int{plan.Rows * plan.Out}, F32)
+	if cudaV41PrefillGemmSelected(plan.Rows) {
+		if err := cudaV41PrefillGemmPanelLocked(weight.Dtype, wb, c.cf(input), c.cf(y), plan.Out, plan.In, plan.Rows); err != nil {
+			return Tensor{}, err
+		}
+		return y, nil
+	}
 	cudaIQGEMV(weight.Dtype, wb, c.cf(input), c.cf(y), plan.Out, plan.In, plan.Rows)
 	return y, nil
 }

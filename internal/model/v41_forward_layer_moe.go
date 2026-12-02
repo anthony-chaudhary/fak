@@ -237,6 +237,17 @@ func (m *Model) v41LayerRoutedContractionPacked(in v41LayerMoEInput, ffnInputs [
 		st = m.v41ColdDispatchState(st)
 		in.st = st
 	}
+	if in.full && in.resident == nil && seq > 1 {
+		// Fused multi-row routed prefill (FAK_V41_PREFILL_EXPERT_PANEL=1 only). A decline
+		// is counted and falls through to the historical contraction below.
+		routedByToken, handled, err := m.v41PrefillRoutedFused(in, st, ffnInputs, perTokenPicks)
+		if err != nil {
+			return nil, err
+		}
+		if handled {
+			return routedByToken, nil
+		}
+	}
 	if seq > 1 && !v41ForceTokenMajor {
 		// #13511: thread the session's optional device gate/up callback into the
 		// grouped (expert-major) contraction too, so a multi-token prefill offers

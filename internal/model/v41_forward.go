@@ -224,6 +224,11 @@ type v41ForwardState struct {
 	// dispatches every full-geometry mHC op on the backend or refuses.
 	mhcDevice     *v41MHCDevice
 	callbackOwner *Session
+	// prefillRoutedSource is the OPTIONAL raw expert blob source of the fused
+	// multi-row routed prefill (v41_prefill_routed_hook.go). nil declines the
+	// fused path with a counted reason; prefillRouted counts its activity.
+	prefillRoutedSource *v41PrefillRoutedSource
+	prefillRouted       *v41PrefillRoutedStats
 }
 
 // v41ColdIndexerRoute reports the only route that owns the source-to-reader
@@ -342,7 +347,7 @@ func (m *Model) forwardV41WithHeadModeCore(ids []int, st *v41ForwardState, lastH
 		// The step-local run state carries the session-owned device gate/up callback
 		// (#13358) so the MoE loop offers each pick to the device seam. It is not
 		// step-local continuation data and is never written back below.
-		runState = &v41ForwardState{history: seq, expertGateUp: st.expertGateUp, expertDown: st.expertDown, projectionRoute: st.projectionRoute, groupedOutput: st.groupedOutput, engramProjection: st.engramProjection, mhcProjection: st.mhcProjection, mhcFFNProjection: st.mhcFFNProjection, headNorm: st.headNorm, logitScaleBinding: st.logitScaleBinding, attentionNormBinding: st.attentionNormBinding, queryNorm: st.queryNorm, queryPrefix: st.queryPrefix, kvNorm: st.kvNorm, ffnNorm: st.ffnNorm, compressorNorm: st.compressorNorm, indexKeyNorm: st.indexKeyNorm, indexerScoreBinding: st.indexerScoreBinding, indexScoreHealth: st.indexScoreHealth, sharedActivation: st.sharedActivation, tailRoPE: st.tailRoPE, gatherOps: st.gatherOps, routedSumBinding: st.routedSumBinding, sharedAdd: st.sharedAdd, routedExpert: st.routedExpert, routedLayer: st.routedLayer, exactRoutedLayer: st.exactRoutedLayer, cpuMiss: st.cpuMiss, routedPrefill: st.routedPrefill, expertPanel: st.expertPanel, mhcDevice: st.mhcDevice, callbackOwner: st.callbackOwner}
+		runState = &v41ForwardState{history: seq, expertGateUp: st.expertGateUp, expertDown: st.expertDown, projectionRoute: st.projectionRoute, groupedOutput: st.groupedOutput, engramProjection: st.engramProjection, mhcProjection: st.mhcProjection, mhcFFNProjection: st.mhcFFNProjection, headNorm: st.headNorm, logitScaleBinding: st.logitScaleBinding, attentionNormBinding: st.attentionNormBinding, queryNorm: st.queryNorm, queryPrefix: st.queryPrefix, kvNorm: st.kvNorm, ffnNorm: st.ffnNorm, compressorNorm: st.compressorNorm, indexKeyNorm: st.indexKeyNorm, indexerScoreBinding: st.indexerScoreBinding, indexScoreHealth: st.indexScoreHealth, sharedActivation: st.sharedActivation, tailRoPE: st.tailRoPE, gatherOps: st.gatherOps, routedSumBinding: st.routedSumBinding, sharedAdd: st.sharedAdd, routedExpert: st.routedExpert, routedLayer: st.routedLayer, exactRoutedLayer: st.exactRoutedLayer, cpuMiss: st.cpuMiss, routedPrefill: st.routedPrefill, expertPanel: st.expertPanel, mhcDevice: st.mhcDevice, callbackOwner: st.callbackOwner, prefillRoutedSource: st.prefillRoutedSource, prefillRouted: st.prefillRouted}
 		runState.copySharedAttentionFrom(st)
 		inputRun := st.beginAttentionInputRun(runState)
 		defer inputRun.close()

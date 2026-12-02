@@ -95,10 +95,15 @@ extern "C" void fcuda_f32_to_f16_T(void *dDstHalf, const float *dSrc, int out, i
 //   colMajor==0 (row-major W [out,in]):  op_T on A, lda=in  (W treated as col-major [in,out]).
 //   colMajor!=0 (W repacked col-major):  op_N on A, lda=out (W IS col-major [out,in]).
 // Both yield C col-major [out,P] == row-major Y[P,out] (ldc=out), B = X col-major [in,P] (ldb=in).
-extern "C" void fcuda_matmul_f16(const void *dWhalf, const float *dX, float *dY,
-                                 int out, int in, int P, int colMajor) {
+// fcuda_matmul_f16_status is fcuda_matmul_f16 with the cuBLAS status propagated to the caller.
+// Returns 0 on success, else the cublasStatus_t of the failing call (CUBLAS_STATUS_ALLOC_FAILED
+// when the X scratch allocation fails). Every path frees the scratch. Callers that must not
+// publish an unwritten Y (the V4.1 prefill panel) use this variant.
+extern "C" int fcuda_matmul_f16_status(const void *dWhalf, const float *dX, float *dY,
+                                       int out, int in, int P, int colMajor) {
   const __half *A = (const __half *)dWhalf;
   __half *dXh = (__half *)fcuda_malloc((size_t)P * in * sizeof(__half));
+  if (!dXh) return (int)CUBLAS_STATUS_ALLOC_FAILED;
   launch_f32_to_f16(dX, dXh, P * in);
   const float alpha = 1.0f, beta = 0.0f;
   cublasStatus_t st;
@@ -115,6 +120,12 @@ extern "C" void fcuda_matmul_f16(const void *dWhalf, const float *dX, float *dY,
   }
   if (st != CUBLAS_STATUS_SUCCESS) fprintf(stderr, "fak-cuda: cublasGemmEx(HGEMM) failed: %d\n", (int)st);
   fcuda_free(dXh);
+  return st == CUBLAS_STATUS_SUCCESS ? 0 : (int)st;
+}
+
+extern "C" void fcuda_matmul_f16(const void *dWhalf, const float *dX, float *dY,
+                                 int out, int in, int P, int colMajor) {
+  (void)fcuda_matmul_f16_status(dWhalf, dX, dY, out, in, P, colMajor);
 }
 
 // ---- native quantized device GEMM (#485): Q8_0 + Q4_K, no dequant-to-f32 --------

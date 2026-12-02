@@ -659,6 +659,48 @@ int fcuda_iq4xs_matmul_f32(const uint8_t *dW, const float *dX, float *dY, int ou
 unsigned long long fcuda_iq4xs_mmvq_launch_count(void);
 unsigned long long fcuda_iq4xs_dequant_gemm_launch_count(void);
 
+/* fcuda_v41_prefill_dequant_fp16 (cuda/v41_prefill_dequant.cuh): whole-matrix dequant of a resident
+ * [out,in] IQ matrix to fp16 scratch dY (row-major, RNE). fmt 0 = IQ2_XXS, 1 = IQ2_XS, 2 = IQ1_M.
+ * Returns 0 when launched, 1 for refused geometry or fmt (nothing launched), else a cudaError_t. */
+int fcuda_v41_prefill_dequant_fp16(int fmt, const uint8_t *dW, uint16_t *dY, int out, int in);
+
+/* fcuda_v41_prefill_gemm_panel (cuda/v41_prefill_dequant.cuh): Y[P,out] = X[P,in] @ W[out,in]^T for
+ * a resident IQ matrix W via a fp16 dequant scratch and cublasGemmEx (F32 accumulate, F32 out).
+ * Returns 0 on success, 1 refused arguments, 2 scratch allocation failure, 3+ dequant launch error,
+ * or 100+cublasStatus_t when the HGEMM failed (Y not written). */
+int fcuda_v41_prefill_gemm_panel(int fmt, const uint8_t *dW, const float *dX, float *dY, int out, int in, int P);
+
+/* Staged upload of host-resident expert weights (cuda/v41_prefill_stage.cuh). reserve is all-or-nothing:
+ * it sizes two device slots, two pinned host slots and the fp16 dequant scratch once, or rolls back.
+ * upload issues an async H2D on a copy stream into the next FREE slot (*slot and *gen out; the ticket is
+ * the (slot, gen) pair): 0 issued, 1 refused, else 1000+cudaError_t. compute_wait makes g_stream wait on
+ * the ticket; release records the g_stream position after the consumers. Every ticket call refuses a
+ * stale generation. The staged GEMM returns 0, 1 refused, 2 scratch, 3+ dequant, or 100+cublasStatus_t. */
+int fcuda_v41_stage_reserve(size_t slot_bytes, size_t fp16_bytes);
+int fcuda_v41_stage_upload(const void *h, size_t n, int *slot, unsigned long long *gen);
+int fcuda_v41_stage_compute_wait(int slot, unsigned long long gen);
+int fcuda_v41_stage_release(int slot, unsigned long long gen);
+void *fcuda_v41_stage_dev(int slot);
+void fcuda_v41_stage_flush_timing(void);
+void fcuda_v41_stage_counters(unsigned long long *uploads, unsigned long long *bytes, double *device_ms);
+int fcuda_v41_prefill_gemm_panel_staged(int slot, unsigned long long gen, size_t off, int fmt, const float *dX, float *dY, int out, int in, int P);
+/* fcuda_v41_prefill_routed_layer (cuda/v41_prefill_routed.cuh): the routed MoE of one prefill layer on
+ * g_stream over a staged blob of U used experts (gate, up, down raw IQ bytes per expert, stride 2*gb+db).
+ * dRowF/dWtF hold P (token row as f32, weight) pairs grouped by expert; hGroupOff[U+1] is host. dOut
+ * (T x H f32) is zeroed then accumulated. Returns 0, 1 refused, 2 not reserved, 3+ dequant, 5 fp16 range
+ * guard tripped (dOut invalid; run the per-projection f32 arm),
+ * 100+cublasStatus_t, or 1000+cudaError_t. fcuda_v41_routed_reserve(tmax, H, I) must succeed first. */
+int fcuda_v41_routed_reserve(int tmax, int H, int I);
+int fcuda_v41_prefill_routed_layer(int slot, unsigned long long gen, int fmt, const float *dX, const float *dRowF, const float *dWtF, const int *hGroupOff, int U, int H, int I, int T, float limit, float *dOut);
+/* fcuda_v41_routed_grouped_reserve (cuda/v41_prefill_routed_grouped.cuh): scratch for the grouped (bucketed,
+ * strided-batched) routed layer: tmax rows, E blob experts, H x I; slab_bytes bounds the fp16 weight slab and
+ * must hold at least one expert. All or nothing: 0 ok, 1 refused, 2 allocation failed. */
+int fcuda_v41_routed_grouped_reserve(int tmax, int E, int H, int I, size_t slab_bytes);
+/* fcuda_v41_prefill_routed_layer_grouped: same arguments and return codes as fcuda_v41_prefill_routed_layer.
+ * Experts are bucketed by padded row count and batched. Not bit-identical to the per-expert entry: the
+ * route-weighted scatter sums with atomicAdd. Requires U <= E of the grouped reservation. */
+int fcuda_v41_prefill_routed_layer_grouped(int slot, unsigned long long gen, int fmt, const float *dX, const float *dRowF, const float *dWtF, const int *hGroupOff, int U, int H, int I, int T, float limit, float *dOut);
+
 /* per-row RMSNorm: y[r,:] = x[r,:] * rsqrt(mean(x[r,:]^2) + eps) * w[:]  (rows x n). */
 void fcuda_rmsnorm_f32(const float *dX, const float *dW, float *dY, int rows, int n, float eps);
 /* shape-aware dispatched RMSNorm: selects warp-per-row for fitting widths or block-per-row for wide rows */
