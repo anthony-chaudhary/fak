@@ -88,7 +88,8 @@ var tier = map[string]int{
 	"accountprobe":           1, // pure account-probe ledger reader (probe_ledger.jsonl): last-probe-by-account + probe recency for the roster fresh-probe fold; stdlib-only, imports nothing internal, off the hot path.
 	"walkfiles":              1, // shared swallow-and-scan filepath.WalkDir primitive (Files: visit regular files, swallow walk-step errors, propagate visit errors); stdlib-only, imports nothing internal, off the hot path (#10405).
 	"computebuild":           1, // build/compiler compilation helpers; stdlib-only, off the hot path.
-	"goalrunner":             1, // detached goal execution helpers; stdlib-only, off the hot path.
+	"goalrunner":             2, // detached goal execution helpers; foundation composite over the claudeprofile(1) permission-profile primitive, off the hot path.
+	"claudeprofile":          1, // named Claude launcher permission profiles (plan, rules, settings, passthrough); stdlib-only, imports nothing internal, off the hot path.
 	"dispatchconservation":   1, // pure worker-unit conservation fold over .dispatch-runs artifacts; stdlib-only, off the hot path.
 	"dispatchdoa":            1, // #5868: pure DOA-spawn detector — grades a worker log into "the dispatcher spawned it, it wrote a stub, it never reached the guard's agent-launch banner" and folds a window into a clear/warn/alarm spawn-health rung; stdlib-only, imports nothing internal, off the hot path.
 	"eveparity":              1, // CI-runnable Eve-eval parity witness (#2605): pure in-repo eval-semantics evaluator (Evaluate/Compare keep the hard/soft gate distinction) proving fak-routed == raw; production code stdlib-only, off the hot path.
@@ -180,7 +181,7 @@ var tier = map[string]int{
 	"watchdoghealth":        2,                // pure health-digest for the DEFAULT watchdog monitors (fak.watchdog-health.v1): folds the live probe + persisted autoheal heal-state into a closed per-monitor status vocabulary + a worst-of fleet rollup for `fak watchdog status`; stdlib-only, imports nothing internal, off the hot path.
 	"resumemetrics":         1,                // in-process expvar metrics for the resume/heal watchdog (#3803): expvar counters + strings only; imports nothing internal, off the hot path.
 	"resumebackoff":         2,                // pure resume signature backoff and cross-session park fold (#3584); stdlib only.
-	"resumeactuator":        1,                // stdlib-only managed continuation-command rendering primitive (#8060).
+	"resumeactuator":        2,                // managed continuation-command rendering (#8060); foundation composite over the claudeprofile(1) permission-profile primitive.
 	"commitlifecycle":       2,                // pure commit-to-ship lifecycle fold (#5989); stdlib-only, no git/filesystem/process I/O, off the hot path.
 	"wipref":                2,                // append-only working-tree checkpoint ref store under refs/fak/wip/ read by fak wip (sibling of leaseref's refs/fak/locks); stdlib-only, imports nothing internal, off the hot path.
 	"wipattr":               2,                // dirty-hunk-to-checkpoint attribution fold (#3874); imports pathutil(1), off the hot path.

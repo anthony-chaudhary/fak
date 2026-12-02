@@ -402,8 +402,22 @@ func TestMacBenchValidateComparisonPublishesOnlyExactMatchedPacket(t *testing.T)
 	stdout.Reset()
 	stderr.Reset()
 	code = runMacBench(&stdout, &stderr, []string{"validate-comparison", "--input", path, "--json"})
-	if code == 0 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "fallback_count") {
+	if code == 0 || !strings.Contains(stderr.String(), "fallback_count") {
 		t.Fatalf("invalid packet code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	// --json still emits the refusal receipt for an invalid packet: never valid, never digested.
+	var refused struct {
+		Valid        bool   `json:"valid"`
+		PacketSHA256 string `json:"packet_sha256"`
+		CampaignArms struct {
+			Accepted bool `json:"accepted"`
+		} `json:"campaign_arms"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &refused); err != nil {
+		t.Fatalf("decode refusal receipt: %v\n%s", err, stdout.String())
+	}
+	if refused.Valid || refused.PacketSHA256 != "" || refused.CampaignArms.Accepted {
+		t.Fatalf("invalid packet receipt = %+v", refused)
 	}
 }
 

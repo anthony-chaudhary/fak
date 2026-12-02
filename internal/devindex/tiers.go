@@ -229,6 +229,7 @@ var verbTiers = map[string]VerbTier{
 	"ci-preflight":                  TierDev,
 	"citeverify":                    TierDev,
 	"validate":                      TierDev,
+	"vision":                        TierDev, // `fak vision pin`: checked vision eval-set manifest pinning (eval tooling)
 	"llms-full":                     TierDev,
 	"claim-check":                   TierDev,
 	"claude":                        TierDev,
