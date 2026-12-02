@@ -1,0 +1,43 @@
+package main
+
+// Counts tokens of stdin with the GGUF-embedded tokenizer of the given model (fak internal/tokenizer).
+import (
+	"fmt"
+	"io"
+	"os"
+
+	"github.com/anthony-chaudhary/fak/internal/ggufload"
+	"github.com/anthony-chaudhary/fak/internal/tokenizer"
+)
+
+func main() {
+	f, err := ggufload.Open(os.Args[1])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "open:", err)
+		os.Exit(1)
+	}
+	gt, ok := f.GGMLTokenizer()
+	if !ok {
+		fmt.Fprintln(os.Stderr, "no embedded GGML tokenizer")
+		os.Exit(1)
+	}
+	tok, err := tokenizer.FromGGML(gt.Tokens, gt.Merges, gt.TokenTypes, gt.Pre)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "FromGGML:", err)
+		os.Exit(1)
+	}
+	for _, p := range os.Args[2:] {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		ids, err := tok.Encode(string(b))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "encode:", err)
+			os.Exit(1)
+		}
+		fmt.Printf("%d\t%d\t%s\n", len(ids), len(b), p)
+	}
+	_ = io.EOF
+}

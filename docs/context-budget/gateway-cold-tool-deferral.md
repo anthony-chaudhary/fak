@@ -125,6 +125,92 @@ with `--defer-cold-tools=false`. The original gates:
    faulted in later; that fault-in must clear the first-seen quarantine + pin-by-
    hash guard.
 
+## OpenAI-wire lever (local upstream, default off)
+
+**In plain language:** the deferral above only runs when the request goes to
+Anthropic. A local model behind the OpenAI wire (for example Inkling through
+`fak serve --provider openai` or the router) still gets every tool schema in full.
+This lever shrinks those schemas on the local wire. It is off by default.
+
+What it does, in `internal/agent/tool_slim.go`:
+
+- Hot tools (`agent.DefaultHotToolNames`) pass through byte-identical.
+- Each cold custom function tool becomes a stub: the name is kept, the description
+  is cut to its first line and 120 runes, and the parameters keep only property
+  names, property types and the `required` list (descriptions, enums and nested
+  bodies are dropped). A stub with no argument skeleton makes the model guess keys,
+  so a direct call by name would fail at the client. The skeleton is the minimum
+  that keeps that call valid.
+  The `strict` mark is kept, so grammar-constrained decoding still applies to a
+  strict cold tool. The name is kept on the wire. A cold call's response round-trip
+  through the parser is NOT tested; only the outbound name is asserted.
+- Hosted, `ResponsesWire`, and nameless tools pass through untouched.
+- The transform is a pure function of the tool list. It iterates in order and
+  never ranges over a map, so the rendered tools block is byte-stable across turns
+  and applying it twice equals applying it once. That keeps the prefix cache stable.
+
+Scope: applied in `openAIAdapter.MarshalRequest` for `ProviderOpenAI` and the OpenAI-spec
+helper. `ProviderXAI` is excluded in code. `ProviderOpenAI` cannot be told apart from a
+local OpenAI-wire upstream by name, so do not arm the env gate against api.openai.com.
+
+Gate: `FAK_SLIM_TOOL_SCHEMAS=1` arms it.
+`FAK_ABLATE_SLIM_TOOLS=1` forces it off for an A/B arm. Unset means identity.
+The Anthropic passthrough path is not touched; it never goes through this adapter.
+
+Known limits, to measure before any default flip:
+
+- Cold stubs keep only the argument skeleton (names, types, required). Argument
+  descriptions, enums and nested constraints are gone, so cold-call argument quality
+  can still drop. Held accuracy on repo chores is the gate before any default-on.
+- Decision on the cold-stub argument schema (review finding, CONFIRMED): keep the
+  skeleton rather than the bare `{"type":"object"}`, because the bare stub made
+  correct direct calls impossible to produce from schema alone. The cost is a few
+  tens of bytes per cold tool.
+- Telemetry (review nit, deferred): the lever records no runtime counter, so an A/B
+  arm can only be confirmed from the env and observed token counts. Adding a counter
+  needs a metrics hook in the agent package, which this lane does not own.
+- The cold set is classified by name against a fixed hot set. A tool that connects
+  mid-session is classified the same way on each turn. This is not a turn-0 pin.
+- On the harness slim profile the remaining tools are all hot, so this saves almost
+  nothing there. Its value is on non-harness or MCP-heavy clients.
+- Not built: the fault-in loop (planner re-invoke per cold call) and a
+  `fak_tool_search` injection for the local wire. The `--slim-tool-schemas` serve
+  flag is also not wired; only the env gate exists.
+
+Measurement protocol before any default-on: tokenizer-exact tool-block tokens per arm
+(full, slim, slim plus lever); observed `usage.input_tokens` per turn via
+`fak-sync ops inkling-eval --apply --router`; a byte hash of the rendered tools block
+across turns, which must be constant; and held accuracy on repo chores with oracle
+and regrade. Run CPU-heavy tests on a leased Aegis node, not the workstation.
+
+### Measured 2026-12-02 (lane head c54e46208d, offline, tokenizer-exact)
+
+Receipt: `docs/context-budget/receipts/openai-wire-tooldefer-20261202.json`.
+
+- Full package: `go test ./internal/agent/... -count=1 -timeout 40m` on Aegis
+  (full clone of the lane commits, share lease hwl-048a3b1d88fa291e): 5172 pass,
+  9 skip, 0 fail, package ok, 212 s.
+- Tokenizer: the embedded GGUF tokenizer of `Inkling-2-Mini-IQ3_QT.gguf` through
+  fak `internal/tokenizer`. The count is of the serialized `tools[]` JSON the adapter
+  sends, not of the Inkling chat-template text.
+- Inputs: real Claude Code 2.1.318 `/v1/messages` bodies captured from a stub
+  (no MCP servers attached).
+
+| Profile | Lever | Tool-block tokens | Bytes | 3-turn tools sha256 (constant) |
+|---|---|---:|---:|---|
+| FULL (23 stock builtins) | off | 18,953 | 62,639 | e554d87e… |
+| FULL (23 stock builtins) | on | 18,050 | 59,480 | 45ff2cf8… |
+| SLIM (10 harness tools plus DeferredToolPlaceholder) | off | 9,729 | 32,101 | 27428899… |
+| SLIM (10 harness tools plus DeferredToolPlaceholder) | on | 9,723 | 32,085 | cb3c9f58… |
+
+- The lever saves 903 tokens (-4.8%) on the FULL profile and 6 tokens (-0.06%) on
+  the SLIM profile. On top of the harness slim profile it is effectively zero, which
+  matches the design note above: the remaining tools are all hot.
+- For the same tool list, the rendered tools block is byte-identical every turn (the transform is deterministic). Real multi-turn Claude Code bodies were not captured, and the Inkling chat-template count and live `usage.input_tokens` were not measured. Strict mode on a stub with its enum dropped needs a grammar-decoding test before the lever is turned on.
+- Not measured: MCP tools (no MCP servers in the capture), the Inkling chat-template
+  rendering, and observed `usage.input_tokens` (no live run; the lease was spent on the
+  full package run). Default stays off.
+
 ## Follow-ups
 
 - The A/B scorecard entry (token-delta × held-accuracy × poison-rate) extending

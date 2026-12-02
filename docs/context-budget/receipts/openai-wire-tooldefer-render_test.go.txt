@@ -1,0 +1,84 @@
+package agent
+
+// Measurement-only harness (not for landing). Reads a captured Anthropic /v1/messages body
+// (TT_REQ), converts its tools[] into ToolDef values, renders them through the real
+// openAIAdapter.MarshalRequest path with FAK_SLIM_TOOL_SCHEMAS off and on, and writes the
+// rendered tools[] JSON per arm plus a sha256 per simulated turn (TT_OUT).
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestZZTTRenderToolsBlock(t *testing.T) {
+	reqPath := os.Getenv("TT_REQ")
+	outDir := os.Getenv("TT_OUT")
+	if reqPath == "" || outDir == "" {
+		t.Skip("measurement harness: set TT_REQ and TT_OUT")
+	}
+	raw, err := os.ReadFile(reqPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		Tools []struct {
+			Name        string          `json:"name"`
+			Description string          `json:"description"`
+			InputSchema json.RawMessage `json:"input_schema"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatal(err)
+	}
+	var tools []ToolDef
+	for _, tl := range body.Tools {
+		tools = append(tools, ToolDef{Type: "function", Function: ToolDefFunction{
+			Name: tl.Name, Description: tl.Description, Parameters: tl.InputSchema,
+		}})
+	}
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	type arm struct{ name, env string }
+	for _, a := range []arm{{"off", ""}, {"on", "1"}} {
+		t.Setenv(slimToolEnvFlag, a.env)
+		var hashes []string
+		var first []byte
+		for turn := 1; turn <= 3; turn++ {
+			// Simulated turn: same tool set, growing message history (tools[] must not move).
+			msgs := []Message{{Role: "user", Content: "Summarize README.md in one line."}}
+			for k := 1; k < turn; k++ {
+				msgs = append(msgs, Message{Role: "assistant", Content: "ok"}, Message{Role: "user", Content: "continue"})
+			}
+			out, err := openAIAdapter{provider: ProviderOpenAI}.MarshalRequest(adapterRequest{
+				Model: "inkling2-mini", Messages: msgs, Tools: tools,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var env struct {
+				Tools json.RawMessage `json:"tools"`
+			}
+			if err := json.Unmarshal(out, &env); err != nil {
+				t.Fatal(err)
+			}
+			sum := sha256.Sum256(env.Tools)
+			hashes = append(hashes, hex.EncodeToString(sum[:]))
+			if turn == 1 {
+				first = env.Tools
+			}
+		}
+		if err := os.WriteFile(filepath.Join(outDir, a.name+".tools.json"), first, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		hb, _ := json.Marshal(hashes)
+		if err := os.WriteFile(filepath.Join(outDir, a.name+".hashes.json"), hb, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("arm=%s tools=%d bytes=%d turn_hashes=%v", a.name, len(tools), len(first), hashes)
+	}
+}

@@ -1,0 +1,39 @@
+{
+  "schema": "fak.receipt.openai-wire-tooldefer.v1",
+  "date": "2026-12-02",
+  "lane": "fak/ticket-20261201-openai-wire-tooldefer",
+  "lane_head": "c54e46208d3eb0c6666a58e9f555f9164ecfd3c9",
+  "full_test": {
+    "command": "go test ./internal/agent/... -count=1 -timeout 40m",
+    "host": "aegis-fak (share lease hwl-048a3b1d88fa291e, full clone of lane commits)",
+    "pass": 5172,
+    "skip": 9,
+    "fail": 0,
+    "package": "ok",
+    "elapsed_s": 212
+  },
+  "tokenizer": {
+    "model_file": "Inkling-2-Mini-IQ3_QT.gguf (embedded GGML tokenizer, fak internal/tokenizer)",
+    "counted_text": "serialized tools[] JSON from openAIAdapter.MarshalRequest",
+    "not_counted": "Inkling chat-template rendering"
+  },
+  "inputs": {
+    "capture": "Claude Code 2.1.318 /v1/messages via capture stub, headless claude -p, no MCP servers",
+    "full_tools": 23,
+    "slim_tools": 11,
+    "slim_tools_names": ["Agent", "Bash", "Edit", "Glob", "Grep", "Monitor", "Read", "Skill", "Workflow", "Write", "DeferredToolPlaceholder"]
+  },
+  "arms": [
+    {"profile": "full", "lever": "off", "tool_block_tokens": 18953, "bytes": 62639, "turn_sha256": "e554d87e0545d16eedc44456e9cfb279014f44eae6122e2fea85db137e415ee7", "turns_constant": true},
+    {"profile": "full", "lever": "on", "tool_block_tokens": 18050, "bytes": 59480, "turn_sha256": "45ff2cf89f8135e2cbc82bfd283ce5bc47b222edbe44aa428d9bb47472d1dd00", "turns_constant": true},
+    {"profile": "slim", "lever": "off", "tool_block_tokens": 9729, "bytes": 32101, "turn_sha256": "274288996692b1986c676dd101a438cb585db638c51a925870e28a5b66575478", "turns_constant": true},
+    {"profile": "slim", "lever": "on", "tool_block_tokens": 9723, "bytes": 32085, "turn_sha256": "cb3c9f58208717b99220bafdc1a1f3b1d28333e1893ce9e57a891df397ed2d94", "turns_constant": true}
+  ],
+  "delta_tokens": {"full": -903, "slim": -6},
+  "harness": {
+    "render_test": "docs/context-budget/receipts/openai-wire-tooldefer-render_test.go.txt",
+    "counter": "docs/context-budget/receipts/openai-wire-tooldefer-ttcount_main.go.txt"
+  },
+  "not_measured": ["MCP tools", "Inkling chat-template rendering", "observed usage.input_tokens (no live run)"],
+  "default": "off (FAK_SLIM_TOOL_SCHEMAS unset)"
+}
