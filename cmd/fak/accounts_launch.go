@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +18,7 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/accounts"
 	"github.com/anthony-chaudhary/fak/internal/appversion"
 	"github.com/anthony-chaudhary/fak/internal/binstamp"
+	"github.com/anthony-chaudhary/fak/internal/claudeprofile"
 	"github.com/anthony-chaudhary/fak/internal/sessionregistry"
 	"github.com/anthony-chaudhary/fak/internal/versionskew"
 )
@@ -31,9 +33,11 @@ import (
 //   - cache/vCache ON — guard's prompt-cache-preserving compaction + the kernel vDSO are
 //     on, and guard sources THAT seat's Claude Pro/Max subscription OAuth upstream (it reads
 //     CLAUDE_CONFIG_DIR), so each switched account bills its own subscription;
-//   - fak permissions, not Claude's prompts — the agent is launched with
-//     --dangerously-skip-permissions so Claude does NOT prompt per tool, while every tool
-//     call still crosses fak's capability floor first. The kernel is the permission system.
+//   - fak permissions, not Claude's per-tool prompts: Claude runs in the worker profile
+//     (acceptEdits) so it does not prompt for every tool, while every tool call still crosses
+//     fak's capability floor first. Bypass is never the silent default: it needs an explicit
+//     opt-in (see resolveAccountsLaunchPermissions), and the operator's deny rules carry into
+//     the isolated seat.
 //
 // Both defaults are opt-out: --guard=false launches the agent directly (still seat-switched,
 // no kernel/cache hop), and --skip-permissions=false lets Claude prompt normally.
@@ -54,6 +58,11 @@ type launchOpts struct {
 	guardCacheArgs  []string // managed-cache posture flags spliced into `fak guard` (--api-key-env / --managed-cache); nil only for an explicit `auto` (guard's own billing-gated default) — the unconfigured default now resolves to on
 	codexHome       string   // explicit Codex config home; hard-pinned in guard and child env
 	passthrough     []string // extra args appended to the agent command (everything after `--`)
+	// permission is the Claude Code permission plan resolved by resolveAccountsLaunchPermissions.
+	// nil for a non-Claude agent (and for the legacy callers that predate the plan), which keeps
+	// the historical argv. For Claude it supplies the --permission-mode / --setting-sources args
+	// and the carried deny/ask rules, merged with ultracode into one --settings JSON.
+	permission *claudeprofile.Plan
 }
 
 // ultracodeSettingsArg is the session-only knob the `f` shortcut injects to put Claude in
@@ -195,6 +204,99 @@ func resolveAccountsLaunchSkipPermissions(command string, requested, explicit bo
 	return requested
 }
 
+// isClaudeLaunchCommand reports whether command is a Claude Code launch. Claude-only flags
+// (--permission-mode, --settings, --model) are emitted for these and only these.
+func isClaudeLaunchCommand(command string) bool {
+	switch guardAgentBaseName(command) {
+	case "claude", "claude-code":
+		return true
+	}
+	return false
+}
+
+// claudeSettingsArg is the single inline --settings JSON a Claude launch carries: ultracode
+// (workflow mode) and the permission plan's carried permissions. Claude Code reads only one
+// --settings flag, so both live in one object. Returns "" when there is nothing to carry.
+func claudeSettingsArg(o launchOpts) string {
+	if !isClaudeLaunchCommand(o.command) {
+		return ""
+	}
+	var perms map[string]any
+	if o.permission != nil {
+		perms = o.permission.Permissions()
+	}
+	if len(perms) == 0 {
+		if o.ultracode {
+			return ultracodeSettingsArg
+		}
+		return ""
+	}
+	settings := map[string]any{"permissions": perms}
+	if o.ultracode {
+		settings["ultracode"] = true
+	}
+	raw, err := json.Marshal(settings)
+	if err != nil {
+		// A map of strings and bools cannot fail to marshal; dropping the permissions here would
+		// silently drop the carried denials, so refuse loudly instead.
+		panic(fmt.Sprintf("claudeSettingsArg: marshal: %v", err))
+	}
+	return string(raw)
+}
+
+// accountsPermOptions is the seam for resolveAccountsLaunchPermissions. The zero value reads the
+// host's environment and managed settings; tests inject getenv, managed (empty, non-nil) and
+// stderr so nothing outside the temp dirs is read.
+type accountsPermOptions struct {
+	projectDir string
+	childDir   string // the seat's CLAUDE_CONFIG_DIR; an isolated child carries the operator's deny/ask
+	getenv     func(string) string
+	managed    []string
+	stderr     io.Writer
+}
+
+// resolveAccountsLaunchPermissions resolves the Claude Code permission posture for one account
+// launch through claudeprofile.ForLaunch, which also writes the report to stderr. It returns the
+// plan (nil for a non-Claude agent) and the passthrough with its permission flags removed, since
+// the plan now owns them. A non-nil error means the child must not start.
+//
+// Bypass is never the silent default. It needs an explicit --skip-permissions, a passthrough
+// --dangerously-skip-permissions, FAK_CLAUDE_PERMISSION_PROFILE=bypass with a reason, or the
+// operator's own defaultMode=bypassPermissions. A direct (--guard=false) or =false launch keeps
+// Claude's native prompts (inherit), as it did before the profile existed.
+func resolveAccountsLaunchPermissions(command string, p launchParams, o accountsPermOptions) (*claudeprofile.Plan, []string, error) {
+	if !isClaudeLaunchCommand(command) {
+		return nil, p.passthrough, nil
+	}
+	rest, pt, err := claudeprofile.StripPassthrough(p.passthrough)
+	if err != nil {
+		return nil, nil, err
+	}
+	lo := claudeprofile.LaunchOptions{
+		Launcher:           "fak accounts launch",
+		ProjectDir:         o.projectDir,
+		ChildUserDir:       o.childDir,
+		ExplicitBypassFlag: pt.BypassFlag(),
+		ExplicitMode:       pt.Mode,
+		ManagedPaths:       o.managed,
+		Getenv:             o.getenv,
+		Stderr:             o.stderr,
+	}
+	switch {
+	case p.skipPermsExplicit && p.skipPerms:
+		if lo.ExplicitBypassFlag == "" {
+			lo.ExplicitBypassFlag = launchSkipPermsFlag(command)
+		}
+	case p.skipPermsExplicit || !p.useGuard:
+		lo.Default = claudeprofile.Interactive()
+	}
+	plan, err := claudeprofile.ForLaunch(lo)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &plan, rest, nil
+}
+
 // buildLaunchArgv constructs the process argv for an account-switched launch. With useGuard
 // the agent runs UNDER `fak guard` (this same binary), so the kernel adjudicates every tool
 // call and the prompt-cache/compaction (vCache) layer is on; the agent itself is started with
@@ -210,6 +312,9 @@ func buildLaunchArgv(fakBin string, o launchOpts) []string {
 			agentCmd = append(agentCmd, flag)
 		}
 	}
+	if o.permission != nil && isClaudeLaunchCommand(o.command) {
+		agentCmd = append(agentCmd, o.permission.Args()...)
+	}
 	// Default model is Claude-specific and gated exactly as ultracode is: --model is a
 	// Claude flag and the id names a Claude model, so only a Claude launch gets it. An empty model
 	// opts out (launch with the seat's own saved default). It is emitted BEFORE --settings and any
@@ -224,11 +329,8 @@ func buildLaunchArgv(fakBin string, o launchOpts) []string {
 	// launch so a fak launch defaults to the same workflow-on posture the `f` shortcut sets.
 	// Gated on the agent being Claude exactly as launchSkipPermsFlag gates, since --settings is
 	// a Claude-specific flag; other agents get nothing.
-	if o.ultracode {
-		switch guardAgentBaseName(o.command) {
-		case "claude", "claude-code":
-			agentCmd = append(agentCmd, "--settings", ultracodeSettingsArg)
-		}
+	if settings := claudeSettingsArg(o); settings != "" {
+		agentCmd = append(agentCmd, "--settings", settings)
 	}
 	agentCmd = append(agentCmd, o.passthrough...)
 	if !o.useGuard {
@@ -418,6 +520,10 @@ func printAccountsLaunchPlan(stderr io.Writer, p launchParams, command string, h
 		guardWord = "on (fak guard — kernel adjudicates every tool call; prompt-cache/compaction vCache layer on)"
 	}
 	permWord := command + " keeps its native permission prompts"
+	if isClaudeLaunchCommand(command) && !p.skipPerms {
+		// The effective mode is in the claudeprofile report on stderr, not native prompts.
+		permWord = "claude permission profile (see the report above; worker acceptEdits unless bypass is opted in)"
+	}
 	if guardAgentBaseName(command) == "codex" {
 		permWord = "Codex native approvals + sandbox (default); fak gates remain active"
 	}

@@ -38,9 +38,9 @@ func TestProjectSettingsQuestionTimeoutSeed(t *testing.T) {
 	default:
 		t.Errorf("ProjectedQuestionTimeout = %q is not an accepted harness value", ProjectedQuestionTimeout)
 	}
-	// The other defaults still land (the carve-out only touches its own key).
-	if perms, _ := freshSettings["permissions"].(map[string]any); perms["defaultMode"] != "bypassPermissions" {
-		t.Errorf("fresh seat missing bypass default: %#v", freshSettings)
+	// The other defaults still land, but bypass is never baked into a seat.
+	if perms, _ := freshSettings["permissions"].(map[string]any); perms["defaultMode"] == "bypassPermissions" {
+		t.Errorf("fresh seat bakes bypass default: %#v", freshSettings)
 	}
 
 	// A seat that already chose a rung keeps it.

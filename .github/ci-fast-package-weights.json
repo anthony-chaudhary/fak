@@ -297,6 +297,7 @@
     "github.com/anthony-chaudhary/fak/internal/choicetriage": 0.0,
     "github.com/anthony-chaudhary/fak/internal/citeverify": 0.0,
     "github.com/anthony-chaudhary/fak/internal/claimcheck": 0.0,
+    "github.com/anthony-chaudhary/fak/internal/claudeprofile": 0.0,
     "github.com/anthony-chaudhary/fak/internal/clonescan": 0.2,
     "github.com/anthony-chaudhary/fak/internal/closebatch": 0.0,
     "github.com/anthony-chaudhary/fak/internal/closureaudit": 0.0,

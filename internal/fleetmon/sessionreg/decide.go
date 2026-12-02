@@ -4,7 +4,9 @@ import (
 	"os"
 	"strings"
 
+	"github.com/anthony-chaudhary/fak/internal/claudeprofile"
 	"github.com/anthony-chaudhary/fak/internal/resume/rehome"
+	"github.com/anthony-chaudhary/fak/internal/resumeactuator"
 )
 
 // ResumePrompt is the synthetic prompt every planned resume carries.
@@ -350,6 +352,10 @@ func decide(o Options, rows []*Row, throttle *Obj, av []availability, liveSIDs m
 		r.hasResumeCmd = stopLike[r.Disp]
 		if r.hasResumeCmd {
 			r.ResumeCmd = o.resumeCmd(r)
+			if r.ResumeCmd == "" {
+				r.hasResumeCmd = false
+				r.Action = "SURFACE"
+			}
 		}
 	}
 }
@@ -357,10 +363,16 @@ func decide(o Options, rows []*Row, throttle *Obj, av []availability, liveSIDs m
 // resumeCmd is the operator-runnable, account-correct resume. A re-homed session first
 // copies its transcript under the target account, since `claude --resume` only finds a
 // conversation stored under the CLAUDE_CONFIG_DIR it runs in.
+// resumeCmd returns "" when the launch posture is refused (for example bypass without an
+// operator reason); the caller then surfaces the row instead of rendering a command.
 func (o Options) resumeCmd(r *Row) string {
 	cfg := r.ResumeConfigDir
 	if cfg == "" {
 		cfg = o.configDir(r.Account)
+	}
+	plan, err := resumeactuator.ClaudeLaunchPlan("sessionreg", r.cwdString(), cfg, claudeprofile.Profile{})
+	if err != nil {
+		return ""
 	}
 	prefix := ""
 	if r.Rehomed {
@@ -374,5 +386,15 @@ func (o Options) resumeCmd(r *Row) string {
 			"Copy-Item '" + srcFile + "' '" + pyJoin(dstDir, r.Session+".jsonl") + "' -Force; "
 	}
 	return prefix + "$env:CLAUDE_CONFIG_DIR='" + cfg + "'; claude --resume " + r.Session +
-		" -p '" + ResumePrompt + "' --dangerously-skip-permissions"
+		" -p '" + ResumePrompt + "'" + psArgs(plan.CLIArgs())
+}
+
+// psArgs single-quotes each rendered CLI token for the PowerShell command the operator
+// pastes; the inline --settings JSON is quoted as one token.
+func psArgs(args []string) string {
+	var b strings.Builder
+	for _, a := range args {
+		b.WriteString(" '" + strings.ReplaceAll(a, "'", "''") + "'")
+	}
+	return b.String()
 }

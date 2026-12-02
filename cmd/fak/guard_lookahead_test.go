@@ -3,12 +3,14 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/anthony-chaudhary/fak/internal/claudeprofile"
 	"github.com/anthony-chaudhary/fak/internal/loopmgr"
 )
 
@@ -170,20 +172,62 @@ func TestLookaheadAdmissionGate(t *testing.T) {
 // TestLookaheadRolloutArgvShape pins the detached rollout command shape: fronted by `fak guard`
 // (the deny floor) and turn-capped at 3, using only verified claude flags.
 func TestLookaheadRolloutArgvShape(t *testing.T) {
-	argv := lookaheadRolloutArgv("fak", "claude", "fork-abc")
+	worker := []string{"--permission-mode", "acceptEdits"}
+	argv := lookaheadRolloutArgv("fak", "claude", "fork-abc", worker)
 	joined := strings.Join(argv, " ")
-	for _, want := range []string{"fak guard --", "claude --resume fork-abc", "--max-turns 3", "--dangerously-skip-permissions"} {
+	for _, want := range []string{"fak guard --", "claude --resume fork-abc", "--max-turns 3", "--permission-mode acceptEdits"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("rollout argv missing %q: %s", want, joined)
 		}
 	}
+	if strings.Contains(joined, "--dangerously-skip-permissions") {
+		t.Fatalf("rollout hardcoded bypass instead of the profile plan: %s", joined)
+	}
 	// With no fak binary, the bare child form is returned (still turn-capped).
-	bare := strings.Join(lookaheadRolloutArgv("", "claude", "fork-abc"), " ")
+	bare := strings.Join(lookaheadRolloutArgv("", "claude", "fork-abc", worker), " ")
 	if strings.Contains(bare, "guard") {
 		t.Fatalf("empty fakExe must yield a bare child form: %s", bare)
 	}
 	if !strings.Contains(bare, "--max-turns 3") {
 		t.Fatalf("bare child form dropped the turn cap: %s", bare)
+	}
+}
+
+// TestLookaheadRolloutPermissionFollowsProfile pins that the rollout's bypass is the logged
+// profile opt-in, not a literal: a hermetic host with no env profile and no operator bypass
+// yields a worker posture, and FAK_CLAUDE_PERMISSION_PROFILE=bypass with a reason yields bypass.
+func TestLookaheadRolloutPermissionFollowsProfile(t *testing.T) {
+	home := t.TempDir()
+	env := map[string]string{"HOME": home, "USERPROFILE": home, "CLAUDE_CONFIG_DIR": filepath.Join(home, ".claude")}
+	getenv := func(k string) string { return env[k] }
+	plan, err := claudeprofile.ForLaunch(claudeprofile.LaunchOptions{
+		Launcher:     "fak lookahead",
+		ProjectDir:   home,
+		ManagedPaths: []string{filepath.Join(home, "managed.json")},
+		Getenv:       getenv,
+		Stderr:       io.Discard,
+	})
+	if err != nil {
+		t.Fatalf("worker rollout refused: %v", err)
+	}
+	if plan.Bypass() {
+		t.Fatalf("hermetic rollout defaulted to bypass: %s", plan.Mode)
+	}
+	env[claudeprofile.EnvProfile] = claudeprofile.ProfileBypass
+	env[claudeprofile.EnvBypassReason] = "lookahead rollout test"
+	plan, err = claudeprofile.ForLaunch(claudeprofile.LaunchOptions{
+		Launcher:     "fak lookahead",
+		ProjectDir:   home,
+		ManagedPaths: []string{filepath.Join(home, "managed.json")},
+		Getenv:       getenv,
+		Stderr:       io.Discard,
+	})
+	if err != nil || !plan.Bypass() {
+		t.Fatalf("explicit bypass rollout: mode %s err %v", plan.Mode, err)
+	}
+	argv := strings.Join(lookaheadRolloutArgv("", "claude", "fork-abc", plan.CLIArgs()), " ")
+	if !strings.Contains(argv, "--permission-mode bypassPermissions") || strings.Contains(argv, "--dangerously-skip-permissions") {
+		t.Fatalf("bypass rollout argv: %s", argv)
 	}
 }
 

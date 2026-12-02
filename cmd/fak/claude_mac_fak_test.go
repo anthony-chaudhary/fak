@@ -50,6 +50,7 @@ func TestClaudeMacFakDryRunDefaultsToInteractive(t *testing.T) {
 
 func TestClaudeMacFakProbeAddsPromptAndJSONOutput(t *testing.T) {
 	t.Setenv("FAK_GATEWAY_KEY", "super-secret-test-key")
+	permProfileHome(t) // hermetic operator env: the host's own settings must not pick the posture
 	dir := t.TempDir()
 
 	var stdout, stderr bytes.Buffer
@@ -79,14 +80,25 @@ func TestClaudeMacFakProbeAddsPromptAndJSONOutput(t *testing.T) {
 			t.Fatalf("probe dry-run missing %q:\n%s", want, out)
 		}
 	}
-	wantCommand := `claude --permission-mode bypassPermissions -p "Reply with exactly: OK" --output-format json --safe-mode --tools "" --disable-slash-commands --no-session-persistence`
-	if !strings.Contains(out, wantCommand) {
-		t.Fatalf("probe dry-run command has wrong prompt/output order; want %q in:\n%s", wantCommand, out)
+	assertWorkerProbeCommand(t, out, `-p "Reply with exactly: OK" --output-format json --safe-mode --tools "" --disable-slash-commands --no-session-persistence`)
+}
+
+// assertWorkerProbeCommand pins the profile-driven posture for a probe with no opt-in: the worker
+// mode (acceptEdits) with its settings payload, never bypass, followed by the probe's prompt and
+// output order in tail.
+func assertWorkerProbeCommand(t *testing.T, out, tail string) {
+	t.Helper()
+	if strings.Contains(out, "bypassPermissions") || strings.Contains(out, "--dangerously-skip-permissions") {
+		t.Fatalf("probe without an opt-in carried bypass:\n%s", out)
+	}
+	if !strings.Contains(out, "claude --permission-mode acceptEdits --settings ") || !strings.Contains(out, "\" "+tail) {
+		t.Fatalf("probe command missing worker posture or tail %q:\n%s", tail, out)
 	}
 }
 
 func TestClaudeMacFakProbePrependsPromptBeforePassthrough(t *testing.T) {
 	t.Setenv("FAK_GATEWAY_KEY", "super-secret-test-key")
+	permProfileHome(t) // hermetic operator env: the host's own settings must not pick the posture
 	dir := t.TempDir()
 
 	var stdout, stderr bytes.Buffer
@@ -104,10 +116,7 @@ func TestClaudeMacFakProbePrependsPromptBeforePassthrough(t *testing.T) {
 		t.Fatalf("runClaudeMacFak code=%d stderr=%s", code, stderr.String())
 	}
 	out := stdout.String()
-	wantCommand := `claude --permission-mode bypassPermissions -p "Reply with exactly: OK" --output-format stream-json --safe-mode --tools "" --disable-slash-commands --no-session-persistence`
-	if !strings.Contains(out, wantCommand) {
-		t.Fatalf("probe passthrough command has wrong prompt/output order; want %q in:\n%s", wantCommand, out)
-	}
+	assertWorkerProbeCommand(t, out, `-p "Reply with exactly: OK" --output-format stream-json --safe-mode --tools "" --disable-slash-commands --no-session-persistence`)
 	if strings.Contains(out, "--output-format stream-json --output-format json") {
 		t.Fatalf("probe passthrough should not append the default JSON output flag:\n%s", out)
 	}
@@ -115,6 +124,7 @@ func TestClaudeMacFakProbePrependsPromptBeforePassthrough(t *testing.T) {
 
 func TestClaudeMacFakProbeKeepsExplicitIsolationOverrides(t *testing.T) {
 	t.Setenv("FAK_GATEWAY_KEY", "super-secret-test-key")
+	permProfileHome(t) // hermetic operator env: the host's own settings must not pick the posture
 	dir := t.TempDir()
 
 	var stdout, stderr bytes.Buffer
@@ -136,9 +146,7 @@ func TestClaudeMacFakProbeKeepsExplicitIsolationOverrides(t *testing.T) {
 		t.Fatalf("runClaudeMacFak code=%d stderr=%s", code, stderr.String())
 	}
 	out := stdout.String()
-	if !strings.Contains(out, `claude --permission-mode bypassPermissions -p "Reply with exactly: OK" --output-format json --safe-mode --tools Read --disable-slash-commands --no-session-persistence`) {
-		t.Fatalf("probe passthrough command did not preserve explicit isolation flags:\n%s", out)
-	}
+	assertWorkerProbeCommand(t, out, `-p "Reply with exactly: OK" --output-format json --safe-mode --tools Read --disable-slash-commands --no-session-persistence`)
 	if strings.Contains(out, `--tools Read --tools ""`) || strings.Count(out, "--tools") != 2 {
 		t.Fatalf("probe passthrough duplicated --tools or added the empty default:\n%s", out)
 	}
@@ -149,6 +157,7 @@ func TestClaudeMacFakProbeKeepsExplicitIsolationOverrides(t *testing.T) {
 
 func TestClaudeMacFakProbeAddsJSONOutputWithPassthrough(t *testing.T) {
 	t.Setenv("FAK_GATEWAY_KEY", "super-secret-test-key")
+	permProfileHome(t) // hermetic operator env: the host's own settings must not pick the posture
 	dir := t.TempDir()
 
 	var stdout, stderr bytes.Buffer
@@ -166,10 +175,7 @@ func TestClaudeMacFakProbeAddsJSONOutputWithPassthrough(t *testing.T) {
 		t.Fatalf("runClaudeMacFak code=%d stderr=%s", code, stderr.String())
 	}
 	out := stdout.String()
-	wantCommand := `claude --permission-mode bypassPermissions -p "Reply with exactly: OK" --max-turns 1 --output-format json --safe-mode --tools "" --disable-slash-commands --no-session-persistence`
-	if !strings.Contains(out, wantCommand) {
-		t.Fatalf("probe passthrough command did not add default JSON output; want %q in:\n%s", wantCommand, out)
-	}
+	assertWorkerProbeCommand(t, out, `-p "Reply with exactly: OK" --max-turns 1 --output-format json --safe-mode --tools "" --disable-slash-commands --no-session-persistence`)
 }
 
 func TestClaudeMacFakProbeInteractiveConflict(t *testing.T) {

@@ -181,7 +181,7 @@ func TestAccountsLaunchSkipPermissionsOptionResolution(t *testing.T) {
 		{name: "omitted Codex keeps native approvals and sandbox", args: []string{"--command", "codex"}, want: false},
 		{name: "explicit Codex bypass", args: []string{"--command", "codex", "--skip-permissions"}, want: true},
 		{name: "explicit false Codex", args: []string{"--command", "codex", "--skip-permissions=false"}, want: false},
-		{name: "omitted Claude preserves historical bypass", args: []string{"--command", "claude"}, want: true},
+		{name: "omitted Claude is the logged worker profile, not bypass", args: []string{"--command", "claude"}, want: false},
 		{name: "explicit false Claude", args: []string{"--command", "claude", "--skip-permissions=false"}, want: false},
 	}
 	for _, tc := range cases {
@@ -221,6 +221,8 @@ func TestRunAccountsLaunchDryRun(t *testing.T) {
 	// regardless of the developer's ambient FAK_MANAGED_CACHE / FAK_GUARD_API_KEY_ENV.
 	t.Setenv(fleetManagedCacheEnv, "")
 	t.Setenv(fleetGuardAPIKeyEnvEnv, "")
+	// Hermetic operator env: the host's own ~/.claude/settings.json must not decide the posture.
+	permProfileHome(t)
 
 	var out, errb bytes.Buffer
 	// No --name => defaults to the active-role seat. --dry-run prints the plan, no exec.
@@ -240,7 +242,8 @@ func TestRunAccountsLaunchDryRun(t *testing.T) {
 		"ultracode         = on (--ultracode=on;",
 		// The unconfigured launch now defaults managed cache to on (operator policy).
 		"on (forces the stable-prefix 1h-TTL cache upgrade regardless of billing)",
-		"--dangerously-skip-permissions",
+		// No operator bypass and no explicit opt-in: the profile resolves to the worker posture.
+		"--permission-mode acceptEdits",
 		"--model " + defaultLaunchModel,
 		"dry-run",
 	} {
@@ -248,10 +251,13 @@ func TestRunAccountsLaunchDryRun(t *testing.T) {
 			t.Fatalf("dry-run plan missing %q:\n%s", want, gotErr)
 		}
 	}
+	if strings.Contains(gotErr, "--dangerously-skip-permissions") {
+		t.Fatalf("default launch passed bypass without an opt-in:\n%s", gotErr)
+	}
 	// stdout echoes the scriptable command: it must be the guard wrap, carrying the on-by-default
 	// managed-cache posture before `--`.
 	gotOut := strings.TrimSpace(out.String())
-	if !strings.Contains(gotOut, "guard --managed-cache on -- claude --dangerously-skip-permissions") {
+	if !strings.Contains(gotOut, "guard --managed-cache on -- claude --permission-mode acceptEdits") {
 		t.Fatalf("dry-run stdout command = %q", gotOut)
 	}
 	if strings.Contains(gotErr, seat) {
@@ -368,6 +374,7 @@ func TestRunAccountsLaunchExecSeam(t *testing.T) {
 	// Pin the managed-cache knobs so the seam exercises the UNSET default (on) deterministically.
 	t.Setenv(fleetManagedCacheEnv, "")
 	t.Setenv(fleetGuardAPIKeyEnvEnv, "")
+	permProfileHome(t)
 
 	var gotArgv, gotEnv []string
 	orig := accountsLaunchRun
@@ -391,12 +398,19 @@ func TestRunAccountsLaunchExecSeam(t *testing.T) {
 	if !strings.Contains(joined, "guard --managed-cache on --") {
 		t.Fatalf("argv missing on-by-default managed-cache posture before --: %#v", gotArgv)
 	}
-	// The default posture is --ultracode=on, so a bare launch is born in ultracode: the
-	// --settings payload rides between the pinned --model and the caller's passthrough.
-	wantTail := "claude --dangerously-skip-permissions --model " + defaultLaunchModel +
-		" --settings " + ultracodeSettingsArg + " --resume xyz"
-	if !strings.HasSuffix(joined, wantTail) {
+	// No operator bypass and no explicit opt-in: the profile's worker posture is the mode, and the
+	// posture's carried permissions ride in the same --settings payload as the ultracode flag.
+	// The default posture is --ultracode=on, so a bare launch is born in ultracode. The --settings
+	// payload rides between the pinned --model and the caller's passthrough.
+	wantHead := "claude --permission-mode acceptEdits --model " + defaultLaunchModel + " --settings "
+	if !strings.Contains(joined, wantHead) || !strings.HasSuffix(joined, " --resume xyz") {
 		t.Fatalf("argv tail wrong: %q", joined)
+	}
+	if strings.Contains(joined, "--dangerously-skip-permissions") {
+		t.Fatalf("bare launch carried bypass without an opt-in: %q", joined)
+	}
+	if !strings.Contains(joined, `"ultracode":true`) {
+		t.Fatalf("bare launch lost the ultracode --settings payload: %q", joined)
 	}
 	// The seat's CLAUDE_CONFIG_DIR must be injected into the child env.
 	found := false
@@ -499,6 +513,7 @@ func TestAccountsLaunchBrokerAllowCarriesMetadata(t *testing.T) {
 func TestRunAccountsLaunchFallsBackWhenDefaultOpusUnavailable(t *testing.T) {
 	home := t.TempDir()
 	regPath, _ := launchRegistry(t, home)
+	permProfileHome(t)
 
 	var calls [][]string
 	orig := accountsLaunchRun
@@ -526,7 +541,9 @@ func TestRunAccountsLaunchFallsBackWhenDefaultOpusUnavailable(t *testing.T) {
 	if !strings.Contains(first, "--model "+defaultLaunchModel) {
 		t.Fatalf("primary launch did not use default Opus model: %q", first)
 	}
-	for _, want := range []string{"--model " + defaultLaunchFallbackFirst(), "--settings " + ultracodeSettingsArg} {
+	// The ultracode posture rides the fallback hop inside the --settings payload that also carries
+	// the profile's permissions, so match the flag and the payload separately.
+	for _, want := range []string{"--model " + defaultLaunchFallbackFirst(), "--settings ", `"ultracode":true`} {
 		if !strings.Contains(second, want) {
 			t.Fatalf("fallback launch missing %q:\n%s", want, second)
 		}
@@ -886,6 +903,7 @@ func TestRunAccountsLaunchWarnsOnUnstampedBinary(t *testing.T) {
 func TestRunAccountsLaunchDirectNoGuard(t *testing.T) {
 	home := t.TempDir()
 	regPath, _ := launchRegistry(t, home)
+	permProfileHome(t)
 
 	var gotArgv []string
 	orig := accountsLaunchRun
@@ -976,6 +994,7 @@ func TestRunAccountsLaunchUltracodePosture(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
 			regPath, _ := launchRegistry(t, home)
+			permProfileHome(t)
 
 			var gotArgv []string
 			orig := accountsLaunchRun
@@ -993,7 +1012,9 @@ func TestRunAccountsLaunchUltracodePosture(t *testing.T) {
 				t.Fatalf("launch rc=%d stderr=%s", rc, errb.String())
 			}
 			joined := strings.Join(gotArgv, " ")
-			if got := strings.Contains(joined, ultracodeSettingsArg); got != tc.wantArg {
+			// The ultracode flag rides the --settings payload that also carries the profile's
+			// permissions, so match the flag itself rather than the whole payload.
+			if got := strings.Contains(joined, `"ultracode":true`); got != tc.wantArg {
 				t.Fatalf("ultracode --settings present = %v, want %v\nargv: %s", got, tc.wantArg, joined)
 			}
 		})

@@ -659,9 +659,10 @@ The agent pane launches a real Claude Code backend. By default it starts a local
 `+"`fak guard`"+` and pins CLAUDE_CONFIG_DIR from `+"`fak accounts`"+`; with
 --gateway-url it instead launches Claude Code directly against an already-running
 `+"`fak serve`"+` gateway, reading the bearer from --gateway-key-env. Every spawned
-account session defaults to `+"`--permission-mode bypassPermissions`"+` (the guarded
-backend mediates tools, not Claude's interactive prompt); override it in the trailing
-claude args or pass `+"`--permission-mode \"\"`"+` to omit.
+account session gets the launch profile's permission mode (acceptEdits for workers).
+Bypass is never a silent default: pass `+"`--permission-mode bypassPermissions`"+`, a
+trailing `+"`--dangerously-skip-permissions`"+`, or set FAK_CLAUDE_PERMISSION_PROFILE=bypass
+with FAK_CLAUDE_BYPASS_REASON. Every launch logs its effective posture to stderr.
 
 A leading `+"`fak c <target>`"+` (or --target NAME) selects a named compute backend
 from the registry (mac/gcp/local/anthropic + ~/.fak/targets.json; see --list-targets):

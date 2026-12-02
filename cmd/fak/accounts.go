@@ -44,7 +44,12 @@ import (
 //	fak accounts set-default --name <n> alias for `set-role active` (the launch/active seat)
 //	fak accounts launch [--name <n>]   start claude UNDER `fak guard` on a seat (the active role by
 //	                                   default): cache/vCache ON + the kernel as the permission system
-//	                                   (--dangerously-skip-permissions). A named Codex launch instead keeps
+//	                                   Claude runs in acceptEdits (the worker profile) unless bypass is opted into:
+//	                                   an explicit --skip-permissions, FAK_CLAUDE_PERMISSION_PROFILE=bypass with
+//	                                   FAK_CLAUDE_BYPASS_REASON, or the operator's own settings.json (CLAUDE_CONFIG_DIR, default ~/.claude) defaultMode=bypassPermissions
+//	                                   (the logged opt-in on this host, for isolated seats too: only that file's deny and ask
+//	                                   rules carry over, never its allow list or mode; a repo .claude layer can never opt in).
+//	                                   The resolved posture is logged. A named Codex launch instead keeps
 //	                                   native approvals+sandbox unless --skip-permissions is explicit. Claude launches default to Opus 4.8
 //	                                   (--model claude-opus-4-8) with a startup fallback to Fable 5;
 //	                                   --model '' uses the seat's own saved default.
@@ -168,7 +173,7 @@ func parseAccountsCmd(stderr io.Writer, sub string, rest []string) (accountsCmd,
 	rmByAccount := fs.String("by-account", "", "(remove) retire the WHOLE account: tombstone EVERY active seat that resolves to this account bucket (an email, account UUID, raw bucket key, or seat name), with one --rehome-to + --reason. Refuses if --rehome-to resolves back into the account being retired (#4669)")
 	roleFlag := fs.String("role", "", "(set-role) the role to point at --name (active|anchor); may also be given as the first positional")
 	launchGuard := fs.Bool("guard", true, "(launch) wrap the agent in `fak guard` so the kernel adjudicates every tool call and the prompt-cache/compaction (vCache) layer is on; --guard=false launches the agent directly")
-	launchSkipPerms := fs.Bool("skip-permissions", true, "(launch) explicitly bypass the selected agent's native permission layer; omitted preserves Claude's historical --dangerously-skip-permissions default but keeps Codex native approvals + sandbox. Codex's full bypass does not bypass fak routing, capacity, policy, hook, or loop gates; =false keeps native prompts")
+	launchSkipPerms := fs.Bool("skip-permissions", false, "(launch) explicitly bypass the selected agent's native permission layer; omitted keeps Claude in the logged worker profile (acceptEdits, not bypass); a named Codex launch keeps Codex native approvals + sandbox. Codex's full bypass does not bypass fak routing, capacity, policy, hook, or loop gates; =false keeps native prompts")
 	launchCommand := fs.String("command", "claude", "(launch) the agent command to start under the resolved seat")
 	launchUltracode := fs.String("ultracode", "on", "(launch) ultracode posture auto|on|off (default on): run Claude in ultracode (xhigh reasoning + dynamic multi-agent workflow orchestration) via --settings '{\"ultracode\":true}'. on is the default so every instance this launcher starts is ALREADY in ultracode and nobody has to type /effort ultracode into a fresh session; off disables it; auto defers to the work class and turns it on only for rigor-class work, so `--ultracode=auto` is the lean/fast posture for a grind or unclassified launch. true/false are accepted as on/off aliases. Claude-only; ignored for other agents")
 	launchModel := fs.String("model", defaultLaunchModel, "(launch) model id a switched Claude launch pins via --model; defaults to Opus 5 ("+defaultLaunchModel+") so every seat starts on it regardless of its own saved default; --model '' launches with the seat's saved default. Claude-only; ignored for other agents")

@@ -1,0 +1,77 @@
+{
+  "rows": [
+    {
+      "id": "claudeprofile-claudelaunchplan",
+      "canonical": "claudeLaunchPlan",
+      "family": "plan",
+      "kind": "symbol",
+      "definition": "`ClaudeLaunchPlan` is the resumeactuator entry point that resolves the permission posture for one Claude child launched by the resume path: it takes the launcher name, project directory, child user dir, and default profile, and returns the claudeprofile plan the child is started with.",
+      "distinction": "Use `claudeLaunchPlan` for the resume-side launch resolver only. Unlike `claudePermissionPlan`, which is the per-command wrapper that resolves the posture for one `claude -p` worker, this function is the shared resolver the resume actuator and session registry both call; it is not the permission-profile plan value itself.",
+      "distinct_from": [
+        "claudeprofile-claudepermissionplan"
+      ],
+      "aliases": [],
+      "grounding": "claudeLaunchPlan",
+      "grounding_kind": "symbol",
+      "glossary_anchor": "docs/fak/concept-glossary.md",
+      "parent": "",
+      "verdict": "crystal",
+      "gaps": []
+    },
+    {
+      "id": "claudeprofile-claudepermissionplan",
+      "canonical": "claudePermissionPlan",
+      "family": "plan",
+      "kind": "symbol",
+      "definition": "`claudePermissionPlan` is the per-command wrapper that resolves the permission posture for one `claude -p` worker (goal runner, dispatch tick, fleet monitor) before the worker is launched. It returns the claudeprofile plan the launcher applies to that worker's argv and settings.",
+      "distinction": "Use `claudePermissionPlan` for the worker-side wrapper only. Unlike `claudeLaunchPlan`, which is the shared resume-path resolver, this wrapper is local to each `claude -p` caller and does not return a resumed child's launch arguments.",
+      "distinct_from": [
+        "claudeprofile-claudelaunchplan"
+      ],
+      "aliases": [],
+      "grounding": "claudePermissionPlan",
+      "grounding_kind": "symbol",
+      "glossary_anchor": "docs/fak/concept-glossary.md",
+      "parent": "",
+      "verdict": "crystal",
+      "gaps": []
+    },
+    {
+      "id": "claudeprofile-modeplan",
+      "canonical": "ModePlan",
+      "family": "plan",
+      "kind": "symbol",
+      "definition": "`ModePlan` is the claudeprofile permission-mode value `plan`: a Claude child started in plan mode may read and propose but may not edit files or run mutating tools. It is one value of the claudeprofile mode enum, set from the operator, local, or default layer.",
+      "distinction": "Use `ModePlan` for this permission-mode value only. Unlike the planner concept `plan-planner`, which is a resident-view selection in the memory planner, `ModePlan` is a Claude permission posture that a launch layer selects; the word `plan` here is the mode name, not the planning family.",
+      "distinct_from": [
+        "plan-planner",
+        "executionroute-roleplan"
+      ],
+      "aliases": [],
+      "grounding": "ModePlan",
+      "grounding_kind": "symbol",
+      "glossary_anchor": "docs/fak/concept-glossary.md",
+      "parent": "",
+      "verdict": "crystal",
+      "gaps": []
+    },
+    {
+      "id": "claudeprofile-policyunreadable",
+      "canonical": "policy_unreadable",
+      "family": "policy-capability",
+      "kind": "symbol",
+      "definition": "`policy_unreadable` is the claudeprofile launch finding code emitted when a configured permission-policy layer exists but cannot be read or parsed. The launch refuses with this error finding rather than falling back to a looser posture.",
+      "distinction": "Use `policy_unreadable` for an unreadable or unparseable policy file only. Unlike `egress_posture`, which names the posture that produced a refusal, this code means the policy itself could not be loaded, so no posture was resolved at all.",
+      "distinct_from": [
+        "egressposture"
+      ],
+      "aliases": [],
+      "grounding": "policy_unreadable",
+      "grounding_kind": "symbol",
+      "glossary_anchor": "docs/fak/concept-glossary.md",
+      "parent": "",
+      "verdict": "crystal",
+      "gaps": []
+    }
+  ]
+}

@@ -927,7 +927,12 @@ func TestRwResumeArgvGuardFronting(t *testing.T) {
 	rwResumeAnchor = func(string) resume.ResumeAnchor { return resume.ResumeAnchor{} }
 	t.Cleanup(func() { rwResumeAnchor = oldAnchor })
 	const sid = "SID"
-	bare := []string{"/bin/claude", "--resume", sid, "-p", resumeWatchdogPrompt, "--dangerously-skip-permissions"}
+	hermeticLaunchEnv(t, "", "")
+	// The bare argv is the claudeprofile worker posture; the assertions below pin its shape, not its flags.
+	bare := rwResumeArgv("/bin/fak", "/bin/claude", sid, nil)
+	if len(bare) < 2 || bare[0] != "/bin/claude" || strings.Contains(strings.Join(bare, " "), "--dangerously-skip-permissions") {
+		t.Fatalf("bare resume must be the worker posture, got %#v", bare)
+	}
 	eq := func(got, want []string) bool { return strings.Join(got, "\x00") == strings.Join(want, "\x00") }
 	has := func(xs []string, s string) bool {
 		for _, x := range xs {
@@ -952,8 +957,7 @@ func TestRwResumeArgvGuardFronting(t *testing.T) {
 	// Opted-in + fak resolvable -> `fak guard <posture> -- claude --resume ...`, posture strictly
 	// BEFORE the `--` separator (guard parses it; the agent after `--` never sees it).
 	posture := []string{"--api-key-env", "ANTHROPIC_API_KEY", "--managed-cache", "on"}
-	want := []string{"/bin/fak", "guard", "--api-key-env", "ANTHROPIC_API_KEY", "--managed-cache", "on", "--",
-		"/bin/claude", "--resume", sid, "-p", resumeWatchdogPrompt, "--dangerously-skip-permissions"}
+	want := append([]string{"/bin/fak", "guard", "--api-key-env", "ANTHROPIC_API_KEY", "--managed-cache", "on", "--"}, bare...)
 	got := rwResumeArgv("/bin/fak", "/bin/claude", sid, posture)
 	if !eq(got, want) {
 		t.Fatalf("fronted argv = %#v, want %#v", got, want)

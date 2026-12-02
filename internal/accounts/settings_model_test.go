@@ -55,9 +55,9 @@ func TestProjectSettingsModelCarveOut(t *testing.T) {
 	if got := freshSettings["model"]; got != ProjectedDefaultModel {
 		t.Errorf("fresh seat model = %v, want %q (the launch default, not the fable-5 fallback)", got, ProjectedDefaultModel)
 	}
-	// The carve-out only touches model — the bypass default still lands via the deep-merge.
-	if perms, _ := freshSettings["permissions"].(map[string]any); perms["defaultMode"] != "bypassPermissions" {
-		t.Errorf("fresh seat missing bypass default: %#v", freshSettings)
+	// The projection never bakes bypass into a seat, even though the registry pins it.
+	if perms, _ := freshSettings["permissions"].(map[string]any); perms["defaultMode"] == "bypassPermissions" {
+		t.Errorf("fresh seat bakes bypass default: %#v", freshSettings)
 	}
 
 	// (b) The pre-set per-seat model survives the projection (not clobbered to fable-5).
@@ -65,9 +65,9 @@ func TestProjectSettingsModelCarveOut(t *testing.T) {
 	if pinnedSettings["model"] != "sonnet" {
 		t.Errorf("pinned seat model = %v, want sonnet (projection clobbered a per-seat model)", pinnedSettings["model"])
 	}
-	// ...and it still gained the bypass default (the seat-owned carve-out is only for model).
-	if perms, _ := pinnedSettings["permissions"].(map[string]any); perms["defaultMode"] != "bypassPermissions" {
-		t.Errorf("pinned seat missing bypass default: %#v", pinnedSettings)
+	// ...and it gains no baked bypass default either.
+	if perms, _ := pinnedSettings["permissions"].(map[string]any); perms["defaultMode"] == "bypassPermissions" {
+		t.Errorf("pinned seat bakes bypass default: %#v", pinnedSettings)
 	}
 
 	// Idempotent: a second projection over the now-seeded roster changes nothing.

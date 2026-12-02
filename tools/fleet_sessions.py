@@ -614,6 +614,17 @@ STOPLIKE = DEAD | set(INFRA_RESUMABLE) | {"STOPPED_QUIET", "INFRA_AUTH",
 REG_DIR = fleet_regdir.reg_dir()
 RESUME_PROMPT = ("Resume where you left off; re-establish any /goal or /loop "
                  "and continue toward it.")
+# The headless resume posture is claudeprofile.Worker() (internal/claudeprofile/profile.go):
+# acceptEdits plus this explicit allow list, emitted as one inline --settings JSON. The Go port
+# renders it through ForLaunch; this oracle mirrors that default. An operator's bypass opt-in is
+# not reproduced here, so the parity fixture must run with no operator settings or profile env.
+WORKER_PERMISSION_ALLOW = [
+    "Workflow", "Agent", "Monitor", "Read(./**)", "Edit(./**)", "Write(./**)",
+    "Glob", "Grep", "Bash(ls:*)", "Bash(cat:*)", "Bash(grep:*)", "Bash(head:*)",
+    "Bash(wc:*)", "Bash(go test:*)", "Bash(go build:*)", "Bash(go vet:*)",
+    "Bash(go version)", "Bash(gofmt:*)", "Bash(git status:*)", "Bash(git diff:*)",
+    "Bash(git log:*)",
+]
 
 def config_dir(acct):
     return os.path.join(USER, acct)
@@ -694,8 +705,14 @@ def resume_cmd(r):
         dst_dir = os.path.join(cfg, "projects", proj)
         prefix = (f"New-Item -ItemType Directory -Force -Path '{dst_dir}' | Out-Null; "
                   f"Copy-Item '{src_file}' '{os.path.join(dst_dir, sid + '.jsonl')}' -Force; ")
+    # The permission tail is the plan's CLIArgs, each token single-quoted for PowerShell, exactly
+    # as sessionreg's psArgs renders it: worker mode plus the inline --settings allow block.
+    settings = json.dumps({"permissions": {"allow": WORKER_PERMISSION_ALLOW}},
+                          separators=(",", ":"), ensure_ascii=False)
+    tail = "".join(" '" + a.replace("'", "''") + "'"
+                   for a in ["--permission-mode", "acceptEdits", "--settings", settings])
     return (f"{prefix}$env:CLAUDE_CONFIG_DIR='{cfg}'; "
-            f"claude --resume {r['session']} -p '{RESUME_PROMPT}' --dangerously-skip-permissions")
+            f"claude --resume {r['session']} -p '{RESUME_PROMPT}'{tail}")
 
 # How many sessions one account may be assigned IN A SINGLE re-home pass before
 # it is considered "full" and dropped from the candidate pool. A re-home adds a

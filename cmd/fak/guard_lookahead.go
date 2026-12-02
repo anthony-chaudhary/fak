@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/anthony-chaudhary/fak/internal/claudeprofile"
 	"github.com/anthony-chaudhary/fak/internal/loopmgr"
 )
 
@@ -156,21 +157,35 @@ func resolveLookaheadForkSession() (string, bool) {
 // lookaheadRolloutArgv builds the detached rollout command SHAPE: the child resumes the fork
 // transcript headless, capped at --max-turns 3, fronted by `fak guard` so it runs under the
 // guard policy floor (the rollout-specific tightened floor that also denies push/gh/steer is a
-// follow-on). It uses only verified claude flags (--resume/-p/--max-turns/--dangerously-skip-
-// permissions are all live in-repo). Pure and side-effect-free so it is unit-testable without
-// spawning anything.
-func lookaheadRolloutArgv(fakExe, claudeExe, forkSession string) []string {
+// follow-on). Its permission posture is the caller's resolved claudeprofile plan (permArgs, from
+// Plan.CLIArgs), never a literal bypass flag: the rollout runs only as far as the profile allows.
+// Pure and side-effect-free so it is unit-testable without spawning anything.
+func lookaheadRolloutArgv(fakExe, claudeExe, forkSession string, permArgs []string) []string {
 	child := []string{
 		claudeExe, "--resume", forkSession,
 		"-p", "Continue the current plan.",
 		"--max-turns", "3",
-		"--dangerously-skip-permissions",
 	}
+	child = append(child, permArgs...)
 	if strings.TrimSpace(fakExe) == "" {
 		return child
 	}
 	front := []string{fakExe, "guard", "--"}
 	return append(front, child...)
+}
+
+// lookaheadRolloutPermArgs resolves the rollout's permission posture through the shared
+// claudeprofile.ForLaunch, so the operator's env profile or own defaultMode decides it, not a
+// hardcoded bypass. An error means the rollout must not start.
+func lookaheadRolloutPermArgs() ([]string, error) {
+	plan, err := claudeprofile.ForLaunch(claudeprofile.LaunchOptions{
+		Launcher: "fak lookahead",
+		Stderr:   io.Discard,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return plan.CLIArgs(), nil
 }
 
 // maybeSpawnLookaheadRolloutFailOpen is the PreCompact producer trigger — built and unit-

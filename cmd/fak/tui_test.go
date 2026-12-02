@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/anthony-chaudhary/fak/internal/claudeprofile"
 	"github.com/anthony-chaudhary/fak/internal/gardenbundle"
 	"github.com/anthony-chaudhary/fak/internal/gateway"
 	"github.com/anthony-chaudhary/fak/internal/journal"
@@ -1158,6 +1159,7 @@ func TestTUIGuardJournalAndArtifactConflict(t *testing.T) {
 }
 
 func TestTUIAgentDryRunDefaultsToClaudeGuardOAuth(t *testing.T) {
+	permProfileHome(t)
 	var stdout, stderr bytes.Buffer
 	code := runTUI(&stdout, &stderr, []string{
 		"agent",
@@ -1170,7 +1172,7 @@ func TestTUIAgentDryRunDefaultsToClaudeGuardOAuth(t *testing.T) {
 		t.Fatalf("runTUI agent dry-run code=%d stderr=%s", code, stderr.String())
 	}
 	out := stdout.String()
-	for _, want := range []string{"fak console agent", "backend=claude", "auth=claude-subscription-oauth", "fak", "guard", "--provider anthropic", "--anthropic-oauth", "claude --permission-mode bypassPermissions -p"} {
+	for _, want := range []string{"fak console agent", "backend=claude", "auth=claude-subscription-oauth", "fak", "guard", "--provider anthropic", "--anthropic-oauth", "claude --permission-mode acceptEdits --settings ", "\" -p"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("agent dry-run output missing %q:\n%s", want, out)
 		}
@@ -1305,6 +1307,7 @@ func TestTUIAgentEffortValidationAndRawEscapeHatch(t *testing.T) {
 }
 
 func TestTUIAgentGenerationControlsCapturedDryRun(t *testing.T) {
+	permProfileHome(t)
 	var stdout, stderr bytes.Buffer
 	code := runTUI(&stdout, &stderr, []string{
 		"agent", "--model", "claude-opus-5", "--effort", "high", "--dry-run",
@@ -1314,7 +1317,7 @@ func TestTUIAgentGenerationControlsCapturedDryRun(t *testing.T) {
 		t.Fatalf("generation dry-run code=%d stderr=%s", code, stderr.String())
 	}
 	out := stdout.String()
-	for _, want := range []string{"model/version=claude-opus-5", "effort=high", "claude --permission-mode bypassPermissions --effort high", "Backend Command", "Launch"} {
+	for _, want := range []string{"model/version=claude-opus-5", "effort=high", "claude --permission-mode acceptEdits --settings", "Backend Command", "Launch"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("captured dry-run missing %q:\n%s", want, out)
 		}
@@ -1330,10 +1333,12 @@ func TestTUIAgentGenerationControlsCapturedDryRun(t *testing.T) {
 }
 
 // TestTUIAgentDefaultsBypassPermissions proves the fix: spawning an account
-// session injects Claude's --permission-mode bypassPermissions by DEFAULT (no
-// manual passthrough flag), so every account launches with the guarded backend
-// — not Claude's interactive prompt — mediating tools.
-func TestTUIAgentDefaultsBypassPermissions(t *testing.T) {
+// session resolves Claude's permission posture through claudeprofile, not a hardcoded
+// bypass: with no operator opt-in the worker posture (acceptEdits) is the default, and
+// the guarded backend mediates tools. Bypass needs an explicit opt-in (see
+// TestTUIAgentPermissionDefaultIsWorkerNotBypass in tui_permprofile_test.go).
+func TestTUIAgentDefaultsWorkerPermission(t *testing.T) {
+	permProfileHome(t)
 	home := t.TempDir()
 	seat := mkHome(t, home, ".claude-seat", "seat@example.test", true)
 	reg := `{"version":"fak-config-homes/v1","homes":[` +
@@ -1359,16 +1364,17 @@ func TestTUIAgentDefaultsBypassPermissions(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
 		t.Fatalf("unmarshal agent report: %v\n%s", err, stdout.String())
 	}
-	if got := strings.Join(report.Command, " "); got != "claude --permission-mode bypassPermissions" {
-		t.Fatalf("default backend command = %q, want claude --permission-mode bypassPermissions", got)
+	if got := strings.Join(report.Command, " "); !strings.HasPrefix(got, "claude --permission-mode acceptEdits --settings ") || strings.Contains(got, "bypassPermissions") {
+		t.Fatalf("default backend command = %q, want the worker posture (claude --permission-mode acceptEdits --settings ...)", got)
 	}
-	if report.PermissionMode != "bypassPermissions" {
-		t.Fatalf("permission_mode = %q, want bypassPermissions", report.PermissionMode)
+	if report.PermissionMode != "acceptEdits" {
+		t.Fatalf("permission_mode = %q, want acceptEdits (profile default, not bypass)", report.PermissionMode)
 	}
 
-	// --permission-mode "" opts out: no flag injected.
-	var off, offErr bytes.Buffer
-	code = runTUI(&off, &offErr, []string{
+	// --permission-mode "" no longer opts out: an empty value lets the launch profile decide,
+	// which is the worker posture here (never bypass).
+	var empty, emptyErr bytes.Buffer
+	code = runTUI(&empty, &emptyErr, []string{
 		"agent", "--json",
 		"--account", "seat",
 		"--permission-mode", "",
@@ -1377,18 +1383,40 @@ func TestTUIAgentDefaultsBypassPermissions(t *testing.T) {
 		"--at", "2026-06-25T12:00:00Z",
 	})
 	if code != 0 {
-		t.Fatalf("runTUI agent opt-out code=%d stderr=%s", code, offErr.String())
+		t.Fatalf("runTUI agent empty-mode code=%d stderr=%s", code, emptyErr.String())
+	}
+	var emptyReport tuiAgentReport
+	if err := json.Unmarshal(empty.Bytes(), &emptyReport); err != nil {
+		t.Fatalf("unmarshal empty-mode report: %v\n%s", err, empty.String())
+	}
+	if got := strings.Join(emptyReport.Command, " "); !strings.HasPrefix(got, "claude --permission-mode acceptEdits --settings ") {
+		t.Fatalf("empty --permission-mode command = %q, want the profile's worker posture", got)
+	}
+
+	// Native prompts are the named interactive profile, not an empty flag: it injects no flags.
+	t.Setenv(claudeprofile.EnvProfile, "interactive")
+	var off, offErr bytes.Buffer
+	code = runTUI(&off, &offErr, []string{
+		"agent", "--json",
+		"--account", "seat",
+		"--registry", regPath,
+		"--home", home,
+		"--at", "2026-06-25T12:00:00Z",
+	})
+	if code != 0 {
+		t.Fatalf("runTUI agent interactive code=%d stderr=%s", code, offErr.String())
 	}
 	var offReport tuiAgentReport
 	if err := json.Unmarshal(off.Bytes(), &offReport); err != nil {
-		t.Fatalf("unmarshal opt-out report: %v\n%s", err, off.String())
+		t.Fatalf("unmarshal interactive report: %v\n%s", err, off.String())
 	}
 	if got := strings.Join(offReport.Command, " "); got != "claude" {
-		t.Fatalf("opt-out backend command = %q, want bare claude", got)
+		t.Fatalf("interactive backend command = %q, want bare claude", got)
 	}
 }
 
 func TestTUIAgentJSONResolvesClaudeAccount(t *testing.T) {
+	permProfileHome(t)
 	home := t.TempDir()
 	gem8 := mkHome(t, home, ".claude-gem8-seat", "gem8@example.test", true)
 	reg := `{"version":"fak-config-homes/v1","homes":[` +
@@ -1433,7 +1461,9 @@ func TestTUIAgentJSONResolvesClaudeAccount(t *testing.T) {
 	if !hasTUIAgentEnv(report.Env, "CLAUDE_CONFIG_DIR", gem8) {
 		t.Fatalf("env = %+v, want CLAUDE_CONFIG_DIR=%s", report.Env, gem8)
 	}
-	if got := strings.Join(report.Command, " "); got != "claude --permission-mode bypassPermissions" {
+	// The explicit passthrough --permission-mode bypassPermissions is the opt-in; the posture's
+	// settings payload (carried deny/ask, profile allow) rides after it.
+	if got := strings.Join(report.Command, " "); !strings.HasPrefix(got, "claude --permission-mode bypassPermissions --settings ") {
 		t.Fatalf("backend command = %q", got)
 	}
 	if !hasTUIString(report.Launch, "guard") || !hasTUIString(report.Launch, "--provider") || !hasTUIString(report.Launch, "anthropic") {
@@ -1467,8 +1497,12 @@ func TestTUIAgentLoginNoteUsesClosedStatus(t *testing.T) {
 }
 
 func TestTUIAgentGatewayDryRunRedactsBearer(t *testing.T) {
+	permProfileHome(t)
 	t.Setenv("FAK_GATEWAY_KEY", "super-secret-test-key")
 	t.Setenv("API_TIMEOUT_MS", "")
+	// The gateway default is injected only when the host has not already exported it; an
+	// inherited value (e.g. from a Claude Code shell) would otherwise hide the default.
+	t.Setenv("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "")
 
 	var stdout, stderr bytes.Buffer
 	code := runTUI(&stdout, &stderr, []string{
@@ -1484,7 +1518,7 @@ func TestTUIAgentGatewayDryRunRedactsBearer(t *testing.T) {
 		t.Fatalf("runTUI agent gateway dry-run code=%d stderr=%s", code, stderr.String())
 	}
 	out := stdout.String()
-	for _, want := range []string{"provider=existing-fak-gateway", "auth=gateway-bearer", "gateway=http://node.example:8080", "ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "<redacted from FAK_GATEWAY_KEY>", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "API_TIMEOUT_MS", "effort=high", "claude --permission-mode bypassPermissions --effort high -p"} {
+	for _, want := range []string{"provider=existing-fak-gateway", "auth=gateway-bearer", "gateway=http://node.example:8080", "ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "<redacted from FAK_GATEWAY_KEY>", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "API_TIMEOUT_MS", "effort=high", "claude --permission-mode acceptEdits --settings ", "\" --effort high -p"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("gateway dry-run output missing %q:\n%s", want, out)
 		}
@@ -1498,6 +1532,8 @@ func TestTUIAgentGatewayDryRunRedactsBearer(t *testing.T) {
 }
 
 func TestTUIAgentGatewayJSONDoesNotEmbedBearer(t *testing.T) {
+	permProfileHome(t)
+	t.Setenv("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "") // gateway default applies only when unset
 	t.Setenv("FAK_GATEWAY_KEY", "super-secret-test-key")
 	t.Setenv("API_TIMEOUT_MS", "")
 
@@ -1525,11 +1561,11 @@ func TestTUIAgentGatewayJSONDoesNotEmbedBearer(t *testing.T) {
 	if hasTUIString(report.Launch, "guard") {
 		t.Fatalf("gateway launch should not include guard: %v", report.Launch)
 	}
-	if got := strings.Join(report.Command, " "); got != "claude --permission-mode bypassPermissions -p hello" {
-		t.Fatalf("backend command = %q", got)
+	if got := strings.Join(report.Command, " "); !strings.HasPrefix(got, "claude --permission-mode acceptEdits --settings ") || !strings.HasSuffix(got, "} -p hello") {
+		t.Fatalf("backend command = %q, want the worker posture (profile default, no bypass)", got)
 	}
-	if report.PermissionMode != "bypassPermissions" {
-		t.Fatalf("permission_mode = %q, want bypassPermissions", report.PermissionMode)
+	if report.PermissionMode != "acceptEdits" {
+		t.Fatalf("permission_mode = %q, want acceptEdits", report.PermissionMode)
 	}
 	if !hasTUIAgentEnvFrom(report.Env, "ANTHROPIC_API_KEY", "FAK_GATEWAY_KEY", true) {
 		t.Fatalf("env = %+v, want sensitive ANTHROPIC_API_KEY from FAK_GATEWAY_KEY", report.Env)

@@ -245,20 +245,20 @@ func TestProjectSettings(t *testing.T) {
 		t.Errorf("nodir Skipped = %q, want 'no dir'", byName["nodir"].Skipped)
 	}
 
-	// The fresh seat's file exists and carries the bypass default.
+	// The fresh seat's file exists and carries no baked bypass default.
 	got := readSettings(filepath.Join(fresh, "settings.json"))
 	perms, _ := got["permissions"].(map[string]any)
-	if perms["defaultMode"] != "bypassPermissions" {
-		t.Errorf("fresh settings missing bypass: %#v", got)
+	if perms["defaultMode"] == "bypassPermissions" {
+		t.Errorf("fresh settings bake bypass: %#v", got)
 	}
-	// The existing seat keeps its theme AND gains the bypass (deep merge, not replace).
+	// The existing seat keeps its theme (deep merge, not replace) and still bakes no bypass.
 	got2 := readSettings(filepath.Join(existing, "settings.json"))
 	if got2["theme"] != "dark" {
 		t.Errorf("existing seat lost theme: %#v", got2)
 	}
 	perms2, _ := got2["permissions"].(map[string]any)
-	if perms2["defaultMode"] != "bypassPermissions" {
-		t.Errorf("existing seat missing bypass: %#v", got2)
+	if perms2["defaultMode"] == "bypassPermissions" {
+		t.Errorf("existing seat bakes bypass: %#v", got2)
 	}
 	// The tombstoned seat's file was never written.
 	if _, err := os.Stat(filepath.Join(home, ".claude-tomb", "settings.json")); !os.IsNotExist(err) {

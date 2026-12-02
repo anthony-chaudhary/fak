@@ -366,11 +366,10 @@ func LaunchDetachedWorker(opt LaunchOptions) (*LaunchResult, error) {
 		claudeExe = "claude"
 	}
 
-	claudeArgs := []string{"-p"}
-	if opt.Model != "" {
-		claudeArgs = append(claudeArgs, "--model", opt.Model)
+	claudeArgs, err := claudeLaunchArgs(opt.Model, opt.ConfigDir)
+	if err != nil {
+		return nil, err
 	}
-	claudeArgs = append(claudeArgs, "--permission-mode", "bypassPermissions")
 
 	var spawnCmd string
 	var spawnArgs []string

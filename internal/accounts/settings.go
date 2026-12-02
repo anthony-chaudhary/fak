@@ -117,6 +117,7 @@ func seatSettingsDefaults(defaults, seat map[string]any) map[string]any {
 	for k, v := range defaults {
 		overlay[k] = v
 	}
+	overlay, _ = withoutBakedBypass(overlay)
 	if _, pins := defaults["model"]; pins {
 		if _, seatHasModel := seat["model"]; seatHasModel {
 			delete(overlay, "model")
@@ -130,6 +131,36 @@ func seatSettingsDefaults(defaults, seat map[string]any) map[string]any {
 		overlay[questionTimeoutKey] = ProjectedQuestionTimeout
 	}
 	return overlay
+}
+
+// withoutBakedBypass drops permissions.defaultMode=bypassPermissions from m, returning a copy and
+// whether anything was removed. The projection never writes bypass into a seat: a baked file
+// default makes every direct `claude` under the seat a silent widen, and an isolated child dir does
+// not carry the operator's deny rules. Bypass is granted per launch instead (an explicit flag, a
+// named profile, or the operator's own settings), where it is logged. An existing baked value is
+// removed too, so the next sync heals a seat projected before this rule. A permissions block that
+// becomes empty is dropped, and every other key the seat owns is kept.
+func withoutBakedBypass(m map[string]any) (map[string]any, bool) {
+	perms, ok := m["permissions"].(map[string]any)
+	if !ok || perms["defaultMode"] != "bypassPermissions" {
+		return m, false
+	}
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	rest := make(map[string]any, len(perms))
+	for k, v := range perms {
+		if k != "defaultMode" {
+			rest[k] = v
+		}
+	}
+	if len(rest) == 0 {
+		delete(out, "permissions")
+	} else {
+		out["permissions"] = rest
+	}
+	return out, true
 }
 
 // ProjectSettings deep-merges the registry's defaults.settings block into each home's
@@ -165,8 +196,9 @@ func (r Registry) ProjectSettings(homes []Home, writeFn func(path string, b []by
 		}
 		path := filepath.Join(h.Dir, settingsFilename)
 		res.Path = path
-		current := readSettings(path)
+		current, scrubbed := withoutBakedBypass(readSettings(path))
 		merged, changed := deepMergeJSON(current, seatSettingsDefaults(defaults, current))
+		changed = changed || scrubbed
 		if changed {
 			b, err := marshalSettings(merged)
 			if err != nil {

@@ -274,19 +274,33 @@ type WorkerLaunch struct {
 func BuildWorkerCommand(backend, prompt string, launch WorkerLaunch) ([]string, error) {
 	switch backend {
 	case "claude":
-		cmd := []string{"claude", "-p", "--permission-mode", "bypassPermissions"}
+		// The permission posture comes from the claudeprofile resolver, never a
+		// hard-coded bypass: an operator opt-in or an explicit profile is required.
+		plan, err := claudePermissionPlan()
+		if err != nil {
+			return nil, err
+		}
+		cmd := append([]string{"claude", "-p"}, plan.Args()...)
 		// Un-blank the primary model (Layer 4): claude takes --model (not -m). Gated on
 		// non-empty so an unconfigured fleet is byte-identical to today (model==""), and
 		// emitted BEFORE the effort/ultracode and --fallback-model flags to match the
 		// interactive launcher's ordering (accounts_launch.go).
 		cmd = appendModelFlag(cmd, "--model", launch.Model)
+		settings := ""
 		switch {
 		case launch.Ultracode:
-			cmd = append(cmd, "--settings", UltracodeSettingsArg)
+			settings = UltracodeSettingsArg
 		case strings.EqualFold(strings.TrimSpace(launch.Speed), "fast"):
-			cmd = append(cmd, "--settings", `{"fastMode":true}`)
+			settings = `{"fastMode":true}`
 		case strings.TrimSpace(launch.Effort) != "":
 			cmd = append(cmd, "--effort", launch.Effort)
+		}
+		settings, err = withPermissions(settings, plan.Permissions())
+		if err != nil {
+			return nil, err
+		}
+		if settings != "" {
+			cmd = append(cmd, "--settings", settings)
 		}
 		if strings.TrimSpace(launch.Fallback) != "" {
 			cmd = append(cmd, "--fallback-model", launch.Fallback)

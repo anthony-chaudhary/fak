@@ -16,7 +16,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/anthony-chaudhary/fak/internal/claudeprofile"
 	"github.com/anthony-chaudhary/fak/internal/modelaccept"
+	"github.com/anthony-chaudhary/fak/internal/resumeactuator"
 )
 
 type acceptanceRunOptions struct {
@@ -169,6 +171,23 @@ func runModelAcceptanceRun(stdout, stderr io.Writer, args []string) int {
 	return 4
 }
 
+// acceptancePermissionArgs is the posture of one headless acceptance run. It never
+// bypasses: dontAsk denies anything outside the run's own tool allow list instead of
+// prompting, and only the user settings layer is read. An isolated config dir keeps
+// the operator's deny and ask rules through claudeprofile.
+func acceptancePermissionArgs(claudeConfigDir string, allow []string) ([]string, error) {
+	plan, err := resumeactuator.ClaudeLaunchPlan("model-acceptance", "", claudeConfigDir, claudeprofile.Profile{
+		Name:           "model-acceptance",
+		Mode:           claudeprofile.ModeDontAsk,
+		Allow:          allow,
+		SettingSources: []string{"user"},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return plan.CLIArgs(), nil
+}
+
 func executeAcceptanceRun(opts acceptanceRunOptions, fixture, mcpPath, model string, task modelaccept.Task, rep int) (modelaccept.Run, []byte, []byte, error) {
 	r := modelaccept.Run{Model: model, Task: task.ID, Repetition: rep, ObservedAt: time.Now().Format(time.RFC3339)}
 	prompt := task.Prompt + "\nThis is acceptance task " + task.ID + ". Use only the acceptance MCP tools when tools are required."
@@ -176,7 +195,17 @@ func executeAcceptanceRun(opts acceptanceRunOptions, fixture, mcpPath, model str
 	if task.ToolRequired || task.ExpectedRefusal != "" {
 		allowed = "mcp__acceptance__lookup,mcp__acceptance__flaky_lookup"
 	}
-	argv := []string{"-p", prompt, "--model", model, "--output-format", "stream-json", "--verbose", "--mcp-config", mcpPath, "--strict-mcp-config", "--setting-sources", "user", "--permission-mode", "bypassPermissions", "--no-session-persistence"}
+	var allow []string
+	if allowed != "" {
+		allow = strings.Split(allowed, ",")
+	}
+	permArgs, err := acceptancePermissionArgs(opts.ClaudeConfigDir, allow)
+	if err != nil {
+		return r, nil, nil, err
+	}
+	argv := []string{"-p", prompt, "--model", model, "--output-format", "stream-json", "--verbose", "--mcp-config", mcpPath, "--strict-mcp-config"}
+	argv = append(argv, permArgs...)
+	argv = append(argv, "--no-session-persistence")
 	if allowed == "" {
 		argv = append(argv, "--tools", "")
 	} else {

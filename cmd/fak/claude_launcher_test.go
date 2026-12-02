@@ -297,6 +297,9 @@ func TestClaudeLauncherConfig(t *testing.T) {
 }
 
 func TestClaudeDirectPermissionChoice(t *testing.T) {
+	// Hermetic: the host's ~/.claude/settings.json (a defaultMode=bypassPermissions there would be a
+	// logged opt-in) and the managed settings never reach the permission decision.
+	newPermProfileFixture(t)
 	orig := claudeLaunchRun
 	t.Cleanup(func() { claudeLaunchRun = orig })
 	for _, tc := range []struct {

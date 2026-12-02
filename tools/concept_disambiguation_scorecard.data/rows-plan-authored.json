@@ -11,7 +11,8 @@
         "x-cov-plan-planstep",
         "drive-plan-planmeta",
         "x-goal25-plan-probeplan",
-        "x-plan-replan"
+        "x-plan-replan",
+        "claudeprofile-modeplan"
       ],
       "aliases": [],
       "grounding": "RolePlan",

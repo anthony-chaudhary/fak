@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/accounts"
+	"github.com/anthony-chaudhary/fak/internal/claudeprofile"
 )
 
 type accountsLaunchState struct {
@@ -22,6 +23,7 @@ type accountsLaunchState struct {
 	environment, declaredCredentials []string
 	grant                            launchBrokerGrant
 	launchArgv, launchEnv            []string
+	permission                       *claudeprofile.Plan
 }
 
 func resolveAccountsLaunch(stdout, stderr io.Writer, state *accountsLaunchState) int {
@@ -123,6 +125,24 @@ func prepareAccountsLaunch(stderr io.Writer, state *accountsLaunchState) int {
 	if !p.useGuard && !p.skipPermsExplicit {
 		p.skipPerms = false
 	}
+	// Claude's permission posture comes from the logged profile plan, never from the default
+	// flag value. The bypass argv flag is only an explicit --skip-permissions; everything else
+	// (env profile, operator defaultMode) reaches the child through plan.Args().
+	var perm *claudeprofile.Plan
+	if isClaudeLaunchCommand(command) {
+		projectDir, _ := os.Getwd()
+		plan, rest, permErr := resolveAccountsLaunchPermissions(command, p, accountsPermOptions{
+			projectDir: projectDir,
+			childDir:   home.Dir,
+			stderr:     stderr,
+		})
+		if permErr != nil {
+			fmt.Fprintf(stderr, "fak accounts launch: %v\n", permErr)
+			return 2
+		}
+		perm, p.passthrough = plan, rest
+		p.skipPerms = p.skipPerms && p.skipPermsExplicit
+	}
 	fixes, id := state.fixes, state.identity
 	fakBin, err := os.Executable()
 	if err != nil || strings.TrimSpace(fakBin) == "" {
@@ -172,6 +192,7 @@ func prepareAccountsLaunch(stderr io.Writer, state *accountsLaunchState) int {
 		guardCacheArgs:  guardCacheArgs,
 		codexHome:       codexHomeForCommand(command, home),
 		passthrough:     p.passthrough,
+		permission:      perm,
 	})
 	// Validation is enforced HERE as well as at write time: a registry is a plaintext file an
 	// operator can hand-edit, so the launch is the last point that can refuse to hand a
@@ -210,6 +231,7 @@ func prepareAccountsLaunch(stderr io.Writer, state *accountsLaunchState) int {
 
 	state.params, state.fakBin, state.managedCache = p, fakBin, mcMode
 	state.ultracode, state.guardCacheArgs = ultracodeOn, guardCacheArgs
+	state.permission = perm
 	state.environment, state.declaredCredentials = env, declaredCreds
 	state.grant, state.launchArgv, state.launchEnv = grant, launchArgv, launchEnv
 	return 0
@@ -264,6 +286,7 @@ func executeAccountsLaunch(stdout, stderr io.Writer, state *accountsLaunchState)
 				model:           fallback,
 				guardCacheArgs:  guardCacheArgs,
 				passthrough:     p.passthrough,
+				permission:      state.permission,
 			})
 			fallbackGrant := launchSpawnBroker(newLaunchBrokerAttemptDeclaring("accounts_launch", guardAgentBaseName(command), fallbackArgv, envMap(env), home.Dir, declaredCreds))
 			fmt.Fprintf(stderr, "  fallback command  = %s\n", strings.Join(fallbackGrant.SanitizedArgv, " "))

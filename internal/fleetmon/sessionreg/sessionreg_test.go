@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -16,6 +17,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/anthony-chaudhary/fak/internal/resumeactuator"
 )
 
 var update = flag.Bool("update", false, "rewrite testdata/golden from the Go port")
@@ -43,6 +46,15 @@ var registryFiles = []string{"sessions.json", "resume_plan.json", "decisions.log
 // mtime relative to now, and points the fleet env knobs at the copy.
 func setupFixture(t *testing.T, dst string, now time.Time) {
 	t.Helper()
+	// Hermetic permission posture: the resume plan reads no operator env, no operator
+	// ~/.claude/settings.json and no managed settings, so the goldens cannot depend on the host.
+	prevHost := resumeactuator.Host
+	resumeactuator.Host = resumeactuator.PermissionHost{
+		Getenv:       func(string) string { return "" },
+		Stderr:       io.Discard,
+		ManagedPaths: []string{},
+	}
+	t.Cleanup(func() { resumeactuator.Host = prevHost })
 	for _, sub := range []string{"home", "reg"} {
 		src := filepath.Join(fixtureDir, sub)
 		err := filepath.WalkDir(src, func(p string, d fs.DirEntry, walkErr error) error {

@@ -13,7 +13,7 @@
    "cwd": "testdata/fixture/work",
    "project": "C--work-app",
    "disp": "STOPPED_LIMIT",
-   "resume_cmd": "New-Item -ItemType Directory -Force -Path '<ROOT>/home/.claude-delta/projects/C--work-app' | Out-Null; Copy-Item '<ROOT>/home/.claude-beta/projects/C--work-app/dddddddd-dddd-4ddd-8ddd-dddddddddddd.jsonl' '<ROOT>/home/.claude-delta/projects/C--work-app/dddddddd-dddd-4ddd-8ddd-dddddddddddd.jsonl' -Force; $env:CLAUDE_CONFIG_DIR='<ROOT>/home/.claude-delta'; claude --resume dddddddd-dddd-4ddd-8ddd-dddddddddddd -p 'Resume where you left off; re-establish any /goal or /loop and continue toward it.' --dangerously-skip-permissions"
+   "resume_cmd": "New-Item -ItemType Directory -Force -Path '<ROOT>/home/.claude-delta/projects/C--work-app' | Out-Null; Copy-Item '<ROOT>/home/.claude-beta/projects/C--work-app/dddddddd-dddd-4ddd-8ddd-dddddddddddd.jsonl' '<ROOT>/home/.claude-delta/projects/C--work-app/dddddddd-dddd-4ddd-8ddd-dddddddddddd.jsonl' -Force; $env:CLAUDE_CONFIG_DIR='<ROOT>/home/.claude-delta'; claude --resume dddddddd-dddd-4ddd-8ddd-dddddddddddd -p 'Resume where you left off; re-establish any /goal or /loop and continue toward it.' '--permission-mode' 'acceptEdits' '--settings' '{/"permissions/":{/"allow/":[/"Workflow/",/"Agent/",/"Monitor/",/"Read(./**)/",/"Edit(./**)/",/"Write(./**)/",/"Glob/",/"Grep/",/"Bash(ls:*)/",/"Bash(cat:*)/",/"Bash(grep:*)/",/"Bash(head:*)/",/"Bash(wc:*)/",/"Bash(go test:*)/",/"Bash(go build:*)/",/"Bash(go vet:*)/",/"Bash(go version)/",/"Bash(gofmt:*)/",/"Bash(git status:*)/",/"Bash(git diff:*)/",/"Bash(git log:*)/"]}}'"
   },
   {
    "account": ".claude-alpha",
@@ -26,7 +26,7 @@
    "cwd": "testdata/fixture/work",
    "project": "C--work-app",
    "disp": "INFRA_ORG_DISABLED",
-   "resume_cmd": "New-Item -ItemType Directory -Force -Path '<ROOT>/home/.claude-delta/projects/C--work-app' | Out-Null; Copy-Item '<ROOT>/home/.claude-alpha/projects/C--work-app/a0a0a0a0-a0a0-4a0a-8a0a-a0a0a0a0a0a0.jsonl' '<ROOT>/home/.claude-delta/projects/C--work-app/a0a0a0a0-a0a0-4a0a-8a0a-a0a0a0a0a0a0.jsonl' -Force; $env:CLAUDE_CONFIG_DIR='<ROOT>/home/.claude-delta'; claude --resume a0a0a0a0-a0a0-4a0a-8a0a-a0a0a0a0a0a0 -p 'Resume where you left off; re-establish any /goal or /loop and continue toward it.' --dangerously-skip-permissions"
+   "resume_cmd": "New-Item -ItemType Directory -Force -Path '<ROOT>/home/.claude-delta/projects/C--work-app' | Out-Null; Copy-Item '<ROOT>/home/.claude-alpha/projects/C--work-app/a0a0a0a0-a0a0-4a0a-8a0a-a0a0a0a0a0a0.jsonl' '<ROOT>/home/.claude-delta/projects/C--work-app/a0a0a0a0-a0a0-4a0a-8a0a-a0a0a0a0a0a0.jsonl' -Force; $env:CLAUDE_CONFIG_DIR='<ROOT>/home/.claude-delta'; claude --resume a0a0a0a0-a0a0-4a0a-8a0a-a0a0a0a0a0a0 -p 'Resume where you left off; re-establish any /goal or /loop and continue toward it.' '--permission-mode' 'acceptEdits' '--settings' '{/"permissions/":{/"allow/":[/"Workflow/",/"Agent/",/"Monitor/",/"Read(./**)/",/"Edit(./**)/",/"Write(./**)/",/"Glob/",/"Grep/",/"Bash(ls:*)/",/"Bash(cat:*)/",/"Bash(grep:*)/",/"Bash(head:*)/",/"Bash(wc:*)/",/"Bash(go test:*)/",/"Bash(go build:*)/",/"Bash(go vet:*)/",/"Bash(go version)/",/"Bash(gofmt:*)/",/"Bash(git status:*)/",/"Bash(git diff:*)/",/"Bash(git log:*)/"]}}'"
   },
   {
    "account": ".claude-alpha",
@@ -39,7 +39,7 @@
    "cwd": "testdata/fixture/work",
    "project": "C--work-app",
    "disp": "STOPPED_APIERR",
-   "resume_cmd": "$env:CLAUDE_CONFIG_DIR='<ROOT>/home/.claude-alpha'; claude --resume 55555555-5555-4555-8555-555555555555 -p 'Resume where you left off; re-establish any /goal or /loop and continue toward it.' --dangerously-skip-permissions"
+   "resume_cmd": "$env:CLAUDE_CONFIG_DIR='<ROOT>/home/.claude-alpha'; claude --resume 55555555-5555-4555-8555-555555555555 -p 'Resume where you left off; re-establish any /goal or /loop and continue toward it.' '--permission-mode' 'acceptEdits' '--settings' '{/"permissions/":{/"allow/":[/"Workflow/",/"Agent/",/"Monitor/",/"Read(./**)/",/"Edit(./**)/",/"Write(./**)/",/"Glob/",/"Grep/",/"Bash(ls:*)/",/"Bash(cat:*)/",/"Bash(grep:*)/",/"Bash(head:*)/",/"Bash(wc:*)/",/"Bash(go test:*)/",/"Bash(go build:*)/",/"Bash(go vet:*)/",/"Bash(go version)/",/"Bash(gofmt:*)/",/"Bash(git status:*)/",/"Bash(git diff:*)/",/"Bash(git log:*)/"]}}'"
   },
   {
    "account": ".claude-alpha",
@@ -52,7 +52,7 @@
    "cwd": "testdata/fixture/work",
    "project": "C--work-app",
    "disp": "NEVER_STARTED",
-   "resume_cmd": "$env:CLAUDE_CONFIG_DIR='<ROOT>/home/.claude-alpha'; claude --resume 66666666-6666-4666-8666-666666666666 -p 'Resume where you left off; re-establish any /goal or /loop and continue toward it.' --dangerously-skip-permissions"
+   "resume_cmd": "$env:CLAUDE_CONFIG_DIR='<ROOT>/home/.claude-alpha'; claude --resume 66666666-6666-4666-8666-666666666666 -p 'Resume where you left off; re-establish any /goal or /loop and continue toward it.' '--permission-mode' 'acceptEdits' '--settings' '{/"permissions/":{/"allow/":[/"Workflow/",/"Agent/",/"Monitor/",/"Read(./**)/",/"Edit(./**)/",/"Write(./**)/",/"Glob/",/"Grep/",/"Bash(ls:*)/",/"Bash(cat:*)/",/"Bash(grep:*)/",/"Bash(head:*)/",/"Bash(wc:*)/",/"Bash(go test:*)/",/"Bash(go build:*)/",/"Bash(go vet:*)/",/"Bash(go version)/",/"Bash(gofmt:*)/",/"Bash(git status:*)/",/"Bash(git diff:*)/",/"Bash(git log:*)/"]}}'"
   },
   {
    "account": ".claude-alpha",
@@ -65,7 +65,7 @@
    "cwd": "testdata/fixture/work",
    "project": "C--work-app",
    "disp": "DEAD_MIDTOOL",
-   "resume_cmd": "New-Item -ItemType Directory -Force -Path '<ROOT>/home/.claude-delta/projects/C--work-app' | Out-Null; Copy-Item '<ROOT>/home/.claude-alpha/projects/C--work-app/22222222-2222-4222-8222-222222222222.jsonl' '<ROOT>/home/.claude-delta/projects/C--work-app/22222222-2222-4222-8222-222222222222.jsonl' -Force; $env:CLAUDE_CONFIG_DIR='<ROOT>/home/.claude-delta'; claude --resume 22222222-2222-4222-8222-222222222222 -p 'Resume where you left off; re-establish any /goal or /loop and continue toward it.' --dangerously-skip-permissions"
+   "resume_cmd": "New-Item -ItemType Directory -Force -Path '<ROOT>/home/.claude-delta/projects/C--work-app' | Out-Null; Copy-Item '<ROOT>/home/.claude-alpha/projects/C--work-app/22222222-2222-4222-8222-222222222222.jsonl' '<ROOT>/home/.claude-delta/projects/C--work-app/22222222-2222-4222-8222-222222222222.jsonl' -Force; $env:CLAUDE_CONFIG_DIR='<ROOT>/home/.claude-delta'; claude --resume 22222222-2222-4222-8222-222222222222 -p 'Resume where you left off; re-establish any /goal or /loop and continue toward it.' '--permission-mode' 'acceptEdits' '--settings' '{/"permissions/":{/"allow/":[/"Workflow/",/"Agent/",/"Monitor/",/"Read(./**)/",/"Edit(./**)/",/"Write(./**)/",/"Glob/",/"Grep/",/"Bash(ls:*)/",/"Bash(cat:*)/",/"Bash(grep:*)/",/"Bash(head:*)/",/"Bash(wc:*)/",/"Bash(go test:*)/",/"Bash(go build:*)/",/"Bash(go vet:*)/",/"Bash(go version)/",/"Bash(gofmt:*)/",/"Bash(git status:*)/",/"Bash(git diff:*)/",/"Bash(git log:*)/"]}}'"
   },
   {
    "account": ".claude-alpha",
@@ -78,7 +78,7 @@
    "cwd": "testdata/fixture/work",
    "project": "C--work-app",
    "disp": "DEAD_KILLED",
-   "resume_cmd": "$env:CLAUDE_CONFIG_DIR='<ROOT>/home/.claude-alpha'; claude --resume 99999999-9999-4999-8999-999999999999 -p 'Resume where you left off; re-establish any /goal or /loop and continue toward it.' --dangerously-skip-permissions"
+   "resume_cmd": "$env:CLAUDE_CONFIG_DIR='<ROOT>/home/.claude-alpha'; claude --resume 99999999-9999-4999-8999-999999999999 -p 'Resume where you left off; re-establish any /goal or /loop and continue toward it.' '--permission-mode' 'acceptEdits' '--settings' '{/"permissions/":{/"allow/":[/"Workflow/",/"Agent/",/"Monitor/",/"Read(./**)/",/"Edit(./**)/",/"Write(./**)/",/"Glob/",/"Grep/",/"Bash(ls:*)/",/"Bash(cat:*)/",/"Bash(grep:*)/",/"Bash(head:*)/",/"Bash(wc:*)/",/"Bash(go test:*)/",/"Bash(go build:*)/",/"Bash(go vet:*)/",/"Bash(go version)/",/"Bash(gofmt:*)/",/"Bash(git status:*)/",/"Bash(git diff:*)/",/"Bash(git log:*)/"]}}'"
   }
  ]
 }

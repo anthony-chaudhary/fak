@@ -459,15 +459,25 @@ var rwResumeAnchor = func(session string) resume.ResumeAnchor {
 	return resume.BuildResumeAnchor(session, trajctl.Fold(trajctl.ReadLedgerFile(path)))
 }
 
-// rwResumeArgv retains the legacy Claude helper shape for compatibility callers.
-// The watchdog broker uses rwManagedResumeArgv, which always fronts launches with fak m.
-func rwResumeArgv(fakExe, claudeExe, session string, postureArgs []string, carry ...resume.DriveCarryRow) []string {
+// rwResumeChild is the bare claude resume argv with its permission posture resolved by
+// claudeprofile. An error refuses the launch: bypass is never rendered without an opt-in.
+func rwResumeChild(claudeExe, session string) ([]string, error) {
 	prompt := resumeWatchdogPrompt
 	anchor := rwResumeAnchor(session)
 	if block := anchor.Prompt(); block != "" {
 		prompt = block + "\n\n" + prompt
 	}
-	child := []string{claudeExe, "--resume", session, "-p", prompt, "--dangerously-skip-permissions"}
+	cwd, _ := os.Getwd()
+	return resumeactuator.Request{Session: session, Prompt: prompt, ClaudeExe: claudeExe, CWD: findRepoRoot(cwd)}.ContinuationArgv("")
+}
+
+// rwResumeArgv retains the legacy Claude helper shape for compatibility callers.
+// The watchdog broker uses rwManagedResumeArgv, which always fronts launches with fak m.
+func rwResumeArgv(fakExe, claudeExe, session string, postureArgs []string, carry ...resume.DriveCarryRow) []string {
+	child, err := rwResumeChild(claudeExe, session)
+	if err != nil {
+		return nil
+	}
 	if len(postureArgs) > 0 && strings.TrimSpace(fakExe) != "" {
 		front := make([]string, 0, len(postureArgs)+len(child)+3)
 		front = append(front, fakExe, "guard")
@@ -523,12 +533,18 @@ func rwSpawnResume(claudeExe string, p resume.WatchdogPlanRow, resumeCfg, logDir
 	// grant.Argv is authoritative and carries any `fak guard <posture> --` front the broker
 	// attempt built (rwResumeBrokerAttempt); this bare form is only a defensive fallback for an
 	// (unreachable on the live path) empty grant, so it deliberately stays posture-free.
-	argv := rwResumeArgv("", claudeExe, p.Session, nil)
+	argv, childErr := rwResumeChild(claudeExe, p.Session)
 	if rwHarness(p) == "codex" {
 		argv = rwCodexResumeArgv("fak", p)
 	}
 	if len(grant.Argv) > 0 {
 		argv = grant.Argv
+	}
+	if len(argv) == 0 {
+		if childErr == nil {
+			childErr = fmt.Errorf("no resume argv for %s", rwHarness(p))
+		}
+		return 0, childErr
 	}
 	argv, promptStdin, _ := guardPromptStdinTransport(argv)
 	cmd := exec.Command(argv[0], argv[1:]...)

@@ -42,7 +42,7 @@ func registerBuiltinTUIPanes() {
 			{ID: "effort", Label: "Reasoning Effort", Kind: "select", Flag: "--effort", Options: []string{"low", "medium", "high", "xhigh", "max"}, Detail: "Claude reasoning effort for the next managed launch"},
 			{ID: "gateway-url", Label: "Gateway URL", Kind: "input", Flag: "--gateway-url", Detail: "launch against an already-running fak serve gateway"},
 			{ID: "model", Label: "Model / Version", Kind: "select", Flag: "--model", Options: []string{"claude-opus-5", "claude-opus-4-8", "claude-fable-5", "claude-sonnet-5"}, Detail: "standard Claude model/version for the next managed launch; direct --model still accepts arbitrary IDs"},
-			{ID: "permission-mode", Label: "Permission Mode", Kind: "input", Flag: "--permission-mode", Default: "bypassPermissions"},
+			{ID: "permission-mode", Label: "Permission Mode", Kind: "input", Flag: "--permission-mode", Detail: "empty lets the launch profile decide; an explicit mode is logged as the opt-in"},
 			{ID: "target", Label: "Target", Kind: "input", Flag: "--target", Detail: "select a named compute target"},
 		},
 		Run: runTUIAgent,

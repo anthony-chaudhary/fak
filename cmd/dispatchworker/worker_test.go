@@ -49,11 +49,13 @@ func TestClaudeCommandShapeMatchesDosTomlReference(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cmd[0] != "claude" || cmd[1] != "-p" || cmd[2] != "--permission-mode" || cmd[3] != "bypassPermissions" {
+	// The permission posture is resolved by claudeprofile; this shape test runs under
+	// the interactive profile (see TestMain), which emits no permission flags.
+	if cmd[0] != "claude" || cmd[1] != "-p" {
 		t.Errorf("claude prefix wrong: %v", cmd)
 	}
-	if cmd[4] != "/dos-dispatch-loop --lane adjudicator" {
-		t.Errorf("claude prompt = %q", cmd[4])
+	if cmd[len(cmd)-1] != "/dos-dispatch-loop --lane adjudicator" {
+		t.Errorf("claude prompt = %q", cmd[len(cmd)-1])
 	}
 }
 

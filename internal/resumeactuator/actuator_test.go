@@ -7,16 +7,12 @@ import (
 )
 
 func TestManagedArgvKeepsFAKOuterAndHarnessAdjustmentSmall(t *testing.T) {
+	hermeticClaudeEnv(t)
 	tests := []struct {
 		name string
 		req  Request
 		want []string
 	}{
-		{
-			name: "legacy claude",
-			req:  Request{Session: "claude-session", Prompt: "continue", ClaudeExe: "claude-bin"},
-			want: []string{"fak-bin", "m", "--provider", "anthropic", "--budget-envelope", "{}", "--", "claude-bin", "--resume", "claude-session", "-p", "continue", "--dangerously-skip-permissions"},
-		},
 		{
 			name: "codex",
 			req:  Request{Harness: "CoDeX", Session: "codex-session", Rollout: "rollout.jsonl", GoalFile: "goal.json", ResultFile: "result.json", CWD: "repo"},

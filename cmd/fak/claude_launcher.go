@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/childprocess"
+	"github.com/anthony-chaudhary/fak/internal/claudeprofile"
 	"github.com/anthony-chaudhary/fak/internal/pathutil"
 	"github.com/anthony-chaudhary/fak/internal/procguard"
 	"github.com/anthony-chaudhary/fak/internal/projectassets"
@@ -35,9 +36,14 @@ type claudeLaunchOptions struct {
 	apiTimeoutMS    int
 	claudeConfigDir string
 	command         string
+	// skipPermissions is set only by a resolved bypass profile (see
+	// claudeprofile.ForLaunch); no launcher default sets it.
 	skipPermissions bool
-	quiet           bool
-	noProbe         bool
+	// permArgs is the resolved profile's flags (mode, settings JSON), minus the
+	// bypass pair when skipPermissions already carries the bypass.
+	permArgs []string
+	quiet    bool
+	noProbe  bool
 	// frontDoor records that this launch rides the live-router loopback front
 	// door: the upstream credential is the per-launch front-door bearer (already
 	// resolved into apiKey/env), so the guard wrapper must forward that bearer
@@ -55,6 +61,11 @@ type claudeStatusReport struct {
 var (
 	claudeLaunchRun     = execClaudeLaunchChild
 	claudeStatusFetcher = fetchClaudeServerStatus
+	// claudePermissionGetenv and claudePermissionManagedPaths are the host seams
+	// ForLaunch reads through; tests replace them so the operator's real
+	// ~/.claude and managed settings are never read.
+	claudePermissionGetenv       = os.Getenv
+	claudePermissionManagedPaths []string
 )
 
 func cmdClaude(argv []string) {
@@ -137,8 +148,8 @@ func runClaude(stdout, stderr io.Writer, argv []string) int {
 	apiTimeoutMS := fs.Int("api-timeout-ms", 1800000, "Claude Code API timeout in milliseconds (default: 1800000 = 30m)")
 	claudeConfigDir := fs.String("claude-config-dir", "", "isolated CLAUDE_CONFIG_DIR for this session")
 	command := fs.String("command", "claude", "Claude Code executable name or path")
-	skipPermissions := fs.Bool("skip-permissions", true, "pass --dangerously-skip-permissions to Claude Code for non-interactive execution")
-	dangerouslySkipPermissions := fs.Bool("dangerously-skip-permissions", true, "pass --dangerously-skip-permissions to Claude Code")
+	skipPermissions := fs.Bool("skip-permissions", false, "opt in to bypassing Claude Code permission prompts for this launch (logged as the bypass reason)")
+	dangerouslySkipPermissions := fs.Bool("dangerously-skip-permissions", false, "alias for --skip-permissions: opt in to bypassing Claude Code permission prompts (logged)")
 	quiet := fs.Bool("quiet", false, "suppress launcher status messages")
 	noProbe := fs.Bool("no-probe", false, "skip preflight health probe of fak serve backend")
 	noRouter := fs.Bool("no-router", false, "do not prefer the live fak router; use the direct --gateway-url/--base-url/default backend")
@@ -168,6 +179,39 @@ func runClaude(stdout, stderr io.Writer, argv []string) int {
 
 	if !parseFlags(fs, argv) {
 		return 2
+	}
+
+	// Passthrough permission flags are explicit operator input: they are lifted out of
+	// the child argv here and resolved by the profile below, so each is logged once.
+	childArgs, passPerms, passErr := claudeprofile.StripPassthrough(fs.Args())
+	if passErr != nil {
+		fmt.Fprintf(stderr, "fak claude: %v\n", passErr)
+		return 2
+	}
+	explicitBypass := passPerms.BypassFlag()
+	if flagSet(fs, "dangerously-skip-permissions") && *dangerouslySkipPermissions {
+		explicitBypass = "--dangerously-skip-permissions"
+	} else if flagSet(fs, "skip-permissions") && *skipPermissions {
+		explicitBypass = "--skip-permissions"
+	}
+	var profile claudeprofile.Plan
+	if !*printEnv {
+		cwd, _ := os.Getwd()
+		var profErr error
+		profile, profErr = claudeprofile.ForLaunch(claudeprofile.LaunchOptions{
+			Launcher:           "fak claude",
+			ProjectDir:         cwd,
+			ChildUserDir:       pathutil.ExpandTilde(*claudeConfigDir),
+			ExplicitBypassFlag: explicitBypass,
+			ExplicitMode:       passPerms.Mode,
+			ManagedPaths:       claudePermissionManagedPaths,
+			Getenv:             claudePermissionGetenv,
+			Stderr:             stderr,
+		})
+		if profErr != nil {
+			fmt.Fprintf(stderr, "fak claude: refusing to launch: %v\n", profErr)
+			return 2
+		}
 	}
 
 	effectiveServer := *serverURL
@@ -281,11 +325,12 @@ func runClaude(stdout, stderr io.Writer, argv []string) int {
 		apiTimeoutMS:    *apiTimeoutMS,
 		claudeConfigDir: pathutil.ExpandTilde(*claudeConfigDir),
 		command:         *command,
-		skipPermissions: (*guard || flagSet(fs, "skip-permissions") || flagSet(fs, "dangerously-skip-permissions")) && *skipPermissions && *dangerouslySkipPermissions,
+		skipPermissions: profile.Bypass(),
+		permArgs:        claudePermissionArgs(profile),
 		quiet:           *quiet,
 		noProbe:         *noProbe,
 		frontDoor:       useLiveRouter,
-		passthrough:     fs.Args(),
+		passthrough:     childArgs,
 	}
 
 	if launch.printEnv {
@@ -438,12 +483,32 @@ func buildClaudeLaunchArgv(o claudeLaunchOptions) []string {
 		}
 	}
 
-	if o.skipPermissions && !hasArg(o.passthrough, "--dangerously-skip-permissions") && !hasArg(o.passthrough, "--permission-mode") {
+	if o.skipPermissions {
 		argv = append(argv, "--dangerously-skip-permissions")
 	}
+	argv = append(argv, o.permArgs...)
 
 	argv = append(argv, o.passthrough...)
 	return argv
+}
+
+// claudePermissionArgs is the profile's flags for the child. A bypass plan drops its
+// --permission-mode pair because --dangerously-skip-permissions already carries the
+// bypass; the settings JSON (carried deny/ask) still applies.
+func claudePermissionArgs(pl claudeprofile.Plan) []string {
+	args := pl.CLIArgs()
+	if !pl.Bypass() {
+		return args
+	}
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--permission-mode" && i+1 < len(args) && args[i+1] == claudeprofile.ModeBypass {
+			i++
+			continue
+		}
+		out = append(out, args[i])
+	}
+	return out
 }
 
 func buildClaudeLaunchEnvMap(o claudeLaunchOptions) map[string]string {

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/anthony-chaudhary/fak/internal/claudeprofile"
 )
 
 const (
@@ -68,7 +70,11 @@ func (r Request) ContinuationArgv(fakExe string) ([]string, error) {
 		if exe == "" {
 			exe = "claude"
 		}
-		return []string{exe, "--resume", r.Session, "-p", r.Prompt, "--dangerously-skip-permissions"}, nil
+		plan, err := ClaudeLaunchPlan("resume", r.CWD, "", claudeprofile.Profile{})
+		if err != nil {
+			return nil, err
+		}
+		return append([]string{exe, "--resume", r.Session, "-p", r.Prompt}, plan.CLIArgs()...), nil
 	case HarnessCodex:
 		if strings.TrimSpace(r.Session) == "" {
 			return nil, fmt.Errorf("%w: codex session", ErrMissingCoordinate)

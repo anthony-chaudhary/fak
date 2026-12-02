@@ -108,7 +108,12 @@ func buildCommand(lane, backend string) ([]string, error) {
 	}
 	switch backend {
 	case "claude":
-		return []string{"claude", "-p", "--permission-mode", "bypassPermissions", fmt.Sprintf(claudeAgentPrompt, lane)}, nil
+		plan, err := claudePermissionPlan()
+		if err != nil {
+			return nil, err
+		}
+		cmd := append([]string{"claude", "-p"}, plan.CLIArgs()...)
+		return append(cmd, fmt.Sprintf(claudeAgentPrompt, lane)), nil
 	case "opencode":
 		// --print-logs surfaces opencode run-level failures in unattended logs;
 		// otherwise a GLM quota wall can look like a banner-only no-op (#1275).

@@ -15,7 +15,7 @@ func TestBuildWorkerCommandClaudeFastMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"claude", "-p", "--permission-mode", "bypassPermissions", "--settings", `{"fastMode":true}`, "task"}
+	want := []string{"claude", "-p", "--settings", `{"fastMode":true}`, "task"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("command = %#v, want %#v", got, want)
 	}
@@ -43,7 +43,7 @@ func TestBuildWorkerCommandMatchesBackends(t *testing.T) {
 		{
 			name:    "claude prompt, no fallback",
 			backend: "claude",
-			want:    []string{"claude", "-p", "--permission-mode", "bypassPermissions", "resolve it"},
+			want:    []string{"claude", "-p", "resolve it"},
 		},
 		{
 			// The headless worker gets --fallback-model (Claude-specific, print-mode scoped)
@@ -52,14 +52,14 @@ func TestBuildWorkerCommandMatchesBackends(t *testing.T) {
 			name:     "claude prompt with fallback chain",
 			backend:  "claude",
 			fallback: "claude-opus-4-8,claude-sonnet-5",
-			want:     []string{"claude", "-p", "--permission-mode", "bypassPermissions", "--fallback-model", "claude-opus-4-8,claude-sonnet-5", "resolve it"},
+			want:     []string{"claude", "-p", "--fallback-model", "claude-opus-4-8,claude-sonnet-5", "resolve it"},
 		},
 		{
 			// Layer 4: an explicit primary model un-blanks --model, before the prompt.
 			name:    "claude prompt with primary model",
 			backend: "claude",
 			model:   "claude-sonnet-5",
-			want:    []string{"claude", "-p", "--permission-mode", "bypassPermissions", "--model", "claude-sonnet-5", "resolve it"},
+			want:    []string{"claude", "-p", "--model", "claude-sonnet-5", "resolve it"},
 		},
 		{
 			// --model precedes --fallback-model (launcher ordering).
@@ -67,7 +67,7 @@ func TestBuildWorkerCommandMatchesBackends(t *testing.T) {
 			backend:  "claude",
 			model:    "claude-sonnet-5",
 			fallback: "claude-opus-4-8",
-			want:     []string{"claude", "-p", "--permission-mode", "bypassPermissions", "--model", "claude-sonnet-5", "--fallback-model", "claude-opus-4-8", "resolve it"},
+			want:     []string{"claude", "-p", "--model", "claude-sonnet-5", "--fallback-model", "claude-opus-4-8", "resolve it"},
 		},
 		{
 			// Per-issue tier uplift: --effort follows --model and precedes --fallback-model.
@@ -75,7 +75,7 @@ func TestBuildWorkerCommandMatchesBackends(t *testing.T) {
 			backend: "claude",
 			model:   "claude-fable-5",
 			effort:  "xhigh",
-			want:    []string{"claude", "-p", "--permission-mode", "bypassPermissions", "--model", "claude-fable-5", "--effort", "xhigh", "resolve it"},
+			want:    []string{"claude", "-p", "--model", "claude-fable-5", "--effort", "xhigh", "resolve it"},
 		},
 		{
 			// Ultracode supersedes a bare --effort: emit --settings, never --effort, even when
@@ -86,7 +86,7 @@ func TestBuildWorkerCommandMatchesBackends(t *testing.T) {
 			effort:    "xhigh",
 			ultracode: true,
 			fallback:  "claude-sonnet-5",
-			want:      []string{"claude", "-p", "--permission-mode", "bypassPermissions", "--model", "claude-opus-4-8", "--settings", `{"ultracode":true}`, "--fallback-model", "claude-sonnet-5", "resolve it"},
+			want:      []string{"claude", "-p", "--model", "claude-opus-4-8", "--settings", `{"ultracode":true}`, "--fallback-model", "claude-sonnet-5", "resolve it"},
 		},
 		{
 			// Effort/ultracode are Claude-only: opencode ignores both.

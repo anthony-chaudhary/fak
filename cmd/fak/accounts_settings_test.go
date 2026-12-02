@@ -55,11 +55,11 @@ func TestAccountsSyncProjectsSettings(t *testing.T) {
 	if rc := runAccounts(&out, &errb, []string{"sync", "--registry", regPath, "--home", home, "--dos-view", dosView, "--job-view", ""}); rc != 0 {
 		t.Fatalf("sync rc=%d stderr=%s", rc, errb.String())
 	}
-	if got := settingsBypass(t, a); got != "bypassPermissions" {
-		t.Errorf("seat a missing bypass after sync (got %q)", got)
+	if got := settingsBypass(t, a); got == "bypassPermissions" {
+		t.Errorf("seat a bakes bypass into settings.json after sync")
 	}
-	if got := settingsBypass(t, b); got != "bypassPermissions" {
-		t.Errorf("seat b missing bypass after sync (got %q)", got)
+	if got := settingsBypass(t, b); got == "bypassPermissions" {
+		t.Errorf("seat b bakes bypass into settings.json after sync")
 	}
 	if !strings.Contains(out.String(), "settings: 2 account(s) changed") {
 		t.Errorf("sync should report 2 changed:\n%s", out.String())
@@ -106,7 +106,7 @@ func TestAccountsAddSeedsSettings(t *testing.T) {
 		t.Fatalf("add rc=%d stderr=%s\nstdout=%s", rc, errb.String(), out.String())
 	}
 	newDir := filepath.Join(home, ".claude-day99-netra")
-	if got := settingsBypass(t, newDir); got != "bypassPermissions" {
-		t.Errorf("new seat %s missing bypass in settings.json (got %q)\nstdout=%s", newDir, got, out.String())
+	if got := settingsBypass(t, newDir); got == "bypassPermissions" {
+		t.Errorf("new seat %s bakes bypass into settings.json\nstdout=%s", newDir, out.String())
 	}
 }

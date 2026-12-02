@@ -16,6 +16,7 @@ import (
 	"time"
 
 	acct "github.com/anthony-chaudhary/fak/internal/accounts"
+	"github.com/anthony-chaudhary/fak/internal/claudeprofile"
 	"github.com/anthony-chaudhary/fak/internal/gateway"
 )
 
@@ -46,7 +47,7 @@ func runTUIAgent(stdout, stderr io.Writer, argv []string) int {
 	registry := fs.String("registry", regDefault, "path to the fak accounts registry.json")
 	home := fs.String("home", defHome, "home dir used when discovering Claude account homes")
 	prompt := fs.String("prompt", "", "append `claude -p PROMPT` for a non-interactive backend run")
-	permissionMode := fs.String("permission-mode", "bypassPermissions", "Claude --permission-mode for every spawned account session (default bypassPermissions so the guarded backend, not Claude's own prompt, mediates tools); pass \"\" to omit, or override it in the trailing `claude args`")
+	permissionMode := fs.String("permission-mode", "", "Claude --permission-mode for every spawned account session; empty lets claudeprofile pick (worker acceptEdits unless FAK_CLAUDE_PERMISSION_PROFILE or the operator's own settings say otherwise). An explicit value is the logged opt-in, and must match the resolved mode")
 	policyPath := fs.String("policy", "", "capability-floor manifest for the guard child (default: built-in guard floor)")
 	model := fs.String("model", "", "upstream Claude model override for the guard child")
 	effort := fs.String("effort", "", "Claude reasoning effort for the next launch: low|medium|high|xhigh|max (a trailing Claude --effort remains an escape hatch)")
@@ -179,7 +180,7 @@ func runTUIAgent(stdout, stderr io.Writer, argv []string) int {
 			return 2
 		}
 	}
-	report, err := buildTUIAgentReport(opts, at, tuiExecutable(), os.Getenv)
+	report, err := buildTUIAgentReportEnv(opts, at, tuiExecutable(), os.Getenv, tuiAgentLaunchEnv{Stderr: stderr})
 	if err != nil {
 		fmt.Fprintf(stderr, "fak console agent: %v\n", err)
 		return 2
@@ -434,18 +435,51 @@ func parseTUITime(s string) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("--at must be RFC3339 or YYYY-MM-DD")
 }
 
-// claudeArgsHavePermissionMode reports whether the operator already set a
-// --permission-mode in the trailing `claude args`, in which case the default
-// bypassPermissions must not be injected (Claude rejects a duplicated flag).
-// It matches both the split form (`--permission-mode X`) and the joined form
-// (`--permission-mode=X`).
-func claudeArgsHavePermissionMode(args []string) bool {
-	for _, a := range args {
-		if a == "--permission-mode" || strings.HasPrefix(a, "--permission-mode=") {
-			return true
-		}
+// tuiAgentLaunchEnv is what the launch-posture resolution needs beyond the
+// options: where the posture report is logged, and for tests a fixed project
+// dir and managed policy. The zero value is the host's.
+type tuiAgentLaunchEnv struct {
+	Stderr       io.Writer
+	ProjectDir   string
+	ManagedPaths []string
+}
+
+// resolveTUIAgentPermission picks the Claude permission posture through
+// claudeprofile. An explicit --permission-mode, a passthrough --permission-mode
+// or --dangerously-skip-permissions, the profile env, or the operator's own
+// defaultMode=bypassPermissions is the opt-in; nothing here defaults to bypass.
+// It returns the passthrough args with the permission flags removed, since the
+// plan re-emits them.
+func resolveTUIAgentPermission(opt tuiAgentOptions, childDir string, getenv func(string) string, penv tuiAgentLaunchEnv) ([]string, claudeprofile.Plan, error) {
+	rest, pt, err := claudeprofile.StripPassthrough(opt.CommandArgs)
+	if err != nil {
+		return nil, claudeprofile.Plan{}, err
 	}
-	return false
+	explicitMode := strings.TrimSpace(opt.PermissionMode)
+	if pt.Mode != "" {
+		if explicitMode != "" && explicitMode != pt.Mode {
+			return nil, claudeprofile.Plan{}, fmt.Errorf("--permission-mode %s conflicts with passthrough --permission-mode %s", explicitMode, pt.Mode)
+		}
+		explicitMode = pt.Mode
+	}
+	project := penv.ProjectDir
+	if project == "" {
+		project, _ = os.Getwd()
+	}
+	plan, err := claudeprofile.ForLaunch(claudeprofile.LaunchOptions{
+		Launcher:           "fak console agent",
+		ProjectDir:         project,
+		ChildUserDir:       childDir,
+		ExplicitBypassFlag: pt.BypassFlag(),
+		ExplicitMode:       explicitMode,
+		ManagedPaths:       penv.ManagedPaths,
+		Getenv:             getenv,
+		Stderr:             penv.Stderr,
+	})
+	if err != nil {
+		return nil, plan, err
+	}
+	return rest, plan, nil
 }
 
 var tuiAgentEffortOptions = []string{"low", "medium", "high", "xhigh", "max"}
@@ -495,6 +529,10 @@ func claudeArgValue(args []string, names ...string) (string, bool) {
 }
 
 func buildTUIAgentReport(opt tuiAgentOptions, at time.Time, fakPath string, getenv func(string) string) (tuiAgentReport, error) {
+	return buildTUIAgentReportEnv(opt, at, fakPath, getenv, tuiAgentLaunchEnv{})
+}
+
+func buildTUIAgentReportEnv(opt tuiAgentOptions, at time.Time, fakPath string, getenv func(string) string, penv tuiAgentLaunchEnv) (tuiAgentReport, error) {
 	backend := strings.ToLower(strings.TrimSpace(opt.Backend))
 	if backend == "" {
 		backend = "claude"
@@ -523,21 +561,22 @@ func buildTUIAgentReport(opt tuiAgentOptions, at time.Time, fakPath string, gete
 		opt.Model = strings.TrimSpace(rawModel)
 	}
 
-	// Every spawned account session defaults to Claude's --permission-mode
-	// bypassPermissions: the launch is already wrapped by `fak guard` (or pinned
-	// at a fak serve gateway), so the reference monitor — not Claude's own
-	// interactive permission prompt — mediates tool calls. Forcing it here means
-	// ALL accounts spawn non-interactively-gated by default. An operator override
-	// in the trailing `claude args` wins (we don't duplicate the flag), and
-	// --permission-mode "" opts out entirely.
-	permissionMode := strings.TrimSpace(opt.PermissionMode)
-	if permissionMode != "" && claudeArgsHavePermissionMode(opt.CommandArgs) {
-		permissionMode = "" // operator already set it in the passthrough args
+	// The Claude permission posture comes from claudeprofile, never a bypass
+	// default here. Config resolution runs first because the child's config dir
+	// decides whether the operator's user layer is carried into an isolated child.
+	env, cfgDir, cfgSource, resolvedAccount, identity, notes, err := resolveTUIAgentClaudeConfig(opt, getenv)
+	if err != nil {
+		return tuiAgentReport{}, err
 	}
+	passArgs, plan, err := resolveTUIAgentPermission(opt, cfgDir, getenv, penv)
+	if err != nil {
+		return tuiAgentReport{}, err
+	}
+	opt.CommandArgs = passArgs
+	permissionMode := plan.Mode
+	notes = append(notes, "permission-profile: "+plan.Banner())
 	command := []string{commandName}
-	if permissionMode != "" {
-		command = append(command, "--permission-mode", permissionMode)
-	}
+	command = append(command, plan.CLIArgs()...)
 	effort := strings.ToLower(strings.TrimSpace(opt.Effort))
 	if effort != "" && !validTUIAgentEffort(effort) {
 		return tuiAgentReport{}, fmt.Errorf("invalid --effort %q (want %s)", opt.Effort, strings.Join(tuiAgentEffortOptions, "|"))
@@ -554,13 +593,6 @@ func buildTUIAgentReport(opt tuiAgentOptions, at time.Time, fakPath string, gete
 		command = append(command, "-p", opt.Prompt)
 	}
 
-	env, cfgDir, cfgSource, resolvedAccount, identity, notes, err := resolveTUIAgentClaudeConfig(opt, getenv)
-	if err != nil {
-		return tuiAgentReport{}, err
-	}
-	if permissionMode != "" {
-		notes = append(notes, fmt.Sprintf("permission-mode=%s: every spawned account session is launched with this Claude --permission-mode by default, so the guarded backend mediates tools instead of Claude's interactive prompt (override in the trailing claude args, or pass --permission-mode \"\" to omit)", permissionMode))
-	}
 	if strings.TrimSpace(opt.GatewayURL) != "" {
 		return buildTUIAgentGatewayReport(opt, at, backend, command, permissionMode, effort, env, cfgDir, cfgSource, resolvedAccount, identity, notes, getenv)
 	}
