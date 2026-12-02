@@ -11,7 +11,7 @@
 
 ## Operational sharp edges (Gemini 3.8 Flash & peers)
 
-- **Token and diff economy**: keep CLI commentary under 3 lines, skip filler, and confine diffs to the requested lines without unasked scaffolding.
+- **Token and diff economy**: follow the operator response guidance in [`AGENTS.md`](AGENTS.md), skip filler, and confine diffs to the requested lines without unasked scaffolding.
 - **Circuit-break tool loops**: on guard denial or failure, read the receipt and run `fak recover <TOKEN>` or pivot instead of repeating the call.
 - **External verification and discrete tools**: ground claims in observed `go test` / `fak validate` receipts; prefer structured file tools (`Read`, `Edit`, `Glob`, `Grep`) over complex shell pipelines.
 - **Scoped abstention**: emit `ABSTAIN` with diagnostic context on concurrency lock invariants, `internal/abi`, or low-level SIMD/CUDA mechanics.

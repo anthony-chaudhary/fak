@@ -84,8 +84,8 @@ Promote reusable scratch toward a committed tool or `fak` verb; reap scratch wit
 There is no blocked state: name the next action (spawn / queue / route around / wait / hand off), never a terminal block.
 Checked by `fak headless-lint --next-action`.
 At run end, dedupe and file every real leftover as an open issue; otherwise say nothing remains.
-Close operator-facing turns with verdict-first bullets, one claim and inline evidence per line;
-make the final line the next checkable step.
+Ordinary operator replies use at most three lines. Give one verdict with evidence
+per line. End with the next check. Link requested artifacts, transcripts, or correctness-critical detail.
 
 Cite evidence as `module@rev` (`fak version modules`; [`docs/notes/VERSION-EVERYTHING-SPINE-2026-07-03.md`](docs/notes/VERSION-EVERYTHING-SPINE-2026-07-03.md)).
 
