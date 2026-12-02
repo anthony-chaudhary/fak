@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"sort"
+	"strings"
 	"sync"
 )
 
@@ -32,23 +33,33 @@ import (
 // ties break on parent trace id for determinism. The /debug/vars read path additionally
 // prunes to the live coordinator set (retain), so under normal operation the ledger tracks
 // at most the live coordinators and the cap is the write-path backstop when reads are rare.
-const crossAgentCap = 256
+const (
+	crossAgentCap             = 256
+	crossAgentChildCap        = 4096
+	crossAgentMaxChildIDBytes = 256
+)
 
 // crossAgentSeries accumulates one coordinator's cross-agent subagent turns. Every field is
 // zero-valued when unknown so the wire keeps its omitempty tags; an all-zero series is never
 // emitted.
 type crossAgentSeries struct {
-	subagents   int
-	promptTotal uint64
-	sharedTotal uint64
+	childIDs               map[string]struct{}
+	turns                  int
+	unidentifiedChildTurns uint64
+	childCensusIncomplete  bool
+	promptTotal            uint64
+	sharedTotal            uint64
 }
 
 // crossAgentRow is the read projection for one coordinator: the lineage id the pane roots
 // children under, the subagent census, the shared/prompt token totals, and the derived
 // cross-agent reuse rate + avoided prefill latency.
 type crossAgentRow struct {
-	ParentSessionID              string
+	ParentSessionID string
+	// SubagentCount is a lower bound when ChildCensusIncomplete is set.
 	SubagentCount                int
+	ChildCensusIncomplete        bool
+	UnidentifiedChildTurns       uint64
 	PromptTokens                 uint64
 	SharedTokens                 uint64
 	AvoidedPrefillLatencySeconds float64
@@ -65,7 +76,11 @@ func (r crossAgentRow) ReusePct() float64 {
 
 // crossAgentRollup is the fleet-wide fold over every coordinator series.
 type crossAgentRollup struct {
+	// CrossAgentSubagentCount backs the existing served subagent-turn metric.
 	CrossAgentSubagentCount int
+	DistinctChildLowerBound int
+	ChildCensusIncomplete   bool
+	UnidentifiedChildTurns  uint64
 	CrossAgentPromptTokens  uint64
 	CrossAgentSharedTokens  uint64
 	// CrossAgentReusePct is the token-weighted fleet cross-agent reuse rate in percent.
@@ -83,14 +98,14 @@ type crossAgentRollup struct {
 type crossAgentReuseLedger struct {
 	mu sync.Mutex
 	// series keys on the PARENT (coordinator) trace id; child turns fold into their parent.
-	series map[string]*crossAgentSeries
+	series          map[string]*crossAgentSeries
+	trackedChildren int
 	// prefillSecondsPerToken is the coordinator's measured prefill rate witness (seconds
 	// per prompt token) used to price avoided prefill; 0 when unmeasured.
 	prefillSecondsPerToken float64
 }
 
-// newCrossAgentReuseLedger builds an empty ledger. New wires one onto every Server it
-// returns.
+// newCrossAgentReuseLedger builds an empty ledger for the served attribution observer.
 func newCrossAgentReuseLedger() *crossAgentReuseLedger {
 	return &crossAgentReuseLedger{series: map[string]*crossAgentSeries{}}
 }
@@ -121,7 +136,37 @@ func (l *crossAgentReuseLedger) evictLeastSharedLocked() {
 			victim, best, first = id, s.sharedTotal, false
 		}
 	}
-	delete(l.series, victim)
+	l.deleteSeriesLocked(victim, l.series[victim])
+}
+
+func (l *crossAgentReuseLedger) deleteSeriesLocked(parent string, series *crossAgentSeries) {
+	l.trackedChildren -= len(series.childIDs)
+	delete(l.series, parent)
+}
+
+// recordChildLocked retains each child once per parent while bounding identity storage.
+func (l *crossAgentReuseLedger) recordChildLocked(series *crossAgentSeries, child string) {
+	if child == "" {
+		series.unidentifiedChildTurns++
+		series.childCensusIncomplete = true
+		return
+	}
+	if len(child) > crossAgentMaxChildIDBytes {
+		series.childCensusIncomplete = true
+		return
+	}
+	if _, known := series.childIDs[child]; known {
+		return
+	}
+	if l.trackedChildren >= crossAgentChildCap {
+		series.childCensusIncomplete = true
+		return
+	}
+	if series.childIDs == nil {
+		series.childIDs = make(map[string]struct{})
+	}
+	series.childIDs[strings.Clone(child)] = struct{}{}
+	l.trackedChildren++
 }
 
 // ObserveCrossAgentTurn records one subagent turn folded under parentTrace. A turn whose
@@ -147,7 +192,8 @@ func (l *crossAgentReuseLedger) ObserveCrossAgentTurn(parentTrace, childTrace, s
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	s := l.getOrMakeLocked(parentTrace)
-	s.subagents++
+	s.turns++
+	l.recordChildLocked(s, childTrace)
 	s.promptTotal += uint64(promptTokens)
 	s.sharedTotal += uint64(sharedTokens)
 }
@@ -191,7 +237,10 @@ func (l *crossAgentReuseLedger) Rollup() crossAgentRollup {
 	defer l.mu.Unlock()
 	var roll crossAgentRollup
 	for _, s := range l.series {
-		roll.CrossAgentSubagentCount += s.subagents
+		roll.CrossAgentSubagentCount += s.turns
+		roll.DistinctChildLowerBound += len(s.childIDs)
+		roll.ChildCensusIncomplete = roll.ChildCensusIncomplete || s.childCensusIncomplete
+		roll.UnidentifiedChildTurns += s.unidentifiedChildTurns
 		roll.CrossAgentPromptTokens += s.promptTotal
 		roll.CrossAgentSharedTokens += s.sharedTotal
 	}
@@ -205,10 +254,12 @@ func (l *crossAgentReuseLedger) Rollup() crossAgentRollup {
 // rowLocked projects one series; the caller holds l.mu.
 func (l *crossAgentReuseLedger) rowLocked(parent string, s *crossAgentSeries) crossAgentRow {
 	row := crossAgentRow{
-		ParentSessionID: parent,
-		SubagentCount:   s.subagents,
-		PromptTokens:    s.promptTotal,
-		SharedTokens:    s.sharedTotal,
+		ParentSessionID:        parent,
+		SubagentCount:          len(s.childIDs),
+		ChildCensusIncomplete:  s.childCensusIncomplete,
+		UnidentifiedChildTurns: s.unidentifiedChildTurns,
+		PromptTokens:           s.promptTotal,
+		SharedTokens:           s.sharedTotal,
 	}
 	row.AvoidedPrefillLatencySeconds = float64(s.sharedTotal) * l.prefillSecondsPerToken
 	return row
@@ -223,9 +274,9 @@ func (l *crossAgentReuseLedger) retain(live map[string]struct{}) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	for id := range l.series {
+	for id, series := range l.series {
 		if _, ok := live[id]; !ok {
-			delete(l.series, id)
+			l.deleteSeriesLocked(id, series)
 		}
 	}
 }
