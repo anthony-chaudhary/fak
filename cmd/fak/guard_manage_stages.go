@@ -1,17 +1,27 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/anthony-chaudhary/fak/internal/accountobs"
+	"github.com/anthony-chaudhary/fak/internal/agent"
+	"github.com/anthony-chaudhary/fak/internal/appversion"
 	"github.com/anthony-chaudhary/fak/internal/compute"
 	"github.com/anthony-chaudhary/fak/internal/gateway"
+	"github.com/anthony-chaudhary/fak/internal/goalpark"
 	"github.com/anthony-chaudhary/fak/internal/harnessres"
 	"github.com/anthony-chaudhary/fak/internal/logvault"
+	fakmodel "github.com/anthony-chaudhary/fak/internal/model"
+	"github.com/anthony-chaudhary/fak/internal/session"
+	"github.com/anthony-chaudhary/fak/internal/tokenizer"
 )
 
 // applyGuardDeadlineEnvOverrides lets FAK_GUARD_SOFT_DEADLINE_LEAD,
@@ -321,4 +331,296 @@ func admitGuardManagePosture(operatorFlags map[string]bool, up, resolvedBase str
 	}
 	pathLookupDur = time.Since(tPath)
 	return stance, pathLookupDur
+}
+
+// guardManageGatewayInputs carries the resolved launch values newGuardManageGateway needs.
+type guardManageGatewayInputs struct {
+	wsAdmissionMode         string
+	sessionLane             string
+	gatewayModel            string
+	resolvedBase            string
+	up                      string
+	apiKey                  string
+	loopbackOnly            bool
+	badRequestNotify        func(string)
+	failureObserver         func(gateway.UpstreamFailureReceipt)
+	guardTraceID            string
+	wireErrors              *guardWireErrorGauge
+	observeUpstreamResponse func(int, http.Header)
+	apiKeyFunc              func() string
+	extraHeaders            map[string]string
+	extraHeadersFunc        func() map[string]string
+	pinUpstream             bool
+	accountFailoverFunc     func(reason string) (newCred string, ok bool)
+	transientTargetFunc     func(status int) (newCred string, ok bool)
+	inKernelModel           *fakmodel.Model
+	inKernelTok             *tokenizer.Tokenizer
+	inKernelQ4K             bool
+	inKernelPlanner         agent.InKernelPlannerConfig
+	localAlias              string
+	chatBackend             compute.Backend
+	useMetal                bool
+	resolvedSpeculative     string
+	requireKey              string
+	guardReadBearer         string
+	toolFloorDenies         func(toolName string) bool
+	onBudgetExhausted       gateway.BudgetExhaustedFunc
+	contextBudgetLimit      int
+	refusalCarryForward     []guardRefusalCarry
+	startTime               time.Time
+	startupPhases           []gateway.StartupPhase
+	gwLogf                  func(string, ...any)
+	debugStatsf             func(format string, args ...any)
+	stance                  guardManagedCachePosture
+	guardMCPSessionBearer   string
+	reloadPolicy            gateway.PolicyReloadFunc
+}
+
+// newGuardManageGateway builds the kernel gateway for one guard launch from the
+// already-resolved launch inputs. Pure motion out of cmdManageCommand: the gateway.Config
+// literal is unchanged; the inputs arrive by name through guardManageGatewayInputs.
+func newGuardManageGateway(gf *manageFlagSet, in guardManageGatewayInputs) *gateway.Server {
+	wsAdmissionMode := in.wsAdmissionMode
+	sessionLane := in.sessionLane
+	gatewayModel := in.gatewayModel
+	resolvedBase := in.resolvedBase
+	up := in.up
+	apiKey := in.apiKey
+	loopbackOnly := in.loopbackOnly
+	badRequestNotify := in.badRequestNotify
+	failureObserver := in.failureObserver
+	guardTraceID := in.guardTraceID
+	wireErrors := in.wireErrors
+	observeUpstreamResponse := in.observeUpstreamResponse
+	apiKeyFunc := in.apiKeyFunc
+	extraHeaders := in.extraHeaders
+	extraHeadersFunc := in.extraHeadersFunc
+	pinUpstream := in.pinUpstream
+	accountFailoverFunc := in.accountFailoverFunc
+	transientTargetFunc := in.transientTargetFunc
+	inKernelModel := in.inKernelModel
+	inKernelTok := in.inKernelTok
+	inKernelQ4K := in.inKernelQ4K
+	inKernelPlanner := in.inKernelPlanner
+	localAlias := in.localAlias
+	chatBackend := in.chatBackend
+	useMetal := in.useMetal
+	resolvedSpeculative := in.resolvedSpeculative
+	requireKey := in.requireKey
+	guardReadBearer := in.guardReadBearer
+	toolFloorDenies := in.toolFloorDenies
+	onBudgetExhausted := in.onBudgetExhausted
+	contextBudgetLimit := in.contextBudgetLimit
+	refusalCarryForward := in.refusalCarryForward
+	startTime := in.startTime
+	startupPhases := in.startupPhases
+	gwLogf := in.gwLogf
+	debugStatsf := in.debugStatsf
+	stance := in.stance
+	guardMCPSessionBearer := in.guardMCPSessionBearer
+	reloadPolicy := in.reloadPolicy
+	srv, err := gateway.New(gateway.Config{
+		WorkspaceAdmission:           wsAdmissionMode,
+		WorkspaceAdmissionPermissive: *gf.workspaceAdmissionPermissive,
+		// The guard product pins the interception floor ON regardless of FAK_GUARD: an operator env must not be able to silently disarm the harness guard.
+		ToolGuard:   "on",
+		SessionLane: sessionLane,
+		EngineID:    "mock",
+		Model:       gatewayModel,
+		BaseURL:     resolvedBase,
+		Provider:    up,
+		APIKey:      apiKey,
+		// The child is the only caller of a normal guard's loopback gateway, so surface
+		// the upstream's scrubbed, bounded 400 detail there. This turns an opaque fakc
+		// "check model/roles/ranges" failure into the provider's exact rejected field
+		// (the call_id-vs-item-id bug reported input[3].id). A guard explicitly bound
+		// beyond loopback keeps the no-leak default, matching fak serve.
+		ExposeUpstreamErrorDetail:      loopbackOnly,
+		UpstreamBadRequestNotify:       badRequestNotify,
+		UpstreamResponseObserver:       observeUpstreamResponse,
+		UpstreamTransportErrorObserver: func(err error) { wireErrors.Observe(time.Now(), err) },
+		UpstreamFailureObserver:        failureObserver,
+		// Re-resolve the pinned subscription OAuth token per request so a long session
+		// never sends the stale boot-time bearer (the 401-after-relogin bug). nil in every
+		// non-pinned path leaves the static-APIKey behavior byte-for-byte unchanged.
+		APIKeyFunc:       apiKeyFunc,
+		ExtraHeaders:     extraHeaders,
+		ExtraHeadersFunc: extraHeadersFunc,
+		ForceResponsesStream: pinUpstream && up == "openai-responses" &&
+			strings.TrimRight(resolvedBase, "/") == guardCodexChatGPTBackendBaseURL,
+		// On an ACCOUNT-SCOPED 403 wall (org OAuth disabled / region / billing), fail over to a
+		// permitted sibling account instead of surfacing a 403 that no re-login can fix. nil on
+		// every non-pinned path (and when the home root is unresolvable), preserving the
+		// historical terminal-on-account-403 behavior exactly.
+		AccountFailoverFunc: accountFailoverFunc,
+		TransientTargetFunc: transientTargetFunc,
+		// LOCAL in-kernel model (--gguf): a loaded model + tokenizer with an EMPTY BaseURL
+		// makes the gateway serve BOTH /v1/messages (claude) and /v1/chat/completions (codex)
+		// from fak's own engine — no upstream call. With --alongside (BaseURL ALSO set) the
+		// gateway instead builds its dual planner: requests addressed to LocalModelID (the
+		// --gguf alias as typed, or the literal "local") decode in-kernel and everything
+		// else proxies upstream unchanged. nil/false in the proxy path, so the default
+		// `fak guard -- claude` upstream behavior is unchanged.
+		InKernelModel:         inKernelModel,
+		Tokenizer:             inKernelTok,
+		InKernelQ4K:           inKernelQ4K,
+		InKernelPlanner:       inKernelPlanner,
+		LocalModelID:          localAlias,
+		Backend:               chatBackend,
+		Metal:                 useMetal,
+		SpeculativeMode:       resolvedSpeculative,
+		PinUpstreamCredential: pinUpstream,
+		RequireKey:            requireKey,
+		// The read-scoped twin of RequireKey (#5400): accepted ONLY on the observability
+		// reads, and published into the guard-session index so `fak session status <handle>`
+		// can fetch this session's /debug/vars from another process with no port or key
+		// knowledge — including on a guard bound beyond loopback, where the loopback
+		// exemption does not apply and an operator would otherwise need the control key.
+		ReadBearer:          guardReadBearer,
+		VDSO:                true,
+		Invalidation:        "global",
+		Version:             appversion.Current(),
+		ReloadPolicy:        reloadPolicy,
+		ResetTrace:          resetTrace,
+		ObserveTrace:        observeTrace,
+		ObserveSession:      observeSession,
+		ControlSession:      controlSession,
+		SteerSession:        steerSession,
+		ListSessions:        listSessions,
+		DecideSession:       decideSession,
+		DebitSession:        debitSession,
+		ResetOnBudget:       resetOnBudgetHook(*gf.resetOnBudget, contextBudgetLimit),
+		OnBudgetExhausted:   onBudgetExhausted,
+		DefaultTraceID:      guardTraceID,
+		MCPSessionBearer:    guardMCPSessionBearer,
+		GuardRecoveryPrompt: guardRecoveryPrompt(refusalCarryForward),
+		StartTime:           startTime,
+		StartupPhases:       startupPhases,
+		// Default OFF (clean terminal); --log routes the full structured stream to a file
+		// or stderr. /metrics + /debug/vars + the audit journal carry the record regardless.
+		Logf: gwLogf,
+		// The observable debug layer (#793) is ON by default so the cache + token-value
+		// economy of every turn is visible without a flag; --debug-stats=false or --quiet
+		// silences it. The full JSON --log stream stays separate (and off by default).
+		DebugStatsf:          debugStatsf,
+		CtxViewBudget:        *gf.ctxViewBudget,
+		CompactHistoryBudget: *gf.compactHistoryBudget,
+		AutoCheckpoint: func(session, reason string) {
+			_ = runWipAutoCheckpoint(io.Discard, io.Discard, []string{"--session", session, "--reason", reason})
+		},
+		CompactAnchorHead:          *gf.compactAnchorHead,
+		AssumeSessionTurns:         *gf.assumeSessionTurns,
+		CompactSolvencyFloorTokens: *gf.compactSolvencyFloor,
+		ElideResultBytes:           *gf.elideResultBytes,
+		ElideStaleReads:            *gf.elideStaleReads,
+		// Managed-cache posture (--managed-cache, epic #1844 C6): when active, the gateway
+		// upgrades the stable-prefix cache_control breakpoint to the 1h TTL tier on the
+		// outbound Anthropic wire (maybeUpgradeAnthropicCacheTTL1H). Resolved above from
+		// the session's billing posture; witnessed on /metrics per turn.
+		CacheTTL1H: stance.active,
+		// M2 star-anchor pre-flight gate (#1493): DEFAULT-ON (--vcache-anchor). On the
+		// Anthropic passthrough, APPLY cachemeta.RecommendLayout before send — hoist volatile
+		// system blocks behind a byte-stable anchor and splice a cache_control breakpoint the
+		// caller did NOT send — DECOUPLED from CompactHistoryBudget so --compact-history-budget=0
+		// no longer takes anchoring down with it. Fail-safe identity on any ambiguity.
+		VCacheAnchor:      *gf.vcacheAnchor,
+		VCacheCalibration: loadVCacheRuntimeCalibration(up, gatewayModel),
+		// Inbound twin of #555: prune tool DEFINITIONS the floor can never admit from the
+		// Anthropic passthrough's tools[], cache-prefix-preserving. Default-ON because it is
+		// behavior-preserving by construction (a pruned tool stays DEFAULT_DENY at the kernel),
+		// so it only ever shrinks uncached tool-def tokens. The predicate is a pure read of the
+		// installed floor (toolFloorDenies): true only for a name no argument could
+		// make Allowed. nil would disable it; we always supply it.
+		ToolFloorDenies: toolFloorDenies,
+		// The 10x floor lever (--defer-cold-tools, #3232): defer the COLD tool tail
+		// (defer_loading:true) and inject a tool_search_tool on the outbound Anthropic body,
+		// so the provider loads only the hot core into context. DEFAULT ON
+		// (gateway.DefaultDeferColdTools, the #3537 flip); --defer-cold-tools=false opts out,
+		// FAK_ABLATE_DEFER_TOOLS=1 ablates the live seam, and gateway.New still ORs in
+		// FAK_DEFER_COLD_TOOLS. Deterministic, cache-safe, fail-safe identity on any ambiguity.
+		DeferColdTools: *gf.deferColdTools,
+		// Curated headless tool surface (#3607): a dispatch worker launches with --expose-profile
+		// headless, so the in-kernel fak_* registry is pruned to the allowlist it actually uses
+		// (the rest page in via fak_tools_search), trimming the ~9.9k-token full-registry floor.
+		// nil for an interactive launch or the FAK_GUARD_EXPOSE_PROFILE=full/off opt-out → full.
+		ExposeTools: resolveGuardExposeTools(*gf.exposeProfile),
+	})
+	must(err)
+	return srv
+}
+
+// guardLaunchUpstreamObserver builds the upstream-response observer for one guard launch:
+// it feeds the account harvester and the goal-park store from every upstream response.
+func guardLaunchUpstreamObserver(command []string) func(int, http.Header) {
+	parkStore := goalpark.Store{Dir: filepath.Join(repoRoot(), ".fak", "goal-park")}
+	quotaStore := accountobs.Store{Dir: filepath.Join(repoRoot(), ".fak", "account-observations")}
+	quotaKey := strings.TrimSpace(os.Getenv("FAK_ACCOUNT_ADMISSION_KEY"))
+	if quotaKey == "" {
+		quotaKey = "default"
+	}
+	quotaHarvester := accountobs.NewHarvester(quotaStore, quotaKey)
+	parkGoal := strings.TrimSpace(os.Getenv("DISPATCH_GOAL"))
+	if parkGoal == "" {
+		parkGoal = strings.TrimSpace(os.Getenv("DISPATCH_LANE"))
+	}
+	parkTemplate := goalpark.Record{
+		Goal: parkGoal, Lane: os.Getenv("DISPATCH_LANE"), Account: os.Getenv("DISPATCH_ACCOUNT"),
+		Pool: os.Getenv("DISPATCH_POOL"), Lease: os.Getenv("DISPATCH_LEASE"),
+		Witness: os.Getenv("DISPATCH_WITNESS_REQUIREMENT"), Command: append([]string(nil), command...),
+	}
+	return guardUpstreamObserver(quotaHarvester, parkStore, parkGoal, parkTemplate, os.Stderr)
+}
+
+// resolveGuardLaunchLane resolves the launch lane: --lane wins, then FAK_LANE, then the
+// coordinator-controlled DISPATCH_LANE.
+func resolveGuardLaunchLane(gf *manageFlagSet) string {
+	sessionLane := strings.TrimSpace(*gf.laneFlag)
+	if sessionLane == "" {
+		sessionLane = strings.TrimSpace(os.Getenv("FAK_LANE"))
+	}
+	if sessionLane == "" {
+		sessionLane = strings.TrimSpace(os.Getenv("DISPATCH_LANE"))
+	}
+	return sessionLane
+}
+
+// startGuardDurabilityPublish runs the deferred session-durability setup in the background
+// when enabled. See the comment at the call site for why it is deferred.
+func startGuardDurabilityPublish(enabled bool, traceID string, command []string, descriptorMeta func([]string) session.DescriptorMeta) {
+	if enabled {
+		go func(traceID string, command []string) {
+			meta := descriptorMeta(command)
+			if err := configureServeSessionDurability(serveSessions, "", os.Stderr, meta); err != nil {
+				fmt.Fprintln(os.Stderr, "fak guard:", err)
+				return
+			}
+			if err := registerServeSessionDurability(context.Background(), traceID); err != nil {
+				fmt.Fprintln(os.Stderr, "fak guard:", err)
+			}
+		}(traceID, command)
+	}
+}
+
+// resolveGuardBudgetEnvelope parses --budget-envelope and folds it into the context-token
+// and wall-clock limits, unless the operator set those flags explicitly.
+func resolveGuardBudgetEnvelope(gf *manageFlagSet, operatorFlags map[string]bool) (session.BudgetEnvelope, bool, int, time.Duration) {
+	var guardBudgetEnvelope session.BudgetEnvelope
+	hasGuardBudgetEnvelope := strings.TrimSpace(*gf.budgetEnvelopeSpec) != ""
+	if hasGuardBudgetEnvelope {
+		var err error
+		guardBudgetEnvelope, err = session.ParseBudgetEnvelope(*gf.budgetEnvelopeSpec)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "fak guard: --budget-envelope: %v\n", err)
+			os.Exit(2)
+		}
+	}
+	contextBudgetLimit := *gf.contextBudgetTokens
+	if hasGuardBudgetEnvelope && !operatorFlags["context-budget-tokens"] && guardBudgetEnvelope.Budget.ContextTokensLeft > 0 {
+		contextBudgetLimit = guardBudgetEnvelope.Budget.ContextTokensLeft
+	}
+	maxDurationLimit := *gf.maxDuration
+	if hasGuardBudgetEnvelope && !operatorFlags["max-duration"] && guardBudgetEnvelope.WallClockLimit() > 0 {
+		maxDurationLimit = guardBudgetEnvelope.WallClockLimit()
+	}
+	return guardBudgetEnvelope, hasGuardBudgetEnvelope, contextBudgetLimit, maxDurationLimit
 }

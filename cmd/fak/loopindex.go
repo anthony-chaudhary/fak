@@ -106,7 +106,7 @@ func collectLoopIndex(root string) loopindex.Loop {
 	}
 	guardHas := func(needle string) bool {
 		// The guard door's cmdManageCommand flag declarations live in manage_flags.go.
-		return has("cmd/fak/guard.go", needle) || has("cmd/fak/manage_flags.go", needle)
+		return has("cmd/fak/guard.go", needle) || has("cmd/fak/manage_flags.go", needle) || has("cmd/fak/guard_manage_stages.go", needle)
 	}
 	bothDoors := func(needle string) bool { return serveDoorHas(needle) && guardHas(needle) }
 	mainCase := func(verb string) bool { return has("cmd/fak/main.go", `case "`+verb+`"`) }

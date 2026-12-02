@@ -38,10 +38,15 @@ func TestDefaultSyscallEngineSelectionIsMock(t *testing.T) {
 			t.Errorf("%s does not select the mock default", path)
 		}
 	}
-	for _, path := range []string{"guard.go", "guard_replay.go"} {
+	for _, path := range []string{"guard.go", "guard_manage_stages.go", "guard_replay.go"} {
 		body, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatalf("read %s: %v", path, err)
+		}
+		if path == "guard.go" {
+			// The gateway.Config literal moved to guard_manage_stages.go (pure-motion extraction);
+			// that file is checked below as the destination.
+			continue
 		}
 		if !syscallEngineSourceSelectsMock(body) {
 			t.Errorf("%s must select one explicit literal mock engine in gateway.New(gateway.Config{...})", path)
