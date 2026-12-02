@@ -271,3 +271,25 @@ func TestUpAutoAccelHealthzAndSummary(t *testing.T) {
 		}
 	}
 }
+
+func TestUpMemoryFallbackReportsFailedProbe(t *testing.T) {
+	originalGPU := upDetectGPUStats
+	originalMemory := upDetectUnifiedMemory
+	t.Cleanup(func() {
+		upDetectGPUStats = originalGPU
+		upDetectUnifiedMemory = originalMemory
+	})
+	t.Setenv("FAK_UP_MEMORY_BYTES", "")
+	upDetectGPUStats = func() ([]compute.GPUStat, bool) { return nil, false }
+	failure := errors.New("host memory unavailable")
+	upDetectUnifiedMemory = func() (uint64, error) { return 0, failure }
+
+	topo := resolveTurnkeyTopologyAndMemory(0)
+	if topo.EffectiveBytes != 0 {
+		t.Fatalf("unknown memory capacity = %+v", topo)
+	}
+	overridden := resolveTurnkeyTopologyAndMemory(24)
+	if overridden.EffectiveBytes != 24*macfit.GiB {
+		t.Fatalf("explicit memory capacity = %+v", overridden)
+	}
+}

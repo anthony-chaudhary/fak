@@ -48,6 +48,7 @@ type upGPUTopology struct {
 	UnifiedMemory  bool              `json:"unified_memory,omitempty"`
 	EffectiveBytes uint64            `json:"effective_bytes"`
 	OverrideSource string            `json:"override_source,omitempty"`
+	MemoryProbeErr error             `json:"-"`
 }
 
 // upAccelerationFeature captures the live activation status and concrete rationale
@@ -143,60 +144,32 @@ func resolveTurnkeyTopologyAndMemory(memoryGiB float64) upGPUTopology {
 		}
 	}
 
+	switch {
+	case topo.UnifiedMemory:
+		topo.Mode = "apple-silicon-uma"
+	case topo.DeviceCount > 0:
+		topo.Mode = "single-node-gpu"
+	default:
+		topo.Mode = "host-ram-fallback"
+	}
+
 	if memoryGiB > 0 {
 		topo.EffectiveBytes = uint64(memoryGiB * float64(macfit.GiB))
 		topo.OverrideSource = "flag:--memory-gib"
-		switch {
-		case topo.UnifiedMemory:
-			topo.Mode = "apple-silicon-uma"
-		case topo.DeviceCount > 0:
-			topo.Mode = "single-node-gpu"
-		default:
-			topo.Mode = "host-ram-fallback"
-		}
 		return topo
 	}
 
-	if raw := strings.TrimSpace(os.Getenv("FAK_UP_MEMORY_BYTES")); raw != "" {
-		mem, err := upDetectUnifiedMemory()
-		if err != nil || mem == 0 {
-			mem = 16 * macfit.GiB
-		}
-		topo.EffectiveBytes = mem
+	if strings.TrimSpace(os.Getenv("FAK_UP_MEMORY_BYTES")) != "" {
 		topo.OverrideSource = "env:FAK_UP_MEMORY_BYTES"
-		switch {
-		case topo.UnifiedMemory:
-			topo.Mode = "apple-silicon-uma"
-		case topo.DeviceCount > 0:
-			topo.Mode = "single-node-gpu"
-		default:
-			topo.Mode = "host-ram-fallback"
-		}
-		return topo
-	}
-
-	if topo.UnifiedMemory {
-		mem, err := upDetectUnifiedMemory()
-		if err != nil || mem == 0 {
-			mem = 16 * macfit.GiB
-		}
-		topo.Mode = "apple-silicon-uma"
-		topo.EffectiveBytes = mem
-		return topo
-	}
-
-	if topo.DeviceCount > 0 && topo.TotalVRAMBytes > 0 {
-		topo.Mode = "single-node-gpu"
+	} else if topo.Mode == "single-node-gpu" && topo.TotalVRAMBytes > 0 {
 		topo.EffectiveBytes = topo.TotalVRAMBytes
 		return topo
 	}
 
-	mem, err := upDetectUnifiedMemory()
-	if err != nil || mem == 0 {
-		mem = 16 * macfit.GiB
+	topo.EffectiveBytes, topo.MemoryProbeErr = upDetectUnifiedMemory()
+	if topo.MemoryProbeErr == nil && topo.EffectiveBytes == 0 {
+		topo.MemoryProbeErr = fmt.Errorf("memory probe returned zero bytes")
 	}
-	topo.Mode = "host-ram-fallback"
-	topo.EffectiveBytes = mem
 	return topo
 }
 
@@ -476,6 +449,9 @@ func upCUDAArchitectureSM(backend compute.Backend) (compute.CUDADeviceReceipt, i
 }
 
 func solveTurnkeyServeEnvelope(plan macfit.TurnkeyProfile, kvPrec fakmodel.KVPrecision, topo upGPUTopology, backend compute.Backend, m *fakmodel.Model, mtpAdmitted bool) (*upAccelerationEnvelope, error) {
+	if plan.ArtifactGeometryPending {
+		return nil, fmt.Errorf("serve envelope unavailable before artifact weight sizing")
+	}
 	backendName := "cpu"
 	if backend != nil && strings.TrimSpace(backend.Name()) != "" {
 		backendName = backend.Name()
@@ -861,10 +837,11 @@ func buildTurnkeyAccelerationReport(topo upGPUTopology, plan macfit.TurnkeyProfi
 			Detail: fmt.Sprintf("ctx=%d/c=%d", envelope.MaxCtx, envelope.TargetConcurrency),
 		}
 	} else {
-		features["serve_envelope"] = upAccelerationFeature{
-			Status: upAccelStatusDisabled,
-			Reason: "serve envelope solver unavailable for zero memory budget",
+		reason := "serve envelope solver unavailable for zero memory budget"
+		if plan.ArtifactGeometryPending {
+			reason = "serve envelope unavailable before artifact weight sizing"
 		}
+		features["serve_envelope"] = upAccelerationFeature{Status: upAccelStatusDisabled, Reason: reason}
 	}
 
 	if kvPrec == fakmodel.KVPrecisionQ8_0 {

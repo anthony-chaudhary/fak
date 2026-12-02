@@ -332,6 +332,7 @@ type TurnkeyOptions struct {
 	AvailableBytes     uint64 // live available memory in bytes (0 = auto-detect via compute.HostSystemMemoryInfo)
 	DisplayBufferBytes uint64 // display buffer reservation in bytes (0 = auto-detect)
 	StaticOnly         bool   // disable dynamic memory clamping (preserves standard static sizing)
+	ContextTokens      uint64 // explicit context budget, or zero for the selected tier default
 
 	// KVPrecision optionally selects a quantized KV storage tier (q8_0/q4_0) for the
 	// KV-bytes-per-token estimate below. The zero value ("" / fp16) preserves the
@@ -345,19 +346,20 @@ type TurnkeyOptions struct {
 
 // TurnkeyProfile describes the sizing calculation for turnkey model provisioning.
 type TurnkeyProfile struct {
-	Schema              string            `json:"schema"`
-	MemoryBytes         uint64            `json:"memory_bytes"`
-	ReserveBytes        uint64            `json:"reserve_bytes"`
-	HeadroomBytes       uint64            `json:"headroom_bytes"`
-	HeadroomRatio       float64           `json:"headroom_ratio"`
-	Tier                ModelTier         `json:"tier"`
-	ContextBudgetTokens uint64            `json:"context_budget_tokens"`
-	KVBytesPerToken     uint64            `json:"kv_bytes_per_token"`
-	KVPrecision         model.KVPrecision `json:"kv_precision,omitempty"`
-	KVPoolBytes         uint64            `json:"kv_pool_bytes"`
-	AvailableBytes      uint64            `json:"available_bytes,omitempty"`
-	DisplayBufferBytes  uint64            `json:"display_buffer_bytes,omitempty"`
-	MemoryPressure      bool              `json:"memory_pressure,omitempty"`
+	Schema                  string            `json:"schema"`
+	ArtifactGeometryPending bool              `json:"artifact_geometry_pending,omitempty"`
+	MemoryBytes             uint64            `json:"memory_bytes"`
+	ReserveBytes            uint64            `json:"reserve_bytes"`
+	HeadroomBytes           uint64            `json:"headroom_bytes"`
+	HeadroomRatio           float64           `json:"headroom_ratio"`
+	Tier                    ModelTier         `json:"tier"`
+	ContextBudgetTokens     uint64            `json:"context_budget_tokens"`
+	KVBytesPerToken         uint64            `json:"kv_bytes_per_token"`
+	KVPrecision             model.KVPrecision `json:"kv_precision,omitempty"`
+	KVPoolBytes             uint64            `json:"kv_pool_bytes"`
+	AvailableBytes          uint64            `json:"available_bytes,omitempty"`
+	DisplayBufferBytes      uint64            `json:"display_buffer_bytes,omitempty"`
+	MemoryPressure          bool              `json:"memory_pressure,omitempty"`
 }
 
 // DefaultDisplayBufferReservePerDisplay is the estimated memory reserved by WindowServer
@@ -468,7 +470,7 @@ func ConfigureTurnkeyWithOptions(memoryBytes uint64, opts TurnkeyOptions) (Turnk
 	}
 
 	// 1. Reserve at least 20% of unified memory for OS/WindowServer/headroom to prevent swap.
-	reserveBytes := (memoryBytes * 20) / 100
+	reserveBytes := memoryBytes / 5
 	if reserveBytes == 0 {
 		reserveBytes = 1
 	}
@@ -624,23 +626,22 @@ func ConfigureTurnkeyWithOptions(memoryBytes uint64, opts TurnkeyOptions) (Turnk
 	// is 0 and the clamped bucket stands; an explicit --context still wins downstream.
 	if slo := TurnkeySLODefault(tier, kvpt, staticKVBytes); slo > 0 {
 		contextBudget = slo
-		if used := contextBudget * kvpt; kvPoolBytes < used {
-			// Keep the reported pool self-consistent with the served context. This is
-			// still >= the context's own resident bytes, so HeadroomBytes never reports
-			// a negative (over-committed) allocation.
-			kvPoolBytes = used
-		}
 	}
-
 	if tier.FixedContextTokens > 0 {
 		contextBudget = tier.FixedContextTokens
-		if used := contextBudget * kvpt; kvPoolBytes < used {
-			kvPoolBytes = used
-		}
+	}
+	if opts.ContextTokens != 0 {
+		contextBudget = opts.ContextTokens
 	}
 
-	// 5. Total used memory = weights + KV cache context budget.
+	// Check the stable token capacity before any context-to-bytes multiplication.
+	fitTokens := staticKVBytes / kvpt
+	if contextBudget > fitTokens {
+		return TurnkeyProfile{}, fmt.Errorf("context %d tokens exceeds the %d-token memory budget for tier %s",
+			contextBudget, fitTokens, tier.Name)
+	}
 	usedKVBytes := contextBudget * kvpt
+	kvPoolBytes = max(kvPoolBytes, usedKVBytes)
 	allocatedBytes := tier.WeightBytes + usedKVBytes
 	headroomBytes := memoryBytes - allocatedBytes
 	headroomRatio := float64(headroomBytes) / float64(memoryBytes)

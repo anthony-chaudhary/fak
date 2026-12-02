@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"flag"
 	"os"
@@ -200,12 +201,9 @@ func TestTurnkeyInkling2TierResolvesToConsistentArtifact(t *testing.T) {
 }
 
 func TestTurnkeyInkling2OverrideKeepsEngineContext(t *testing.T) {
-	const memory = 36 * macfit.GiB
-	plan, err := macfit.ConfigureTurnkeyWithOptions(memory, macfit.TurnkeyOptions{StaticOnly: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := applyTurnkeyModelOverride(&plan, memory, "inkling2-mini"); err != nil {
+	raw := turnkeyDryRunJSON(t, "--memory-gib", "36", "--model", "inkling2-mini")
+	var plan macfit.TurnkeyProfile
+	if err := json.Unmarshal(raw, &plan); err != nil {
 		t.Fatal(err)
 	}
 	if plan.Tier.ModelID != "inkling2-mini" || plan.ContextBudgetTokens != macfit.Inkling2MiniMinContextTokens {
@@ -249,4 +247,57 @@ func TestFakUpDryRunFollowsServingGate(t *testing.T) {
 	if out := plan(t, "36"); !strings.Contains(out, "Model Tier     : 27B") {
 		t.Fatalf("gate closed, 36 GiB must stay on the ladder:\n%s", out)
 	}
+}
+
+func TestUpContextRawArtifactDoesNotClaimPlaceholderFit(t *testing.T) {
+	const requestedTokens = 1048576
+	raw := turnkeyDryRunJSON(t, "--memory-gib", "16", "--model", "smollm2", "--context", "1048576")
+	var status struct {
+		ArtifactGeometryPending bool `json:"artifact_geometry_pending"`
+	}
+	var plan macfit.TurnkeyProfile
+	for _, view := range []any{&status, &plan} {
+		if err := json.Unmarshal(raw, view); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !status.ArtifactGeometryPending || plan.ContextBudgetTokens != requestedTokens ||
+		plan.HeadroomRatio != 0 || plan.HeadroomBytes != 0 {
+		t.Fatalf("raw artifact geometry not deferred: %s", raw)
+	}
+
+	plan.ContextBudgetTokens = 512
+	report := buildTurnkeyAccelerationReport(upGPUTopology{}, plan, plan.KVPrecision, false, nil)
+	if report.Envelope != nil || report.Features["serve_envelope"].Status != upAccelStatusDisabled {
+		t.Fatalf("raw artifact reported an envelope based on placeholder weights: %+v", report)
+	}
+}
+
+func TestUpContextRawArtifactClearsFixedTierBudget(t *testing.T) {
+	tier, ok := macfit.LookupModelTier("inkling2-mini")
+	if !ok || tier.FixedContextTokens == 0 {
+		t.Fatal("expected a fixed-context fallback tier")
+	}
+	const requestedTokens = 4096
+	plan, err := configureUpTurnkey(36*macfit.GiB, macfit.TurnkeyOptions{
+		Tier: &tier, ContextTokens: requestedTokens,
+	}, "smollm2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !plan.ArtifactGeometryPending || plan.Tier.FixedContextTokens != 0 || plan.ContextBudgetTokens != requestedTokens {
+		t.Fatalf("raw artifact inherited fallback tier geometry: %+v", plan)
+	}
+}
+
+func turnkeyDryRunJSON(t *testing.T, args ...string) []byte {
+	t.Helper()
+	t.Setenv("FAK_UP_STATIC_ONLY", "1")
+	t.Setenv("FAK_UP_KV_PRECISION", "")
+	var stdout, stderr bytes.Buffer
+	runTurnkeyUp(nil, &stdout, &stderr, append([]string{"--dry-run", "--json"}, args...))
+	if stderr.Len() != 0 {
+		t.Fatalf("fak up dry-run stderr = %q", stderr.String())
+	}
+	return stdout.Bytes()
 }

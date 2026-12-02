@@ -60,3 +60,13 @@ func TestValidateServeKVPrecisionRefusesTypo(t *testing.T) {
 		t.Fatal("a typo must be refused at startup")
 	}
 }
+
+func TestValidateServeKVPrecisionRefusesEnvironmentTypo(t *testing.T) {
+	t.Setenv("FAK_UP_KV_PRECISION", "q9")
+	if err := validateServeKVPrecision(""); err == nil {
+		t.Fatal("an unsupported environment precision must be refused at startup")
+	}
+	if err := validateServeKVPrecision("f32"); err != nil {
+		t.Fatalf("explicit supported precision should override the environment: %v", err)
+	}
+}

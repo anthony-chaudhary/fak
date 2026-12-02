@@ -254,15 +254,6 @@ func runAllInOneUp(argv []string) {
 	_ = sup.Shutdown(shutdownTimeout)
 }
 
-// applyTurnkeyModelOverride applies a --model override to an already-planned
-// TurnkeyProfile. When the override names a known tier (case-insensitive), the
-// plan's ENTIRE geometry is replaced with that tier's StandardTiers entry and
-// the KV bytes-per-token, context bucket, and headroom are recomputed for the
-// new geometry so no stale auto-selected-tier accounting survives. When the
-// override is not a known tier (e.g. "smollm2", a raw .gguf path, or an hf://
-// URI), only the ModelID/Name labels change, preserving the auto-selected
-// tier's geometry passthrough. An explicit --context override is applied by the
-// caller afterwards, so it still wins over the recomputed bucket.
 func turnkeyPlanIsNonTierOverride(plan macfit.TurnkeyProfile) bool {
 	if plan.Tier.Name == "" {
 		return false
@@ -271,76 +262,32 @@ func turnkeyPlanIsNonTierOverride(plan macfit.TurnkeyProfile) bool {
 	return !ok
 }
 
-func applyTurnkeyModelOverride(plan *macfit.TurnkeyProfile, memoryBytes uint64, modelOverride string) error {
-	tier, ok := macfit.LookupModelTier(modelOverride)
-	if !ok {
+// configureUpTurnkey sends automatic and explicit tiers through the same memory plan.
+func configureUpTurnkey(memoryBytes uint64, opts macfit.TurnkeyOptions, modelOverride string) (macfit.TurnkeyProfile, error) {
+	var unresolvedContext uint64
+	if tier, ok := macfit.LookupModelTier(modelOverride); ok && modelOverride != "" {
+		opts.Tier = &tier
+		modelOverride = ""
+	} else if modelOverride != "" {
+		// Leave the raw artifact to native load-time admission rather than bounding it against the auto tier.
+		unresolvedContext = opts.ContextTokens
+		opts.ContextTokens = 0
+	}
+	plan, err := macfit.ConfigureTurnkeyWithOptions(memoryBytes, opts)
+	if err == nil && modelOverride != "" {
+		// Preserve support for raw paths and aliases. Their actual geometry is
+		// checked by native loading after resolution.
 		plan.Tier.ModelID = modelOverride
 		plan.Tier.Name = modelOverride
-		return nil
-	}
-
-	reserveBytes := (memoryBytes * 20) / 100
-	if reserveBytes == 0 {
-		reserveBytes = 1
-	}
-	// A named tier that cannot fit within 80% usable memory would otherwise emit a
-	// physically impossible plan (weights alone exceeding RAM) while still printing
-	// the ">= 20% headroom" guarantee. Refuse it exactly as the auto-selection path
-	// does, rather than silently carrying the base plan's stale headroom.
-	usableBytes := memoryBytes - reserveBytes
-	if tier.WeightBytes >= usableBytes {
-		return fmt.Errorf("model tier %s requires %.2f GiB but only %.2f GiB is usable on this host (20%% headroom reserved); choose a smaller tier or a raw .gguf/hf:// override",
-			tier.Name, float64(tier.WeightBytes)/float64(macfit.GiB), float64(usableBytes)/float64(macfit.GiB))
-	}
-
-	plan.Tier = tier
-	plan.ReserveBytes = reserveBytes
-
-	kvpt, err := macfit.KVBytesPerTokenForTier(tier, plan.KVPrecision)
-	if err != nil {
-		return err
-	}
-	plan.KVBytesPerToken = kvpt
-
-	kvPoolBytes := usableBytes - tier.WeightBytes
-	plan.KVPoolBytes = kvPoolBytes
-
-	maxTokens := uint64(0)
-	if kvpt > 0 {
-		maxTokens = kvPoolBytes / kvpt
-	}
-	var contextBudget uint64
-	for _, bucket := range []uint64{65536, 32768, macfit.TurnkeySLOContextTokens, 16384, 8192, 4096, 2048, 1024, 512} {
-		if maxTokens >= bucket {
-			contextBudget = bucket
-			break
+		plan.Tier.FixedContextTokens = 0
+		plan.ArtifactGeometryPending = true
+		plan.HeadroomBytes = 0
+		plan.HeadroomRatio = 0
+		if unresolvedContext != 0 {
+			plan.ContextBudgetTokens = unresolvedContext
 		}
 	}
-	// Falling back to maxTokens (when no standard bucket fits) also covers the
-	// empty-pool case: a hardcoded 512 floor could allocate more KV than the pool
-	// holds and quietly break the >= 20% headroom guarantee, so the context budget
-	// must never exceed what maxTokens actually permits.
-	if contextBudget == 0 {
-		contextBudget = maxTokens
-	}
-	// The named-tier override path honors the same flagship SLO default as the
-	// auto-selected path, so `--model 27B` and auto-selection agree on 20k.
-	if slo := macfit.TurnkeySLODefault(tier, kvpt, kvPoolBytes); slo > 0 {
-		contextBudget = slo
-		if used := contextBudget * kvpt; kvPoolBytes < used {
-			kvPoolBytes = used
-			plan.KVPoolBytes = kvPoolBytes
-		}
-	}
-	if tier.FixedContextTokens > 0 {
-		contextBudget = tier.FixedContextTokens
-	}
-	plan.ContextBudgetTokens = contextBudget
-
-	allocatedBytes := tier.WeightBytes + (contextBudget * kvpt)
-	plan.HeadroomBytes = memoryBytes - allocatedBytes
-	plan.HeadroomRatio = float64(plan.HeadroomBytes) / float64(memoryBytes)
-	return nil
+	return plan, err
 }
 
 // upFlagSet is the single source of truth for `fak up` flags: the parser and
@@ -413,6 +360,10 @@ func runTurnkeyUp(in io.Reader, stdout, stderr io.Writer, argv []string) {
 	}
 
 	topo := resolveTurnkeyTopologyAndMemory(*memoryGiB)
+	if topo.MemoryProbeErr != nil {
+		fmt.Fprintf(stderr, "fak up: cannot determine memory capacity; use --memory-gib: %v\n", topo.MemoryProbeErr)
+		os.Exit(1)
+	}
 	memoryBytes := topo.EffectiveBytes
 
 	kvPrec, err := resolveUpKVPrecision(*kvPrecision)
@@ -421,31 +372,16 @@ func runTurnkeyUp(in io.Reader, stdout, stderr io.Writer, argv []string) {
 		os.Exit(1)
 	}
 
-	turnkeyOpts := macfit.TurnkeyOptions{KVPrecision: kvPrec}
+	turnkeyOpts := macfit.TurnkeyOptions{KVPrecision: kvPrec, ContextTokens: *contextOverride}
 	if *modelOverride == "" {
 		if tier, ok := turnkeyMacDefaultTierFor(runtime.GOOS, runtime.GOARCH, memoryBytes); ok {
 			turnkeyOpts.Tier = &tier
 		}
 	}
-	plan, err := macfit.ConfigureTurnkeyWithOptions(memoryBytes, turnkeyOpts)
+	plan, err := configureUpTurnkey(memoryBytes, turnkeyOpts, *modelOverride)
 	if err != nil {
 		fmt.Fprintf(stderr, "fak up: planning failed: %v\n", err)
 		os.Exit(1)
-	}
-
-	if *modelOverride != "" {
-		if err := applyTurnkeyModelOverride(&plan, memoryBytes, *modelOverride); err != nil {
-			fmt.Fprintf(stderr, "fak up: %v\n", err)
-			os.Exit(1)
-		}
-	}
-	if *contextOverride > 0 {
-		plan.ContextBudgetTokens = *contextOverride
-		allocated := plan.Tier.WeightBytes + (plan.ContextBudgetTokens * plan.KVBytesPerToken)
-		if allocated < memoryBytes {
-			plan.HeadroomBytes = memoryBytes - allocated
-			plan.HeadroomRatio = float64(plan.HeadroomBytes) / float64(memoryBytes)
-		}
 	}
 
 	maxRSSOpts, err := resolveUpMaxRSSOptions(upFlags, explicit, os.Getenv)
@@ -489,13 +425,18 @@ func runTurnkeyUp(in io.Reader, stdout, stderr io.Writer, argv []string) {
 		if resolvedURI != "" {
 			fmt.Fprintf(stdout, "Resolved URI   : %s\n", resolvedURI)
 		}
-		fmt.Fprintf(stdout, "Weights Size   : %.2f GiB\n", float64(plan.Tier.WeightBytes)/float64(macfit.GiB))
 		kvPrecLabel := string(plan.KVPrecision)
 		if kvPrecLabel == "" {
 			kvPrecLabel = string(fakmodel.KVPrecisionFP16)
 		}
-		fmt.Fprintf(stdout, "Context Budget : %d tokens (KV: %s, %.2f GiB)\n", plan.ContextBudgetTokens, kvPrecLabel, float64(plan.ContextBudgetTokens*plan.KVBytesPerToken)/float64(macfit.GiB))
-		fmt.Fprintf(stdout, "Headroom       : %.1f%% (>= 20.0%% guaranteed to prevent swap)\n", plan.HeadroomRatio*100)
+		if plan.ArtifactGeometryPending {
+			fmt.Fprintf(stdout, "Context Budget : %d tokens (KV: %s)\n", plan.ContextBudgetTokens, kvPrecLabel)
+			fmt.Fprintln(stdout, "Headroom       : unavailable before native artifact admission")
+		} else {
+			fmt.Fprintf(stdout, "Weights Size   : %.2f GiB\n", float64(plan.Tier.WeightBytes)/float64(macfit.GiB))
+			fmt.Fprintf(stdout, "Context Budget : %d tokens (KV: %s, %.2f GiB)\n", plan.ContextBudgetTokens, kvPrecLabel, float64(plan.ContextBudgetTokens*plan.KVBytesPerToken)/float64(macfit.GiB))
+			fmt.Fprintf(stdout, "Headroom       : %.1f%% (20%% memory reserve)\n", plan.HeadroomRatio*100)
+		}
 		if topo.DeviceCount > 0 {
 			fmt.Fprintf(stdout, "GPU Topology   : %s (%d device(s), %.1f GiB total VRAM, %.1f GiB free)\n",
 				topo.Mode, topo.DeviceCount, float64(topo.TotalVRAMBytes)/float64(macfit.GiB), float64(topo.FreeVRAMBytes)/float64(macfit.GiB))
@@ -585,8 +526,12 @@ func printTurnkeyReady(w io.Writer, ver, addr string, plan macfit.TurnkeyProfile
 	if kvPrecLabel == "" {
 		kvPrecLabel = string(fakmodel.KVPrecisionFP16)
 	}
-	fmt.Fprintf(w, "  • Model:                      %s (%s, quant: %s) | Context: %d tokens | KV precision: %s | Headroom: %.1f%%\n",
-		plan.Tier.Name, plan.Tier.ModelID, plan.Tier.QuantTier, plan.ContextBudgetTokens, kvPrecLabel, plan.HeadroomRatio*100)
+	headroom := fmt.Sprintf("%.1f%%", plan.HeadroomRatio*100)
+	if plan.ArtifactGeometryPending {
+		headroom = "unavailable for the requested artifact"
+	}
+	fmt.Fprintf(w, "  • Model:                      %s (%s, quant: %s) | Context: %d tokens | KV precision: %s | Headroom: %s\n",
+		plan.Tier.Name, plan.Tier.ModelID, plan.Tier.QuantTier, plan.ContextBudgetTokens, kvPrecLabel, headroom)
 	fmt.Fprintf(w, "  • OpenAI-compatible endpoint: http://%s/v1/chat/completions\n", addr)
 	fmt.Fprintf(w, "  • Health check endpoint:      http://%s/healthz\n\n", addr)
 	if f, ok := w.(*os.File); ok {
