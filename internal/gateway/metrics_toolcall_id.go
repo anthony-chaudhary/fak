@@ -56,7 +56,7 @@ func (m *gatewayMetrics) writeToolCallIDMetrics(b *strings.Builder) {
 	dup := m.toolCallIDs.dupTranscripts
 	m.toolCallIDs.mu.Unlock()
 	sort.Strings(wires)
-	writeHelpType(b, "fak_gateway_tool_call_id_reminted_total", "Tool-call ids the wire replaced with a fresh id so every id is unique across the conversation, by wire. Non-zero is normal when an upstream reuses ids.", "counter")
+	writeHelpType(b, "fak_gateway_tool_call_id_reminted_total", "Tool-call ids the wire replaced with a fresh id so every id is unique across the conversation, by wire. Non-zero is normal when the wire reuses ids.", "counter")
 	if len(wires) == 0 {
 		fmt.Fprintf(b, "fak_gateway_tool_call_id_reminted_total{wire=\"none\"} 0\n")
 	}

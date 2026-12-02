@@ -66,11 +66,16 @@ func (o *v41SpillOverlap) join() ([]float32, error) {
 // Admission runs here on the caller's goroutine: it reads the scratch layer
 // store, manifest and tier index. ffnX and picks are copied.
 func (m *Model) v41StartSpillOverlap(l int, picks []routePick, ffnX []float32, scratch *v41ProjScratch) *v41SpillOverlap {
-	if !v41SpillOverlapOptedIn() || m == nil || scratch == nil || scratch.gatherOps == nil || len(picks) == 0 {
+	// Structural refusals run before the opt-in read: an environment lookup
+	// allocates on some platforms, and the default decode path must not pay it.
+	if m == nil || scratch == nil || scratch.gatherOps == nil || len(picks) == 0 {
 		return nil
 	}
 	s := scratch.gatherOps.owner
 	if s == nil || s.M != m || s.v41DeviceOnlyPolicy() || s.hostPathBypass != "" {
+		return nil
+	}
+	if !v41SpillOverlapOptedIn() {
 		return nil
 	}
 	cfg := m.Cfg

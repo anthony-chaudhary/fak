@@ -251,14 +251,16 @@ extern "C" int fcuda_v41q8c_quantize(const float *dX, int nblk, float *dQD, sign
   if (nblk <= 0) return 1;
   const int threads = 256;
   const int warps_per_block = threads / 32;
-  k_v41q8c_quantize<<<(nblk + warps_per_block - 1) / warps_per_block, threads, 0, g_stream>>>(dX, nblk, dQD, dQQ);
+  const int grid = (nblk + warps_per_block - 1) / warps_per_block;
+  FCUDA_TS("k_v41q8c_quantize", grid, k_v41q8c_quantize<<<grid, threads, 0, g_stream>>>(dX, nblk, dQD, dQQ));
   return (int)cudaGetLastError();
 }
 
 extern "C" int fcuda_v41q8c_rowdot(int fmt, const uint8_t *dW, int nb, int rows, int T, const float *dQD,
                                    const signed char *dQQ, float *dOut) {
   if (fmt < 0 || fmt > V41Q8C_IQ1M || nb <= 0 || rows <= 0 || T <= 0 || T > 65535) return 1;
-  k_v41q8c_rowdot<<<dim3((rows + 7) / 8, T), 256, 0, g_stream>>>(fmt, dW, nb, rows, dQD, dQQ, dOut);
+  FCUDA_TS("k_v41q8c_rowdot", dim3((rows + 7) / 8, T),
+           k_v41q8c_rowdot<<<dim3((rows + 7) / 8, T), 256, 0, g_stream>>>(fmt, dW, nb, rows, dQD, dQQ, dOut));
   return (int)cudaGetLastError();
 }
 
@@ -277,13 +279,16 @@ extern "C" int fcuda_v41q8c_mmid(int fmt, const uint8_t *dWg, const uint8_t *dWu
   const int nb = hidden / 256, nbf = ff / 256;
   int rc = fcuda_v41q8c_quantize(dX, T * nb, dScratchQD, dScratchQQ);
   if (rc) return rc;
-  k_v41q8c_gate_up<<<dim3((ff + 7) / 8, K, T), 256, 0, g_stream>>>(fmt, dWg, dWu, estride_gu, ff, nb, K, n_expert,
-                                                                   dIds, dScratchQD, dScratchQQ, swiglu_limit, dH);
+  FCUDA_TS("k_v41q8c_gate_up", dim3((ff + 7) / 8, K, T),
+           k_v41q8c_gate_up<<<dim3((ff + 7) / 8, K, T), 256, 0, g_stream>>>(fmt, dWg, dWu, estride_gu, ff, nb, K,
+                                                                            n_expert, dIds, dScratchQD, dScratchQQ,
+                                                                            swiglu_limit, dH));
   rc = (int)cudaGetLastError();
   if (rc) return rc;
   rc = fcuda_v41q8c_quantize(dH, T * K * nbf, dHQD, dHQQ);
   if (rc) return rc;
-  k_v41q8c_down<<<dim3((hidden + 7) / 8, T), 256, 0, g_stream>>>(fmt, dWd, estride_d, hidden, nbf, K, n_expert,
-                                                                 dIds, dPW, dHQD, dHQQ, dOut);
+  FCUDA_TS("k_v41q8c_down", dim3((hidden + 7) / 8, T),
+           k_v41q8c_down<<<dim3((hidden + 7) / 8, T), 256, 0, g_stream>>>(fmt, dWd, estride_d, hidden, nbf, K,
+                                                                          n_expert, dIds, dPW, dHQD, dHQQ, dOut));
   return (int)cudaGetLastError();
 }

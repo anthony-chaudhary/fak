@@ -284,7 +284,8 @@ extern "C" int fak_v41s_sink_exact_launch(const float *q, const float *kv, const
 /* Blocking status readback ordered on g_stream after every launched chunk.
  * Returns 0 or 40000+e (execution/readback: output may be in flight). */
 extern "C" int fak_v41s_status_readback(unsigned *hstatus, const unsigned *dstatus, size_t bytes) {
-  cudaError_t e = cudaMemcpyAsync(hstatus, dstatus, bytes, cudaMemcpyDeviceToHost, g_stream);
+  cudaError_t e;
+  FCUDA_TS("readback", dim3(0, 0), e = cudaMemcpyAsync(hstatus, dstatus, bytes, cudaMemcpyDeviceToHost, g_stream));
   if (e == cudaSuccess) e = cudaStreamSynchronize(g_stream);
   return e == cudaSuccess ? 0 : 40000 + (int)e;
 }

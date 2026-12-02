@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math/rand"
+	"sort"
 	"testing"
 	"time"
 
@@ -66,7 +67,9 @@ func TestProofLeakL2_A2APushSecondaryConservationStateMachine(t *testing.T) {
 		}
 	}
 
-	// Keep activeIDs synced with store.tasks after evictions.
+	// Keep activeIDs synced with store.tasks after evictions. Sorted, because map iteration
+	// order is random and rng.Intn indexes into this slice: an unsorted list makes the seeded
+	// trace differ run to run.
 	syncActiveIDs := func() {
 		store.mu.RLock()
 		activeIDs = activeIDs[:0]
@@ -74,6 +77,7 @@ func TestProofLeakL2_A2APushSecondaryConservationStateMachine(t *testing.T) {
 			activeIDs = append(activeIDs, id)
 		}
 		store.mu.RUnlock()
+		sort.Strings(activeIDs)
 	}
 
 	const steps = 1200
@@ -118,6 +122,8 @@ func TestProofLeakL2_A2APushSecondaryConservationStateMachine(t *testing.T) {
 					UpdatedAt: ts,
 				})
 				store.mu.Unlock()
+				// insertLocked evicts at capacity even on overwrite, so the cached list can go stale.
+				syncActiveIDs()
 			}
 
 		case 2: // Register push config for an existing task

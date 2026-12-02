@@ -252,7 +252,9 @@ func KernelOpClass(name string) string {
 		// DFly2 DSA: the lightning indexer scores keys and the sparse MLA forward attends over them.
 		strings.Contains(name, "lightning_indexer"), strings.Contains(name, "sparse_mla"),
 		// The split-KV LSE merge completes the partial attention reduction.
-		name == "k_qwen38_splitkv_lse_merge_hd256":
+		name == "k_qwen38_splitkv_lse_merge_hd256",
+		// The V4.1 sparse sink exact path: score, softmax-with-sink, value gather and status of one attention block.
+		strings.HasPrefix(name, "k_v41s_"):
 		return KernelOpAttention
 	case strings.Contains(name, "in_proj"), strings.Contains(name, "gate_up"), strings.Contains(name, "down_sum"):
 		return KernelOpMatvec
@@ -264,7 +266,9 @@ func KernelOpClass(name string) string {
 		// The draft pick is a shortlist of lm_head row products; its argmax is the tail.
 		name == "k_ink2d_markov_pick",
 		// The certified Q5 rescore is one dot product per shortlisted row.
-		name == "k_ink2_cert_q5_rescore":
+		name == "k_ink2_cert_q5_rescore",
+		// The V4.1 q8-contract routed experts: per-row int8 dot products and the down projection.
+		name == "k_v41q8c_rowdot", name == "k_v41q8c_down":
 		return KernelOpMatvec
 	case strings.Contains(name, "matmul"), strings.Contains(name, "token_panel"), strings.Contains(name, "token_pair"),
 		strings.Contains(name, "gemm"), strings.Contains(name, "mul_mat"), strings.Contains(name, "q3k_panel"),

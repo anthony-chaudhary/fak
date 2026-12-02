@@ -304,6 +304,12 @@ var refClassByExactPath = map[string]string{
 	// work lands — the same development-source operator law as AGENTS.md.
 	"internal/worktree/WIRING-AUDIT.md": RefClassDevelopmentSource,
 
+	// cifastshard local runner: the default -base is the merge-base of HEAD and
+	// origin/main, and its flag help and error text name that trunk ref so an
+	// operator knows where the lane is compared — development-source operator
+	// law, not a hard-coded branch policy.
+	"cmd/cifastshard/local.go": RefClassDevelopmentSource,
+
 	"tools/bench_node.README.md": RefClassFixture,
 	"tools/gcp_bench.py":         RefClassFixture,
 }

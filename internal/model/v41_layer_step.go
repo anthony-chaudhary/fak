@@ -674,16 +674,20 @@ func (m *Model) prepareV41LayerStepRoleFinishInto(l, pos int, x []float32, strea
 		work = into
 		work.layer, work.input, work.picks, work.full, work.scratch = l, ffnX, picks, true, scratch
 	}
-	// spill is a graded spilled layer's host routed sum, running while finish
+	// w.spill is a graded spilled layer's host routed sum, running while finish
 	// runs the device shared expert (FAK_V41_SPILL_OVERLAP, v41_spill_overlap.go).
-	var spill *v41SpillOverlap
+	// It lives on the work struct, not in a closure-captured local, so the
+	// default path does not heap-allocate a captured variable per step; w is a
+	// never-reassigned copy of the named result so the closures capture it by value.
+	w := work
+	w.spill = nil
 	work.scalar = func() ([]float32, error) {
 		routed, batched, err := m.v41RoutedLayerStep(l, picks, ffnX, scratch)
 		if err != nil {
 			return nil, err
 		}
 		if !batched {
-			if spill = m.v41StartSpillOverlap(l, picks, ffnX, scratch); spill != nil {
+			if w.spill = m.v41StartSpillOverlap(l, picks, ffnX, scratch); w.spill != nil {
 				return nil, nil
 			}
 			fullOutputs := make([][]float32, len(picks))
@@ -704,8 +708,8 @@ func (m *Model) prepareV41LayerStepRoleFinishInto(l, pos int, x []float32, strea
 		return routed, nil
 	}
 	work.finish = func(routed []float32) error {
-		pending := spill
-		spill = nil
+		pending := w.spill
+		w.spill = nil
 		defer pending.settle()
 		posted := false
 		var owner *Session

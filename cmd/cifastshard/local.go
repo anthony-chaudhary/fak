@@ -22,6 +22,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/anthony-chaudhary/fak/internal/windowgate"
 )
 
 const (
@@ -262,6 +264,7 @@ type goToolResolver struct{ repo string }
 
 func (g goToolResolver) run(args ...string) ([]string, error) {
 	cmd := exec.Command("go", args...)
+	windowgate.ConfigureBackgroundCommand(cmd)
 	cmd.Dir = g.repo
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

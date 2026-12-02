@@ -93,6 +93,10 @@ func spillOverlapSession(t *testing.T, m *Model) (*Session, *v41ProjScratch) {
 	}
 	s := &Session{M: m, Backend: compute.Default(), halW: map[string]compute.Tensor{}}
 	s.ApplyExpertSpillPlacement(p)
+	// The overlap serves stepV41's single-token decode only: graded spilled picks are
+	// host-computed there and nowhere else (expertSpilledHostCompute), so the fixture
+	// stands inside that step.
+	s.expertHostDecodeStep = true
 	t.Cleanup(s.Close)
 	return s, &v41ProjScratch{gatherOps: &v41DeviceGatherOps{owner: s}}
 }
@@ -152,15 +156,18 @@ func TestSpillOverlapLayerOracleBitIdenticalToSerial(t *testing.T) {
 		{{expert: 1, weight: 0.75}, {expert: 2, weight: 0.125}},
 	}
 	phases := []float64{0.3, 1.1}
-	// IQ2_XXS and Q2_K are the packed-admitted k-quants the spill path serves;
-	// Q4K is declined by v41PlanHostPackedExpert and is never used here.
+	// IQ2_XXS and Q2_K are the packed-admitted k-quants; Q4K is declined by
+	// v41PlanHostPackedExpert and is never used here. Only a quant with a bit-exact
+	// device-order host kernel (deviceOrderHostExpert: IQ2_XXS today) is host-computed,
+	// so Q2_K must keep the serial device-seam path and the overlap must decline it.
 	quants := []struct {
-		name  string
-		quant ExpertCheckpointQuant
-		kind  kQuantKind
+		name        string
+		quant       ExpertCheckpointQuant
+		kind        kQuantKind
+		hostCompute bool
 	}{
-		{"IQ2_XXS", ExpertCheckpointIQ2XXS, kindIQ2XXS},
-		{"Q2_K", ExpertCheckpointQ2K, kindQ2K},
+		{"IQ2_XXS", ExpertCheckpointIQ2XXS, kindIQ2XXS, true},
+		{"Q2_K", ExpertCheckpointQ2K, kindQ2K, false},
 	}
 	for _, tc := range quants {
 		t.Run(tc.name, func(t *testing.T) {
@@ -172,8 +179,16 @@ func TestSpillOverlapLayerOracleBitIdenticalToSerial(t *testing.T) {
 
 					// Serial arm: fresh session, fresh scratch.
 					sSerial, scSerial := spillOverlapSession(t, m)
-					if !sSerial.expertSpilledHostCompute(layerName(spillOverlapSpilled, "ffn.experts.0.w1.weight")) {
-						t.Fatal("precondition: layer-0 routed expert is not a graded spilled host-compute pick")
+					hostCompute := sSerial.expertSpilledHostCompute(layerName(spillOverlapSpilled, "ffn.experts.0.w1.weight"))
+					if hostCompute != tc.hostCompute {
+						t.Fatalf("precondition: layer-0 routed expert host-compute = %v, want %v", hostCompute, tc.hostCompute)
+					}
+					if !tc.hostCompute {
+						if o := m.v41StartSpillOverlap(spillOverlapSpilled, picks, x, scSerial); o != nil {
+							o.settle()
+							t.Fatalf("case %d phase %v: overlap engaged on a quant without a device-order host kernel", ci, phase)
+						}
+						continue
 					}
 					want := spillOverlapSerialSum(t, m, spillOverlapSpilled, picks, x, scSerial)
 					wantOut, err := m.v41SharedExpertAddThenForStep(spillOverlapSpilled, x, want, m.Cfg, routeCfg, scSerial, nil, nil)

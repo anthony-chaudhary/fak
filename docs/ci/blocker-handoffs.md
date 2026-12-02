@@ -52,3 +52,34 @@ the lane that hardened it.
   SEO scores below 94.0. This is docs content, not code.
 - Scheduled `blockers-feed`: the workflow requires a `blocked` label that the repo
   lacks. This is workflow config (owned by the ci-release-scope lane).
+
+## 2026-12-01 wave 2 (after 157ce7a759)
+
+Product fixes:
+- `TestV41RoleAttentionContinuationAllocations` red since 77bd33be0e: the spill-overlap pending
+  handle was a closure-captured local that escaped to the heap on every role layer step, and the
+  opt-in env read ran before structural refusals (`os.Getenv` allocates on Windows). Fixed: moved
+  the handle to `v41LayerStepWork.spill`; structural checks now run before the env read.
+- `TestSpillOverlap*` red since 8e81b440c6 narrowed `expertSpilledHostCompute` to stepV41
+  decode and device-order kernels (IQ2_XXS only). The two lanes passed alone and collided on
+  trunk. Fixed: the fixture now stands inside the decode step, and Q2_K asserts that the overlap
+  declines.
+- CUDA profile contract: the `k_v41s_*` (520b98bc16) and `k_v41q8c_*` (d4e5088dbf) launches are
+  now timed and classified, and the sparse-sink status readback is timed as `readback`.
+- `conflationscore`: the reminted-id help text said "upstream" (d56fb93a76); reworded.
+- `windowgate`: `cmd/cifastshard/local.go` ran `go` without
+  `windowgate.ConfigureBackgroundCommand` (3da9e958a3).
+
+Brittle pins (prune lane decides):
+- `branchrole` `TestHardcodedRefAuditCurrentTreeClassified`: every new file with an
+  `origin/main` literal needs a classifier row (added one for `cmd/cifastshard/local.go`).
+- `workflowaudit` `TestLiveDocFresh`: the golden block pins workflow line numbers, so any
+  edit above a branch filter reds it. Re-pinned by hand: `fak dev workflow-audit --write-doc`
+  generates a DIFFERENT block (4 unclassified `master`/`fak-v0.1` refs in `cuda-build.yml` and
+  `reproducible.yml`) than the test's `DefaultAllowlist()`, while `--check-doc` passes. That
+  CLI/test divergence is a real bug in the generator.
+- `gateway` `TestAdjudicationLatencyUnder100us`: the per-request p99 tail bar (≥99% ≤100µs) is
+  now opt-in via `FAK_STRICT_SERVE_LATENCY=1`. The p50 and batch-mean floor gates stay on.
+- `gateway` `TestProofLeakL2_A2APushSecondaryConservationStateMachine`: the trace depended on map
+  iteration order; fixed by sorting active IDs. Open product question: `insertLocked` evicts at
+  capacity even on overwrite.

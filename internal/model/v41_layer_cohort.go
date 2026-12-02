@@ -27,6 +27,9 @@ type v41LayerStepWork struct {
 	// it ran; nil means the work cannot publish early.
 	publishKV   func() error
 	kvPublished bool
+	// spill is the pending FAK_V41_SPILL_OVERLAP host routed sum that scalar
+	// starts and finish settles (see prepareV41LayerStepRoleFinishInto).
+	spill *v41SpillOverlap
 }
 
 func (w *v41LayerStepWork) publishEarly() error {
