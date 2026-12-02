@@ -32,6 +32,7 @@ func TestKVAdmissionPrefillingCounted(t *testing.T) {
 		cfg.MaxSlots = 2
 		cfg.PrefillBudget = 2
 		cfg.MaxKVCacheBytes = maxKV
+		cfg.Model = testBatcherModel()
 		cb, err := NewContinuousBatcher(cfg)
 		if err != nil {
 			t.Fatalf("NewContinuousBatcher failed: %v", err)

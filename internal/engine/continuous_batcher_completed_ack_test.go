@@ -16,6 +16,7 @@ func TestBatchingEngineAcknowledgesCompletedOwnership(t *testing.T) {
 		t.Helper()
 		cfg := DefaultBatchingEngineConfig()
 		cfg.Batcher.MaxSlots = 2
+		cfg.Batcher.Model = testBatcherModel()
 		cb, err := NewContinuousBatcher(cfg.Batcher)
 		if err != nil {
 			t.Fatal(err)

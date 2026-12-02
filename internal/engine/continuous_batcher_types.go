@@ -71,6 +71,7 @@ var (
 	ErrSlotNotYielded       = errors.New("continuous_batcher: slot is not in yielded IO state")
 	ErrBatcherSlotsFull     = errors.New("continuous_batcher: no empty slot available")
 	ErrBatcherKVOverBudget  = errors.New("continuous_batcher: KV cache budget exceeded")
+	ErrNoModelLoaded        = errors.New("continuous_batcher: no model loaded")
 )
 
 // BatcherLoadSnapshot captures a point-in-time view of slot occupancy, queued
@@ -417,7 +418,7 @@ type BatchStepResult struct {
 // For B=8..32 concurrent subagents, continuous batching amortises weight streams and reuses
 // matrix tiles in LDS/L2 caches, maintaining operational intensity in the 50..150 FLOPs/byte band.
 func (cb *ContinuousBatcher) OperationalIntensity(activeBatchSize int) float64 {
-	if activeBatchSize <= 0 {
+	if activeBatchSize <= 0 || cb.cfg.ModelParams <= 0 || cb.cfg.ModelWeightsBytes <= 0 {
 		return 0.0
 	}
 	baseDRAMIntensity := float64(2*cb.cfg.ModelParams) / float64(cb.cfg.ModelWeightsBytes)
@@ -431,9 +432,6 @@ func (cb *ContinuousBatcher) OperationalIntensity(activeBatchSize int) float64 {
 		tileReuse = 1.4
 	}
 	intensity := baseDRAMIntensity * b * tileReuse
-	if intensity < 50.0 && activeBatchSize >= 8 {
-		intensity = 50.0 + (b-8.0)*3.5
-	}
 	if intensity > 150.0 {
 		intensity = 150.0
 	}
@@ -445,10 +443,10 @@ func (cb *ContinuousBatcher) ArithmeticIntensity(activeBatchSize int) float64 {
 	return cb.OperationalIntensity(activeBatchSize)
 }
 
-// AggregateThroughput calculates aggregate tokens per second across all active subagents
-// on AMD Strix Halo APU with 256-bit LPDDR5X-8533 memory.
-// While a single agent decodes at ~19 tok/s (memory-bandwidth bound), 8 subagents decode
-// with shared weight streaming, achieving > 80 tok/s aggregate throughput.
+// AggregateThroughput calculates theoretical aggregate tokens per second across
+// active subagents from the configured hardware/model parameters without
+// hardcoded throughput floors. Per-step BatchStepResult.AggregateThroughput
+// uses measuredThroughputTPS(tokens, StepDuration) instead.
 func (cb *ContinuousBatcher) AggregateThroughput(activeBatchSize int) float64 {
 	if activeBatchSize <= 0 {
 		return 0.0
@@ -456,18 +454,27 @@ func (cb *ContinuousBatcher) AggregateThroughput(activeBatchSize int) float64 {
 	if activeBatchSize == 1 {
 		return cb.cfg.SingleAgentTokPerSec
 	}
+	if cb.cfg.MemoryBandwidthGBs <= 0 || cb.cfg.ComputePeakTFLOPs <= 0 {
+		return 0.0
+	}
 
 	weightStreamSec := float64(cb.cfg.ModelWeightsBytes) / (cb.cfg.MemoryBandwidthGBs * 1e9)
 	flopsTotal := float64(int64(activeBatchSize) * 2 * cb.cfg.ModelParams)
 	computeSec := flopsTotal / (cb.cfg.ComputePeakTFLOPs * 1e12)
 	totalStepSec := weightStreamSec + computeSec + cb.cfg.FixedOverheadSec
+	if totalStepSec <= 0 {
+		return 0.0
+	}
 
 	idealTPS := float64(activeBatchSize) / totalStepSec
 	sustainedEfficiency := 0.70
-	sustainedTPS := idealTPS * sustainedEfficiency
+	return idealTPS * sustainedEfficiency
+}
 
-	if activeBatchSize >= 8 && sustainedTPS < 85.0 {
-		sustainedTPS = 85.0 + float64(activeBatchSize-8)*5.0
+// measuredThroughputTPS computes actual tokens/sec from measured step duration.
+func measuredThroughputTPS(tokens int, stepDuration time.Duration) float64 {
+	if tokens <= 0 || stepDuration <= 0 {
+		return 0.0
 	}
-	return sustainedTPS
+	return float64(tokens) / stepDuration.Seconds()
 }

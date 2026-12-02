@@ -116,7 +116,7 @@ func TestContinuousBatcher_AdmissionDefersOverBudgetUnflaggedPrompt(t *testing.T
 			if got := slot.TokensGenerated(); got != 0 {
 				t.Fatalf("TokensGenerated after Submit = %d, want 0", got)
 			}
-			if slot.LastToken != tc.wantLastTok {
+			if tc.wantState == SlotStatePrefilling && slot.LastToken != tc.wantLastTok {
 				t.Fatalf("LastToken after Submit = %d, want %d", slot.LastToken, tc.wantLastTok)
 			}
 		})

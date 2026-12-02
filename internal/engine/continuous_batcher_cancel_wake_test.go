@@ -23,6 +23,7 @@ func TestContinuousBatcherCancellationWakesBeforeReclamation(t *testing.T) {
 			cfg.Batcher.MaxSlots = 1
 			cfg.Batcher.MaxKVCacheBytes = 1
 			cfg.Batcher.KVBytesPerToken = 1
+			cfg.Batcher.Model = testBatcherModel()
 			cb, err := NewContinuousBatcher(cfg.Batcher)
 			if err != nil {
 				t.Fatal(err)

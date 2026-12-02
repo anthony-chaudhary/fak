@@ -17,6 +17,7 @@ func TestBatchingEngineReservesLiveSessionIDUntilDrain(t *testing.T) {
 		cfg := DefaultBatchingEngineConfig()
 		cfg.Batcher.MaxSlots = 1
 		cfg.Batcher.PrefillBudget = 0
+		cfg.Batcher.Model = testBatcherModel()
 		cb, err := NewContinuousBatcher(cfg.Batcher)
 		if err != nil {
 			t.Fatal(err)

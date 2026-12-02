@@ -85,6 +85,7 @@ func TestBatchingEngine_RecordsStepObservations(t *testing.T) {
 	cfg := DefaultBatchingEngineConfig()
 	cfg.Batcher.MaxSlots = 2
 	cfg.Batcher.PrefillBudget = 2 // prompt (5) > budget => real prefill arm
+	cfg.Batcher.Model = testBatcherModel()
 	cfg.StepInterval = 0
 	cfg.recorder = rec // inject a private recorder, not process-wide Default
 

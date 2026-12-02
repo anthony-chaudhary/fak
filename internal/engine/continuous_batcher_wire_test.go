@@ -30,6 +30,7 @@ func wireBatcher(t *testing.T, maxSlots, prefillBudget int) *ContinuousBatcher {
 	cfg := DefaultContinuousBatcherConfig()
 	cfg.MaxSlots = maxSlots
 	cfg.PrefillBudget = prefillBudget
+	cfg.Model = testBatcherModel()
 	cb, err := NewContinuousBatcher(cfg)
 	if err != nil {
 		t.Fatalf("NewContinuousBatcher failed: %v", err)
@@ -414,9 +415,6 @@ func TestContinuousBatcher_WireZeroBudgetEagerFallback(t *testing.T) {
 	if slot.State != SlotStateActiveDecode {
 		t.Fatalf("state with zero budget = %s, want %s (eager legacy path)", slot.State, SlotStateActiveDecode)
 	}
-	if slot.LastToken != prompt[len(prompt)-1] {
-		t.Fatalf("LastToken = %d, want last prompt token %d", slot.LastToken, prompt[len(prompt)-1])
-	}
 
 	for i := 0; i < 20 && slot.TokensGenerated() < 2; i++ {
 		res, err := cb.StepPhase(ctx)
@@ -527,7 +525,9 @@ func TestContinuousBatcher_WireEngineRegistered(t *testing.T) {
 // -> result lifecycle end to end via the public constructor and Complete.
 func TestContinuousBatcher_WireEngineAdmitComplete(t *testing.T) {
 	const target = 4
-	eng, err := NewBatchingEngine()
+	cfg := DefaultBatchingEngineConfig()
+	cfg.Batcher.Model = testBatcherModel()
+	eng, err := NewBatchingEngine(cfg)
 	if err != nil {
 		t.Fatalf("NewBatchingEngine failed: %v", err)
 	}
@@ -716,6 +716,7 @@ func TestContinuousBatcher_WireEngineAdmitAfterClose(t *testing.T) {
 	cfg := DefaultBatchingEngineConfig()
 	cfg.Batcher.MaxSlots = 1
 	cfg.Batcher.PrefillBudget = 1
+	cfg.Batcher.Model = testBatcherModel()
 	cfg.StepInterval = time.Hour
 	eng, err := NewBatchingEngine(cfg)
 	if err != nil {
@@ -819,6 +820,7 @@ func TestContinuousBatcher_WireEngineAdmitCompleteChunked(t *testing.T) {
 	cfg := DefaultBatchingEngineConfig()
 	cfg.Batcher.MaxSlots = 2
 	cfg.Batcher.PrefillBudget = 2 // prompt (5) > budget => real chunked prefill
+	cfg.Batcher.Model = testBatcherModel()
 	cfg.StepInterval = 0
 	eng, err := NewBatchingEngine(cfg)
 	if err != nil {
@@ -877,5 +879,26 @@ func TestContinuousBatcher_WireEngineAdmitCompleteChunked(t *testing.T) {
 	}
 	if body.Engine != EngineIDBatcher {
 		t.Fatalf("payload engine = %q, want %q", body.Engine, EngineIDBatcher)
+	}
+}
+
+// TestContinuousBatcher_WireDefaultEngineFailsClosedOnNilModel verifies that
+// DefaultBatchingEngine (registered with Model: nil) fails closed on Admit
+// with ErrNoModelLoaded instead of emitting LCG pseudo-tokens.
+func TestContinuousBatcher_WireDefaultEngineFailsClosedOnNilModel(t *testing.T) {
+	args, err := json.Marshal(map[string]any{
+		"session_id":    "nil-model-wire",
+		"prompt_tokens": []int{1, 2, 3},
+		"target_tokens": 2,
+	})
+	if err != nil {
+		t.Fatalf("marshal args: %v", err)
+	}
+	_, err = DefaultBatchingEngine.Admit(context.Background(), &abi.ToolCall{
+		Tool: "t",
+		Args: abi.Ref{Kind: abi.RefInline, Inline: args},
+	})
+	if !errors.Is(err, ErrNoModelLoaded) {
+		t.Fatalf("DefaultBatchingEngine.Admit = %v, want ErrNoModelLoaded", err)
 	}
 }

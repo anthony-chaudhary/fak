@@ -13,6 +13,7 @@ func TestProofLeakL2_ContinuousBatcherCompletedBoundStateMachine(t *testing.T) {
 
 	cfg := DefaultContinuousBatcherConfig()
 	cfg.MaxSlots = 8
+	cfg.Model = testBatcherModel()
 	cb, err := NewContinuousBatcher(cfg)
 	if err != nil {
 		t.Fatalf("NewContinuousBatcher: %v", err)

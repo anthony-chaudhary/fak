@@ -128,7 +128,8 @@ func TestMultiReplicaRouterPrefixAwareRoutingBeatsRoundRobin(t *testing.T) {
 
 	plan := test14B4ReplicaPlan(t, 32, 4096)
 	router, err := NewMultiReplicaRouter(plan, MultiReplicaConfig{
-		Skew: SkewPolicy{AbsLoad: 8, RelLoad: 2.0},
+		BaseBatcherConfig: ContinuousBatcherConfig{Model: testBatcherModel()},
+		Skew:              SkewPolicy{AbsLoad: 8, RelLoad: 2.0},
 	})
 	if err != nil {
 		t.Fatalf("NewMultiReplicaRouter: %v", err)
@@ -139,10 +140,10 @@ func TestMultiReplicaRouterPrefixAwareRoutingBeatsRoundRobin(t *testing.T) {
 	makePrompt := func(prefixID int, suffix int) []int {
 		p := make([]int, 132)
 		for i := 0; i < 128; i++ {
-			p[i] = prefixID*10_000 + i + 1
+			p[i] = prefixID*200 + i + 1
 		}
 		for i := 128; i < 132; i++ {
-			p[i] = suffix*100 + i
+			p[i] = suffix*10 + i
 		}
 		return p
 	}
@@ -383,7 +384,9 @@ func TestSingleNodeServingEngineLifecycleIntegration(t *testing.T) {
 	for i := range plan.Replicas {
 		plan.Replicas[i].MaxKVCacheBytes = 10_000
 	}
-	eng, err := NewSingleNodeServingEngine(plan, MultiReplicaConfig{})
+	eng, err := NewSingleNodeServingEngine(plan, MultiReplicaConfig{
+		BaseBatcherConfig: ContinuousBatcherConfig{Model: testBatcherModel()},
+	})
 	if err != nil {
 		t.Fatalf("NewSingleNodeServingEngine: %v", err)
 	}

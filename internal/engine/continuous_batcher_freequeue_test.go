@@ -16,7 +16,7 @@ func TestContinuousBatcher_FreeQueue(t *testing.T) {
 		t.Helper()
 		cfg := DefaultContinuousBatcherConfig()
 		cfg.MaxSlots = maxSlots
-		cfg.Model = nil // pure-scheduler mode: deterministic, no model forward pass
+		cfg.Model = testBatcherModel()
 		cb, err := NewContinuousBatcher(cfg)
 		if err != nil {
 			t.Fatalf("NewContinuousBatcher failed: %v", err)

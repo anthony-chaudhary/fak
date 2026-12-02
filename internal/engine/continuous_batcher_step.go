@@ -161,6 +161,9 @@ func (cb *ContinuousBatcher) stepWithBudget(ctx context.Context, budget int) (*B
 	if cb.closed {
 		return nil, ErrBatcherClosed
 	}
+	if cb.cfg.Model == nil {
+		return nil, ErrNoModelLoaded
+	}
 
 	snap := cb.gatherStepSnapshotLocked()
 
@@ -235,6 +238,7 @@ func (cb *ContinuousBatcher) runPrefillArmLocked(snap *stepSnapshot, budget int)
 	}
 
 	cb.iteration++
+	stepDur := time.Since(snap.stepStart)
 	residentUIDs := make([]uint64, len(snap.resident))
 	for i, slot := range snap.resident {
 		residentUIDs[i] = slot.SubmissionSeq
@@ -249,8 +253,8 @@ func (cb *ContinuousBatcher) runPrefillArmLocked(snap *stepSnapshot, budget int)
 		GeneratedTokens:      make(map[string]int),
 		OperationalIntensity: cb.OperationalIntensity(len(snap.resident)),
 		ArithmeticIntensity:  cb.OperationalIntensity(len(snap.resident)),
-		AggregateThroughput:  cb.AggregateThroughput(len(snap.resident)),
-		StepDuration:         time.Since(snap.stepStart),
+		AggregateThroughput:  measuredThroughputTPS(total, stepDur),
+		StepDuration:         stepDur,
 		PromotedSessionIDs:   snap.promotedIDs,
 		KVCacheBytesUsed:     cb.currentKVCacheBytesLocked(),
 		SlotDepths:           make(map[string]int),
@@ -296,45 +300,36 @@ func (cb *ContinuousBatcher) runDecodeArmLocked(snap *stepSnapshot) (*BatchStepR
 	slotDepths := make(map[string]int, activeCount)
 
 	// 5. Forward pass over the ordered resident slots simultaneously.
-	if cb.cfg.Model != nil {
-		if activeCount == 1 {
-			slot := activeSlots[0]
-			if len(slot.PromptTokens) > 0 && len(slot.GeneratedTokens) == 0 {
-				tokensThisStep[0] = slot.LastToken
-			} else {
-				logits := slot.sess.Step(slot.LastToken)
-				tokensThisStep[0] = argmax(logits)
-			}
+	if cb.cfg.Model == nil {
+		return nil, ErrNoModelLoaded
+	}
+	if activeCount == 1 {
+		slot := activeSlots[0]
+		if len(slot.PromptTokens) > 0 && len(slot.GeneratedTokens) == 0 {
+			tokensThisStep[0] = slot.LastToken
 		} else {
-			seqs := make([]*model.Session, activeCount)
-			ids := make([]int, activeCount)
-			stepActive := make([]bool, activeCount)
-			for i, slot := range activeSlots {
-				seqs[i] = slot.sess
-				ids[i] = slot.LastToken
-				if len(slot.PromptTokens) > 0 && len(slot.GeneratedTokens) == 0 {
-					tokensThisStep[i] = slot.LastToken
-					continue
-				}
-				stepActive[i] = true
-			}
-			bs := &model.BatchSession{M: cb.cfg.Model, Seqs: seqs}
-			batchLogits := bs.StepBatchActive(ids, stepActive)
-			for i, logits := range batchLogits {
-				if stepActive[i] {
-					tokensThisStep[i] = argmax(logits)
-				}
-			}
+			logits := slot.sess.Step(slot.LastToken)
+			tokensThisStep[0] = argmax(logits)
 		}
 	} else {
-		// Pure scheduler mode: compute deterministic next token
+		seqs := make([]*model.Session, activeCount)
+		ids := make([]int, activeCount)
+		stepActive := make([]bool, activeCount)
 		for i, slot := range activeSlots {
-			seed := slot.LastToken
-			if seed == 0 {
-				seed = 42
+			seqs[i] = slot.sess
+			ids[i] = slot.LastToken
+			if len(slot.PromptTokens) > 0 && len(slot.GeneratedTokens) == 0 {
+				tokensThisStep[i] = slot.LastToken
+				continue
 			}
-			nextToken := (seed*37+13+len(slot.GeneratedTokens))%32000 + 1
-			tokensThisStep[i] = nextToken
+			stepActive[i] = true
+		}
+		bs := &model.BatchSession{M: cb.cfg.Model, Seqs: seqs}
+		batchLogits := bs.StepBatchActive(ids, stepActive)
+		for i, logits := range batchLogits {
+			if stepActive[i] {
+				tokensThisStep[i] = argmax(logits)
+			}
 		}
 	}
 
@@ -390,8 +385,9 @@ func (cb *ContinuousBatcher) runDecodeArmLocked(snap *stepSnapshot) (*BatchStepR
 
 	cb.iteration++
 
+	stepDur := time.Since(snap.stepStart)
 	opIntensity := cb.OperationalIntensity(activeCount)
-	aggTPS := cb.AggregateThroughput(activeCount)
+	aggTPS := measuredThroughputTPS(activeCount, stepDur)
 
 	residentUIDs := make([]uint64, len(snap.resident))
 	for i, slot := range snap.resident {
@@ -410,7 +406,7 @@ func (cb *ContinuousBatcher) runDecodeArmLocked(snap *stepSnapshot) (*BatchStepR
 		OperationalIntensity: opIntensity,
 		ArithmeticIntensity:  opIntensity,
 		AggregateThroughput:  aggTPS,
-		StepDuration:         time.Since(snap.stepStart),
+		StepDuration:         stepDur,
 		StallDuration:        0, // zero compute stalls on yield/resume
 		RetiredSessionIDs:    retiredIDs,
 		PromotedSessionIDs:   promotedIDs,

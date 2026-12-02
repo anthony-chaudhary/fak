@@ -18,6 +18,7 @@ func TestRecurrentBatchIsolationIntegration(t *testing.T) {
 		cfg.MaxSlots = 4
 		cfg.MaxKVCacheBytes = 50_000
 		cfg.KVBytesPerToken = 100
+		cfg.Model = testBatcherModel()
 
 		cb, err := NewContinuousBatcher(cfg)
 		if err != nil {
@@ -347,6 +348,7 @@ func TestRecurrentBatchIsolationIntegration(t *testing.T) {
 		cfg.MaxSlots = 4
 		cfg.MaxKVCacheBytes = 50_000
 		cfg.KVBytesPerToken = 100
+		cfg.Model = testBatcherModel()
 
 		cb, err := NewContinuousBatcher(cfg)
 		if err != nil {
@@ -447,6 +449,7 @@ func TestRecurrentBatchIsolationIntegration(t *testing.T) {
 		cfg.MaxSlots = 4
 		cfg.MaxKVCacheBytes = 50_000
 		cfg.KVBytesPerToken = 100
+		cfg.Model = testBatcherModel()
 
 		promptIso := []int{501, 502, 503}
 		reqIso := &SubagentRequest{
@@ -561,6 +564,7 @@ func TestRecurrentBatchIsolationIntegration(t *testing.T) {
 	t.Run("interleaved_yield_and_resume_isolation", func(t *testing.T) {
 		cfg := DefaultContinuousBatcherConfig()
 		cfg.MaxSlots = 4
+		cfg.Model = testBatcherModel()
 
 		// Request A: depth=5, targetTokens=5, promptTokens=[101, 102]
 		newReqA := func() *SubagentRequest {

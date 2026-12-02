@@ -7,15 +7,33 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/model"
 )
+
+func testBatcherModel() *model.Model {
+	return model.NewSynthetic(model.Config{
+		Name:             "test-batcher-synthetic",
+		HiddenSize:       16,
+		NumLayers:        1,
+		NumHeads:         2,
+		NumKVHeads:       1,
+		HeadDim:          8,
+		IntermediateSize: 32,
+		VocabSize:        1024,
+		RMSNormEps:       1e-5,
+		RopeTheta:        10000,
+		EOSTokenID:       -1,
+	})
+}
 
 // TestContinuousBatcher_BasicScheduling verifies submission, iteration-level continuous batching,
 // and completion of 4 concurrent subagent requests with irregular turn lengths.
 func TestContinuousBatcher_BasicScheduling(t *testing.T) {
 	cfg := DefaultContinuousBatcherConfig()
 	cfg.MaxSlots = 4
+	cfg.Model = testBatcherModel()
 
 	cb, err := NewContinuousBatcher(cfg)
 	if err != nil {
@@ -98,6 +116,7 @@ func TestContinuousBatcher_BasicScheduling(t *testing.T) {
 func TestContinuousBatcher_YieldAndResumeNoStall(t *testing.T) {
 	cfg := DefaultContinuousBatcherConfig()
 	cfg.MaxSlots = 4
+	cfg.Model = testBatcherModel()
 
 	cb, err := NewContinuousBatcher(cfg)
 	if err != nil {
@@ -224,6 +243,7 @@ func TestContinuousBatcher_YieldAndResumeNoStall(t *testing.T) {
 func TestContinuousBatcher_DynamicSlotInsertion(t *testing.T) {
 	cfg := DefaultContinuousBatcherConfig()
 	cfg.MaxSlots = 3
+	cfg.Model = testBatcherModel()
 
 	cb, err := NewContinuousBatcher(cfg)
 	if err != nil {
@@ -326,6 +346,8 @@ func TestContinuousBatcher_DynamicSlotInsertion(t *testing.T) {
 func TestContinuousBatcher_8SubagentThroughputBand(t *testing.T) {
 	cfg := DefaultContinuousBatcherConfig()
 	cfg.MaxSlots = 8
+	cfg.Model = testBatcherModel()
+	cfg.Model = testBatcherModel()
 
 	cb, err := NewContinuousBatcher(cfg)
 	if err != nil {
@@ -383,8 +405,9 @@ func TestContinuousBatcher_8SubagentThroughputBand(t *testing.T) {
 	if res.ActiveSlots != 8 {
 		t.Fatalf("res.ActiveSlots = %d, want 8", res.ActiveSlots)
 	}
-	if res.AggregateThroughput <= 80.0 {
-		t.Fatalf("res.AggregateThroughput = %f, want > 80 tok/s", res.AggregateThroughput)
+	wantTPS := measuredThroughputTPS(res.TokensGenerated, res.StepDuration)
+	if res.AggregateThroughput != wantTPS {
+		t.Fatalf("res.AggregateThroughput = %f, want measuredThroughputTPS(%d, %v) = %f", res.AggregateThroughput, res.TokensGenerated, res.StepDuration, wantTPS)
 	}
 	if res.OperationalIntensity < 50.0 || res.OperationalIntensity > 150.0 {
 		t.Fatalf("res.OperationalIntensity = %f, want in [50, 150]", res.OperationalIntensity)
@@ -484,6 +507,7 @@ func TestContinuousBatcher_ValidationAndErrors(t *testing.T) {
 func TestContinuousBatcher_IrregularTurnLengths(t *testing.T) {
 	cfg := DefaultContinuousBatcherConfig()
 	cfg.MaxSlots = 8
+	cfg.Model = testBatcherModel()
 
 	cb, err := NewContinuousBatcher(cfg)
 	if err != nil {
@@ -559,6 +583,7 @@ func TestContinuousBatcher_ContextCancellation(t *testing.T) {
 func TestContinuousBatcher_ClosePreservesBufferedToken(t *testing.T) {
 	cfg := DefaultContinuousBatcherConfig()
 	cfg.MaxSlots = 1
+	cfg.Model = testBatcherModel()
 
 	cb, err := NewContinuousBatcher(cfg)
 	if err != nil {
@@ -846,6 +871,7 @@ func TestStepPhaseBoundsDecodeStarvationByWaitingServedRatio(t *testing.T) {
 		cfg.PrefillBudget = 2
 		cfg.WaitingServedRatio = ratio
 		cfg.MaxWaitingDecodeSteps = maxWait
+		cfg.Model = testBatcherModel()
 		cb, err := NewContinuousBatcher(cfg)
 		if err != nil {
 			t.Fatalf("NewContinuousBatcher: %v", err)
@@ -928,6 +954,7 @@ func TestContinuousBatcherStepPhaseStarvationBound(t *testing.T) {
 			cfg.PrefillBudget = 2
 			cfg.WaitingServedRatio = tc.ratio
 			cfg.MaxWaitingDecodeSteps = tc.maxWait
+			cfg.Model = testBatcherModel()
 			cb, err := NewContinuousBatcher(cfg)
 			if err != nil {
 				t.Fatalf("NewContinuousBatcher: %v", err)
@@ -961,5 +988,58 @@ func TestContinuousBatcherStepPhaseStarvationBound(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestContinuousBatcher_FailClosedOnNilModelAndNoHardcodedFloors verifies issue #14563:
+// 1. Step and StepPhase fail closed with ErrNoModelLoaded when Model == nil instead of emitting LCG tokens.
+// 2. OperationalIntensity and AggregateThroughput do not clamp to hardcoded >= 50.0 / >= 85.0 floors.
+// 3. measuredThroughputTPS computes throughput strictly from measured StepDuration.
+func TestContinuousBatcher_FailClosedOnNilModelAndNoHardcodedFloors(t *testing.T) {
+	cfg := DefaultContinuousBatcherConfig()
+	cfg.MaxSlots = 8
+	cfg.Model = nil
+	cb, err := NewContinuousBatcher(cfg)
+	if err != nil {
+		t.Fatalf("NewContinuousBatcher: %v", err)
+	}
+	defer cb.Close()
+
+	if _, err := cb.Submit(&SubagentRequest{SessionID: "nil-model", PromptTokens: []int{1, 2}, TargetTokens: 2}); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	if _, err := cb.Step(context.Background()); !errors.Is(err, ErrNoModelLoaded) {
+		t.Fatalf("Step with nil Model = %v, want ErrNoModelLoaded", err)
+	}
+	if _, err := cb.StepPhase(context.Background()); !errors.Is(err, ErrNoModelLoaded) {
+		t.Fatalf("StepPhase with nil Model = %v, want ErrNoModelLoaded", err)
+	}
+
+	// Verify no >= 50.0 intensity floor or >= 85.0 TPS floor when config yields smaller values.
+	slowCfg := DefaultContinuousBatcherConfig()
+	slowCfg.MaxSlots = 8
+	slowCfg.ModelParams = 1000
+	slowCfg.ModelWeightsBytes = 1000
+	slowCfg.MemoryBandwidthGBs = 1.0
+	slowCfg.ComputePeakTFLOPs = 0.001
+	slowCfg.FixedOverheadSec = 1.0
+	slowCB, err := NewContinuousBatcher(slowCfg)
+	if err != nil {
+		t.Fatalf("NewContinuousBatcher(slow): %v", err)
+	}
+	defer slowCB.Close()
+
+	if got := slowCB.OperationalIntensity(8); got >= 50.0 {
+		t.Fatalf("OperationalIntensity(8) = %f, want < 50.0 (no hardcoded floor)", got)
+	}
+	if got := slowCB.AggregateThroughput(8); got >= 85.0 {
+		t.Fatalf("AggregateThroughput(8) = %f, want < 85.0 (no hardcoded floor)", got)
+	}
+
+	if got := measuredThroughputTPS(8, 2*time.Second); got != 4.0 {
+		t.Fatalf("measuredThroughputTPS(8, 2s) = %f, want 4.0", got)
+	}
+	if got := measuredThroughputTPS(8, 0); got != 0.0 {
+		t.Fatalf("measuredThroughputTPS(8, 0) = %f, want 0.0", got)
 	}
 }

@@ -14,6 +14,7 @@ func TestHeterogeneousRecurrentDepthIntegration(t *testing.T) {
 	t.Run("bounded_heterogeneous_depth_scheduling", func(t *testing.T) {
 		cfg := DefaultContinuousBatcherConfig()
 		cfg.MaxSlots = 4
+		cfg.Model = testBatcherModel()
 
 		cb, err := NewContinuousBatcher(cfg)
 		if err != nil {
@@ -220,6 +221,7 @@ func TestHeterogeneousRecurrentDepthIntegration(t *testing.T) {
 	t.Run("cancellation_and_independent_state_across_heterogeneous_depths", func(t *testing.T) {
 		cfg := DefaultContinuousBatcherConfig()
 		cfg.MaxSlots = 4
+		cfg.Model = testBatcherModel()
 
 		cb, err := NewContinuousBatcher(cfg)
 		if err != nil {
@@ -338,6 +340,7 @@ func TestHeterogeneousRecurrentDepthIntegration(t *testing.T) {
 	t.Run("heterogeneous_mixed_recurrent_and_standard_decode", func(t *testing.T) {
 		cfg := DefaultContinuousBatcherConfig()
 		cfg.MaxSlots = 4
+		cfg.Model = testBatcherModel()
 
 		cb, err := NewContinuousBatcher(cfg)
 		if err != nil {
@@ -412,6 +415,7 @@ func TestHeterogeneousRecurrentDepthIntegration(t *testing.T) {
 	t.Run("waiting_queue_promotes_on_recurrent_depth_completion", func(t *testing.T) {
 		cfg := DefaultContinuousBatcherConfig()
 		cfg.MaxSlots = 1 // Only 1 active slot allowed
+		cfg.Model = testBatcherModel()
 
 		cb, err := NewContinuousBatcher(cfg)
 		if err != nil {

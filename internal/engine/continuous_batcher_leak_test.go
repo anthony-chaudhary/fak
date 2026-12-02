@@ -12,6 +12,7 @@ func TestContinuousBatcherCompletedMapBounded(t *testing.T) {
 
 	cfg := DefaultContinuousBatcherConfig()
 	cfg.MaxSlots = 32
+	cfg.Model = testBatcherModel()
 	cb, err := NewContinuousBatcher(cfg)
 	if err != nil {
 		t.Fatalf("NewContinuousBatcher: %v", err)
@@ -69,6 +70,7 @@ func TestContinuousBatcherCompletedMapBoundedOnCancelAndReAdmit(t *testing.T) {
 
 	cfg := DefaultContinuousBatcherConfig()
 	cfg.MaxSlots = 4
+	cfg.Model = testBatcherModel()
 	cb, err := NewContinuousBatcher(cfg)
 	if err != nil {
 		t.Fatalf("NewContinuousBatcher: %v", err)

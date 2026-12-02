@@ -157,6 +157,9 @@ func (e *BatchingEngine) Admit(ctx context.Context, c *abi.ToolCall) (abi.Engine
 	if e.ctx.Err() != nil {
 		return nil, ErrBatcherClosed
 	}
+	if e.cb.cfg.Model == nil {
+		return nil, ErrNoModelLoaded
+	}
 
 	var args batcherAdmitArgs
 	if raw := refutil.Bytes(ctx, c.Args); len(raw) > 0 {
@@ -176,6 +179,9 @@ func (e *BatchingEngine) Admit(ctx context.Context, c *abi.ToolCall) (abi.Engine
 	defer e.admitMu.Unlock()
 	if e.ctx.Err() != nil {
 		return nil, ErrBatcherClosed
+	}
+	if e.cb.cfg.Model == nil {
+		return nil, ErrNoModelLoaded
 	}
 	e.mu.Lock()
 	reserved := make(map[string]struct{}, len(e.requests))
@@ -282,7 +288,7 @@ func (e *BatchingEngine) run() {
 				e.finishAll(ErrBatcherClosed)
 				return
 			}
-			if errors.Is(err, ErrBatcherClosed) {
+			if errors.Is(err, ErrBatcherClosed) || errors.Is(err, ErrNoModelLoaded) {
 				e.finishAll(err)
 				return
 			}

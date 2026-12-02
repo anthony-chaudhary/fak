@@ -53,7 +53,7 @@ func TestRecurrentAdmissionKVBytesFollowLayerVisits(t *testing.T) {
 }
 
 func TestRecurrentPassCountIsLoopsPerToken(t *testing.T) {
-	cb, err := NewContinuousBatcher(ContinuousBatcherConfig{MaxSlots: 1})
+	cb, err := NewContinuousBatcher(ContinuousBatcherConfig{MaxSlots: 1, Model: testBatcherModel()})
 	if err != nil {
 		t.Fatalf("NewContinuousBatcher: %v", err)
 	}

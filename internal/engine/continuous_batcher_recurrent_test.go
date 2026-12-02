@@ -17,6 +17,7 @@ func TestRecurrentAdmissionUsesExecutionBudget(t *testing.T) {
 		cfg.MaxSlots = 4
 		cfg.MaxKVCacheBytes = 10_000 // Fixed budget of 10,000 bytes
 		cfg.KVBytesPerToken = 100    // 100 bytes per token
+		cfg.Model = testBatcherModel()
 
 		cb, err := NewContinuousBatcher(cfg)
 		if err != nil {
@@ -120,6 +121,7 @@ func TestRecurrentAdmissionUsesExecutionBudget(t *testing.T) {
 		cfg.MaxSlots = 4
 		cfg.MaxKVCacheBytes = 8_000 // Fixed budget of 8,000 bytes
 		cfg.KVBytesPerToken = 100   // 100 bytes per token
+		cfg.Model = testBatcherModel()
 
 		cb, err := NewContinuousBatcher(cfg)
 		if err != nil {
@@ -190,6 +192,7 @@ func TestRecurrentAdmissionUsesExecutionBudget(t *testing.T) {
 		cfg := DefaultContinuousBatcherConfig()
 		cfg.MaxSlots = 2
 		cfg.MaxKVCacheBytes = 5_000
+		cfg.Model = testBatcherModel()
 
 		cb, err := NewContinuousBatcher(cfg)
 		if err != nil {
