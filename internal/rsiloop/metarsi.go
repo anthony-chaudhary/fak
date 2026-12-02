@@ -88,26 +88,41 @@ type Proposal struct {
 }
 
 // MetaConfig parameterizes the fold. The bounds are what make a proposal bounded: a
-// single step (GainStep) capped at a ceiling (GainCeiling), so clustered escalation
+// single step (GainStep / BreakerStep) capped at a ceiling/floor, so clustered escalation
 // can nudge the gate, never slam it.
 type MetaConfig struct {
 	Window         int     // # of most-recent improve cycles to scan
 	MinEscalations int     // escalations within the window that trigger a proposal
-	GainStep       float64 // bounded increment to the gain threshold
+	GainStep       float64 // bounded step for the gain threshold
 	GainCeiling    float64 // the gain threshold is never proposed above this
+	GainFloor      float64 // the gain threshold is never proposed below this
+	BreakerStep    int     // bounded increment to widen BreakerK
+	BreakerCeiling int     // BreakerK is never proposed above this
 }
 
 // DefaultMetaConfig is the conservative default: scan the last 20 cycles, trigger on
-// 2+ escalations, nudge the gain bar by 0.05, never past 0.5.
+// 2+ escalations, nudge the gain bar by 0.05 (bounded in [0, 0.5]), or widen BreakerK
+// by 1 (up to 10) when keep rate collapses.
 func DefaultMetaConfig() MetaConfig {
-	return MetaConfig{Window: 20, MinEscalations: 2, GainStep: 0.05, GainCeiling: 0.5}
+	return MetaConfig{
+		Window:         20,
+		MinEscalations: 2,
+		GainStep:       0.05,
+		GainCeiling:    0.5,
+		GainFloor:      0.0,
+		BreakerStep:    1,
+		BreakerCeiling: 10,
+	}
 }
 
 // Fold is the PURE meta-RSI fold over the rsiloop journal. It scans the most-recent
 // cfg.Window improve cycles; if ESCALATE decisions cluster (>= cfg.MinEscalations) it
-// returns a BOUNDED proposal to tighten the keep-gate (raise the strict-gain bar by
-// one capped step), else (Proposal{}, false). It NEVER mutates cur and NEVER applies
-// anything — the proposal is a hypothesis the witness (EvaluateProposal) then judges.
+// returns a BOUNDED proposal, else (Proposal{}, false). When candidates are improving
+// (Improved && !Kept) or the keep rate is near zero (< 0.10), Fold avoids the
+// gain-tightening death spiral by relaxing GainThreshold (down to cfg.GainFloor) or
+// widening KnobBreakerK (up to cfg.BreakerCeiling); otherwise it tightens GainThreshold
+// (up to cfg.GainCeiling). It NEVER mutates cur and NEVER applies anything — the proposal
+// is a hypothesis the witness (EvaluateProposal) then judges.
 func Fold(rows []Row, cur KeepPolicy, cfg MetaConfig) (Proposal, bool) {
 	d := DefaultMetaConfig()
 	if cfg.Window <= 0 {
@@ -122,8 +137,17 @@ func Fold(rows []Row, cur KeepPolicy, cfg MetaConfig) (Proposal, bool) {
 	if cfg.GainCeiling <= 0 {
 		cfg.GainCeiling = d.GainCeiling
 	}
+	if cfg.GainFloor < 0 {
+		cfg.GainFloor = 0
+	}
+	if cfg.BreakerStep <= 0 {
+		cfg.BreakerStep = d.BreakerStep
+	}
+	if cfg.BreakerCeiling <= 0 {
+		cfg.BreakerCeiling = d.BreakerCeiling
+	}
 
-	esc, seen := 0, 0
+	esc, seen, kept, improvedNonKeep := 0, 0, 0, 0
 	for i := len(rows) - 1; i >= 0 && seen < cfg.Window; i-- {
 		if rows[i].Mode != "improve" || rows[i].Decision == "RETRY" {
 			continue
@@ -132,9 +156,79 @@ func Fold(rows []Row, cur KeepPolicy, cfg MetaConfig) (Proposal, bool) {
 		if rows[i].Decision == shipgate.ESCALATE.String() {
 			esc++
 		}
+		if rows[i].Kept {
+			kept++
+		} else if rows[i].Improved {
+			improvedNonKeep++
+		}
 	}
 	if esc < cfg.MinEscalations {
 		return Proposal{}, false
+	}
+
+	relaxGain := func(reason string) (Proposal, bool) {
+		next := cur.GainThreshold - cfg.GainStep
+		if next < cfg.GainFloor {
+			next = cfg.GainFloor
+		}
+		if next >= cur.GainThreshold {
+			return Proposal{}, false
+		}
+		return Proposal{
+			Knob:        KnobGainThreshold,
+			Before:      cur.GainThreshold,
+			After:       next,
+			Escalations: esc,
+			Window:      seen,
+			Rationale: fmt.Sprintf(
+				"%d escalations clustered in the last %d cycles (%s); relax the strict-gain bar %.3g->%.3g (bounded by floor %.3g) and witness whether truth-clean keep-rate improves",
+				esc, seen, reason, cur.GainThreshold, next, cfg.GainFloor),
+		}, true
+	}
+
+	widenBreaker := func(reason string) (Proposal, bool) {
+		if cur.BreakerK <= 0 {
+			return Proposal{}, false
+		}
+		next := cur.BreakerK + cfg.BreakerStep
+		if next > cfg.BreakerCeiling {
+			next = cfg.BreakerCeiling
+		}
+		if next <= cur.BreakerK {
+			return Proposal{}, false
+		}
+		return Proposal{
+			Knob:        KnobBreakerK,
+			Before:      float64(cur.BreakerK),
+			After:       float64(next),
+			Escalations: esc,
+			Window:      seen,
+			Rationale: fmt.Sprintf(
+				"%d escalations clustered in the last %d cycles (%s); widen breaker_k %d->%d (bounded by ceiling %d) and witness whether truth-clean keep-rate improves",
+				esc, seen, reason, cur.BreakerK, next, cfg.BreakerCeiling),
+		}, true
+	}
+
+	keepRate := float64(kept) / float64(seen)
+
+	// Death-spiral guard 1: candidates are improving yet failing to be kept.
+	// Relax GainThreshold first so genuine gains are not starved; fall back to widening BreakerK.
+	if improvedNonKeep > 0 {
+		reason := fmt.Sprintf("%d improved non-keeps", improvedNonKeep)
+		if p, ok := relaxGain(reason); ok {
+			return p, true
+		}
+		return widenBreaker(reason)
+	}
+
+	// Death-spiral guard 2: near-zero keep rate (< 10%) under clustered escalations.
+	// Widen BreakerK first to give candidates room before tripping ESCALATE; fall back to relaxing GainThreshold.
+	if keepRate < 0.10 {
+		reason := fmt.Sprintf("near-zero keep rate %.2f", keepRate)
+		if p, ok := widenBreaker(reason); ok {
+			return p, true
+		}
+		return relaxGain(reason)
 	}
 
 	next := cur.GainThreshold + cfg.GainStep

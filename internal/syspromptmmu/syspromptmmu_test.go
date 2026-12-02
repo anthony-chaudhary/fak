@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/anthony-chaudhary/fak/internal/cachemeta"
@@ -152,5 +153,28 @@ func TestPlanProjectionMatches(t *testing.T) {
 		if !reflect.DeepEqual(plan[i], segs[i].PromptSegment) {
 			t.Errorf("segment %d: plan projection differs from tagged segment", i)
 		}
+	}
+}
+
+// TestPostureIsDefaultOpenWithFailClosedLever asserts the resident spine and policy
+// floor document default_open bounded by a structural safety floor with fail_closed
+// as an explicit operator lever (not default-deny).
+func TestPostureIsDefaultOpenWithFailClosedLever(t *testing.T) {
+	if SpineVersion != "v2" || PolicyVersion != "v2" {
+		t.Errorf("versions = (%q, %q), want (v2, v2)", SpineVersion, PolicyVersion)
+	}
+	var combined strings.Builder
+	for _, s := range BaseContext() {
+		combined.Write(s.Content)
+		combined.WriteByte('\n')
+	}
+	text := combined.String()
+	for _, want := range []string{"default_open", "structural safety floor", "fail_closed"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("base context missing %q", want)
+		}
+	}
+	if strings.Contains(text, "default-deny") {
+		t.Error("base context still contains stale \"default-deny\" posture")
 	}
 }

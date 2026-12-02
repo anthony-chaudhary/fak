@@ -1,6 +1,7 @@
 package rsiloop
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -475,6 +476,96 @@ func TestMetaRSIEdgeCases(t *testing.T) {
 		rate := KeepRateTruthClean(mixed)
 		if rate != 0.25 {
 			t.Fatalf("KeepRateTruthClean(mixed) = %v, want 0.25", rate)
+		}
+	})
+}
+
+func TestMetaFold_AvoidsDeathSpiralOnNearZeroKeepAndImprovedNonKeeps(t *testing.T) {
+	cfg := DefaultMetaConfig()
+
+	t.Run("near_zero_keep_rate_widens_breaker_k", func(t *testing.T) {
+		cur := KeepPolicy{GainThreshold: 0.20, BreakerK: 3, Throttle: 4}
+		rows := []Row{
+			improveRow("REVERT", false, true, true),
+			improveRow("ESCALATE", false, false, true),
+			improveRow("REVERT", false, true, true),
+			improveRow("ESCALATE", false, false, true),
+			improveRow("REVERT", false, true, true),
+		}
+		p, ok := Fold(rows, cur, cfg)
+		if !ok {
+			t.Fatal("expected proposal for clustered escalations with zero keep rate")
+		}
+		if p.Knob != KnobBreakerK {
+			t.Fatalf("knob = %s, want %s (avoid raising GainThreshold on 0%% keep rate)", p.Knob, KnobBreakerK)
+		}
+		if p.Before != 3 || p.After != 4 {
+			t.Fatalf("breaker_k proposal = %v->%v, want 3->4", p.Before, p.After)
+		}
+		applied := Apply(cur, p, true)
+		if !applied.Applied || applied.Policy.BreakerK != 4 {
+			t.Fatalf("applied policy = %+v, want BreakerK=4", applied.Policy)
+		}
+	})
+
+	t.Run("near_zero_keep_rate_falls_back_to_relax_gain_when_breaker_at_ceiling", func(t *testing.T) {
+		cur := KeepPolicy{GainThreshold: 0.20, BreakerK: cfg.BreakerCeiling, Throttle: 4}
+		rows := []Row{
+			improveRow("REVERT", false, true, true),
+			improveRow("ESCALATE", false, false, true),
+			improveRow("ESCALATE", false, false, true),
+		}
+		p, ok := Fold(rows, cur, cfg)
+		if !ok {
+			t.Fatal("expected fallback GainThreshold relaxation when BreakerK is at ceiling")
+		}
+		if p.Knob != KnobGainThreshold {
+			t.Fatalf("knob = %s, want %s", p.Knob, KnobGainThreshold)
+		}
+		if !(p.After < p.Before) || math.Abs(p.After-0.15) > 1e-9 {
+			t.Fatalf("gain proposal = %v->%v, want 0.2->0.15", p.Before, p.After)
+		}
+	})
+
+	t.Run("improved_non_keeps_relaxes_gain_threshold", func(t *testing.T) {
+		cur := KeepPolicy{GainThreshold: 0.20, BreakerK: 3, Throttle: 4}
+		rows := []Row{
+			{Mode: "improve", Decision: "REVERT", Kept: false, Improved: true, TruthClean: true, SuiteGreen: true},
+			{Mode: "improve", Decision: "ESCALATE", Kept: false, Improved: true, TruthClean: true, SuiteGreen: true},
+			{Mode: "improve", Decision: "ESCALATE", Kept: false, Improved: false, TruthClean: false, SuiteGreen: true},
+			improveRow("KEEP", true, true, true),
+		}
+		p, ok := Fold(rows, cur, cfg)
+		if !ok {
+			t.Fatal("expected proposal for clustered escalations with Improved non-keeps")
+		}
+		if p.Knob != KnobGainThreshold {
+			t.Fatalf("knob = %s, want %s", p.Knob, KnobGainThreshold)
+		}
+		if !(p.After < p.Before) || math.Abs(p.After-0.15) > 1e-9 {
+			t.Fatalf("gain proposal = %v->%v, want 0.2->0.15", p.Before, p.After)
+		}
+		applied := Apply(cur, p, true)
+		if !applied.Applied || math.Abs(applied.Policy.GainThreshold-0.15) > 1e-9 {
+			t.Fatalf("applied policy = %+v, want GainThreshold=0.15", applied.Policy)
+		}
+	})
+
+	t.Run("improved_non_keeps_at_gain_floor_widens_breaker_k", func(t *testing.T) {
+		cur := KeepPolicy{GainThreshold: 0.0, BreakerK: 3, Throttle: 4}
+		rows := []Row{
+			{Mode: "improve", Decision: "ESCALATE", Kept: false, Improved: true, TruthClean: true, SuiteGreen: true},
+			{Mode: "improve", Decision: "ESCALATE", Kept: false, Improved: true, TruthClean: true, SuiteGreen: true},
+		}
+		p, ok := Fold(rows, cur, cfg)
+		if !ok {
+			t.Fatal("expected fallback BreakerK widening when GainThreshold is at floor")
+		}
+		if p.Knob != KnobBreakerK {
+			t.Fatalf("knob = %s, want %s", p.Knob, KnobBreakerK)
+		}
+		if p.Before != 3 || p.After != 4 {
+			t.Fatalf("breaker_k proposal = %v->%v, want 3->4", p.Before, p.After)
 		}
 	})
 }

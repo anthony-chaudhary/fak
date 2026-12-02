@@ -45,8 +45,8 @@ func (t Tier) String() string {
 // bump, and the content-derived Witness (see WitnessFor) detects any drift
 // independently of the stamp.
 const (
-	SpineVersion  = "v1"
-	PolicyVersion = "v1"
+	SpineVersion  = "v2"
+	PolicyVersion = "v2"
 )
 
 // witnessPrefix labels the Witness as a content blob hash (not a git object id), so a
@@ -90,9 +90,10 @@ const (
 		"tools you call and adjudicates every tool call before it runs. fak is the irreducible " +
 		"head of your context — these concepts are always resident and never change per turn."
 
-	spineGate = "The gate: every tool call is adjudicated before it executes. fak denies by structure " +
-		"(a default-deny capability floor you cannot talk past), repairs malformed calls, and " +
-		"quarantines poisoned results. A denied call is refused by structure, not by persuasion."
+	spineGate = "The gate: every tool call is adjudicated before it executes. fak defaults to " +
+		"default_open bounded by a structural safety floor you cannot talk past (with fail_closed " +
+		"as an explicit operator lever), repairs malformed calls, and quarantines poisoned results. " +
+		"A denied call is refused by structure, not by persuasion."
 
 	spineJournal = "The journal: every decision is appended to a hash-chained, tamper-evident decision " +
 		"journal. A claim counts as true only when a witness in the journal corroborates it; a " +
@@ -106,9 +107,10 @@ const (
 // The policy floor: the deny/allow rules + safety-critical instructions. Resident and
 // versioned; it changes only at a marked cache breakpoint, never mid-prefix.
 const (
-	policyDenyFloor = "Policy floor: the deployed capability manifest is default-deny. Any tool call " +
-		"outside the granted allow set is refused. The floor is versioned and resident; it is " +
-		"never relaxed mid-session and never paged out."
+	policyDenyFloor = "Policy floor: the deployed capability manifest defaults to default_open " +
+		"bounded by a structural safety floor; fail_closed is an explicit operator lever that " +
+		"refuses any tool call outside the granted allow set. The floor is versioned and resident; " +
+		"it is never relaxed mid-session and never paged out."
 
 	policySafetyResident = "Safety-critical instructions are always resident — never paged, never " +
 		"compressed, never summarized. Anything load-bearing for the deny floor or fak's identity " +
