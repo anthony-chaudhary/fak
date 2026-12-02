@@ -73,7 +73,8 @@ const (
 	devHandoffGenRel = "internal/devhandoff/commands_gen.go" // the generated dev-handoff router
 	usageGoRel       = "cmd/fak/usage.go"                    // the authored public help wall
 	cliDocRel        = "docs/cli-reference.md"               // the public CLI catalog
-	guardGoRel       = "cmd/fak/guard.go"                    // the front-door verb's registered flag set
+	guardGoRel       = "cmd/fak/guard.go"                    // the front-door verb's entry (flag set is built here)
+	manageFlagsRel   = "cmd/fak/manage_flags.go"             // defineManageFlags: the guard flag registrations (moved out of guard.go, fak #14505)
 	guardHelpRel     = "cmd/fak/guard_help.go"               // the curated common-flag front door
 	dosTomlRel       = "dos.toml"                            // the structured refusal vocabulary
 	docMapRel        = "llms.txt"                            // the doc map an operator orients from
@@ -397,6 +398,7 @@ func ParseSurface(root string) Surface {
 	usageGo := scorecard.SafeRead(filepath.Join(root, filepath.FromSlash(usageGoRel)))
 	cliDoc := scorecard.SafeRead(filepath.Join(root, filepath.FromSlash(cliDocRel)))
 	guardGo := scorecard.SafeRead(filepath.Join(root, filepath.FromSlash(guardGoRel)))
+	manageFlags := scorecard.SafeRead(filepath.Join(root, filepath.FromSlash(manageFlagsRel)))
 	guardHelp := scorecard.SafeRead(filepath.Join(root, filepath.FromSlash(guardHelpRel)))
 	dosToml := scorecard.SafeRead(filepath.Join(root, filepath.FromSlash(dosTomlRel)))
 	docMap := scorecard.SafeRead(filepath.Join(root, filepath.FromSlash(docMapRel)))
@@ -409,7 +411,9 @@ func ParseSurface(root string) Surface {
 			meta = append(meta, v)
 		}
 	}
-	registeredGuardFlags := len(reGuardFlag.FindAllString(guardGo, -1))
+	// The guard flag set is defined by defineManageFlags (manage_flags.go) since the
+	// cmdManageCommand extraction; count both sources so a flag never drops out of the surface.
+	registeredGuardFlags := len(reGuardFlag.FindAllString(guardGo, -1)) + len(reGuardFlag.FindAllString(manageFlags, -1))
 	frontDoorFlags := len(ParseGuardCommonFlags(guardHelp))
 	// Tiny fixtures and older trees may not carry the curated help source. Falling
 	// back to the full set is conservative: absent a witnessed profile, every

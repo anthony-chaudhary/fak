@@ -53,6 +53,10 @@ func TestConceptUnionDerivesTreesFromRefs(t *testing.T) {
 func TestConceptUnionReadsGitRepositoryNatively(t *testing.T) {
 	dir := t.TempDir()
 	git(t, dir, "init", "-q")
+	// CI runners have no global git identity; pin one so fixture commits never depend on the host.
+	git(t, dir, "config", "user.name", "test")
+	git(t, dir, "config", "user.email", "test@example.com")
+	git(t, dir, "config", "commit.gpgsign", "false")
 	commitFile := func(content string) string {
 		t.Helper()
 		if err := os.WriteFile(filepath.Join(dir, "corpus.txt"), []byte(content), 0o644); err != nil {
