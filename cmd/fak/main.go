@@ -1230,6 +1230,8 @@ func cmdBench(argv []string) {
 			os.Exit(runBenchH2H(os.Stdout, os.Stderr, argv[1:]))
 		case "lane-ledger":
 			os.Exit(runBenchLaneLedger(os.Stdout, os.Stderr, argv[1:]))
+		case "evidence-state":
+			os.Exit(runBenchEvidenceState(os.Stdin, os.Stdout, os.Stderr, argv[1:]))
 		}
 	}
 	fs := flag.NewFlagSet("bench", flag.ExitOnError)

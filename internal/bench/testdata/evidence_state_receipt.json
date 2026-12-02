@@ -1,0 +1,99 @@
+[
+  {
+    "schema": "fak.bench-evidence-receipt/1",
+    "request": {
+      "metric": "judge agreement",
+      "target": 0.8,
+      "candidate": {
+        "successes": 95,
+        "samples": 100,
+        "counterexamples": 2,
+        "counterexample_ids": [
+          "known/a",
+          "known/b"
+        ]
+      }
+    },
+    "candidate": {
+      "observation": {
+        "successes": 95,
+        "samples": 100,
+        "counterexamples": 2,
+        "counterexample_ids": [
+          "known/a",
+          "known/b"
+        ]
+      },
+      "state": "certified",
+      "reason": "known counterexamples were covered and the 95% Wilson lower bound meets the target",
+      "action": "accept_certified_evidence",
+      "rate": 0.95,
+      "wilson_lower_95": 0.8882495307680808
+    },
+    "accepted": true
+  },
+  {
+    "schema": "fak.bench-evidence-receipt/1",
+    "request": {
+      "metric": "judge agreement",
+      "target": 0.8,
+      "candidate": {
+        "successes": 100,
+        "samples": 100,
+        "counterexamples": 0
+      },
+      "baseline": {
+        "successes": 95,
+        "samples": 100,
+        "counterexamples": 2,
+        "counterexample_ids": [
+          "known/a",
+          "known/b"
+        ]
+      }
+    },
+    "candidate": {
+      "observation": {
+        "successes": 100,
+        "samples": 100,
+        "counterexamples": 0
+      },
+      "state": "no_counterexample",
+      "reason": "no known counterexample was covered",
+      "action": "add_known_counterexamples",
+      "rate": 1,
+      "wilson_lower_95": 0.9630065017930143
+    },
+    "baseline": {
+      "observation": {
+        "successes": 95,
+        "samples": 100,
+        "counterexamples": 2,
+        "counterexample_ids": [
+          "known/a",
+          "known/b"
+        ]
+      },
+      "state": "certified",
+      "reason": "known counterexamples were covered and the 95% Wilson lower bound meets the target",
+      "action": "accept_certified_evidence",
+      "rate": 0.95,
+      "wilson_lower_95": 0.8882495307680808
+    },
+    "progress": {
+      "kind": "lost_counterexample_coverage",
+      "metric_declined": false,
+      "coverage_gained": false,
+      "coverage_lost": true,
+      "gated": true,
+      "reason": "candidate lost one or more counterexample identities held by the calibrated baseline",
+      "action": "add_known_counterexamples"
+    },
+    "accepted": false,
+    "refusal": {
+      "code": "lost_counterexample_coverage",
+      "reason": "candidate lost one or more counterexample identities held by the calibrated baseline",
+      "action": "add_known_counterexamples"
+    }
+  }
+]
