@@ -97,14 +97,17 @@ func TestResolveGuardManagedCache(t *testing.T) {
 // visibility (banner + fak_gateway_cache_ttl_upgrade_total witness) cannot detach from its
 // declaration again without failing here.
 func TestManagedCacheWiredIntoGuard(t *testing.T) {
-	src := readEntrypoint(t, "guard.go")
+	// The posture resolve moved into guard_manage_stages.go (admitGuardManagePosture); the
+	// flag registration and gateway wiring stay in guard.go. The bound variable is now
+	// `stance` (it was `mcache`); the wiring assertion follows the rename, same strength.
+	src := readEntrypoint(t, "guard.go") + readEntrypoint(t, "guard_manage_stages.go")
 	if !strings.Contains(src, `fs.String("managed-cache", guardManagedCacheAuto`) {
 		t.Errorf("guard.go must register --managed-cache defaulted to guardManagedCacheAuto")
 	}
 	if !strings.Contains(src, "resolveGuardManagedCache(") {
 		t.Errorf("guard.go must resolve the managed-cache posture from the resolved upstream")
 	}
-	if !regexp.MustCompile(`CacheTTL1H:\s+mcache\.active`).MatchString(src) {
+	if !regexp.MustCompile(`CacheTTL1H:\s+stance\.active`).MatchString(src) {
 		t.Errorf("guard.go must wire the resolved posture into gateway Config CacheTTL1H")
 	}
 	// The startup-report render (incl. the posture bannerLine) was peeled into guard_startup.go

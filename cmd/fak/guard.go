@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -22,18 +21,14 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/fleetspine"
 	"github.com/anthony-chaudhary/fak/internal/gateway"
 	"github.com/anthony-chaudhary/fak/internal/goalpark"
-	"github.com/anthony-chaudhary/fak/internal/gpulease"
 	"github.com/anthony-chaudhary/fak/internal/guard"
 	"github.com/anthony-chaudhary/fak/internal/guardsessions"
 	"github.com/anthony-chaudhary/fak/internal/harnessres"
 	"github.com/anthony-chaudhary/fak/internal/headroom"
-	"github.com/anthony-chaudhary/fak/internal/hfhub"
 	fakmodel "github.com/anthony-chaudhary/fak/internal/model"
-	"github.com/anthony-chaudhary/fak/internal/modelreg"
 	"github.com/anthony-chaudhary/fak/internal/pathutil"
 	"github.com/anthony-chaudhary/fak/internal/resume"
 	"github.com/anthony-chaudhary/fak/internal/session"
-	"github.com/anthony-chaudhary/fak/internal/tokenizer"
 	"github.com/anthony-chaudhary/fak/internal/toolcallcontrol"
 )
 
@@ -529,77 +524,7 @@ func cmdManageCommand(commandName string, argv []string) {
 	guardActiveAccountDir, guardWalledAccounts := posture.activeAccountDir, posture.walledAccounts
 	guardAccountRehome := posture.accountRehome
 
-	// Prompt-shrink lever WIRE admission (#5538, the `fak guard` sibling of #5493):
-	// --compact-history-budget, --elide-stale-reads and --defer-cold-tools are each gated,
-	// inside the gateway, on the Anthropic passthrough (Server.anthropicPassthroughFor), so
-	// on any other upstream wire all three stand down to identity — and all three ship
-	// default-ON, which makes silently-inert the DEFAULT experience for a self-hosted guard
-	// (--local forces provider=openai; --remote-serve forces the OpenAI-compatible wire; a
-	// bare --gguf makes the in-kernel planner the upstream). Refuse by name when the operator
-	// EXPLICITLY enabled one here, and name the default-on ones that are merely inert, so
-	// "enabled but inert" is never silent and a ~0-saving A/B on this wire cannot be read as
-	// a verdict on the kernel.
-	//
-	// Placed HERE — not beside the flag parse, where serve.go puts its twin — because guard's
-	// raw --provider/--base-url are not its wire: they are auto-detected from the agent name
-	// and rewritten by --local/--remote-serve, and an empty --base-url means the provider's
-	// public API rather than serve's mock. Only the just-resolved posture (up, resolvedBase)
-	// names the wire the gateway will actually build. Still ahead of every expensive stage:
-	// the GGUF resolve/download and weight load are below, and nothing has bound yet
-	// (shrink_lever_wire.go).
-	if !admitGuardShrinkLevers(guardShrinkLeverInputs{
-		SetFlags:             guardSetFlags,
-		Provider:             up,
-		BaseURL:              resolvedBase,
-		GGUFPath:             *ggufPath,
-		CompactHistoryBudget: *compactHistoryBudget,
-		ElideStaleReads:      *elideStaleReads,
-		DeferColdTools:       *deferColdTools,
-	}, os.Stderr) {
-		os.Exit(2)
-	}
-
-	// Managed-cache posture (epic #1844 C6): decide from the JUST-resolved upstream whether
-	// this session actively manages the provider prompt-cache (the stable-prefix 1h TTL
-	// upgrade). AUTO keys on provable API-key billing — the OAuth branch above rewrote
-	// apiKey to the subscription token but stamped oauthSource, so the pair distinguishes
-	// the two credentials. Fail loud on an unknown mode before any gateway binds.
-	mcIn := guardManagedCacheInputs{
-		// ALONGSIDE mode still has a real provider wire on the proxy side, so only the
-		// PURE local branch (no upstream at all) turns the cache posture off.
-		localModel:     localModel && !localAlongside,
-		provider:       up,
-		apiKey:         apiKey,
-		oauthSource:    oauthSource,
-		keychainAPIKey: keychainAPIKey,
-	}
-	mcache, mcErr := resolveGuardManagedCache(*managedCacheMode, mcIn)
-	if mcErr != nil {
-		fmt.Fprintln(os.Stderr, "fak guard:", mcErr)
-		os.Exit(2)
-	}
-	// Publish the billing seat off the SAME resolved credential (#3664) so the Track-2
-	// savings rows this session writes at exit record whether their list-priced dollars
-	// were billed per token (API-key, real) or against a flat-rate subscription
-	// (OAuth, notional). Without it the fleet reduction blends both seats into one
-	// API-key-equivalent headline that the ledger cannot decompose.
-	recordBillingMode(billingModeFrom(mcIn))
-
-	// Fail loud BEFORE binding the gateway if the wrapped agent is not on PATH — a cold
-	// adopter who installed only fak (curl|sh) and ran `fak guard -- claude` without Claude
-	// Code gets an actionable next step instead of a raw exec error after the gateway
-	// already started (issue #835, failure 1). Keep this after the headless no-token gate:
-	// in automation, the credential refusal is the actionable failure even on hosts whose
-	// test image does not have the wrapped binary installed. A command given as an explicit
-	// path is left to exec to resolve.
-	tPath := time.Now()
-	if !strings.ContainsAny(command[0], "/\\") {
-		if _, lookErr := exec.LookPath(command[0]); lookErr != nil {
-			fmt.Fprintf(os.Stderr, "fak guard: %q is not on your PATH. Install it (Claude Code: https://claude.com/claude-code), or pass the full path / a different agent after `--`.\n", command[0])
-			os.Exit(2)
-		}
-	}
-	pathLookupDur = time.Since(tPath)
+	stance, pathLookupDur := admitGuardManagePosture(guardSetFlags, up, resolvedBase, ggufPath, compactHistoryBudget, elideStaleReads, deferColdTools, managedCacheMode, localModel, localAlongside, apiKey, oauthSource, keychainAPIKey, command)
 
 	requireKey, ok := resolveRequiredKey(*requireKeyEnv, os.Getenv)
 	if !ok {
@@ -690,123 +615,14 @@ func cmdManageCommand(commandName string, argv []string) {
 	//     Done BEFORE binding so a load failure (or a download) is a clean fail-loud, not a
 	//     bound-but-broken gateway. nil/false in the proxy path leaves gateway.New
 	//     byte-for-byte the pre-existing behavior.
-	var (
-		inKernelModel       *fakmodel.Model
-		inKernelTok         *tokenizer.Tokenizer
-		inKernelQ4K         bool
-		chatBackend         compute.Backend
-		useMetal            bool
-		resolvedSpeculative = *speculativeMode
-		loadProfile         *gateway.ModelLoadProfile
-		loadPhase           gateway.StartupPhase
-	)
-	if localModel {
-		// Alias (`qwen2.5:7b`) → target ref, then an hf:// URI → a locally cached file.
-		if resolved, expanded := modelreg.Resolve(*ggufPath); expanded {
-			fmt.Fprintf(os.Stderr, "fak guard: --gguf %s → %s\n", *ggufPath, resolved)
-			*ggufPath = resolved
-		}
-		if hfhub.IsURI(*ggufPath) {
-			fctx, fstop := signal.NotifyContext(context.Background(), os.Interrupt)
-			resolved, ferr := hfhub.FetchURI(fctx, *ggufPath, os.Stderr)
-			fstop()
-			if ferr != nil {
-				fmt.Fprintf(os.Stderr, "fak guard: --gguf %v\n", ferr)
-				os.Exit(1)
-			}
-			*ggufPath = resolved
-		}
-		// Resolve the compute backend first (absent/auto => nil CPU fallback), keeping
-		// --backend behavior byte-for-byte when no Metal session forward is selected.
-		var berr error
-		chatBackend, berr = resolveServeChatBackend(*gpuBackend)
-		if berr != nil {
-			fmt.Fprintln(os.Stderr, "fak guard:", berr)
-			os.Exit(2)
-		}
-		// Resolve the Apple-Silicon Metal GPU session forward — the SAME seam `fak serve
-		// --metal` uses (CPU session, s.Metal=true), NOT a compute HAL backend. Auto-selects
-		// on an Apple-Silicon+cgo binary with a usable device when no --backend is given;
-		// --metal/FAK_METAL=1 keeps the fail-loud posture when unavailable; mutually
-		// exclusive with an explicit --backend (resolveServeMetal enforces it).
-		var merr error
-		useMetal, merr = resolveGuardMetal(*metalFlag, os.Getenv("FAK_METAL") != "", *gpuBackend)
-		if merr != nil {
-			fmt.Fprintln(os.Stderr, "fak guard:", merr)
-			os.Exit(2)
-		}
-		if useMetal {
-			chatBackend = nil
-			fmt.Fprintln(os.Stderr, "fak guard: in-kernel decode → Apple-Silicon Metal GPU (session forward)")
-		} else if chatBackend != nil {
-			fmt.Fprintf(os.Stderr, "fak guard: in-kernel decode → device backend %q\n", chatBackend.Name())
-		}
-		if err := applyNativeControls(chatBackend, guardNativeConfig); err != nil {
-			fmt.Fprintln(os.Stderr, "fak guard:", err)
-			os.Exit(2)
-		}
-		var serr error
-		resolvedSpeculative, _, serr = configureGuardSpeculativeMTP(*speculativeMode, useMetal, chatBackend, *ggufPath, os.Getenv, os.Stderr)
-		if serr != nil {
-			fmt.Fprintln(os.Stderr, "fak guard:", serr)
-			os.Exit(2)
-		}
-		load := func() {
-			inKernelModel, inKernelQ4K, loadProfile, loadPhase = loadServeInKernelModel(*ggufPath, chatBackend, false, contextBudgetLimit, nil, 1, nil)
-		}
-		var residencyRelease func()
-		if useMetal {
-			// Mirror `fak serve`: the Metal session forward takes the GPU residency lease
-			// and memory reservation (admitLocalMetalModel) before loading weights.
-			// Receipt lines stay off the agent's terminal unless the full banner is on.
-			var receiptOut io.Writer = io.Discard
-			if !*quiet && *bannerFlag == guardBannerFull {
-				receiptOut = os.Stderr
-			}
-			var leaseErr error
-			residencyRelease, leaseErr = admitLocalMetalModel(true, *ggufPath, gpulease.Options{}, metalAdmissionSpec{
-				Load:       func() bool { load(); return inKernelModel != nil },
-				Teardown:   func() error { return closeAdmittedModelWeights(inKernelModel) },
-				ReceiptOut: receiptOut,
-			})
-			if leaseErr != nil {
-				fmt.Fprintln(os.Stderr, "fak guard: Metal model residency:", leaseErr)
-				os.Exit(1)
-			}
-			defer residencyRelease()
-		} else if chatBackend != nil && chatBackend.Name() == "vulkan" {
-			var leaseErr error
-			residencyRelease, leaseErr = loadLocalLauncherModelWithVulkanLease(true, *ggufPath, gpulease.Options{}, load)
-			if leaseErr != nil {
-				fmt.Fprintln(os.Stderr, "fak guard: Vulkan model residency:", leaseErr)
-				os.Exit(1)
-			}
-			defer residencyRelease()
-		} else {
-			load()
-		}
-		if inKernelModel == nil {
-			if residencyRelease != nil {
-				residencyRelease()
-			}
-			fmt.Fprintf(os.Stderr, "fak guard: failed to load %q into the in-kernel engine\n", *ggufPath)
-			os.Exit(1)
-		}
-		tTok := time.Now()
-		var tokOK bool
-		inKernelTok, tokOK = resolveServeTokenizer(*tokPath, *ggufPath)
-		tokenizerLoadDur = time.Since(tTok)
-		if !tokOK || inKernelTok == nil {
-			if residencyRelease != nil {
-				residencyRelease()
-			}
-			fmt.Fprintf(os.Stderr, "fak guard: %q has no usable tokenizer; pass --tokenizer or use a GGUF with an embedded tokenizer\n", *ggufPath)
-			os.Exit(1)
-		}
-		if localAlongside && !*quiet {
-			fmt.Fprintf(os.Stderr, "fak guard: ALONGSIDE mode — model id %q (or \"local\") decodes in-kernel on this box; every other model id proxies to the API upstream as usual\n", localAlias)
-		}
+	lk := loadGuardManageInKernel(localModel, localAlongside, localAlias, contextBudgetLimit, guardNativeConfig, ggufPath, tokPath, gpuBackend, metalFlag, quiet, speculativeMode, bannerFlag)
+	if lk.release != nil {
+		defer lk.release()
 	}
+	inKernelModel, inKernelTok, inKernelQ4K := lk.model, lk.tok, lk.q4k
+	chatBackend, useMetal, resolvedSpeculative := lk.chatBackend, lk.useMetal, lk.speculative
+	loadProfile, loadPhase := lk.loadProfile, lk.loadPhase
+	tokenizerLoadDur = lk.tokenizerLoadDur
 
 	// 4. Bind the listener up front so the real port is known BEFORE we wire the child,
 	//    and so there is no bind race between serving and exec. Serve(ctx, ln) accepts
@@ -999,7 +815,7 @@ func cmdManageCommand(commandName string, argv []string) {
 		// upgrades the stable-prefix cache_control breakpoint to the 1h TTL tier on the
 		// outbound Anthropic wire (maybeUpgradeAnthropicCacheTTL1H). Resolved above from
 		// the session's billing posture; witnessed on /metrics per turn.
-		CacheTTL1H: mcache.active,
+		CacheTTL1H: stance.active,
 		// M2 star-anchor pre-flight gate (#1493): DEFAULT-ON (--vcache-anchor). On the
 		// Anthropic passthrough, APPLY cachemeta.RecommendLayout before send — hoist volatile
 		// system blocks behind a byte-stable anchor and splice a cache_control breakpoint the
@@ -1429,7 +1245,7 @@ func cmdManageCommand(commandName string, argv []string) {
 		apiKeyEnv:            *apiKeyEnv,
 		keychainAPIKey:       keychainAPIKey,
 		oauthSource:          oauthSource,
-		mcache:               mcache,
+		mcache:               stance,
 		contextBudgetLimit:   contextBudgetLimit,
 		guardTraceID:         guardTraceID,
 		resetOnBudget:        *resetOnBudget,

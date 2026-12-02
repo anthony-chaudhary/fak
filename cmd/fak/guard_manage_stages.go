@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -240,4 +241,84 @@ func installGuardLogvaultMetrics(srv *gateway.Server) {
 			})
 		}
 	}
+}
+
+// admitGuardManagePosture is the launch-posture stage of cmdManageCommand: it admits the
+// prompt-shrink levers against the just-resolved wire, resolves the managed prompt-cache
+// posture and records the billing seat, then fails loud when the wrapped agent is not on
+// PATH. Returns the managed-cache posture and the PATH-lookup duration for the boot timeline.
+func admitGuardManagePosture(operatorFlags map[string]bool, up, resolvedBase string, ggufPath *string, compactHistoryBudget *int, elideStaleReads, deferColdTools *bool, managedCacheMode *string, localModel, localAlongside bool, apiKey, oauthSource string, keychainAPIKey bool, command []string) (guardManagedCachePosture, time.Duration) {
+	var pathLookupDur time.Duration
+	// Prompt-shrink lever WIRE admission (#5538, the `fak guard` sibling of #5493):
+	// --compact-history-budget, --elide-stale-reads and --defer-cold-tools are each gated,
+	// inside the gateway, on the Anthropic passthrough (Server.anthropicPassthroughFor), so
+	// on any other upstream wire all three stand down to identity — and all three ship
+	// default-ON, which makes silently-inert the DEFAULT experience for a self-hosted guard
+	// (--local forces provider=openai; --remote-serve forces the OpenAI-compatible wire; a
+	// bare --gguf makes the in-kernel planner the upstream). Refuse by name when the operator
+	// EXPLICITLY enabled one here, and name the default-on ones that are merely inert, so
+	// "enabled but inert" is never silent and a ~0-saving A/B on this wire cannot be read as
+	// a verdict on the kernel.
+	//
+	// Placed HERE — not beside the flag parse, where serve.go puts its twin — because guard's
+	// raw --provider/--base-url are not its wire: they are auto-detected from the agent name
+	// and rewritten by --local/--remote-serve, and an empty --base-url means the provider's
+	// public API rather than serve's mock. Only the just-resolved posture (up, resolvedBase)
+	// names the wire the gateway will actually build. Still ahead of every expensive stage:
+	// the GGUF resolve/download and weight load are below, and nothing has bound yet
+	// (shrink_lever_wire.go).
+	if !admitGuardShrinkLevers(guardShrinkLeverInputs{
+		SetFlags:             operatorFlags,
+		Provider:             up,
+		BaseURL:              resolvedBase,
+		GGUFPath:             *ggufPath,
+		CompactHistoryBudget: *compactHistoryBudget,
+		ElideStaleReads:      *elideStaleReads,
+		DeferColdTools:       *deferColdTools,
+	}, os.Stderr) {
+		os.Exit(2)
+	}
+
+	// Managed-cache posture (epic #1844 C6): decide from the JUST-resolved upstream whether
+	// this session actively manages the provider prompt-cache (the stable-prefix 1h TTL
+	// upgrade). AUTO keys on provable API-key billing — the OAuth branch above rewrote
+	// apiKey to the subscription token but stamped oauthSource, so the pair distinguishes
+	// the two credentials. Fail loud on an unknown mode before any gateway binds.
+	mcIn := guardManagedCacheInputs{
+		// ALONGSIDE mode still has a real provider wire on the proxy side, so only the
+		// PURE local branch (no upstream at all) turns the cache posture off.
+		localModel:     localModel && !localAlongside,
+		provider:       up,
+		apiKey:         apiKey,
+		oauthSource:    oauthSource,
+		keychainAPIKey: keychainAPIKey,
+	}
+	stance, mcErr := resolveGuardManagedCache(*managedCacheMode, mcIn)
+	if mcErr != nil {
+		fmt.Fprintln(os.Stderr, "fak guard:", mcErr)
+		os.Exit(2)
+	}
+	// Publish the billing seat off the SAME resolved credential (#3664) so the Track-2
+	// savings rows this session writes at exit record whether their list-priced dollars
+	// were billed per token (API-key, real) or against a flat-rate subscription
+	// (OAuth, notional). Without it the fleet reduction blends both seats into one
+	// API-key-equivalent headline that the ledger cannot decompose.
+	recordBillingMode(billingModeFrom(mcIn))
+
+	// Fail loud BEFORE binding the gateway if the wrapped agent is not on PATH — a cold
+	// adopter who installed only fak (curl|sh) and ran `fak guard -- claude` without Claude
+	// Code gets an actionable next step instead of a raw exec error after the gateway
+	// already started (issue #835, failure 1). Keep this after the headless no-token gate:
+	// in automation, the credential refusal is the actionable failure even on hosts whose
+	// test image does not have the wrapped binary installed. A command given as an explicit
+	// path is left to exec to resolve.
+	tPath := time.Now()
+	if !strings.ContainsAny(command[0], "/\\") {
+		if _, lookErr := exec.LookPath(command[0]); lookErr != nil {
+			fmt.Fprintf(os.Stderr, "fak guard: %q is not on your PATH. Install it (Claude Code: https://claude.com/claude-code), or pass the full path / a different agent after `--`.\n", command[0])
+			os.Exit(2)
+		}
+	}
+	pathLookupDur = time.Since(tPath)
+	return stance, pathLookupDur
 }

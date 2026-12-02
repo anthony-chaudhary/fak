@@ -135,7 +135,9 @@ func TestAppendObservedCacheSavingsUnresolvedSeatStaysBlank(t *testing.T) {
 // resolveGuardManagedCache. Detection without enforcement is the failure mode this catches —
 // billingModeFrom can be perfect while no live session ever calls it.
 func TestGuardRecordsBillingModeFromResolvedCredential(t *testing.T) {
-	src := readEntrypoint(t, "guard.go")
+	// The managed-cache posture moved out of cmdGuard into guard_manage_stages.go
+	// (admitGuardManagePosture); the wire is the guard entrypoint plus that stage.
+	src := readEntrypoint(t, "guard.go") + readEntrypoint(t, "guard_manage_stages.go")
 	if !strings.Contains(src, "recordBillingMode(billingModeFrom(mcIn))") {
 		t.Fatal("guard.go must publish the resolved seat via recordBillingMode(billingModeFrom(mcIn))")
 	}

@@ -15,7 +15,6 @@ package main
 
 import (
 	"bytes"
-	"os"
 	"strings"
 	"testing"
 
@@ -594,14 +593,20 @@ func TestAdmitGuardShrinkLeversOnResolvedGuardBoot(t *testing.T) {
 // weight load, so an operator with a typed-but-inert lever is refused in milliseconds rather
 // than after a multi-GB pull.
 func TestGuardBootWiresTheShrinkLeverAdmission(t *testing.T) {
-	src, err := os.ReadFile("guard.go")
-	if err != nil {
-		t.Fatalf("read guard.go: %v", err)
-	}
-	text := string(src)
-	call := strings.Index(text, "admitGuardShrinkLevers(guardShrinkLeverInputs{")
+	// The admission literal moved out of cmdGuard into guard_manage_stages.go
+	// (admitGuardManagePosture). cmdGuard in guard.go must still boot that stage before the
+	// in-kernel load; the stage must still carry the admitGuardShrinkLevers literal.
+	guardSrc := readEntrypoint(t, "guard.go")
+	stagesSrc := readEntrypoint(t, "guard_manage_stages.go")
+	inkSrc := readEntrypoint(t, "guard_manage_inkernel.go")
+	text := guardSrc + stagesSrc
+	call := strings.Index(stagesSrc, "admitGuardShrinkLevers(guardShrinkLeverInputs{")
 	if call < 0 {
 		t.Fatal("cmdGuard must call admitGuardShrinkLevers — the three levers are set in gateway.Config here (#5538)")
+	}
+	boot := strings.Index(guardSrc, "admitGuardManagePosture(")
+	if boot < 0 {
+		t.Fatal("cmdGuard must boot admitGuardManagePosture, which runs admitGuardShrinkLevers before any weight load")
 	}
 	// The three fields the admission exists to police must still be the ones guard sets.
 	for _, field := range []string{"CompactHistoryBudget: *compactHistoryBudget", "ElideStaleReads:", "DeferColdTools: *deferColdTools"} {
@@ -609,12 +614,17 @@ func TestGuardBootWiresTheShrinkLeverAdmission(t *testing.T) {
 			t.Errorf("guard.go no longer sets %q; the shrink-lever admission may be policing the wrong fields", field)
 		}
 	}
-	load := strings.Index(text, "loadServeInKernelModel(")
+	// Ordering is asserted inside guard.go: the boot call to admitGuardManagePosture must
+	// precede the loadGuardManageInKernel call (the --gguf weight load).
+	load := strings.Index(guardSrc, "loadGuardManageInKernel(")
 	if load < 0 {
 		t.Fatal("guard.go must still load the in-kernel model; the ordering assertion below has lost its anchor")
 	}
-	if call > load {
-		t.Errorf("the shrink-lever admission (offset %d) must run BEFORE the in-kernel weight load (offset %d) so a refusal costs milliseconds, not a multi-GB pull", call, load)
+	if boot > load {
+		t.Errorf("the shrink-lever admission (boot offset %d) must run BEFORE the in-kernel weight load (offset %d) so a refusal costs milliseconds, not a multi-GB pull", boot, load)
+	}
+	if !strings.Contains(inkSrc, "loadServeInKernelModel(") {
+		t.Error("guard_manage_inkernel.go must still load the in-kernel model through loadServeInKernelModel")
 	}
 }
 
