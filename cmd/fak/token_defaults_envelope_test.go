@@ -57,7 +57,7 @@ func TestTokenDefaults_EnvelopeProvenanceReported(t *testing.T) {
 // serve resolves its own raw serving-router consts (gateway.DefaultServe*). Each door
 // must wire its OWN const.
 func TestTokenDefaults_FrontDoorsShareEnvelopeDefaults(t *testing.T) {
-	guard := readEntrypoint(t, "guard.go") + readEntrypoint(t, "manage_flags.go")
+	guard := readEntrypoint(t, "guard.go") + readEntrypoint(t, "manage_flags.go") + readEntrypoint(t, "launch_run.go")
 	serve := readEntrypoint(t, "serve.go")
 	for _, wire := range []struct {
 		guard, serve string

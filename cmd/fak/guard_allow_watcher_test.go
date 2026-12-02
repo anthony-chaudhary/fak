@@ -346,9 +346,18 @@ func TestGuardAllowWatcherStopIsWiredIntoTerminalCancel(t *testing.T) {
 	cancelJoin := "\tcancel = func() {\n\t\tcancelContext()\n\t\tstopAllowWatcher()\n\t}"
 	startAt := strings.Index(string(boot), wiring)
 	joinAt := strings.Index(string(boot), cancelJoin)
-	serveAt := strings.Index(string(boot), "go func() { serveErr <- srv.Serve(")
+	// The serve goroutine moved into launchRun.serveAndReady and now sends on r.serveErr.
+	serveAt := strings.Index(string(boot), "go func() { r.serveErr <- srv.Serve(")
 	if startAt < 0 || joinAt <= startAt || serveAt <= joinAt {
 		t.Fatal("watcher stop/join must be in the shared cancel chain before gateway startup")
+	}
+	// Call order inside cmdManageCommand: the watcher is started and joined (startSignals)
+	// before the gateway serves (serveAndReady).
+	manage := cmdManageBody(t)
+	signalsCall := strings.Index(manage, "r.startSignals()")
+	serveCall := strings.Index(manage, "r.serveAndReady()")
+	if signalsCall < 0 || serveCall <= signalsCall {
+		t.Fatal("cmdManageCommand must call r.startSignals() before r.serveAndReady()")
 	}
 	exit, err := os.ReadFile("guard_child_supervision.go")
 	if err != nil {
@@ -365,4 +374,20 @@ func TestGuardAllowWatcherStopIsWiredIntoTerminalCancel(t *testing.T) {
 	if cancelAt < 0 || dropAt <= cancelAt || exitAt <= dropAt {
 		t.Fatal("terminal funnel must synchronously cancel before dropping scope and os.Exit")
 	}
+}
+
+// cmdManageBody returns the cmdManageCommand body from guard.go. The stage order it
+// binds is call order inside that function, not source-definition order.
+func cmdManageBody(t *testing.T) string {
+	t.Helper()
+	src := readEntrypoint(t, "guard.go")
+	at := strings.Index(src, "func cmdManageCommand(")
+	if at < 0 {
+		t.Fatal("guard.go no longer defines cmdManageCommand")
+	}
+	body := src[at:]
+	if end := strings.Index(body, "\n}\n"); end >= 0 {
+		body = body[:end]
+	}
+	return body
 }

@@ -132,11 +132,16 @@ func TestGuardCoreLockAllIsPeeledBeforeTheFlagSetParse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	at := bytes.Index(src, []byte("func cmdGuard("))
-	if at < 0 {
-		t.Fatal("cmd/fak/guard.go no longer defines cmdGuard")
+	// The peel, the posture record, and the FlagSet build all live in launchRun.parseArgs,
+	// the first cmdManageCommand stage. Bind the order inside that method body.
+	pa := bytes.Index(src, []byte("func (r *launchRun) parseArgs("))
+	if pa < 0 {
+		t.Fatal("launchRun.parseArgs no longer defines the guard parse stage")
 	}
-	body := src[at:]
+	body := src[pa:]
+	if end := bytes.Index(body, []byte("\n}\n")); end >= 0 {
+		body = body[:end]
+	}
 	peelAt := bytes.Index(body, []byte("guardLaunchCoreLockAll(argv)"))
 	if peelAt < 0 {
 		t.Fatal("cmdGuard never peels --core-lock-all: the posture has no launch mode, so no session can be clamped (#5423)")
@@ -145,7 +150,7 @@ func TestGuardCoreLockAllIsPeeledBeforeTheFlagSetParse(t *testing.T) {
 	if setAt < 0 {
 		t.Fatal("cmdGuard peels the flag but never records the posture, so every amendment site reads false (#5423)")
 	}
-	parseAt := bytes.Index(body, []byte("flag.NewFlagSet(commandName"))
+	parseAt := bytes.Index(body, []byte("flag.NewFlagSet(r.commandName"))
 	if parseAt < 0 {
 		t.Fatal("shared manage/guard command no longer builds its FlagSet")
 	}

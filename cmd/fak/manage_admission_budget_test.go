@@ -30,7 +30,7 @@ const opencodeFloorPromptTokens = 45358
 // launcher manage delegates to, wired through registerGuardAdmissionFlag, and holds the
 // default to the gateway's shipping policy (never a literal that can drift from serve's).
 func TestManageNativeAdmissionTokenBudgetDeclaredOnGuardSurface(t *testing.T) {
-	if !strings.Contains(readEntrypoint(t, "guard.go")+readEntrypoint(t, "manage_flags.go"), "gf.nativeAdmissionTokenBudget = registerGuardAdmissionFlag(fs)") {
+	if !strings.Contains(readEntrypoint(t, "guard.go")+readEntrypoint(t, "manage_flags.go")+readEntrypoint(t, "launch_run.go"), "gf.nativeAdmissionTokenBudget = registerGuardAdmissionFlag(fs)") {
 		t.Errorf("guard.go (cmdManageCommand, the launcher `fak manage` delegates to) must register --native-admission-token-budget via registerGuardAdmissionFlag")
 	}
 	fs := flag.NewFlagSet("manage", flag.ContinueOnError)
@@ -93,9 +93,9 @@ func TestManageNativeAdmissionTokenBudgetPlumbsToAdmissionPolicy(t *testing.T) {
 // gateway (srv.SetAdmissionController) beside the model load profile, or the flag is
 // inert on the real seat no matter what the constructor alone does.
 func TestManageNativeAdmissionTokenBudgetWiredIntoManagedGateway(t *testing.T) {
-	src := readEntrypoint(t, "guard.go") + readEntrypoint(t, "manage_flags.go")
+	src := readEntrypoint(t, "guard.go") + readEntrypoint(t, "manage_flags.go") + readEntrypoint(t, "launch_run.go")
 	for _, want := range []string{
-		"newGuardNativeAdmissionController(commandName, *gf.nativeAdmissionTokenBudget)",
+		"newGuardNativeAdmissionController(r.commandName, *gf.nativeAdmissionTokenBudget)",
 		"srv.SetAdmissionController(controller)",
 		"srv.AddStartupMessages(admissionNote)",
 	} {

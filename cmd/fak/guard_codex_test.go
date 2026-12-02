@@ -110,7 +110,7 @@ func TestGuardLaunchPlanIdentityComposition(t *testing.T) {
 	if provider, autodetected := unknown.resolveProvider(""); provider != "anthropic" || autodetected {
 		t.Fatalf("unknown provider fallback = %q autodetected=%v, want anthropic false", provider, autodetected)
 	}
-	for _, path := range []string{"guard.go", "guard_child.go", "guard_upstream_posture.go", "guard_codex_oauth.go", "guard_sessionstart.go"} {
+	for _, path := range []string{"guard.go", "launch_run.go", "guard_child.go", "guard_upstream_posture.go", "guard_codex_oauth.go", "guard_sessionstart.go"} {
 		source, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)

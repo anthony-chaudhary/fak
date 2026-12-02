@@ -596,7 +596,7 @@ func TestGuardBootWiresTheShrinkLeverAdmission(t *testing.T) {
 	// The admission literal moved out of cmdGuard into guard_manage_stages.go
 	// (admitGuardManagePosture). cmdGuard in guard.go must still boot that stage before the
 	// in-kernel load; the stage must still carry the admitGuardShrinkLevers literal.
-	guardSrc := readEntrypoint(t, "guard.go") + readEntrypoint(t, "manage_flags.go")
+	guardSrc := readEntrypoint(t, "guard.go") + readEntrypoint(t, "manage_flags.go") + readEntrypoint(t, "launch_run.go")
 	stagesSrc := readEntrypoint(t, "guard_manage_stages.go")
 	inkSrc := readEntrypoint(t, "guard_manage_inkernel.go")
 	text := guardSrc + stagesSrc
@@ -614,7 +614,7 @@ func TestGuardBootWiresTheShrinkLeverAdmission(t *testing.T) {
 			t.Errorf("guard.go no longer sets %q; the shrink-lever admission may be policing the wrong fields", field)
 		}
 	}
-	// Ordering is asserted inside guard.go: the boot call to admitGuardManagePosture must
+	// Definition-level anchor: admitGuardManagePosture must
 	// precede the loadGuardManageInKernel call (the --gguf weight load).
 	load := strings.Index(guardSrc, "loadGuardManageInKernel(")
 	if load < 0 {
@@ -622,6 +622,17 @@ func TestGuardBootWiresTheShrinkLeverAdmission(t *testing.T) {
 	}
 	if boot > load {
 		t.Errorf("the shrink-lever admission (boot offset %d) must run BEFORE the in-kernel weight load (offset %d) so a refusal costs milliseconds, not a multi-GB pull", boot, load)
+	}
+	// The stages above are launchRun methods; the call ORDER lives in cmdManageCommand
+	// (guard.go), so assert it there, not on method-definition order.
+	entry := readEntrypoint(t, "guard.go")
+	admitCall := strings.Index(entry, "r.admitPosture()")
+	loadCall := strings.Index(entry, "r.loadInKernel()")
+	if admitCall < 0 || loadCall < 0 {
+		t.Fatal("cmdManageCommand must call r.admitPosture() and r.loadInKernel(); the ordering assertion has lost its anchor")
+	}
+	if admitCall > loadCall {
+		t.Errorf("cmdManageCommand calls r.loadInKernel() (offset %d) before r.admitPosture() (offset %d); the shrink-lever admission must run first", loadCall, admitCall)
 	}
 	if !strings.Contains(inkSrc, "loadServeInKernelModel(") {
 		t.Error("guard_manage_inkernel.go must still load the in-kernel model through loadServeInKernelModel")
