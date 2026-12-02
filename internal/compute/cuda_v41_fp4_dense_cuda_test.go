@@ -63,19 +63,20 @@ func TestCUDAV41FP4DenseGEMMParity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != len(ref) {
-		t.Fatalf("output has %d elements, want %d", len(got), len(ref))
+	if len(got) != m*n || len(ref) != m*n {
+		t.Fatalf("output lengths device=%d reference=%d, want %d each", len(got), len(ref), m*n)
 	}
-	var maxRef float64
-	for _, v := range ref {
-		maxRef = math.Max(maxRef, math.Abs(float64(v)))
-	}
-	var maxErr float64
+	var maxRef, maxErr float64
 	for i := range ref {
-		maxErr = math.Max(maxErr, math.Abs(float64(got[i])-float64(ref[i])))
+		gotV, refV := float64(got[i]), float64(ref[i])
+		if math.IsNaN(gotV) || math.IsInf(gotV, 0) || math.IsNaN(refV) || math.IsInf(refV, 0) {
+			t.Fatalf("non-finite V41 FP4 dense GEMM output at index %d: device=%v reference=%v", i, got[i], ref[i])
+		}
+		maxRef = math.Max(maxRef, math.Abs(refV))
+		maxErr = math.Max(maxErr, math.Abs(gotV-refV))
 	}
 	if maxErr > 1e-2*maxRef {
 		t.Fatalf("max abs error %.5g exceeds 1e-2 * max|ref| (%.5g)", maxErr, maxRef)
 	}
-	t.Logf("V41 FP4 dense GEMM max abs error %.3g (max|ref| %.3g)", maxErr, maxRef)
+	t.Logf("V41 FP4 dense GEMM launches before=%d after=%d delta=%d; max abs error %.3g (max|ref| %.3g)", before, after, after-before, maxErr, maxRef)
 }
