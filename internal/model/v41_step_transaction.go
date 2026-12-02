@@ -380,6 +380,7 @@ func (m *Model) beginV41StepCore(id int, st *v41ForwardState, scratch *v41ProjSc
 		return tx, err
 	}
 
+	engram.adviseEncodedPages()
 	if st.engramLookAheadContext != nil && engram.stage != nil {
 		tx.engramLookAhead = &v41StepEngramLookAhead{m: m, tx: tx, ctx: st.engramLookAheadContext, engram: engram, layer: -1}
 		tx.engramLookAhead.issueAfter(-1)

@@ -41,12 +41,12 @@ func (s *v41VerifiedEngramRowSource) V41EngramLookAheadReadPolicy(rowBytes int) 
 }
 
 func (s *v41EngramQ2KRowSource) V41EngramLookAheadReadPolicy(rowBytes int) (int, bool) {
-	if s == nil || rowBytes != v41EngramQ2KEncodedRowBytes {
+	if !s.readAheadEncoding() || rowBytes != s.rowBytes {
 		return 0, false
 	}
 	// EncodedForm only constructs this source from verified, row-aligned F32
 	// geometry. The original provider indexes 1024-byte decoded rows even
-	// though this source returns their 84-byte Q2 blocks.
+	// though this source returns their authenticated quantized blocks.
 	return v41EngramForwardLookAheadPolicy(s.enc, V41EngramF32RowBytes)
 }
 
@@ -109,7 +109,8 @@ func v41EngramLookAheadCost(cache *V41EngramRowCache, count, staging int) (int64
 		return 0, false
 	}
 	width := cache.opts.RowBytes
-	if width != v41EngramQ2KEncodedRowBytes && width != V41EngramPackedRowBytes && width != V41EngramF32RowBytes {
+	if width != v41EngramQ2KEncodedRowBytes && width != v41EngramIQ4NLEncodedRowBytes &&
+		width != V41EngramPackedRowBytes && width != V41EngramF32RowBytes {
 		return 0, false
 	}
 	// This first envelope admits only small, immutable-geometry caches. The
