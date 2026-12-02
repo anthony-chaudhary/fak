@@ -37,6 +37,17 @@ type conceptMerge struct {
 	// Paths are the planned non-generated resolutions. Generated outputs are regenerated
 	// and not byte-compared on readback.
 	Paths []ConceptResolution
+	// IndexTree is the index tree the plan was derived from. A refused publish restores
+	// the real index to it, but only while the index still holds AppliedIndexTree.
+	IndexTree string
+	// AppliedIndexTree is the real index tree right after the local apply. The apply
+	// updates the index entries for the planned paths, so it differs from IndexTree.
+	// Any other index tree at refusal time means a peer staged changes in the window,
+	// and the reset is skipped.
+	AppliedIndexTree string
+	// ReceiptPath is the apply receipt the local merge was recorded in. A refused publish
+	// rewinds it to in-progress so the rerun recreates the merge.
+	ReceiptPath string
 }
 
 // guardConceptUnion runs the read-only concept union planner before any executor
@@ -83,6 +94,9 @@ func guardConceptUnion(in *ConceptUnionInput, targetSHA string, apply *conceptAp
 	if err != nil {
 		return receipt, nil, err
 	}
+	// Record the index as the apply left it. An empty value makes the publish refusal
+	// fail closed: the index is then left alone rather than reset without a baseline.
+	appliedTree, _ := gitConceptReader{dir: apply.Repo}.IndexTree()
 	kinds := make(map[string]ConceptPathKind, len(in.Paths))
 	for _, spec := range in.Paths {
 		kinds[spec.Path] = spec.Kind
@@ -93,7 +107,13 @@ func guardConceptUnion(in *ConceptUnionInput, targetSHA string, apply *conceptAp
 			published = append(published, r)
 		}
 	}
-	return receipt, &conceptMerge{Receipt: receipt, Paths: published}, nil
+	return receipt, &conceptMerge{
+		Receipt:          receipt,
+		Paths:            published,
+		IndexTree:        plan.Trees.Index,
+		AppliedIndexTree: appliedTree,
+		ReceiptPath:      filepath.Join(apply.ReceiptDir, conceptApplyReceiptFile),
+	}, nil
 }
 
 func conceptRefusedReceipt(targetSHA string, code ConceptRefusalCode, detail string) (*ExecutionReceipt, error) {
@@ -198,6 +218,12 @@ func (e *PacketExecutor) publishConceptMerge(ctx context.Context, packet *Reconc
 			// pre-apply head with a compare-and-swap on the merge, so no unpublished
 			// merge stays on the branch. The planned bytes remain as uncommitted edits.
 			restored, rerr := e.restoreConceptHead(ctx, receipt.PreHead, mergeSHA)
+			// The receipt still names the refused merge as complete. Rewind it, and the index
+			// it staged, so the acknowledged rerun recreates the merge instead of reusing it.
+			var werr error
+			if rerr == nil {
+				werr = e.rewindConceptReceipt(ctx, merge)
+			}
 			refused := &ExecutionReceipt{
 				Schema:                ExecuteReceiptSchema,
 				Status:                ExecuteStatusRefused,
@@ -215,6 +241,13 @@ func (e *PacketExecutor) publishConceptMerge(ctx context.Context, packet *Reconc
 				refused.Detail += fmt.Sprintf("; HEAD restore to %s failed, branch still on the unpublished merge: %v", receipt.PreHead, rerr)
 			} else {
 				refused.Detail += fmt.Sprintf("; HEAD restored to %s", restored)
+			}
+			var stale *ConceptRefusal
+			switch {
+			case errors.As(werr, &stale) && stale.Code == RefuseStaleIndex:
+				refused.Detail += fmt.Sprintf("; %s: %s; index and receipt left untouched, the rerun refuses until the index is repaired", stale.Code, stale.Detail)
+			case werr != nil:
+				refused.Detail += fmt.Sprintf("; receipt rewind failed, the rerun will refuse until it is repaired: %v", werr)
 			}
 			return refused, &ExecuteError{Reason: refused.Reason, Detail: refused.Detail}
 		}
@@ -294,6 +327,42 @@ func (e *PacketExecutor) restoreConceptHead(ctx context.Context, pre, merge stri
 		return "", err
 	}
 	return pre, nil
+}
+
+// rewindConceptReceipt undoes the local merge record after a refused publish. The apply
+// updated the real index entries for the planned paths and marked the receipt complete
+// with the merge SHA. Both are reset so the rerun recreates the merge. The index is reset
+// with read-tree of the plan-time index tree only when the real index still holds the tree
+// the apply left (AppliedIndexTree). A peer that staged changes inside the refusal window
+// changes that tree, so the reset is skipped. The index and receipt are then left untouched
+// and STALE_INDEX is returned. Worktree bytes are never touched.
+func (e *PacketExecutor) rewindConceptReceipt(ctx context.Context, merge *conceptMerge) error {
+	if merge.ReceiptPath == "" {
+		return nil
+	}
+	run := boundedRunner(e.opts.Runner)
+	current, err := checked(ctx, run, e.opts.Repo, "write-tree")
+	if err != nil {
+		return &ConceptRefusal{Code: RefuseStaleIndex, Detail: fmt.Sprintf("index tree unreadable, not reset: %v", err)}
+	}
+	if now := strings.TrimSpace(string(current)); merge.AppliedIndexTree == "" || now != merge.AppliedIndexTree {
+		return &ConceptRefusal{Code: RefuseStaleIndex, Detail: fmt.Sprintf("index tree is %s, the apply left %s; a peer changed the index during the refusal window, not reset", now, merge.AppliedIndexTree)}
+	}
+	if merge.IndexTree != "" {
+		if _, err := checked(ctx, run, e.opts.Repo, "read-tree", merge.IndexTree); err != nil {
+			return fmt.Errorf("restore index to %s: %w", merge.IndexTree, err)
+		}
+	}
+	rec, err := readConceptApplyReceipt(merge.ReceiptPath)
+	if err != nil {
+		return err
+	}
+	if rec == nil {
+		return nil
+	}
+	rec.Status = conceptReceiptProgress
+	rec.MergeCommit = ""
+	return writeConceptApplyReceipt(merge.ReceiptPath, *rec)
 }
 
 // readBackConceptMerge checks the published branch independently of the push. The remote
