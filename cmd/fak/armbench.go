@@ -13,6 +13,8 @@ package main
 //	fak armbench run --manifest <m> --corpus <c> --out <run.json> [--resume <prior.json>] [--max-parallel N]
 //	fak armbench report --run <run.json> [--json]       # per-arm rollup, human or strict JSON
 //	fak armbench compare --a <run.json> --b <run.json>  # refuse incomparable runs
+//	fak armbench comparison-ledger ...                  # durable drift/regression receipt
+//	fak armbench comparison-ledger-diff --a <x> --b <y> # diff persisted receipts
 //
 // Exit codes are uniform across the subcommands: 0 ok, 1 runtime error, 2 usage,
 // 3 a refusal from the closed vocabulary (an unpinned manifest, missing raw
@@ -47,7 +49,7 @@ import (
 
 func cmdArmbench(argv []string) { os.Exit(runArmbench(os.Stdout, os.Stderr, argv)) }
 
-const armbenchUsage = `usage: fak armbench <selfcheck|emit-demo|import-fixtures|ponytail|ponytail-promptfoo|ponytail-gates|ponytail-managed|caveman-native|caveman-passthrough|caveman-factorial|validate|identity|run|report|compare> [flags]
+const armbenchUsage = `usage: fak armbench <selfcheck|emit-demo|import-fixtures|ponytail|ponytail-promptfoo|ponytail-gates|ponytail-managed|caveman-native|caveman-passthrough|caveman-factorial|validate|identity|run|report|compare|comparison-ledger|comparison-ledger-diff> [flags]
 
   selfcheck   run the deterministic fake-provider spine and every fail-closed proof
   emit-demo   write a runnable manifest + corpus pair to a directory
@@ -58,6 +60,10 @@ const armbenchUsage = `usage: fak armbench <selfcheck|emit-demo|import-fixtures|
   run         execute the arms and write the raw trial ledger
   report      roll a ledger up per arm (human summary or strict JSON)
   compare     refuse two runs whose manifests disagree on what was measured
+  comparison-ledger
+              verify two run artifacts and persist classified comparison provenance
+  comparison-ledger-diff
+              compare two validated persisted comparison ledgers
 
 exit: 0 ok, 1 runtime error, 2 usage, 3 refusal`
 
@@ -100,6 +106,10 @@ func runArmbench(stdout, stderr io.Writer, argv []string) int {
 		return armbenchPairedReport(stdout, stderr, argv[1:])
 	case "compare":
 		return armbenchCompare(stdout, stderr, argv[1:])
+	case "comparison-ledger":
+		return armbenchComparisonLedger(stdout, stderr, argv[1:])
+	case "comparison-ledger-diff":
+		return armbenchComparisonLedgerDiff(stdout, stderr, argv[1:])
 	case "-h", "--help", "help":
 		fmt.Fprintln(stdout, armbenchUsage)
 		return 0
@@ -479,6 +489,143 @@ func armbenchCompare(stdout, stderr io.Writer, argv []string) int {
 		return 3
 	}
 	return 0
+}
+
+func armbenchComparisonLedger(stdout, stderr io.Writer, argv []string) int {
+	fs := flag.NewFlagSet("armbench comparison-ledger", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	aPath := fs.String("a", "", "path to the first run ledger (required)")
+	aSHA := fs.String("a-sha256", "", "expected sha256 of the first run ledger (required)")
+	bPath := fs.String("b", "", "path to the second run ledger (required)")
+	bSHA := fs.String("b-sha256", "", "expected sha256 of the second run ledger (required)")
+	provenancePath := fs.String("provenance", "", "strict JSON with explicit redacted execution provenance (required)")
+	observedAt := fs.String("observed-at", "", "explicit RFC3339Nano comparison timestamp (required)")
+	outPath := fs.String("out", "", "durable comparison ledger destination (required)")
+	asJSON := fs.Bool("json", false, "emit the ledger as strict JSON instead of Markdown")
+	if err := fs.Parse(argv); err != nil {
+		return 2
+	}
+	if *provenancePath == "" || *observedAt == "" || *outPath == "" {
+		fmt.Fprintln(stderr, "fak armbench comparison-ledger: --provenance, --observed-at, and --out are required")
+		return 2
+	}
+	provenanceBytes, err := os.ReadFile(*provenancePath)
+	if err != nil {
+		fmt.Fprintln(stderr, "fak armbench comparison-ledger:", err)
+		return 1
+	}
+	provenance, err := armbench.UnmarshalComparisonProvenance(provenanceBytes)
+	if err != nil {
+		fmt.Fprintf(stderr, "refused (%s): %s\n", refusalReason(err), err)
+		return 3
+	}
+	ledger, err := armbench.BuildComparisonLedger(armbench.ComparisonLedgerRequest{
+		ObservedAt: *observedAt,
+		A:          armbench.ComparisonArtifactInput{Path: *aPath, ExpectedSHA256: *aSHA},
+		B:          armbench.ComparisonArtifactInput{Path: *bPath, ExpectedSHA256: *bSHA},
+		Provenance: *provenance,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "refused (%s): %s\n", refusalReason(err), err)
+		return 3
+	}
+	encoded, err := armbench.MarshalComparisonLedger(ledger)
+	if err != nil {
+		fmt.Fprintf(stderr, "refused (%s): %s\n", refusalReason(err), err)
+		return 3
+	}
+	if err := writeArmbenchAtomic(*outPath, encoded); err != nil {
+		fmt.Fprintln(stderr, "fak armbench comparison-ledger:", err)
+		return 1
+	}
+	if *asJSON {
+		_, _ = stdout.Write(encoded)
+	} else {
+		fmt.Fprint(stdout, armbench.MarkdownComparisonLedger(ledger))
+	}
+	return 0
+}
+
+func armbenchComparisonLedgerDiff(stdout, stderr io.Writer, argv []string) int {
+	fs := flag.NewFlagSet("armbench comparison-ledger-diff", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	aPath := fs.String("a", "", "path to the prior comparison ledger (required)")
+	bPath := fs.String("b", "", "path to the current comparison ledger (required)")
+	asJSON := fs.Bool("json", false, "emit strict JSON instead of Markdown")
+	if err := fs.Parse(argv); err != nil {
+		return 2
+	}
+	if *aPath == "" || *bPath == "" {
+		fmt.Fprintln(stderr, "fak armbench comparison-ledger-diff: --a and --b are required")
+		return 2
+	}
+	load := func(path string) (*armbench.ComparisonLedger, int) {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			fmt.Fprintln(stderr, "fak armbench comparison-ledger-diff:", err)
+			return nil, 1
+		}
+		ledger, err := armbench.UnmarshalComparisonLedger(b)
+		if err != nil {
+			fmt.Fprintf(stderr, "refused (%s): %s\n", refusalReason(err), err)
+			return nil, 3
+		}
+		return ledger, 0
+	}
+	a, code := load(*aPath)
+	if code != 0 {
+		return code
+	}
+	b, code := load(*bPath)
+	if code != 0 {
+		return code
+	}
+	diff, err := armbench.DiffComparisonLedgers(a, b)
+	if err != nil {
+		fmt.Fprintf(stderr, "refused (%s): %s\n", refusalReason(err), err)
+		return 3
+	}
+	if *asJSON {
+		encoded, err := armbench.MarshalComparisonLedgerDiff(diff)
+		if err != nil {
+			fmt.Fprintf(stderr, "refused (%s): %s\n", refusalReason(err), err)
+			return 3
+		}
+		_, _ = stdout.Write(encoded)
+	} else {
+		fmt.Fprint(stdout, armbench.MarkdownComparisonLedgerDiff(diff))
+	}
+	return 0
+}
+
+func writeArmbenchAtomic(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".armbench-comparison-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	ok := false
+	defer func() {
+		_ = tmp.Close()
+		if !ok {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	ok = true
+	return nil
 }
 
 func emitReport(stdout, stderr io.Writer, run *armbench.Run, asJSON bool, note string) int {

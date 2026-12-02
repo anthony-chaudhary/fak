@@ -60,6 +60,98 @@ fak armbench compare --a ARTIFACTS/run-a.json --b ARTIFACTS/run-b.json --json
 Arms are compared inside a run; changing the arm contract creates a different
 manifest identity.
 
+## Durable comparison ledger
+
+Persist a CI/nightly comparison only after hashing the actual run artifacts:
+
+```text
+fak armbench comparison-ledger \
+  --a ARTIFACTS/run-a.json --a-sha256 sha256:<actual-a-bytes> \
+  --b ARTIFACTS/run-b.json --b-sha256 sha256:<actual-b-bytes> \
+  --provenance INPUT/redacted-provenance.json \
+  --observed-at 2026-12-02T00:00:00Z \
+  --out ARTIFACTS/comparison.json --json
+```
+
+The command reads both files, verifies each expected digest against its actual
+bytes, revalidates and summarizes each run, hashes the stable reports, and then
+writes `fak.armbench.comparison-ledger/1` atomically. Missing, malformed, or
+digest-mismatched artifacts refuse publication and leave no output. The
+ledger's own SHA-256 excludes only its `ledger_sha256` field, so decode and
+re-encode reproduce the same hash.
+
+Provenance is strict JSON with an `a` and `b` execution record:
+
+```json
+{
+  "a": {
+    "redacted": true,
+    "command": ["fak", "armbench", "run", "--manifest", "[redacted-path]"],
+    "worker": "worker-pseudonym-a",
+    "environment": [{"name": "os", "value": "linux"}],
+    "modules": [{"name": "fak", "value": "<commit>"}]
+  },
+  "b": {
+    "redacted": true,
+    "command": ["fak", "armbench", "run", "--manifest", "[redacted-path]"],
+    "worker": "worker-pseudonym-b",
+    "environment": [{"name": "os", "value": "linux"}],
+    "modules": [{"name": "fak", "value": "<commit>"}]
+  }
+}
+```
+
+No command, worker, environment, or module value is discovered from the host.
+Supply only pseudonyms and already-redacted argv. Secret-shaped arguments are
+refused; sensitive environment keys must carry exactly `[redacted]`. A changed
+explicit provenance field is disclosed as `harness_drift`, never silently
+treated as a model regression. Both sides must name at least one environment
+field and one module version; empty provenance is not a portable rerun recipe.
+Unknown or duplicate JSON object keys are refused at every nesting depth.
+
+Identity fields classify as `model_drift`, `corpus_drift`,
+`capability_drift`, or `harness_drift`. `measured_regression` is possible only
+when both immutable identities and both explicit provenance records match; it
+then requires the exact same non-empty `(arm, task, trial)` measured-row keys on
+both sides before comparing paired mean score or pass rate. Zero graded rows or
+different measured coverage emit `measurement_abstained` with per-arm observed
+counts, ordered-key hashes, and no regression claim. Each arm also binds its
+explicit A/B mean-score and pass-rate aggregates; all four values must be finite
+and within `[0,1]` (zero coverage requires zero aggregates). Persisted validation
+re-derives the only allowed closed classification set from identity drift,
+actual redacted-provenance differences, measured coverage, abstentions, and
+the exact ordered regression rows. Missing, reordered, reversed, or mismatched
+regression fields refuse even when the artifact self-hash was recomputed;
+duplicate, unsorted, or contradictory claims likewise refuse.
+This keeps provider failures, coverage changes,
+and provider/model changes distinct from a fak regression.
+
+Compare two already-persisted, self-hash-validated comparison ledgers over time:
+
+```text
+fak armbench comparison-ledger-diff \
+  --a ARTIFACTS/prior-comparison.json \
+  --b ARTIFACTS/current-comparison.json --json
+```
+
+The strict `fak.armbench.comparison-ledger-diff/1` receipt reports both ledger
+hashes, both closed classification sets, whether the bound report pair stayed
+identical, and deterministic changes to manifest identities, run/report hashes,
+classifications, and observation time. It never reclassifies absent raw data;
+tampered or malformed input ledgers refuse before rendering. Omit `--json` for
+the compact Markdown table.
+
+Retain the comparison ledger and the two content-addressed run artifacts for
+the same policy window. Raw provider payloads remain governed by the run
+artifact's access policy; never copy secrets or user content into provenance.
+Deletion of either run makes the comparison non-rerunnable and must expire the
+ledger with it. To rerun a row, fetch both runs by `run_sha256`, verify those
+hashes, reuse the recorded redacted command/environment/module versions, and
+invoke `comparison-ledger` again with a new explicit observation timestamp.
+The report hashes and classification must match; timestamps and ledger hashes
+are expected to differ across observations. Use `comparison-ledger-diff` to
+record that transition instead of comparing JSON text by hand.
+
 ## Manifest contract
 
 The strict `fak.armbench.manifest/1` schema records:
