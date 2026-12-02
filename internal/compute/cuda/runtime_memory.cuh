@@ -711,7 +711,9 @@ extern "C" void fcuda_d2d(void *dst, const void *src, size_t n) {
 // cudaError_t of the enqueue itself (0 = success), never logs, and does not consult
 // cudaGetLastError, so a caller can refuse a selected copy without a stale-error false positive.
 extern "C" int fcuda_d2d_status(void *dst, const void *src, size_t n) {
-  return (int)cudaMemcpyAsync(dst, src, n, cudaMemcpyDeviceToDevice, g_stream);
+  cudaError_t e = cudaSuccess;
+  FCUDA_TS("d2d_copy", dim3(0, 0), e = cudaMemcpyAsync(dst, src, n, cudaMemcpyDeviceToDevice, g_stream));
+  return (int)e;
 }
 extern "C" void fcuda_sync(void) { CK(cudaDeviceSynchronize()); }
 

@@ -146,6 +146,26 @@ func TestModelFacingSyntheticProducersHaveNextWitnesses(t *testing.T) {
 			Producer:    syntheticProducer{File: "internal/gateway/messages.go", Role: "agent.RoleUser", Payload: "prompt"},
 			Authorities: []callAuthority{{File: "internal/gateway/messages.go", Call: "RecordGuardRecoveryNext"}},
 		},
+		{
+			Producer:    syntheticProducer{File: "internal/agent/loop_turn.go", Role: "RoleUser", Payload: "note"},
+			Authorities: []callAuthority{{File: "internal/agent/loop_turn.go", Call: "RecordFinishNudgeNext"}},
+		},
+		{
+			Producer:    syntheticProducer{File: "internal/agent/loop_turn.go", Role: "RoleUser", Payload: "note"},
+			Authorities: []callAuthority{{File: "internal/agent/loop_turn.go", Call: "RecordFinishNudgeNext"}},
+		},
+		{
+			Producer:    syntheticProducer{File: "internal/agent/loop_turn.go", Role: "RoleUser", Payload: "r.repeatedFailureNudge"},
+			Authorities: []callAuthority{{File: "internal/agent/loop_turn.go", Call: "RecordFinishNudgeNext"}},
+		},
+		{
+			Producer:    syntheticProducer{File: "internal/agent/loop_turn.go", Role: "RoleUser", Payload: "finishSynthesisNudge"},
+			Authorities: []callAuthority{{File: "internal/agent/loop_turn.go", Call: "RecordFinishNudgeNext"}},
+		},
+		{
+			Producer:    syntheticProducer{File: "internal/agent/loop_turn.go", Role: "RoleUser", Payload: "feedback"},
+			Authorities: []callAuthority{{File: "internal/agent/loop_turn.go", Call: "RecordFinishNudgeNext"}},
+		},
 	}
 	want := append([]syntheticProducer(nil), requestAdapters...)
 	for _, entry := range witnessed {

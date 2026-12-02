@@ -14,7 +14,9 @@ import (
 // rebased onto that lane's device accumulation order before it can replace the
 // packed GEMV by default. Until then only tests call this adapter.
 //
-// The exact mode reproduces kQuantPackedRowsInto bit for bit (tested). The q8_K
+// The exact mode reproduces kQuantPackedRowsInto bit for bit for IQ1_M and IQ2_XS
+// (tested). IQ2_XXS packed rows use the device kernel's order (commit 8e81b440c6),
+// so exact IQ2_XXS is pinned to hostiq.RefExactRow instead. The q8_K
 // mode is an opt-in fast path, enabled only by FAK_V41_HOSTIQ_Q8=1, and it needs
 // the agreement gate in hostiq.CompareLogits before any default use.
 //

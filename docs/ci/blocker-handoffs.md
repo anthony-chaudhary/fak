@@ -83,3 +83,16 @@ Brittle pins (prune lane decides):
 - `gateway` `TestProofLeakL2_A2APushSecondaryConservationStateMachine`: the trace depended on map
   iteration order; fixed by sorting active IDs. Open product question: `insertLocked` evicts at
   capacity even on overwrite.
+
+## 2026-12-02 wave 3 (after 0ed2f2d849)
+
+- CUDA profile contract: the routed-panel launches, the two memsets and the `fcuda_d2d_status` copy
+  are now wrapped in `FCUDA_TS`. `lane_launch_sites.txt` was not regenerated, because its generator
+  tests skip off-CUDA hosts.
+- `TestHostIQAdapterExactMatchesPackedGEMV`: IQ2_XXS packed moved to device order in 8e81b440c6,
+  while hostiq exact keeps FDot order. IQ2_XXS now compares against `hostiq.RefExactRow`.
+- `sessionctl` inventory: 75d2024c01 added five model-facing finish nudges with no Next witness.
+  Each is now witnessed with `RecordFinishNudgeNext`, not allowlisted.
+- Brittle (prune lane decides): `cmd/fak`
+  `TestGuardChildResourceHeadroomDebounceAndRecovery/child_tree_limit_does_not_debounce` had a fixed
+  100ms wall-clock bound. It is now relative to the test's 500ms debounce, so a debounced trip still fails.

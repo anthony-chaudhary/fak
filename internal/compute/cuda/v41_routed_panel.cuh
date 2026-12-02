@@ -102,12 +102,14 @@ extern "C" int fak_v41_routed_panel_swiglu_chunk(const float *gate, const float 
   memset(&wts, 0, sizeof(wts));
   for (int i = 0; i < rows; ++i) wts.w[i] = weights[i];
   cudaError_t e;
-  e = cudaMemsetAsync(status, 0xff, (size_t)rows * 16, g_stream);
+  FCUDA_TS("fill", dim3(0, 0), e = cudaMemsetAsync(status, 0xff, (size_t)rows * 16, g_stream));
   if (e != cudaSuccess) return v41_routed_panel_settle(20000 + (int)e);
-  k_v41_routed_panel_swiglu_init<<<1, rows, 0, g_stream>>>(status, (unsigned)width, rows);
+  FCUDA_TS("k_v41_routed_panel_swiglu_init", 1,
+           k_v41_routed_panel_swiglu_init<<<1, rows, 0, g_stream>>>(status, (unsigned)width, rows));
   e = cudaGetLastError();
   if (e != cudaSuccess) return v41_routed_panel_settle(30000 + (int)e);
-  k_v41_routed_panel_swiglu<<<dim3(blocksX, rows), 128, 0, g_stream>>>(gate, up, out, status, width, base, wts, limit);
+  FCUDA_TS("k_v41_routed_panel_swiglu", dim3(blocksX, rows),
+           k_v41_routed_panel_swiglu<<<dim3(blocksX, rows), 128, 0, g_stream>>>(gate, up, out, status, width, base, wts, limit));
   e = cudaGetLastError();
   if (e != cudaSuccess) return v41_routed_panel_settle(30000 + (int)e);
   return 0;
@@ -125,13 +127,15 @@ extern "C" int fak_v41_routed_panel_down_publish(const float *panel, float *out,
   unsigned blocksX = (unsigned)(width + 127) / 128u;
   if (blocksX > 65535u) return -1;
   cudaError_t e;
-  e = cudaMemsetAsync(status, 0xff, (size_t)rows * 16, g_stream);
+  FCUDA_TS("fill", dim3(0, 0), e = cudaMemsetAsync(status, 0xff, (size_t)rows * 16, g_stream));
   if (e != cudaSuccess) return v41_routed_panel_settle(20000 + (int)e);
-  k_v41_routed_panel_bf16_init<<<1, rows, 0, g_stream>>>(status, site, (unsigned)width, rows);
+  FCUDA_TS("k_v41_routed_panel_bf16_init", 1,
+           k_v41_routed_panel_bf16_init<<<1, rows, 0, g_stream>>>(status, site, (unsigned)width, rows));
   e = cudaGetLastError();
   if (e != cudaSuccess) return v41_routed_panel_settle(30000 + (int)e);
-  k_v41_routed_panel_publish<<<dim3(blocksX, rows), 128, 0, g_stream>>>(
-      (const unsigned *)panel, (unsigned *)out, status, width, base, rows);
+  FCUDA_TS("k_v41_routed_panel_publish", dim3(blocksX, rows),
+           k_v41_routed_panel_publish<<<dim3(blocksX, rows), 128, 0, g_stream>>>(
+               (const unsigned *)panel, (unsigned *)out, status, width, base, rows));
   e = cudaGetLastError();
   if (e != cudaSuccess) return v41_routed_panel_settle(30000 + (int)e);
   return 0;

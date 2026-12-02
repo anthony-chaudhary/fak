@@ -809,6 +809,11 @@ func TestGuardChildResourceHeadroomDebounceAndRecovery(t *testing.T) {
 			Stop:              stop,
 		}
 
+		// The structural property under test: a tree limit must fire without
+		// waiting out the headroom debounce. A debounced trip cannot arrive
+		// before HeadroomDebounce, so the bound is the debounce itself rather
+		// than a fixed wall-clock figure that a loaded CI runner can exceed.
+		debounce := policy.HeadroomDebounce
 		started := time.Now()
 		ch := startGuardChildResourceMonitorWithCollector(42, "trace-tree-limit", "test-agent", policy, func(pid int) (procguard.MemorySnapshot, bool, string) {
 			return procguard.MemorySnapshot{
@@ -824,8 +829,8 @@ func TestGuardChildResourceHeadroomDebounceAndRecovery(t *testing.T) {
 		select {
 		case ev := <-ch:
 			elapsed := time.Since(started)
-			if elapsed > 100*time.Millisecond {
-				t.Fatalf("tree limit was delayed (%v > 100ms)", elapsed)
+			if elapsed >= debounce {
+				t.Fatalf("tree limit was debounced (%v >= headroom debounce %v)", elapsed, debounce)
 			}
 			if ev.Resource.Reason != "CHILD_TREE_COMMIT_LIMIT" {
 				t.Fatalf("reason = %q, want CHILD_TREE_COMMIT_LIMIT", ev.Resource.Reason)
@@ -833,7 +838,7 @@ func TestGuardChildResourceHeadroomDebounceAndRecovery(t *testing.T) {
 			if ev.Resource.Offender.PID != 42 {
 				t.Fatalf("offender PID = %d, want 42", ev.Resource.Offender.PID)
 			}
-		case <-time.After(300 * time.Millisecond):
+		case <-time.After(2 * debounce):
 			t.Fatal("timed out waiting for immediate tree limit")
 		}
 	})

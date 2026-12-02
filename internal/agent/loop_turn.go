@@ -217,9 +217,11 @@ func (r *armRunner) run(ctx context.Context, maxTurns int) error {
 	repeatedStop := false
 	for turn := 0; turn < maxTurns; turn++ {
 		if note, ok := r.finish.budgetNote(turn, maxTurns); ok {
+			sessionctl.RecordFinishNudgeNext(r.cfg.trace, "budget-note", note)
 			r.messages = append(r.messages, Message{Role: RoleUser, Content: note})
 		}
 		if r.repeatedFailureNudge != "" {
+			sessionctl.RecordFinishNudgeNext(r.cfg.trace, "repeated-failure", r.repeatedFailureNudge)
 			r.messages = append(r.messages, Message{Role: RoleUser, Content: r.repeatedFailureNudge})
 			r.repeatedFailureNudge = ""
 		}
@@ -304,6 +306,7 @@ func (r *armRunner) synthesizeFinal(ctx context.Context, turn int) error {
 		}
 	}
 	if r.finish != nil {
+		sessionctl.RecordFinishNudgeNext(r.cfg.trace, "finish-synthesis", finishSynthesisNudge)
 		r.messages = append(r.messages, Message{Role: RoleUser, Content: finishSynthesisNudge})
 	}
 	comp, err := r.complete(ctx, r.messages, nil, turnSink)
@@ -596,7 +599,9 @@ func (r *armRunner) requestModel(ctx context.Context, turn, perTurnCap int) (Mes
 		if r.finish != nil && comp.ToolCallsDroppedReason == abi.ReasonUnknownTool && len(comp.ToolCallsDroppedNames) > 0 {
 			// The model named a tool outside the catalog. Nothing ran: tell it which name was
 			// refused and what exists, and let the turn budget bound the retries.
-			r.messages = append(r.messages, Message{Role: RoleUser, Content: unknownToolFeedback(comp.ToolCallsDroppedNames, r.tools)})
+			feedback := unknownToolFeedback(comp.ToolCallsDroppedNames, r.tools)
+			sessionctl.RecordFinishNudgeNext(r.cfg.trace, "unknown-tool", feedback)
+			r.messages = append(r.messages, Message{Role: RoleUser, Content: feedback})
 			r.cfg.emitProgress(ProgressEvent{Kind: ProgressTurnDone, Turn: turn + 1, Reason: "UNKNOWN_TOOL"})
 			return Message{}, armTurnContinue, nil
 		}
@@ -698,6 +703,7 @@ func (r *armRunner) requestModel(ctx context.Context, turn, perTurnCap int) (Mes
 	if note, ok := r.finish.verifyNote(r.maxTurns - (turn + 1)); ok {
 		// The model tried to finish after an edit with no verification: one bounded
 		// continuation asks it to verify first. It is never repeated in this run.
+		sessionctl.RecordFinishNudgeNext(r.cfg.trace, "verify-before-finish", note)
 		r.messages = append(r.messages, Message{Role: RoleUser, Content: note})
 		r.cfg.emitProgress(ProgressEvent{Kind: ProgressTurnDone, Turn: turn + 1, Reason: "VERIFY_BEFORE_FINISH"})
 		return Message{}, armTurnContinue, nil

@@ -34,6 +34,9 @@ func hostiqCoveredKinds() []kQuantKind {
 
 // TestHostIQAdapterExactMatchesPackedGEMV pins the adapter's exact mode to the
 // production packed host GEMV, bit for bit, for every covered kind and worker count.
+// IQ2_XXS is the exception: the packed GEMV reduces it in the device kernel's order
+// (iq2xxsDeviceOrderRowDot, commit 8e81b440c6), while hostiq ModeExact keeps the
+// FDot order of RefExactRow. For IQ2_XXS the oracle is therefore RefExactRow.
 func TestHostIQAdapterExactMatchesPackedGEMV(t *testing.T) {
 	rng := rand.New(rand.NewSource(31))
 	const rows, cols = 40, 1024
@@ -45,7 +48,14 @@ func TestHostIQAdapterExactMatchesPackedGEMV(t *testing.T) {
 			x[i] = float32(rng.NormFloat64())
 		}
 		want := make([]float32, rows)
-		kQuantPackedRowsInto(q, x, want, 1, nil)
+		if kind == kindIQ2XXS {
+			rb := q.rowBytes()
+			for o := range want {
+				want[o] = hostiq.RefExactRow(hostiq.IQ2XXS, q.raw[o*rb:(o+1)*rb], x)
+			}
+		} else {
+			kQuantPackedRowsInto(q, x, want, 1, nil)
+		}
 		for _, workers := range []int{1, 4} {
 			got := make([]float32, rows)
 			ok, err := kQuantHostIQRowsInto(q, x, got, hostiq.NewPool(workers), hostiq.ModeExact)

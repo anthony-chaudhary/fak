@@ -1240,6 +1240,8 @@ var cudaKernelOtherAllowlist = map[string]bool{
 	"k_q8_quant_act": true, "k_v41q8c_quantize": true, "k_qwen35_embedding_gather": true, "k_qwen35_split_qg_panel": true,
 	"k_qwen4exp_ple_hash_i64": true, "k_sigmoid_mul": true, "k_split_qwen35_qg": true,
 	"k_v41_bf16_publish": true, "k_v41_bf16_publish_status": true, "quantize_mmq_q8_1_ds4": true,
+	// V4.1 grouped routed-panel BF16 status init and publication, as k_v41_bf16_publish.
+	"k_v41_routed_panel_bf16_init": true, "k_v41_routed_panel_publish": true,
 	"k_v41_indexer_score_f32": true, "k_v41_indexer_score_tiled_f32": true,
 	"fak_paged_kv_write": true, "fak_paged_kv_write_pages": true, "fak_paged_kv_gather": true, "paged_store_int_kernel": true,
 	// V4.1 elementwise, pool-update and status-publish glue.

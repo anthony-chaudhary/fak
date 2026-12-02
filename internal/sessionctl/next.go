@@ -451,6 +451,30 @@ func ReadReasoningOnlyNudgeNextRecords(trace string) []NextRecord {
 	return reasoningOnlyNext.drain(trace)
 }
 
+var finishNudgeNext = newNextMailbox()
+
+// RecordFinishNudgeNext lowers one finish-protocol or repeated-failure directive,
+// appended to the model transcript mid-run, onto the shared interactive Next
+// contract. gate names the surface that produced it (for example "budget-note" or
+// "finish-synthesis"); the directive is rendered as a user splice at the turn boundary.
+func RecordFinishNudgeNext(trace, gate, payload string) {
+	trace = strings.TrimSpace(trace)
+	if trace == "" || payload == "" {
+		return
+	}
+	finishNudgeNext.file(trace, Move{
+		Kind: MoveContinue, Render: RenderUserSplice,
+		Session: SessionInteractive, Gate: gate,
+		Source: "agent-turn-boundary", Payload: payload,
+	}, ApplyResult{Applied: true})
+}
+
+// ReadFinishNudgeNextRecords returns and clears the independently re-readable
+// finish-protocol nudge Next witnesses for trace.
+func ReadFinishNudgeNextRecords(trace string) []NextRecord {
+	return finishNudgeNext.drain(trace)
+}
+
 var infraRepromptNext = newNextMailbox()
 
 // RecordInfraRepromptNext lowers one bounded infrastructure re-prompt onto the
