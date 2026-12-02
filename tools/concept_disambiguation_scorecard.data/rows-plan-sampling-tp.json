@@ -192,7 +192,8 @@
       "distinction": "A per-worker FAIL-OPEN ADMISSIBILITY predicate in fleet placement; not the ejection window machinery (ejectLocked/ejectedLocked), not the admissible-holder fast path (CandidatesForModel), and not the health probe loop (RunHealthLoop).",
       "distinct_from": [
         "cov-debt250-plan-candidatesformodel",
-        "cov-debt250-loop-runhealthloop"
+        "cov-debt250-loop-runhealthloop",
+        "gateway-failover-candidate-20261201"
       ],
       "aliases": [],
       "grounding": "failOpenCandidate",

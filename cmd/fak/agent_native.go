@@ -55,6 +55,7 @@ type nativeAgentReceipt struct {
 	Task         string                  `json:"task"`
 	Model        string                  `json:"model"`
 	Status       string                  `json:"status,omitempty"`
+	StopSource   string                  `json:"stop_source,omitempty"`
 	TouchedPaths []string                `json:"touched_paths,omitempty"`
 	GitDiffHash  string                  `json:"git_diff_hash,omitempty"`
 	FinalAnswer  string                  `json:"final_answer,omitempty"`
@@ -83,6 +84,7 @@ func newNativeAgentReceiptWithError(task, model string, metrics agent.ArmMetrics
 		Task:        task,
 		Model:       model,
 		Status:      status,
+		StopSource:  agent.StopSourceOf(metrics, runErr),
 		FinalAnswer: metrics.FinalAnswer,
 		Metrics:     metrics,
 	}
@@ -255,6 +257,7 @@ func newHeadlessAgentReceiptWithContext(task, model string, metrics agent.ArmMet
 		Task:         task,
 		Model:        model,
 		Status:       status,
+		StopSource:   agent.StopSourceOf(metrics, runErr),
 		TouchedPaths: extractTouchedPaths(calls),
 		GitDiffHash:  computeGitDiffHash(workspace),
 		FinalAnswer:  metrics.FinalAnswer,

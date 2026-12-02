@@ -446,6 +446,7 @@ func runChatHeadless(out io.Writer, planner agent.Planner, task string, maxTurns
 
 func runChatHeadlessWithContext(out io.Writer, planner agent.Planner, task string, maxTurns int, asJSON bool, receiptOut string, workspace string, receiptContext nativeAgentReceiptContext, opts ...agent.RunOption) error {
 	m, calls, err := agent.RunGovernedArm(ctx(), planner, task, maxTurns, opts...)
+	m.FailoverExhausted = agent.PlannerFailoverExhausted(planner)
 	if asJSON || receiptOut != "" {
 		model := ""
 		if planner != nil {

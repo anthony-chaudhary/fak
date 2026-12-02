@@ -1,0 +1,41 @@
+{
+  "rows": [
+    {
+      "id": "gateway-failover-planner-20261201",
+      "canonical": "failoverPlanner",
+      "family": "plan",
+      "kind": "symbol",
+      "definition": "failoverPlanner is the chat-route planner that wraps an ordered list of admitted account planners for one request and tries each candidate in health order until one answers.",
+      "distinction": "chatPlanner selects the single admitted transport for a request; failoverPlanner is the multi-candidate wrapper that walks those admitted transports on failure and does not choose the account itself.",
+      "distinct_from": [
+        "gateway-chat-planner-5633"
+      ],
+      "aliases": [],
+      "grounding": "failoverPlanner",
+      "grounding_kind": "symbol",
+      "glossary_anchor": "",
+      "parent": "",
+      "verdict": "defined",
+      "gaps": []
+    },
+    {
+      "id": "gateway-failover-candidate-20261201",
+      "canonical": "failoverCandidate",
+      "family": "plan",
+      "kind": "symbol",
+      "definition": "failoverCandidate is one admitted account-planner entry inside a failoverPlanner: the planner, its upstream model, and its cooling state for a single failover attempt.",
+      "distinction": "failoverCandidate is a per-request entry in the chat-route failover walk (one admitted planner and its cooling state); not failOpenCandidate, the per-worker fleet-admissibility predicate that fail-opens when no healthy holder remains, and not the guard account rotation or failover mechanism that replaces a walled seat mid-session.",
+      "distinct_from": [
+        "x-goal-guard-gate-guard-failover",
+        "plan-fail-open-candidate"
+      ],
+      "aliases": [],
+      "grounding": "failoverCandidate",
+      "grounding_kind": "symbol",
+      "glossary_anchor": "",
+      "parent": "",
+      "verdict": "defined",
+      "gaps": []
+    }
+  ]
+}

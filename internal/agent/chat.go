@@ -817,6 +817,16 @@ type HTTPPlanner struct {
 	// event. The gateway sets it to a per-outcome counter + a "fak-turn account-failover" line.
 	// nil = behavior byte-for-byte unchanged (the arm itself is independent of the hook).
 	AccountFailoverNotify func(outcome string, attempt int)
+
+	// failoverExhausted is sticky: set once an account-failover attempt reports
+	// AccountFailoverExhausted, read through FailoverExhausted (stop_source.go).
+	failoverExhausted bool
+}
+
+// FailoverExhausted reports whether any account-failover attempt on this planner ended with
+// no replacement target. It is sticky for the planner's lifetime.
+func (p *HTTPPlanner) FailoverExhausted() bool {
+	return p != nil && p.failoverExhausted
 }
 
 // NewHTTPPlanner builds a live planner with a bounded timeout. The per-request

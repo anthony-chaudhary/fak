@@ -297,6 +297,9 @@ const (
 // three account-failover sites (Complete, CompleteStream, StreamAnthropicRaw) report identically,
 // mirroring notifyForbiddenRetry.
 func notifyAccountFailover(p *HTTPPlanner, outcome string, attempt int) {
+	if p != nil && outcome == AccountFailoverExhausted {
+		p.failoverExhausted = true
+	}
 	if p != nil && p.AccountFailoverNotify != nil {
 		p.AccountFailoverNotify(outcome, attempt)
 	}

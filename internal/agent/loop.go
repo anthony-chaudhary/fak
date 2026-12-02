@@ -97,6 +97,9 @@ type ArmMetrics struct {
 	// EndedBy is a closed token naming a harness stop that is not a final answer: one of
 	// the EndedBy* constants. Empty when the arm ended any other way.
 	EndedBy string `json:"ended_by,omitempty"`
+	// FailoverExhausted is true when an account-failover attempt on the planner found no
+	// replacement target during the run (see PlannerFailoverExhausted). It feeds StopSourceOf.
+	FailoverExhausted bool `json:"failover_exhausted,omitempty"`
 	// ToolCallTruncations counts turns whose tool call was cut off at the output limit.
 	ToolCallTruncations   int    `json:"tool_call_truncations,omitempty"`
 	CircuitBreakerTripped bool   `json:"circuit_breaker_tripped,omitempty"`

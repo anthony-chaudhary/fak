@@ -782,6 +782,7 @@ func runAgentWithPlanner(argv []string, plannerOverride agent.Planner) {
 		if *af.logOut != "" && auditJournal == nil {
 			_ = os.WriteFile(*af.logOut, traceLog.Render(), 0o644)
 		}
+		metrics.FailoverExhausted = agent.PlannerFailoverExhausted(planner)
 		receipt := newNativeAgentReceiptWithError(*af.task, planner.Model(), metrics, err)
 		if err != nil {
 			// A typed stop still leaves its receipt behind before the process exits.
