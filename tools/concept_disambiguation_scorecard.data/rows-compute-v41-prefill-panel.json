@@ -1,0 +1,22 @@
+{
+  "rows": [
+    {
+      "id": "supportsv41prefillexpertpanel",
+      "canonical": "SupportsV41PrefillExpertPanel",
+      "family": "support-maturity",
+      "kind": "symbol",
+      "definition": "Effect-free CUDA backend capability query for one resident row-major 2-D IQ1_M, IQ2_XXS or IQ2_XS weight with input width a multiple of 256 and a row count from 2 through the minimum of the prefill panel row cap and the IQ GEMV token cap; it answers whether the CUDA build can run the expert-panel prefill for that weight and row count.",
+      "distinction": "Checks the weight's static type, tensor header and bounded row count without locking cudaMu or touching device memory; unlike V41PrefillExpertPanelQualified, which is a serving-admission gate that is still withheld, it reports a per-weight implementation capability and grants no qualification, residency or speed guarantee.",
+      "distinct_from": [
+        "supportsv41q2ktokenpair"
+      ],
+      "aliases": [],
+      "grounding": "SupportsV41PrefillExpertPanel",
+      "grounding_kind": "symbol",
+      "glossary_anchor": "",
+      "parent": "",
+      "verdict": "defined",
+      "gaps": []
+    }
+  ]
+}

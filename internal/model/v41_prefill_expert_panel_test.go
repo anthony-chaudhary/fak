@@ -473,9 +473,9 @@ func TestV41PrefillExpertPanelMidGroupDeclineSurfaces(t *testing.T) {
 
 	m := v41PinnedSlateFixture(t, false)
 	H := m.Cfg.HiddenSize
-	// One expert with 66 rows plans two chunks ([0:64) then [64:66)), so a
+	// One expert with cap+2 rows plans two chunks ([0:cap) then [cap:cap+2)), so a
 	// decline after the first handled chunk is reachable.
-	const rows = 66
+	const rows = compute.V41PrefillExpertPanelMaxRows + 2
 	picks := make([][]routePick, rows)
 	inputs := make([][]float32, rows)
 	for t := range picks {

@@ -3,11 +3,14 @@ package compute
 import "fmt"
 
 // V41PrefillExpertPanelMaxRows bounds the activation rows one batched
-// routed-expert prefill panel dispatch covers (DRC-K17). The bound matches
-// PlanV41Q2KTokenPanel's row ceiling so a panel extent the Q2_K kernel admits
-// is admissible here too; a single-row decode cannot accidentally select the
-// batched dispatch.
-const V41PrefillExpertPanelMaxRows = 64
+// routed-expert prefill panel dispatch covers (DRC-K17). It is raised from 64
+// to the default prefill ubatch (2048): one expert receives at most one row per
+// token per slot, so a 2048-token ubatch never offers more than 2048 rows to a
+// single expert and one panel dispatch covers the whole expert group per layer.
+// The bound is an admission ceiling, not a Q2_K kernel contract: the Vulkan
+// Q2_K token panel keeps its own 2..64 limit. A single-row decode still cannot
+// select the batched dispatch.
+const V41PrefillExpertPanelMaxRows = 2048
 
 // V41PrefillExpertPanelPlan is the bounded storage geometry of one batched
 // routed-expert panel GEMM: [out,in] expert matrix times a contiguous F32
@@ -70,6 +73,14 @@ func validateV41PrefillExpertPanel(weight, input Tensor, rows int) (V41PrefillEx
 // Availability is gated by the backend's own serving qualification: a CUDA
 // build without the panel archive declines, exactly as V41RoutedLayerQualified
 // gates the decode layer.
+//
+// The shared planner admits up to V41PrefillExpertPanelMaxRows, but that is
+// not a backend limit. An implementation's SupportsV41PrefillExpertPanel must
+// itself refuse any row count above its own kernel limit and any weight dtype
+// outside its dequant set. The production routed-expert dtypes, per the
+// measured DS4.1 GGUF census, are IQ1_M (gate/up/down on some layers),
+// IQ2_XS and IQ2_XXS (mixed by layer). Q2_K/Q3_K appear only in test fixtures
+// and are not the production slate.
 type V41PrefillExpertPanelBackend interface {
 	SupportsV41PrefillExpertPanel(weight Tensor, rows int) bool
 	V41PrefillExpertPanel(weight, input Tensor, rows int) (Tensor, error)

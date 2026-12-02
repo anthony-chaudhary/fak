@@ -24,7 +24,7 @@ func TestV41PrefillExpertPanelPlanBounds(t *testing.T) {
 			t.Fatalf("geometry %v planned %+v, want exact byte extents", dims, plan)
 		}
 	}
-	for _, rows := range []int{2, 3, 7, 8, 16, 31, 32, 63, 64} {
+	for _, rows := range []int{2, 3, 7, 8, 16, 31, 32, 63, 64, 512, 1024, 2048} {
 		if _, err := PlanV41PrefillExpertPanel(5, 512, rows); err != nil {
 			t.Fatalf("rows=%d refused: %v", rows, err)
 		}
@@ -32,7 +32,7 @@ func TestV41PrefillExpertPanelPlanBounds(t *testing.T) {
 	// A single-row decode must never select the batched dispatch, and neither
 	// may an unbounded extent: the 32-bit byte caps refuse before allocation.
 	for _, dims := range [][3]int{
-		{5, 512, 0}, {5, 512, 1}, {5, 512, 65},
+		{5, 512, 0}, {5, 512, 1}, {5, 512, V41PrefillExpertPanelMaxRows + 1},
 		{0, 512, 2}, {5, 0, 2}, {-1, 512, 2}, {5, -1, 2},
 		{1 << 30, 512, 8}, {5, 1 << 30, 8},
 		{1 << 29, 2, 2}, // output byte extent rows*out*4 overflows int32
@@ -83,7 +83,7 @@ func TestV41PrefillExpertPanelValidate(t *testing.T) {
 		{"long activation", NewF32(Default(), []int{rows*in + 1}, append([]float32(nil), inputData...)), weight, rows},
 		{"activation narrower than rows*in", NewF32(Default(), []int{in}, inputData[:in]), weight, rows},
 		{"single row", weight, NewF32(Default(), []int{in}, inputData[:in]), 1},
-		{"row ceiling exceeded", weight, NewF32(Default(), []int{65 * in}, make([]float32, 65*in)), 65},
+		{"row ceiling exceeded", weight, NewF32(Default(), []int{(V41PrefillExpertPanelMaxRows + 1) * in}, make([]float32, (V41PrefillExpertPanelMaxRows+1)*in)), V41PrefillExpertPanelMaxRows + 1},
 	}
 	for _, tc := range cases {
 		if _, err := validateV41PrefillExpertPanel(tc.weight, tc.input, tc.rows); err == nil {
