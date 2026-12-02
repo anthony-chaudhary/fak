@@ -230,6 +230,7 @@ type Model struct {
 	// Immutable loader receipt; absent for unauthenticated acquisition.
 	authenticatedArtifact *AuthenticatedArtifactIdentity
 	Cfg                   Config
+	fp4                   *v41FP4Holder
 	manifest              map[string]tensorMeta
 	raw                   []byte // all tensors, f32 LE, at the manifest offsets
 

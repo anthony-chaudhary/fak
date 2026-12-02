@@ -353,3 +353,4 @@ static int g_qwen35_gdn_test_fault_stage = 0;
 #include "cuda/inkling2_dflash_linear_tc.cuh"
 
 #include "cuda/inkling2_dflash_select.cuh"
+#include "cuda/v41_fp4_dense_gemm.cuh"

@@ -259,6 +259,11 @@ func logitRouteCounters(backend compute.Backend) func() map[string]int64 {
 		if b, ok := backend.(logitGDNVectorCounters); ok {
 			c["gdn_device_calls"], c["gdn_host_scalar_calls"] = b.VulkanDebugGDNProfileSnapshot()
 		}
+		if d, ok := compute.V41FP4DenseOf(backend); ok {
+			if n, err := d.V41FP4LaunchCount(); err == nil {
+				c["v41_fp4_gemm_launches"] = int64(n)
+			}
+		}
 		if backend != nil && backend.Name() == "vulkan" {
 			s := compute.VulkanMMCM1Snapshot()
 			c["mm_cm1_gemm"], c["mm_cm1_disabled"], c["mm_cm1_below_threshold"] = int64(s.GEMM), int64(s.Disabled), int64(s.BelowThreshold)

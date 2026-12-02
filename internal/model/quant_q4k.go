@@ -775,6 +775,8 @@ func (m *Model) finishWeightClose(s *weightCloserState) {
 		}()
 		denseErr := s.releaseV41DensePackedStore()
 		s.releaseV41ExpertPackedStore()
+		// Device FP4 twins own their own buffers; free them with the Model's weights.
+		m.releaseV41FP4Twins()
 		// Immutable HAL weights are model-owned and may outlive every individual request,
 		// but never the mapped Q4_K/Q8 or checkpoint bytes from which they were staged.
 		s.halWeights.close()

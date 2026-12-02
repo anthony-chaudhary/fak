@@ -1201,7 +1201,11 @@ func (s *Session) v41BindDenseProjection() v41BoundDenseProjection {
 	if s == nil || s.M == nil || s.Backend == nil || !s.Backend.Caps().DeviceMemory {
 		return v41BoundDenseProjection{}
 	}
+	fp4, fp4SetupErr := s.M.v41FP4EnsureTwins(s.Backend)
 	core := func(l int, leaf string, panel []float32, out, in, rows int, continuation *v41ProjectionContinuation) (result []float32, outcome v41DenseProjectionOutcome, cause error) {
+		if fp4SetupErr != nil {
+			return nil, v41ProjectionError, fp4SetupErr
+		}
 		if y, outcome, err := s.v41PackedWKVProjection(l, leaf, panel, out, in, rows, continuation); outcome != v41ProjectionDeclined {
 			return y, outcome, err
 		}
@@ -1501,6 +1505,17 @@ func (s *Session) v41BindDenseProjection() v41BoundDenseProjection {
 							}
 						case parityRows:
 							y = s.v41Q2KMatMulRows(weight, input, rows, in, out)
+						case fp4.v41FP4Handle(name, rows) != nil:
+							// Only an unsupported path can decline before launching work.
+							fp4Y, fp4Err := fp4.v41FP4DenseGEMM(name, x, rows)
+							if errors.Is(fp4Err, compute.ErrNVFP4GEMMUnsupported) || errors.Is(fp4Err, compute.ErrV41FP4Unavailable) {
+								v41FP4NoteFallback(fp4Err)
+								y = s.Backend.BatchedMatMul(weight, x, rows)
+							} else if fp4Err != nil {
+								return nil, fp4Err
+							} else {
+								y = fp4Y
+							}
 						default:
 							y = s.Backend.BatchedMatMul(weight, x, rows)
 						}
