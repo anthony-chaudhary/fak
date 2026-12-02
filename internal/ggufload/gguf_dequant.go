@@ -289,6 +289,11 @@ func dequantF32IntoLimited(scratch []float32, t TensorInfo, raw []byte, workerLi
 			return nil, err
 		}
 		dequantQ2_0Scalar(out, raw)
+	case TensorQ2_0G64:
+		if _, err := checkQuantPayload(t, elems, raw); err != nil {
+			return nil, err
+		}
+		dequantQ2_0G64Scalar(out, raw)
 	case TensorQ1_0:
 		if _, err := checkQuantPayload(t, elems, raw); err != nil {
 			return nil, err
@@ -456,6 +461,20 @@ func dequantQ2_0Scalar(out []float32, raw []byte) {
 		for j := 0; j < 128; j++ {
 			q := (qs[j/4] >> (2 * uint(j%4))) & 0x03
 			out[block*128+j] = float32(int(q)-1) * d
+		}
+	}
+}
+
+// dequantQ2_0G64Scalar expands upstream ggml Q2_0 (QK2_0 = 64): an f16 scale d then
+// 16 bytes of LSB-first 2-bit codes, y = (code-1)*d, the same code map as the g128
+// PrismML layout above.
+func dequantQ2_0G64Scalar(out []float32, raw []byte) {
+	for block, base := 0, 0; block < len(out)/64; block, base = block+1, base+blockQ2_0G64Bytes {
+		d := f16At(raw, base)
+		qs := raw[base+2 : base+blockQ2_0G64Bytes]
+		for j := 0; j < 64; j++ {
+			q := (qs[j/4] >> (2 * uint(j%4))) & 0x03
+			out[block*64+j] = float32(int(q)-1) * d
 		}
 	}
 }

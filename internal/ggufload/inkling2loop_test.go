@@ -35,10 +35,10 @@ func TestInkling2NVFP4DequantMatchesGGMLBlockLayout(t *testing.T) {
 }
 
 func TestInkling2UnsupportedTypeRefuses(t *testing.T) {
-	_, err := inkling2RowBytes(TensorQ2_0, 256)
+	_, err := inkling2RowBytes(TensorIQ1_S, 256)
 	var typed *UnsupportedInkling2LoopTensorTypeError
 	if !errors.As(err, &typed) {
-		t.Fatalf("Q2_0 row: err = %v, want typed refusal", err)
+		t.Fatalf("IQ1_S row: err = %v, want typed refusal", err)
 	}
 	if n, err := inkling2RowBytes(TensorNVFP4, 2304); err != nil || n != 2304/64*36 {
 		t.Fatalf("NVFP4 row bytes = %d, %v", n, err)

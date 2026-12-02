@@ -225,8 +225,9 @@ static int ink2_iq3_blocks_per_slot(int sms, int k) {
 }
 
 template <int FMT> struct Ink2IQShape {
-  static constexpr int SB = FMT == INK2_IQ2XS ? 74 : FMT == INK2_IQ2S ? 82 : FMT == INK2_IQ3XXS ? 98 : 110;
-  static constexpr int GRID_BYTES = FMT == INK2_IQ2XS ? 512 * 8 : FMT == INK2_IQ2S ? 1024 * 8 : FMT == INK2_IQ3XXS ? 256 * 4 : 512 * 4;
+  static constexpr int SB = FMT == INK2_IQ2XS ? 74 : FMT == INK2_IQ2S ? 82 : FMT == INK2_IQ3XXS ? 98 : FMT == INK2_IQ2XXS ? 66 : 110;
+  static constexpr int GRID_BYTES = FMT == INK2_IQ2XS ? 512 * 8 : FMT == INK2_IQ2S ? 1024 * 8 : FMT == INK2_IQ3XXS ? 256 * 4
+                                  : FMT == INK2_IQ2XXS ? 256 * 8 : 512 * 4;
 };
 
 template <int FMT>
@@ -234,6 +235,7 @@ static __device__ __forceinline__ const void *ink2_iq_grid_src(void) {
   if (FMT == INK2_IQ2XS) return fcuda_iq2xs_grid;
   if (FMT == INK2_IQ2S) return fcuda_iq2s_grid;
   if (FMT == INK2_IQ3XXS) return fcuda_iq3xxs_grid;
+  if (FMT == INK2_IQ2XXS) return fcuda_iq2xxs_grid;
   return fcuda_iq3s_grid;
 }
 
@@ -261,9 +263,18 @@ template <int FMT>
 static __device__ __forceinline__ void ink2_iq_term_tab(const unsigned char *blk, int lane, const float *xs,
                                                         const void *gridTab, const unsigned char *ksigns, float &db,
                                                         float &dot) {
+  static_assert(FMT == INK2_IQ2XS || FMT == INK2_IQ2S || FMT == INK2_IQ3XXS || FMT == INK2_IQ3S || FMT == INK2_IQ2XXS,
+                "ink2_iq_term_tab has no decode for this format");
   const int ib32 = lane >> 2, l = lane & 3;
   const float d = __half2float(*(const __half *)blk);
-  if (FMT == INK2_IQ2XS) {
+  if (FMT == INK2_IQ2XXS) {
+    // k_ink2_expert_iq<INK2_IQ2XXS>'s term (llama.cpp dequantize_block_iq2_xxs, MIT).
+    const unsigned short *qs = (const unsigned short *)(blk + 2);
+    const unsigned int aux1 = (unsigned int)qs[4 * ib32 + 2] | ((unsigned int)qs[4 * ib32 + 3] << 16);
+    db = d * (0.5f + (float)(aux1 >> 28)) * 0.25f;
+    const uint2 g = ((const uint2 *)gridTab)[blk[2 + 8 * ib32 + l]];
+    dot = ink2_iq_dot8(g.x, g.y, ksigns[(aux1 >> (7 * l)) & 127], xs);
+  } else if (FMT == INK2_IQ2XS) {
     const unsigned short qv = ((const unsigned short *)(blk + 2))[4 * ib32 + l];
     const unsigned char sc = blk[66 + ib32];
     db = d * (0.5f + (float)(l < 2 ? (sc & 0x0f) : (sc >> 4))) * 0.25f;
@@ -389,6 +400,7 @@ static bool ink2_expert_iq_v3(int fmt, const uint8_t *W, const int *ids, const f
     INK2_IQ3_CASE(INK2_IQ2S)
     INK2_IQ3_CASE(INK2_IQ3XXS)
     INK2_IQ3_CASE(INK2_IQ3S)
+    INK2_IQ3_CASE(INK2_IQ2XXS)
   }
 #undef INK2_IQ3_CASE
   return false;

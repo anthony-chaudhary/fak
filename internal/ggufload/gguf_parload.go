@@ -172,6 +172,8 @@ func residentExpertBlockGeometry(t TensorType) (blockWeights, blockBytes int, ok
 		// target is the model's ternary store (AddResidentQ2 → q2MatRows, #4870): the raw
 		// GGUF bytes feed the CPU GEMV directly, no re-quantize and no ~15× f32 round trip.
 		return 128, blockQ2_0Bytes, true
+	case TensorQ2_0G64:
+		return 64, blockQ2_0G64Bytes, true
 	}
 	return 0, 0, false
 }

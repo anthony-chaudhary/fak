@@ -59,6 +59,8 @@ const (
 	// 4 bits = scale, low 28 bits = four 7-bit sign selectors). 98 bytes per super-block.
 	blockIQ3XXSBytes = 2 + 3*qkK/8
 	blockQ2_0Bytes   = 34 // 128 elements: f16 scale + 2-bit codes
+	// Upstream ggml Q2_0 (QK2_0 = 64): f16 scale + 16 code bytes per 64 elements.
+	blockQ2_0G64Bytes = 18
 	// PrismML llama.cpp adfffbe41b2c ggml-common.h declares PQ2_0 as the same
 	// group-128 block geometry; the external GGUF tag remains distinct.
 	blockPQ2_0Bytes = blockQ2_0Bytes
@@ -136,6 +138,11 @@ const (
 	// PQ2_0 is Prism's Bonsai-2 ternary group-128 format (GGUF type 142).
 	// It shares Q2_0's decode, but is a separate on-disk format identifier.
 	TensorPQ2_0 TensorType = 142
+	// TensorQ2_0G64 is upstream ggml's Q2_0 (QK2_0 = 64, 18-byte blocks), which shares
+	// GGUF type id 42 with the group-128 PrismML Q2_0 above. The header reader retypes a
+	// type-42 tensor to this internal tag when its on-disk extent holds 64-element blocks
+	// (Ora Inkling-2-Mini GGUFs); converters write it back as 42.
+	TensorQ2_0G64 TensorType = 242
 	// TensorQ1_0 is the 1-bit group-128 binary quant (Bonsai-27B 1-bit build,
 	// ~1.125 bpw). 43 is the next tag after the PrismML llama.cpp branch's Q2_0
 	// (ggml type 42, fidan/q2_0-b9587); confirm against a real Q1_0_g128 file
@@ -221,6 +228,8 @@ func (t TensorType) String() string {
 		return "Q2_0"
 	case TensorPQ2_0:
 		return "PQ2_0"
+	case TensorQ2_0G64:
+		return "Q2_0_G64"
 	case TensorQ1_0:
 		return "Q1_0"
 	case TensorHQQ4:

@@ -1386,7 +1386,8 @@ func (s *inkling2Resident) packCtrl(c *ink2Ctrl, n int) {
 
 func inkling2IndexedExpert(dt compute.Dtype) bool {
 	switch dt {
-	case compute.NVFP4, compute.IQ2_XS, compute.IQ2_S, compute.IQ3_XXS, compute.IQ3_S, compute.IQ4_NL, compute.IQ4_XS, compute.Q3_K:
+	case compute.NVFP4, compute.IQ2_XS, compute.IQ2_S, compute.IQ3_XXS, compute.IQ3_S, compute.IQ4_NL, compute.IQ4_XS, compute.Q3_K,
+		compute.IQ2_XXS, compute.IQ1_M:
 		return true
 	}
 	return false

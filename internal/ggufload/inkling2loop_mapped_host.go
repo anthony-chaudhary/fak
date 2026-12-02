@@ -56,9 +56,15 @@ func inkling2MappedExpertSource(be compute.Backend, q *inkling2QuantExperts) (co
 		return compute.NewQ5K(be, shape, q.raw), q.cols, len(q.raw), nil
 	case TensorQ6_K:
 		return compute.NewQ6K(be, shape, q.raw), q.cols, len(q.raw), nil
-	case TensorIQ2_XS, TensorIQ2_S, TensorIQ3_XXS, TensorIQ3_S, TensorIQ4_XS:
+	case TensorIQ2_XXS, TensorIQ2_XS, TensorIQ2_S, TensorIQ1_M, TensorIQ3_XXS, TensorIQ3_S, TensorIQ4_XS:
 		dt := inkling2RawIQDtype[q.typ]
 		return compute.NewRawIQ(be, dt, shape, q.raw), q.cols, len(q.raw), nil
+	case TensorQ2_0, TensorQ2_0G64:
+		codes, scales, blk, err := inkling2Q2_0Split(q.typ, q.raw, shape[0], q.cols)
+		if err != nil {
+			return compute.Tensor{}, 0, 0, err
+		}
+		return compute.NewQ2(be, shape, codes, scales, blk), q.cols, len(codes) + 4*len(scales), nil
 	case TensorIQ4_NL:
 		padded, padK := inkling2PadIQ4NL(q.raw, shape[0], q.cols)
 		return compute.NewRawIQ(be, compute.IQ4_NL, []int{shape[0], padK}, padded), padK, len(padded), nil

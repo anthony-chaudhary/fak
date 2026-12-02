@@ -251,9 +251,15 @@ func inkling2DeviceWeight(be compute.Backend, typ TensorType, raw []byte, rows, 
 		return be.Upload(compute.NewQ5K(be, shape, raw), compute.Q5_K), cols, nil
 	case TensorQ6_K:
 		return be.Upload(compute.NewQ6K(be, shape, raw), compute.Q6_K), cols, nil
-	case TensorIQ2_XS, TensorIQ2_S, TensorIQ3_XXS, TensorIQ3_S, TensorIQ4_XS:
+	case TensorIQ2_XXS, TensorIQ2_XS, TensorIQ2_S, TensorIQ1_M, TensorIQ3_XXS, TensorIQ3_S, TensorIQ4_XS:
 		dt := inkling2RawIQDtype[typ]
 		return be.Upload(compute.NewRawIQ(be, dt, shape, raw), dt), cols, nil
+	case TensorQ2_0, TensorQ2_0G64:
+		codes, scales, blk, err := inkling2Q2_0Split(typ, raw, rows, cols)
+		if err != nil {
+			return compute.Tensor{}, 0, err
+		}
+		return be.Upload(compute.NewQ2(be, shape, codes, scales, blk), compute.Q2_0), cols, nil
 	case TensorIQ4_NL:
 		padded, padK := inkling2PadIQ4NL(raw, rows, cols)
 		return be.Upload(compute.NewRawIQ(be, compute.IQ4_NL, []int{rows, padK}, padded), compute.IQ4_NL), padK, nil
@@ -276,10 +282,10 @@ func inkling2DeviceWeight(be compute.Backend, typ TensorType, raw []byte, rows, 
 	return compute.Tensor{}, 0, &UnsupportedInkling2LoopTensorTypeError{Type: typ}
 }
 
-//enumlint:exempt only these five i-quant tensor types have a raw device dtype; every other tensor type is uploaded through its own case in inkling2DeviceWeight
+//enumlint:exempt only these seven i-quant tensor types have a raw device dtype; every other tensor type is uploaded through its own case in inkling2DeviceWeight
 var inkling2RawIQDtype = map[TensorType]compute.Dtype{
-	TensorIQ2_XS: compute.IQ2_XS, TensorIQ2_S: compute.IQ2_S, TensorIQ3_XXS: compute.IQ3_XXS,
-	TensorIQ3_S: compute.IQ3_S, TensorIQ4_XS: compute.IQ4_XS,
+	TensorIQ2_XXS: compute.IQ2_XXS, TensorIQ2_XS: compute.IQ2_XS, TensorIQ2_S: compute.IQ2_S, TensorIQ1_M: compute.IQ1_M,
+	TensorIQ3_XXS: compute.IQ3_XXS, TensorIQ3_S: compute.IQ3_S, TensorIQ4_XS: compute.IQ4_XS,
 }
 
 // inkling2PadIQ4NL zero-pads IQ4_NL rows to whole 256-value super-blocks (the

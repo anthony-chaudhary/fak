@@ -139,7 +139,7 @@ func TestCUDAInk2ExpertIQFastMatchesReference(t *testing.T) {
 	defer ink2SelectIQGEMV(ink2SelectIQGEMV(true))
 	r := rand.New(rand.NewSource(31))
 	const experts = 10
-	for _, dt := range []Dtype{IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL} {
+	for _, dt := range []Dtype{IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL, IQ2_XXS} {
 		for _, c := range []struct{ rows, in, k, xs int }{{2304, 2304, 8, 0}, {2304, 1280, 8, 1280}, {37, 512, 3, 512}} {
 			seed := uint64(c.rows*131+c.in) ^ uint64(dt)
 			var raw []byte

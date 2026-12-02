@@ -75,12 +75,38 @@ func inkling2RowBytes(t TensorType, cols int) (int, error) {
 func inkling2HostType(t TensorType) bool {
 	switch t {
 	case TensorF32, TensorF16, TensorBF16, TensorQ8_0, TensorQ3_K, TensorQ4_K, TensorQ5_K, TensorQ6_K,
-		TensorIQ2_XS, TensorIQ2_S, TensorIQ3_XXS, TensorIQ3_S, TensorIQ4_NL, TensorIQ4_XS, TensorNVFP4:
+		TensorIQ2_XXS, TensorIQ2_XS, TensorIQ2_S, TensorIQ1_M, TensorIQ3_XXS, TensorIQ3_S, TensorIQ4_NL, TensorIQ4_XS,
+		TensorQ2_0, TensorQ2_0G64, TensorNVFP4:
 		return true
 	default:
 		// Every other encoding is refused by the caller rather than decoded.
 		return false
 	}
+}
+
+// inkling2Q2_0Split repacks Q2_0 blocks (f16 scale + 32 code bytes per 128
+// weights) into the device layout: LSB-first 2-bit codes, four per byte, one
+// code row of cols/4 bytes, and one f32 scale per 128-weight block.
+//
+// typ selects the group: TensorQ2_0 is PrismML group-128 (34-byte blocks),
+// TensorQ2_0G64 upstream ggml group-64 (18-byte blocks); it returns the group size.
+func inkling2Q2_0Split(typ TensorType, raw []byte, rows, cols int) ([]byte, []float32, int, error) {
+	blk, blkBytes := 128, blockQ2_0Bytes
+	if typ == TensorQ2_0G64 {
+		blk, blkBytes = 64, blockQ2_0G64Bytes
+	}
+	if cols%blk != 0 || len(raw) != rows*cols/blk*blkBytes {
+		return nil, nil, 0, fmt.Errorf("inkling2_loop: %s [%d %d] payload of %d bytes", typ, rows, cols, len(raw))
+	}
+	nblk := rows * cols / blk
+	codes := make([]byte, rows*cols/4)
+	scales := make([]float32, nblk)
+	for b := 0; b < nblk; b++ {
+		src := raw[b*blkBytes : (b+1)*blkBytes]
+		scales[b] = f16At(src, 0)
+		copy(codes[b*blk/4:(b+1)*blk/4], src[2:])
+	}
+	return codes, scales, blk, nil
 }
 
 type UnsupportedInkling2LoopTensorTypeError struct{ Type TensorType }

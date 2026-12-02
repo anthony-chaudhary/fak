@@ -154,6 +154,7 @@ func readHeaderLayout(r io.Reader, mapped int64, layout *ggufHeaderLayout) (*Fil
 		}
 		tensors[i].FileOffset = int64(data + tensors[i].Offset)
 	}
+	retypeQ2_0Group64(tensors, mapped-int64(data), align)
 
 	return &File{
 		Version:          ver,

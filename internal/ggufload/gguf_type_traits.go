@@ -38,8 +38,10 @@ var ggufTypeTraits = map[TensorType]tensorTraits{
 	// These format identities retain the loader's existing geometry; upstream Q2_0 uses a different block size.
 	TensorQ2_0:  {128, blockQ2_0Bytes, true},
 	TensorPQ2_0: {128, blockPQ2_0Bytes, true},
-	TensorQ1_0:  {128, blockQ1_0Bytes, true},
-	TensorHQQ4:  {qkHQQ4, blockHQQ4Bytes, true},
+	// Upstream ggml Q2_0 group-64, retyped from id 42 by the header reader.
+	TensorQ2_0G64: {64, blockQ2_0G64Bytes, true},
+	TensorQ1_0:    {128, blockQ1_0Bytes, true},
+	TensorHQQ4:    {qkHQQ4, blockHQQ4Bytes, true},
 }
 
 func tensorTypeTraits(t TensorType) (tensorTraits, bool) {

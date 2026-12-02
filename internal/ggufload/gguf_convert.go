@@ -287,7 +287,7 @@ func conversionHeader(in io.ReaderAt, l ggufHeaderLayout, tensors []TensorInfo, 
 		for _, d := range t.Dims {
 			write(d)
 		}
-		write(uint32(t.Type))
+		write(uint32(ggufWireType(t.Type)))
 		write(t.Offset)
 	}
 	aligned := alignOffset(uint64(b.Len()), alignment)

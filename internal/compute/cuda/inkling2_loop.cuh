@@ -1418,7 +1418,18 @@ static __device__ __forceinline__ float ink2_stage(const float *x, int i, int si
   if (situW == 0) return x[i];
   return i < situW ? ink2_situ_val(x[i], x[situW + i], beta, lb) : 0.f;
 }
-enum { INK2_NVFP4 = 0, INK2_IQ2XS, INK2_IQ2S, INK2_IQ3XXS, INK2_IQ3S, INK2_IQ4NL, INK2_Q3K, INK2_IQ4XS };
+// 8..11 are the Ora Inkling-2-Mini low-bit expert formats: IQ2_XXS and IQ1_M decode the
+// llama.cpp (MIT) super-blocks exactly as k_iq2xxs_gemv / k_iq1m_gemv in iq_gemv.cuh;
+// 10 (Q2_0) and 11 (IQ1_S) are reserved for their own kernels.
+enum { INK2_NVFP4 = 0, INK2_IQ2XS, INK2_IQ2S, INK2_IQ3XXS, INK2_IQ3S, INK2_IQ4NL, INK2_Q3K, INK2_IQ4XS,
+       INK2_IQ2XXS, INK2_IQ1M, INK2_Q20, INK2_IQ1S };
+
+// Super-block bytes of an indexed IQ/K-quant expert format (256 weights per block).
+template <int FMT> struct Ink2ExpertSB {
+  static constexpr int SB = FMT == INK2_IQ2XS ? 74 : FMT == INK2_IQ2S ? 82 : FMT == INK2_IQ3XXS ? 98
+                          : (FMT == INK2_IQ3S || FMT == INK2_Q3K) ? 110 : FMT == INK2_IQ4XS ? 136
+                          : FMT == INK2_IQ2XXS ? 66 : FMT == INK2_IQ1M ? 56 : 144;
+};
 
 template <int FMT>
 __global__ void k_ink2_expert_iq(const unsigned char *W, const unsigned char *const *Wptrs,
@@ -1433,7 +1444,7 @@ __global__ void k_ink2_expert_iq(const unsigned char *W, const unsigned char *co
   __syncthreads();
   const float *x = xsh;
   const int nsb = in / 256;
-  constexpr int SB = FMT == INK2_IQ2XS ? 74 : FMT == INK2_IQ2S ? 82 : FMT == INK2_IQ3XXS ? 98 : (FMT == INK2_IQ3S || FMT == INK2_Q3K) ? 110 : FMT == INK2_IQ4XS ? 136 : 144;
+  constexpr int SB = Ink2ExpertSB<FMT>::SB;
   const int eid = ids[slot];
   const unsigned char *eptr = Wptrs ? Wptrs[eid] : (W + (size_t)eid * rows * (size_t)nsb * SB);
   for (int rr = 0; rr < INK2_IQ_ROWS_PER_WARP; ++rr) {
@@ -1491,13 +1502,47 @@ __global__ void k_ink2_expert_iq(const unsigned char *W, const unsigned char *co
       }
       sum = fmaf(d, part, sum);
     }
+  } else if (FMT == INK2_IQ1M) {
+    // k_iq1m_gemv's lane term (llama.cpp dequantize_block_iq1_m): lane (ib, il) decodes
+    // weights 32*ib + 8*il .. +7 = lane*8 .. +7 of each 56-byte super-block.
+    const int ib = lane >> 2, il = lane & 3;
+    const int ib16 = 2 * ib + il / 2;
+    const float *xrow = x + lane * 8;
+    for (int sb = 0; sb < nsb; ++sb) {
+      const unsigned char *blk = wrow + (size_t)sb * SB;
+      const unsigned char *qs = blk, *qh = blk + 32;
+      const unsigned short *sc = (const unsigned short *)(blk + 48);
+      const unsigned short scale = (sc[0] >> 12) | ((sc[1] >> 8) & 0x00f0) | ((sc[2] >> 4) & 0x0f00) | (sc[3] & 0xf000);
+      const float d = __half2float(__ushort_as_half(scale)) * (float)(2 * ((sc[ib16 / 4] >> 3 * (ib16 % 4)) & 0x7) + 1);
+      const float delta = qh[2 * ib + il / 2] & (0x08 << 4 * (il % 2)) ? -1.f - FCUDA_IQ1M_DELTA : -1.f + FCUDA_IQ1M_DELTA;
+      unsigned int grid32[2];
+      grid32[0] = fcuda_iq1s_grid_gpu[qs[4 * ib + il] | (((qh[2 * ib + il / 2] >> 4 * (il % 2)) & 7) << 8)];
+      grid32[1] = (grid32[0] >> 4) & 0x0f0f0f0f;
+      grid32[0] &= 0x0f0f0f0f;
+      const signed char *q = (const signed char *)grid32;
+      const float *xs = xrow + (size_t)sb * 256;
+      const float4 a = *(const float4 *)xs;
+      const float4 b = *(const float4 *)(xs + 4);
+      const float xv[8] = {a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w};
+      float part = 0.f;
+#pragma unroll
+      for (int j = 0; j < 8; ++j) part = fmaf((float)q[j] + delta, xv[j], part);
+      sum = fmaf(d, part, sum);
+    }
   } else {
     const int ib32 = lane >> 2, l = lane & 3;
     const float *xrow = x + lane * 8;
     for (int sb = 0; sb < nsb; ++sb) {
       const unsigned char *blk = wrow + (size_t)sb * SB;
       const float d = __half2float(*(const __half *)blk);
-      if (FMT == INK2_IQ2XS) {
+      if (FMT == INK2_IQ2XXS) {
+        // k_iq2xxs_gemv's lane term (llama.cpp dequantize_block_iq2_xxs).
+        const unsigned short *qs = (const unsigned short *)(blk + 2);
+        const unsigned int aux1 = (unsigned int)qs[4 * ib32 + 2] | ((unsigned int)qs[4 * ib32 + 3] << 16);
+        const float db = d * (0.5f + (float)(aux1 >> 28)) * 0.25f;
+        const unsigned char signs = fcuda_ksigns_iq2xs[(aux1 >> (7 * l)) & 127];
+        sum = fmaf(db, fcuda_iq_dot8(fcuda_iq2xxs_grid[blk[2 + 8 * ib32 + l]], signs, xrow + (size_t)sb * 256), sum);
+      } else if (FMT == INK2_IQ2XS) {
         const unsigned short qv = ((const unsigned short *)(blk + 2))[4 * ib32 + l];
         const unsigned char sc = blk[66 + ib32];
         const float db = d * (0.5f + (float)(l < 2 ? (sc & 0x0f) : (sc >> 4))) * 0.25f;
@@ -2167,7 +2212,8 @@ extern "C" int fcuda_ink2_softcap_argmax_seq(float *logits, int n, long long ld,
 }
 
 // fmt: 0 NVFP4 (scales = the stacked E4M3 scale plane), 1 IQ2_XS, 2 IQ2_S, 3 IQ3_XXS,
-// 4 IQ3_S, 5 IQ4_NL (in = padded K), 6 Q3_K, 7 IQ4_XS. Returns cudaErrorInvalidValue for an unknown format.
+// 4 IQ3_S, 5 IQ4_NL (in = padded K), 6 Q3_K, 7 IQ4_XS, 8 IQ2_XXS, 9 IQ1_M. Returns
+// cudaErrorInvalidValue for an unknown format.
 extern "C" int fcuda_ink2_expert_gemv_ptrs(int fmt, const uint8_t *W, const uint8_t *const *Wptrs,
                                             const uint8_t *scales, const int *ids,
                                             const float *X, int xStride, float *Y, int k, int rows, int in,
@@ -2205,6 +2251,13 @@ extern "C" int fcuda_ink2_expert_gemv_ptrs(int fmt, const uint8_t *W, const uint
   case INK2_IQ4NL:
     if (!Wptrs && ink2_expert_iq4nl_v3(W, ids, X, xStride, Y, k, rows, in, escale, situW, beta, lb)) break;
     FCUDA_TS("k_ink2_expert_iq", iqgrid, k_ink2_expert_iq<INK2_IQ4NL><<<iqgrid, 256, in * sizeof(float), g_stream>>>(W, Wptrs, ids, X, xStride, Y, rows, in, escale, situW, beta, lb));
+    break;
+  case INK2_IQ2XXS:
+    if (!Wptrs && ink2_expert_iq_v3(fmt, W, ids, X, xStride, Y, k, rows, in, escale, situW, beta, lb)) break;
+    FCUDA_TS("k_ink2_expert_iq", iqgrid, k_ink2_expert_iq<INK2_IQ2XXS><<<iqgrid, 256, in * sizeof(float), g_stream>>>(W, Wptrs, ids, X, xStride, Y, rows, in, escale, situW, beta, lb));
+    break;
+  case INK2_IQ1M:
+    FCUDA_TS("k_ink2_expert_iq", iqgrid, k_ink2_expert_iq<INK2_IQ1M><<<iqgrid, 256, in * sizeof(float), g_stream>>>(W, Wptrs, ids, X, xStride, Y, rows, in, escale, situW, beta, lb));
     break;
   case INK2_IQ4XS:
     FCUDA_TS("k_ink2_expert_iq", iqgrid, k_ink2_expert_iq<INK2_IQ4XS><<<iqgrid, 256, in * sizeof(float), g_stream>>>(W, Wptrs, ids, X, xStride, Y, rows, in, escale, situW, beta, lb));

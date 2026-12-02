@@ -115,6 +115,9 @@ func (c *cudaBackend) Ink2MatVec(w Tensor, x, y Ink2Ref) error {
 	case IQ2_XXS, IQ2_XS, IQ1_M, IQ4_NL, IQ2_S, IQ3_XXS, IQ3_S:
 		cudaIQGEMV(w.Dtype, wb, xp, yp, out, in, 1)
 		return nil
+	case Q2_0:
+		C.fcuda_q2_0_matmul_f32((*C.uint8_t)(wb.ptr), (*C.float)(wb.scales), xp, yp, C.int(out), C.int(in), 1, C.int(w.Quant.Block))
+		return nil
 	default:
 		return fmt.Errorf("cuda inkling2 matvec: unsupported weight dtype %s", w.Dtype)
 	}
@@ -131,8 +134,23 @@ func (c *cudaBackend) Ink2MatVecQ8(w Tensor, x, gate, q Ink2Ref, quantize bool, 
 		c.ink2Ptr(q), ink2Bool(quantize), c.ink2F(y), C.int(w.Shape[0]), C.int(w.Shape[1]), C.int(w.Quant.Block)))
 }
 
-//enumlint:exempt the expert kernel only has format ids for these eight dtypes; every other dtype is absent from the table and takes the dense path, so the map is partial by design
-var ink2ExpertFormat = map[Dtype]C.int{NVFP4: 0, IQ2_XS: 1, IQ2_S: 2, IQ3_XXS: 3, IQ3_S: 4, IQ4_NL: 5, Q3_K: 6, IQ4_XS: 7}
+// ink2ExpertFormat maps a stacked routed-expert dtype to the INK2_* format id of the
+// indexed CUDA kernels (inkling2_loop.cuh). Ids 10 (Q2_0) and 11 (IQ1_S) are reserved.
+//
+//enumlint:exempt the expert kernel only has format ids for these dtypes; every other dtype is absent from the table and takes the dense path, so the map is partial by design
+var ink2ExpertFormat = map[Dtype]C.int{NVFP4: 0, IQ2_XS: 1, IQ2_S: 2, IQ3_XXS: 3, IQ3_S: 4, IQ4_NL: 5, Q3_K: 6, IQ4_XS: 7,
+	IQ2_XXS: 8, IQ1_M: 9}
+
+// ink2PExpertMMQ reports whether the grouped-prefill MMQ v2 kernel
+// (fcuda_ink2p_expert_iq_v2) decodes dt; other indexed formats take the float
+// grouped kernel fcuda_ink2p_expert_iq.
+func ink2PExpertMMQ(dt Dtype) bool {
+	switch dt {
+	case IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL, Q3_K:
+		return true
+	}
+	return false
+}
 
 func (c *cudaBackend) Ink2ExpertMatVec(stack Tensor, expertRows int, ids, x Ink2Ref, xStride int, y Ink2Ref, k int, scale Ink2Ref, situ *Ink2Situ) (bool, error) {
 	f, ok := ink2ExpertFormat[stack.Dtype]

@@ -745,12 +745,38 @@ static __device__ __forceinline__ void ink2p_iq_decode(const unsigned char *blk,
     o1 = o0 + 16;
     return;
   }
+  if (FMT == INK2_IQ1M) {
+    // llama.cpp dequantize_block_iq1_m (MIT), lane (ib, il) -> weights lane*8 .. +7.
+    const int ib = lane >> 2, il = lane & 3, ib16 = 2 * ib + il / 2;
+    const unsigned char *qs = blk, *qh = blk + 32;
+    const unsigned short *sc = (const unsigned short *)(blk + 48);
+    const unsigned short scale = (sc[0] >> 12) | ((sc[1] >> 8) & 0x00f0) | ((sc[2] >> 4) & 0x0f00) | (sc[3] & 0xf000);
+    const float d = __half2float(__ushort_as_half(scale)) * (float)(2 * ((sc[ib16 / 4] >> 3 * (ib16 % 4)) & 0x7) + 1);
+    const float delta = qh[2 * ib + il / 2] & (0x08 << 4 * (il % 2)) ? -1.f - FCUDA_IQ1M_DELTA : -1.f + FCUDA_IQ1M_DELTA;
+    unsigned int grid32[2];
+    grid32[0] = fcuda_iq1s_grid_gpu[qs[4 * ib + il] | (((qh[2 * ib + il / 2] >> 4 * (il % 2)) & 7) << 8)];
+    grid32[1] = (grid32[0] >> 4) & 0x0f0f0f0f;
+    grid32[0] &= 0x0f0f0f0f;
+    const signed char *q = (const signed char *)grid32;
+#pragma unroll
+    for (int j = 0; j < 8; ++j) w[j] = d * ((float)q[j] + delta);
+    o0 = lane * 8;
+    o1 = o0 + 4;
+    return;
+  }
   const int ib32 = lane >> 2, l = lane & 3;
   const float d = __half2float(*(const __half *)blk);
   unsigned long long grid;
   unsigned char signs;
   float db;
-  if (FMT == INK2_IQ2XS) {
+  if (FMT == INK2_IQ2XXS) {
+    // llama.cpp dequantize_block_iq2_xxs (MIT): 4 grid bytes, then 4x7-bit signs + 4-bit scale.
+    const unsigned short *qs = (const unsigned short *)(blk + 2);
+    const unsigned int aux1 = (unsigned int)qs[4 * ib32 + 2] | ((unsigned int)qs[4 * ib32 + 3] << 16);
+    db = d * (0.5f + (float)(aux1 >> 28)) * 0.25f;
+    grid = fcuda_iq2xxs_grid[blk[2 + 8 * ib32 + l]];
+    signs = fcuda_ksigns_iq2xs[(aux1 >> (7 * l)) & 127];
+  } else if (FMT == INK2_IQ2XS) {
     const unsigned short qv = ((const unsigned short *)(blk + 2))[4 * ib32 + l];
     const unsigned char sc = blk[66 + ib32];
     db = d * (0.5f + (float)(l < 2 ? (sc & 0x0f) : (sc >> 4))) * 0.25f;
@@ -792,7 +818,7 @@ __global__ void __launch_bounds__(INK2P_IQ_THREADS) k_ink2p_expert_iq(const unsi
                                                                      const int *ntiles, const float *X, int xDiv,
                                                                      int xStride, float *Y, int rows, int in,
                                                                      const float *escale) {
-  constexpr int SB = FMT == INK2_IQ2XS ? 74 : FMT == INK2_IQ2S ? 82 : FMT == INK2_IQ3XXS ? 98 : (FMT == INK2_IQ3S || FMT == INK2_Q3K) ? 110 : FMT == INK2_IQ4XS ? 136 : 144;
+  constexpr int SB = Ink2ExpertSB<FMT>::SB;
   __shared__ __align__(16) float xs[INK2P_IQ_HALF][256];
   __shared__ int pairs[INK2P_NV_PAIRS];
   if ((int)blockIdx.y >= ntiles[0]) return;
@@ -1325,7 +1351,7 @@ extern "C" int fcuda_ink2p_expert_nvfp4(const uint8_t *W, const uint8_t *scales,
 }
 
 // Grouped IQ/Q3_K expert GEMM over bucketed pairs; fmt as fcuda_ink2_expert_gemv
-// (1..6). Returns cudaErrorInvalidValue for NVFP4 or an unknown format.
+// (1..9). Returns cudaErrorInvalidValue for NVFP4 or an unknown format.
 extern "C" int fcuda_ink2p_expert_iq(int fmt, const uint8_t *W, const int *offsets, const int *order, const int *tiles,
                                      const int *ntiles, int maxTiles, const float *X, int xDiv, int xStride, float *Y,
                                      int rows, int in, const float *escale) {
@@ -1341,6 +1367,8 @@ extern "C" int fcuda_ink2p_expert_iq(int fmt, const uint8_t *W, const int *offse
   case INK2_IQ4NL: INK2P_IQ_LAUNCH(INK2_IQ4NL); break;
   case INK2_IQ4XS: INK2P_IQ_LAUNCH(INK2_IQ4XS); break;
   case INK2_Q3K: INK2P_IQ_LAUNCH(INK2_Q3K); break;
+  case INK2_IQ2XXS: INK2P_IQ_LAUNCH(INK2_IQ2XXS); break;
+  case INK2_IQ1M: INK2P_IQ_LAUNCH(INK2_IQ1M); break;
   default: return (int)cudaErrorInvalidValue;
   }
 #undef INK2P_IQ_LAUNCH
