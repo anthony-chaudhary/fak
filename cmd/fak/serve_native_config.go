@@ -6,8 +6,10 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/agent"
+	"github.com/anthony-chaudhary/fak/internal/cohortbatch"
 	"github.com/anthony-chaudhary/fak/internal/compute"
 	"github.com/anthony-chaudhary/fak/internal/model"
 	"github.com/anthony-chaudhary/fak/internal/modelengine"
@@ -114,6 +116,12 @@ func serveNativeControlConfig(sf *serveFlags) nativeControlConfig {
 	if sf.nativeCompactHistoryBudget != nil {
 		compactBudget = *sf.nativeCompactHistoryBudget
 	}
+	genericDenseCohort := sf.nativeGenericDenseCohort != nil && *sf.nativeGenericDenseCohort
+	coalesceGap, coalesceMaxWait := time.Duration(0), time.Duration(0)
+	if genericDenseCohort {
+		coalesceGap = cohortbatch.DefaultGap
+		coalesceMaxWait = cohortbatch.DefaultMaxWait
+	}
 	return nativeControlConfig{
 		Planner: agent.InKernelPlannerConfig{
 			QwenQ4KPrefillChunkTokens: *sf.nativeQwenQ4KPrefillChunk,
@@ -132,13 +140,38 @@ func serveNativeControlConfig(sf *serveFlags) nativeControlConfig {
 			// devMu (fak#13263). This is the structural gate only: the coalescer's
 			// device half (Q4_K hybrid with Metal or an exact backend batch capability) decides at run time,
 			// and a non-eligible model falls back to the byte-identical serial loop.
-			BatchDecode: true,
+			BatchDecode:          true,
+			CoalesceGap:          coalesceGap,
+			CoalesceMaxWait:      coalesceMaxWait,
+			CoalesceGenericDense: genericDenseCohort,
+			UseModelCohortEngine: genericDenseCohort,
 		},
 		V41PrefillSumReadback: sf.nativeV41PrefillSumReadback != nil && *sf.nativeV41PrefillSumReadback,
 		Qwen35SplitPrefill:    sf.qwen35SplitPrefill != nil && *sf.qwen35SplitPrefill,
 		PrefixProfile:         *sf.nativePrefixProfile,
 		VulkanQ4KProfile:      *sf.vulkanQ4KProfile,
 		VulkanStageQ4K:        *sf.vulkanStageQ4K,
+	}
+}
+
+func validateServeGenericDenseCohort(sf *serveFlags, m *model.Model, backend compute.Backend, metal bool) error {
+	if sf == nil || sf.nativeGenericDenseCohort == nil || !*sf.nativeGenericDenseCohort {
+		return nil
+	}
+	const requirement = "--native-generic-dense-cohort requires a loaded host-CPU PreNorm dense Q8 model covered by the generic batch fast path"
+	switch {
+	case m == nil:
+		return fmt.Errorf("%s (no in-kernel model is loaded)", requirement)
+	case backend != nil:
+		return fmt.Errorf("%s (--backend is not yet witnessed)", requirement)
+	case metal:
+		return fmt.Errorf("%s (Metal is not yet witnessed)", requirement)
+	case serveKVPrecision() != compute.KVPrecisionF32:
+		return fmt.Errorf("%s (requires f32 KV storage)", requirement)
+	case !model.BatchDecodeFastPathOK(m.Cfg, true):
+		return fmt.Errorf("%s (model shape is unsupported)", requirement)
+	default:
+		return nil
 	}
 }
 

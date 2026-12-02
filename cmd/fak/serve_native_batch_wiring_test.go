@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"flag"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/agent"
+	"github.com/anthony-chaudhary/fak/internal/cohortbatch"
 	fakmodel "github.com/anthony-chaudhary/fak/internal/model"
 )
 
@@ -15,10 +17,10 @@ import (
 // native planner config. Only the native-control flags that feed the planner are
 // registered, so the test drives the REAL serveNativeControlConfig seam rather
 // than a hand-built InKernelPlannerConfig.
-func serveFlagsForBatchWiring(t *testing.T) *serveFlags {
+func serveFlagsForBatchWiring(t *testing.T, args ...string) *serveFlags {
 	t.Helper()
 	fs, sf := newServeFlagSet()
-	if err := fs.Parse(nil); err != nil {
+	if err := fs.Parse(args); err != nil {
 		t.Fatalf("parse serve flags: %v", err)
 	}
 	return sf
@@ -136,6 +138,78 @@ func TestServePlannerCoalescesConcurrentTurns(t *testing.T) {
 	if len(cohorts) != 1 {
 		t.Fatalf("serve fan-out split across %d cohorts (%v), want one shared cohort", len(cohorts), cohorts)
 	}
+}
+
+func serveBatchDenseModel() *fakmodel.Model {
+	m := fakmodel.NewSynthetic(fakmodel.Config{
+		HiddenSize:        32,
+		NumLayers:         2,
+		NumHeads:          4,
+		NumKVHeads:        2,
+		HeadDim:           8,
+		IntermediateSize:  64,
+		VocabSize:         320,
+		RMSNormEps:        1e-5,
+		RopeTheta:         10000,
+		TieWordEmbeddings: true,
+		EOSTokenID:        -1,
+	})
+	m.Quantize()
+	return m
+}
+
+func TestServeGenericDenseCohortProductionConfig(t *testing.T) {
+	t.Setenv("FAK_UP_KV_PRECISION", "")
+	t.Run("default off", func(t *testing.T) {
+		sf := serveFlagsForBatchWiring(t)
+		cfg := serveNativePlannerConfig(sf)
+		if cfg.CoalesceGenericDense || cfg.UseModelCohortEngine || cfg.CoalesceGap != 0 || cfg.CoalesceMaxWait != 0 {
+			t.Fatalf("default generic cohort config = enabled:%t gap:%s max:%s, want disabled zeros", cfg.CoalesceGenericDense, cfg.CoalesceGap, cfg.CoalesceMaxWait)
+		}
+		if err := validateServeGenericDenseCohort(sf, nil, nil, true); err != nil {
+			t.Fatalf("default-off validation changed existing serve admission: %v", err)
+		}
+	})
+
+	t.Run("enabled", func(t *testing.T) {
+		sf := serveFlagsForBatchWiring(t, "--native-generic-dense-cohort")
+		cfg := serveNativePlannerConfig(sf)
+		if !cfg.CoalesceGenericDense || !cfg.UseModelCohortEngine || cfg.CoalesceGap != cohortbatch.DefaultGap || cfg.CoalesceMaxWait != cohortbatch.DefaultMaxWait {
+			t.Fatalf("enabled generic cohort config = enabled:%t gap:%s max:%s", cfg.CoalesceGenericDense, cfg.CoalesceGap, cfg.CoalesceMaxWait)
+		}
+		if err := validateServeGenericDenseCohort(sf, serveBatchDenseModel(), nil, false); err != nil {
+			t.Fatalf("eligible production config refused: %v", err)
+		}
+	})
+
+	t.Run("non-f32 KV fails loud", func(t *testing.T) {
+		t.Setenv("FAK_UP_KV_PRECISION", "q8_0")
+		sf := serveFlagsForBatchWiring(t, "--native-generic-dense-cohort")
+		err := validateServeGenericDenseCohort(sf, serveBatchDenseModel(), nil, false)
+		if err == nil || !strings.Contains(err.Error(), "requires f32 KV storage") {
+			t.Fatalf("validation error = %v, want f32 KV refusal", err)
+		}
+	})
+
+	t.Run("unsupported fails loud", func(t *testing.T) {
+		sf := serveFlagsForBatchWiring(t, "--native-generic-dense-cohort")
+		for name, tc := range map[string]struct {
+			model *fakmodel.Model
+			metal bool
+			want  string
+		}{
+			"no model":          {want: "no in-kernel model"},
+			"unsupported shape": {model: &fakmodel.Model{Cfg: fakmodel.Config{BlockTopology: fakmodel.PreNorm, DenseMLP: true}}, want: "model shape is unsupported"},
+			"metal":             {model: serveBatchDenseModel(), metal: true, want: "Metal is not yet witnessed"},
+		} {
+			t.Run(name, func(t *testing.T) {
+				err := validateServeGenericDenseCohort(sf, tc.model, nil, tc.metal)
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("validation error = %v, want diagnostic containing %q", err, tc.want)
+				}
+			})
+		}
+	})
 }
 
 // TestServePlannerBatchDecodeReceiptSeam is a compile-time guard: the serve flag

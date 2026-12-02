@@ -159,6 +159,7 @@ type serveFlags struct {
 	contextBudgetTokens          *int
 	nativeContextTokens          *int
 	nativeCompactHistoryBudget   *int
+	nativeGenericDenseCohort     *bool
 	resetOnBudget                *bool
 	cpuOffloadExperts            *bool
 	nCPUMoE                      *string
@@ -388,6 +389,7 @@ func newServeFlagSet() (*flag.FlagSet, *serveFlags) {
 	sf.sloTPOTMS = fs.Float64("slo-tpot-ms", 0, "with --fit auto: per-token latency ceiling in milliseconds the chosen batch must hold (0 = unconstrained)")
 	sf.sloTTFTMS = fs.Float64("slo-ttft-ms", 0, "with --fit auto: time-to-first-token ceiling in milliseconds the chosen context must hold (0 = unconstrained)")
 	sf.nativeCompactHistoryBudget = fs.Int("native-compact-history-budget", 0, "on the NATIVE (in-kernel) wire: compact old conversation turns down to this resident-token budget before tokenization, so a transcript that outgrows the resolved window is SHRUNK and served instead of refused with HTTP 400 context_length_exceeded. 0 = derive from the resolved --native-context-tokens window as (window - 32000 output reserve) * 60%, so a 1M-declared model is neither flattened to the 48k passthrough default nor allowed to treat the raw cap as a target (docs/long-context-defaults.md). Distinct from --compact-history-budget, which is Anthropic-passthrough-only.")
+	sf.nativeGenericDenseCohort = fs.Bool("native-generic-dense-cohort", false, "opt a supported host-CPU PreNorm dense Q8 model into adaptive continuous-batch decode coalescing. Default off; unsupported shapes, --backend, and Metal fail startup loud instead of silently serving serially.")
 	sf.resetOnBudget = fs.Bool("reset-on-budget", false, "on context-budget exhaustion, re-arm the continuation trace with a carryover seed and continue transparently instead of returning 409 (requires --context-budget-tokens)")
 	sf.executionPolicy = fs.String(serveExecutionPolicyFlag, serveExecutionPolicyProduction, "production (default) keeps every GFX1151 device-only refusal. bringup admits a recorded host/offload path on a device-memory backend or Strix Halo only when "+ServeBringupDedicatedEnv+" names the served --model (a bring-up-dedicated node); each refusal it lifts is logged on stderr and listed under /healthz execution_policy.bypassed. bringup without that dedication refuses with "+ExecutionPolicyNotDedicated+".")
 	sf.cpuOffloadExperts = fs.Bool("cpu-offload-experts", false, "with --gguf --backend: keep the MoE expert GEMMs on host RAM while dense projections + router + attention run on the device — the `--n-cpu-moe` hybrid that lets a model whose experts dwarf VRAM (e.g. GLM-5.2 Q4 ~424GB experts) serve at all on a smaller VRAM pool. The device load uses the memory-lean Q8 quantize-at-load path when the backend advertises quantized upload; otherwise it falls back to F32 weights until that backend implements UploadDtype.")

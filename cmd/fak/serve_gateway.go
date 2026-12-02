@@ -53,6 +53,9 @@ func (rt *serveRuntime) buildGateway(sf *serveFlags) (result *gateway.DurableCon
 			return nil, err
 		}
 	}
+	if err := validateServeGenericDenseCohort(sf, rt.inKernelModel, rt.chatBackend, rt.useMetal); err != nil {
+		return nil, err
+	}
 	// Resolve the optional model-routing policy. Off by default: an empty --route-manifest
 	// leaves routeMan nil, so gateway.New gets a nil RouteManifest and Engine stays unset —
 	// byte-for-byte the pre-routing behavior. A malformed file fails loud here rather than

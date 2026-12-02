@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math/rand"
 	randv2 "math/rand/v2"
 	"sort"
 	"strings"
@@ -199,6 +200,11 @@ type InKernelPlanner struct {
 	coalesceClock        cohortbatch.Clock
 	coalesceNotify       chan struct{}
 	coalesceGenericDense bool
+	// genericDenseCohort is the model-owned continuous-batching engine selected by
+	// the explicit generic-dense opt-in. nil preserves the historical planner
+	// coalescer and every default-off serve byte-for-byte.
+	genericDenseCohort    *model.CohortEngine
+	genericDenseCohortErr error
 
 	reqMemMu      sync.Mutex
 	lastReqMemory RequestMemoryStats
@@ -500,6 +506,42 @@ func (p *InKernelPlanner) requestSampleSeed(ctx context.Context, temp float64) i
 	return p.nextSeedlessSampleSeed()
 }
 
+// genericDenseCohortSampler lifts the ordinary served sampling controls into one
+// request-local CohortEngine callback. A completely unmodified greedy request
+// returns nil so the model engine's mixed greedy/sampled contract remains real,
+// rather than labelling every row sampled while merely calling argmax.
+func (p *InKernelPlanner) genericDenseCohortSampler(ctx context.Context, promptTokens int, temp, topP float64, topK int, logitBias model.LogitBias, freqPenalty, presPenalty float64) func([]float32) (int, error) {
+	minP := nativeMinPFromContext(ctx)
+	if temp <= 0 && topP == 0 && topK <= 0 && minP == 0 && len(logitBias) == 0 && freqPenalty == 0 && presPenalty == 0 {
+		return nil
+	}
+	rng := rand.New(rand.NewSource(p.requestSampleSeed(ctx, temp)))
+	targetSampleKey, targetSampleKeyed := nativeTargetSampleSeedFromContext(ctx)
+	var counts []int32
+	var sampling samplerWorkspace
+	generated := 0
+	return func(logits []float32) (int, error) {
+		if counts == nil && (freqPenalty != 0 || presPenalty != 0) {
+			counts = make([]int32, len(logits))
+		}
+		var next int
+		if targetSampleKeyed && temp > 0 {
+			coin := model.KeyedUniform64(targetSampleKey, model.DomainTargetSample, promptTokens+generated)
+			next = sampleLogitsWithPenaltyCoreWS(logits, temp, topP, topK, minP, logitBias, freqPenalty, presPenalty, counts, nil, coin, true, &sampling)
+		} else {
+			next = sampleLogitsWithPenaltyCoreWS(logits, temp, topP, topK, minP, logitBias, freqPenalty, presPenalty, counts, rng, 0, false, &sampling)
+		}
+		if sampling.nonFinite {
+			return 0, ErrNonFiniteLogits
+		}
+		if counts != nil && next >= 0 && next < len(counts) {
+			counts[next]++
+		}
+		generated++
+		return next, nil
+	}
+}
+
 // validateNativeSamplingParams refuses sampling fields the native decode lanes
 // cannot honor, before any model work or stream commit.
 func validateNativeSamplingParams(sp SampleParams) error {
@@ -528,6 +570,9 @@ func (p *InKernelPlanner) validateV41EngramLookAhead() error {
 }
 
 func (p *InKernelPlanner) Complete(ctx context.Context, messages []Message, tools []ToolDef, opts ...SampleOpt) (comp *Completion, err error) {
+	if p != nil && p.genericDenseCohortErr != nil {
+		return nil, p.genericDenseCohortErr
+	}
 	if err := p.validateV41EngramLookAhead(); err != nil {
 		return nil, err
 	}
@@ -794,7 +839,7 @@ func (p *InKernelPlanner) completeResolvedNative(ctx context.Context, messages [
 		// Flash is target-only and opt-in; unsupported exact layouts retain the
 		// lease through ordinary fallback, and never silently suppress speculation.
 		complete := false
-		coalesced := prepared.multimodal == nil && p.dflash2 == nil && (p.coalescesQwenDecode() || p.coalescesGenericDenseDecode())
+		coalesced := prepared.multimodal == nil && p.dflash2 == nil && (p.coalescesQwenDecode() || p.genericDenseCohort == nil && p.coalescesGenericDenseDecode())
 		coalesceKind := inKernelCoalesceQwen
 		if !coalesced && p.batchDecode && p.backend != nil && p.m.Cfg.IsDeepSeekV41() &&
 			p.speculativeEngine == nil && !p.vulkanMTP && p.vulkanMTPDraftFactory == nil && p.MetalMTPCoordinator() == nil {
@@ -879,6 +924,25 @@ func (p *InKernelPlanner) completeResolvedNative(ctx context.Context, messages [
 				}
 			}
 			generate := func(runCtx context.Context) (inKernelGenerateResult, error) {
+				if p.genericDenseCohort != nil && measurement == nil && prepared.multimodal == nil &&
+					structured == nil && thinking == nil && p.dflash2 == nil && p.speculativeEngine == nil &&
+					!p.vulkanMTP && p.vulkanMTPDraftFactory == nil && p.MetalMTPCoordinator() == nil {
+					sample := p.genericDenseCohortSampler(runCtx, len(ids), temp, topP, topK, logitBias, freqPenalty, presPenalty)
+					// The cohort callback reports whether to continue. The planner emitter reports when to stop.
+					generation, err := p.genericDenseCohort.Generate(runCtx, model.CohortRequest{
+						Prompt:    ids,
+						MaxTokens: maxNew,
+						Stops:     stops,
+						Sample:    sample,
+					}, func(next int) bool { return !emit(next) })
+					return inKernelGenerateResult{
+						gen:       generation.Generated,
+						promptTok: len(ids),
+						prefillS:  generation.PrefillSeconds,
+						decodeS:   generation.DecodeSeconds,
+						stopped:   generation.Stopped,
+					}, err
+				}
 				if p.dflash2 != nil {
 					return p.generateDFlash2(runCtx, ids, maxNew, func(tokens []int) (dflash2StopPreview, error) {
 						return previewDFlash2Stop(tokens, stops, scanner, p.tok.Decode)

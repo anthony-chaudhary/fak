@@ -13,6 +13,7 @@ import (
 	"time"
 	"weak"
 
+	"github.com/anthony-chaudhary/fak/internal/cohortbatch"
 	"github.com/anthony-chaudhary/fak/internal/compute"
 	"github.com/anthony-chaudhary/fak/internal/model"
 	"github.com/anthony-chaudhary/fak/internal/radixkv"
@@ -134,6 +135,8 @@ type InKernelPlannerConfig struct {
 	// model.BatchDecodeFastPathOK into the continuous-batch decode coalescer
 	// alongside BatchDecode=true. False preserves Qwen/V4.1-only coalescing.
 	CoalesceGenericDense bool
+	// UseModelCohortEngine selects the model-owned engine for an enabled generic dense cohort.
+	UseModelCohortEngine bool
 }
 
 // NewInKernelPlannerWithConfig is the explicit configuration constructor for native planning.
@@ -298,6 +301,30 @@ func NewInKernelPlannerWithConfig(m *model.Model, tok *tokenizer.Tokenizer, mode
 		ext.mu.Lock()
 		ext.sessions[radixSessionID] = gen
 		ext.mu.Unlock()
+	}
+	if cfg.CoalesceGenericDense && cfg.UseModelCohortEngine {
+		switch {
+		case !cfg.BatchDecode:
+			p.genericDenseCohortErr = errors.New("agent: CoalesceGenericDense requires BatchDecode")
+		case m == nil:
+			p.genericDenseCohortErr = errors.New("agent: CoalesceGenericDense requires a loaded model")
+		case backend != nil || metal:
+			p.genericDenseCohortErr = errors.New("agent: generic dense cohorts support host CPU only")
+		case p.kvPrecision != "" && p.kvPrecision != model.KVPrecisionFP32:
+			p.genericDenseCohortErr = errors.New("agent: generic dense cohorts require f32 KV storage")
+		case !model.BatchDecodeFastPathOK(m.Cfg, p.quant):
+			p.genericDenseCohortErr = errors.New("agent: CoalesceGenericDense model shape is not covered by the shared dense batch path")
+		default:
+			p.genericDenseCohort = model.NewCohortEngine(m, model.CohortEngineConfig{
+				Admission: cohortbatch.AdmissionConfig{
+					Gap:      cfg.CoalesceGap,
+					MaxWait:  cfg.CoalesceMaxWait,
+					MaxWidth: inKernelDecodeCohortMax,
+				},
+				ContextTokens: cfg.ContextTokens,
+				Quant:         p.quant,
+			})
+		}
 	}
 	return p
 }
@@ -793,6 +820,9 @@ func (p *InKernelPlanner) Close() {
 	}
 	if runner != nil {
 		runner.Close()
+	}
+	if p.genericDenseCohort != nil {
+		_ = p.genericDenseCohort.Close()
 	}
 	if p.tree != nil && len(sids) > 0 {
 		p.mu.Lock()
