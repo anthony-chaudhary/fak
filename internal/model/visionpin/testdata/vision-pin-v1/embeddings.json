@@ -1,0 +1,1 @@
+{"schema":"fak.vision-expected-embeddings.v1","image_ids":["synthetic-checker-2x2"],"vectors":[[1.0,0.0,-1.0,0.5]],"provenance":"Deterministic synthetic image and reference embedding for pin contract tests."}

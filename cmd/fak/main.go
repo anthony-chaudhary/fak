@@ -987,6 +987,8 @@ func dispatchPrimaryVerb(name string, args []string, start time.Time, verb *stri
 		cmdPreflight(args)
 	case "validate":
 		cmdValidate(args)
+	case "vision":
+		cmdVision(args)
 	case "llms-full":
 		cmdLLMSFull(args)
 	case "attest":

@@ -504,6 +504,7 @@ var verbManifest = []Verb{
 	{Name: "value-chain", Synopsis: "audit a value-chain manifest against observed artifacts and evidence", Lane: "cmd"},
 	{Name: "vcache", Synopsis: "the virtual provider-cache status/proof surface (status/prove/prove-telemetry)", Lane: "cmd"},
 	{Name: "version", Synopsis: "print the fak version", Aliases: []string{"-v", "--version"}, Lane: "cmd"},
+	{Name: "vision", Synopsis: "verify an immutable vision eval-set manifest and report its pin receipt", Lane: "cmd"},
 	{Name: "waiting", Synopsis: "the waiting-on-human queue: fold blocked-on-operator loop events into tickets ranked by cost-of-delay", Lane: "cmd"},
 	{Name: "watchdog", Synopsis: "operator surface over fak's default watchdog monitors: status (probe + heal-state) / heal (restart dead)", Lane: "cmd"},
 	{Name: "watchdog-audit-health", Synopsis: "report whether the resume-watchdog audit loop is alive and productive", Lane: "cmd"},
