@@ -31,11 +31,11 @@ func TestConceptApplyWritesCleanPlanThroughExecutor(t *testing.T) {
 	if err != nil {
 		t.Fatalf("apply: %v", err)
 	}
-	if receipt == nil || receipt.Status != ConceptStatusApplied {
-		t.Fatalf("want APPLIED receipt, got %+v", receipt)
+	if receipt == nil || receipt.Status != ExecuteStatusExecuted {
+		t.Fatalf("want EXECUTED receipt, got %+v", receipt)
 	}
-	if receipt.Pushed {
-		t.Fatalf("apply must not report a publish: %+v", receipt)
+	if !receipt.Pushed || fx.remoteHead(t) != receipt.NewHEAD {
+		t.Fatalf("clean merge must be published to the remote branch: pushed=%v remote=%s new=%s", receipt.Pushed, fx.remoteHead(t), receipt.NewHEAD)
 	}
 	requireFile(t, fx.dir, "docs/a.txt", "A2")
 	requireFile(t, fx.dir, "docs/b.txt", "B2")
@@ -82,7 +82,7 @@ func TestConceptApplyResumesInterruptedReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	receipt, err := applyExecutor(fx.dir, receiptDir, &fx.in, nil).Execute(context.Background(), fx.packet())
-	if err != nil || receipt == nil || receipt.Status != ConceptStatusApplied {
+	if err != nil || receipt == nil || receipt.Status != ExecuteStatusExecuted {
 		t.Fatalf("resume: receipt=%+v err=%v", receipt, err)
 	}
 	requireFile(t, fx.dir, "docs/a.txt", "SENTINEL")
@@ -197,4 +197,213 @@ func TestConceptApplyRecordsReceiptBeforeFirstWrite(t *testing.T) {
 		t.Fatalf("no path may be marked applied before the first write: %+v", rec.Entries)
 	}
 	requireFile(t, fx.dir, "docs/a.txt", "a1")
+}
+
+// remoteHead resolves the fixture's branch on the local bare origin.
+func (r applyRepo) remoteHead(t *testing.T) string {
+	t.Helper()
+	return strings.TrimSpace(gitOutput(t, r.remote, "rev-parse", "refs/heads/"+r.branch))
+}
+
+// publishExecutor builds the guarded executor with the apply opt-in and a verification
+// waiver hook. A nil waiver means no acknowledged obligation is configured.
+func publishExecutor(repo, receiptDir string, in *ConceptUnionInput, waiver VerificationWaiverFunc) *PacketExecutor {
+	return NewPacketExecutor(ExecuteOptions{
+		Repo:               repo,
+		ConceptUnion:       in,
+		ConceptApply:       true,
+		ConceptReceiptDir:  receiptDir,
+		VerificationWaiver: waiver,
+	})
+}
+
+// Regression (#14090 slice 8, DoD 4): a clean concept merge is published through the
+// executor's SafePush. The remote branch then holds the merge commit, and the remote
+// readback proves both parents are ancestors and every non-generated blob is preserved.
+func TestConceptPublishPushesMergeAndReadsBackRemote(t *testing.T) {
+	fx := newApplyRepo(t, t.TempDir(), applyRepoOptions{})
+	receipt, err := applyExecutor(fx.dir, t.TempDir(), &fx.in, nil).Execute(context.Background(), fx.packet())
+	if err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	if receipt.Status != ExecuteStatusExecuted || !receipt.Pushed {
+		t.Fatalf("want EXECUTED pushed receipt, got %+v", receipt)
+	}
+	if got := fx.remoteHead(t); got != receipt.NewHEAD {
+		t.Fatalf("remote %s = %s, want merge %s", fx.branch, got, receipt.NewHEAD)
+	}
+	rb := receipt.RemoteReadback
+	if rb == nil || !rb.ParentsContained || !rb.BlobsPreserved || rb.BlobPaths != 2 {
+		t.Fatalf("remote readback must verify parents and both blobs: %+v", rb)
+	}
+}
+
+// Regression (#14090 slice 8, DoD 3): with required witnesses, an acknowledged waiver
+// that fails to record must refuse VERIFICATION_DEBT_UNACKNOWLEDGED before push. The
+// remote branch must not move.
+func TestConceptPublishRefusesDebtWhenWaiverFails(t *testing.T) {
+	fx := newApplyRepo(t, t.TempDir(), applyRepoOptions{})
+	packet := fx.packet()
+	packet.RequiredWitnesses = []string{"build check", "tests"}
+	waiverErr := errors.New("waiver hook refused")
+	receipt, err := publishExecutor(fx.dir, t.TempDir(), &fx.in, func(context.Context, VerificationWaiverRequest) error {
+		return waiverErr
+	}).Execute(context.Background(), packet)
+	if err == nil || receipt == nil || receipt.Reason != string(RefuseVerificationDebt) {
+		t.Fatalf("want %s refusal, got receipt=%+v err=%v", RefuseVerificationDebt, receipt, err)
+	}
+	if receipt.Pushed || receipt.Status == ExecuteStatusExecuted {
+		t.Fatalf("unacknowledged debt must not publish: %+v", receipt)
+	}
+	if got := fx.remoteHead(t); got != fx.head {
+		t.Fatalf("remote %s moved to %s before an acknowledged waiver", fx.branch, got)
+	}
+	// The local apply moved HEAD to the merge before the waiver refused. The receipt must
+	// record that HEAD went back to the pre-apply head, and the branch must not stay on
+	// the unpublished merge.
+	if receipt.PreHead != fx.head || receipt.HeadRestored != fx.head {
+		t.Fatalf("receipt must record pre-apply head %s restored: pre=%q restored=%q", fx.head, receipt.PreHead, receipt.HeadRestored)
+	}
+	if got := strings.TrimSpace(gitOutput(t, fx.dir, "rev-parse", "HEAD")); got != fx.head {
+		t.Fatalf("local HEAD %s after refused waiver, want pre-apply head %s", got, fx.head)
+	}
+	if !strings.Contains(receipt.Detail, "HEAD restored to "+fx.head) {
+		t.Fatalf("receipt detail must name the restored head: %q", receipt.Detail)
+	}
+}
+
+// Regression (#14090 slice 8, DoD 3): an acknowledged waiver binds the merge SHA and the
+// deferred checks, then the merge proceeds to push. The receipt lists the checks as
+// deferred and never reports them as run or passed.
+func TestConceptPublishBindsMergeAndDefersChecks(t *testing.T) {
+	fx := newApplyRepo(t, t.TempDir(), applyRepoOptions{})
+	packet := fx.packet()
+	packet.RequiredWitnesses = []string{"build check", "tests"}
+	var bound VerificationWaiverRequest
+	receipt, err := publishExecutor(fx.dir, t.TempDir(), &fx.in, func(_ context.Context, req VerificationWaiverRequest) error {
+		bound = req
+		return nil
+	}).Execute(context.Background(), packet)
+	if err != nil {
+		t.Fatalf("acknowledged waiver must proceed: %v", err)
+	}
+	if receipt.Status != ExecuteStatusExecuted || !receipt.Pushed {
+		t.Fatalf("want EXECUTED pushed receipt, got %+v", receipt)
+	}
+	if bound.MergeSHA == "" || bound.MergeSHA != receipt.NewHEAD {
+		t.Fatalf("waiver bound merge %q, want %q", bound.MergeSHA, receipt.NewHEAD)
+	}
+	const want = "build check,tests"
+	if got := strings.Join(bound.Witnesses, ","); got != want {
+		t.Fatalf("waiver bound witnesses %q, want %q", got, want)
+	}
+	if got := strings.Join(receipt.DeferredChecks, ","); got != want {
+		t.Fatalf("receipt deferred checks %q, want %q", got, want)
+	}
+	if receipt.VerificationWaiver != ConceptVerificationWaiverKind {
+		t.Fatalf("receipt waiver kind %q, want %q", receipt.VerificationWaiver, ConceptVerificationWaiverKind)
+	}
+	if !strings.Contains(receipt.Detail, "deferred (not run, not passed): build check, tests") {
+		t.Fatalf("receipt must mark checks deferred, never passed: %q", receipt.Detail)
+	}
+	if got := fx.remoteHead(t); got != receipt.NewHEAD {
+		t.Fatalf("remote %s = %s, want merge %s", fx.branch, got, receipt.NewHEAD)
+	}
+}
+
+// Regression (#14090 slice 8): a remote branch that moved to a commit the merge does not
+// contain must not be overwritten. The receipt reports no publish.
+func TestConceptPublishRefusesDivergedRemote(t *testing.T) {
+	fx := newApplyRepo(t, t.TempDir(), applyRepoOptions{})
+	peer := strings.TrimSpace(gitOutput(t, fx.dir, "commit-tree", strings.TrimSpace(gitOutput(t, fx.dir, "rev-parse", "HEAD^{tree}")), "-p", fx.head, "-m", "peer"))
+	git(t, fx.dir, "push", "-q", "origin", peer+":refs/heads/"+fx.branch)
+	receipt, err := applyExecutor(fx.dir, t.TempDir(), &fx.in, nil).Execute(context.Background(), fx.packet())
+	if err == nil && receipt != nil && receipt.Status == ExecuteStatusExecuted {
+		t.Fatalf("diverged remote must not report a publish: %+v", receipt)
+	}
+	if receipt != nil && receipt.Pushed {
+		t.Fatalf("diverged remote must not be pushed: %+v", receipt)
+	}
+	if got := fx.remoteHead(t); got != peer {
+		t.Fatalf("remote %s = %s, want the peer commit %s untouched", fx.branch, got, peer)
+	}
+}
+
+// Regression (#14090 slice 8, DoD 3 negative readback): a remote branch whose non-generated
+// blob differs from the planned bytes must fail readback. The check must not pass on a
+// remote that holds the merge SHA but not the planned bytes.
+func TestConceptReadbackRejectsMutatedRemoteBlob(t *testing.T) {
+	fx := newApplyRepo(t, t.TempDir(), applyRepoOptions{})
+	// Plan before publish: after Execute the local trees have moved, so a late plan would
+	// refuse with STALE_REF instead of exercising readback.
+	plan, err := PlanConceptUnion(fx.in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := applyExecutor(fx.dir, t.TempDir(), &fx.in, nil)
+	receipt, err := e.Execute(context.Background(), fx.packet())
+	if err != nil || receipt == nil || receipt.Status != ExecuteStatusExecuted {
+		t.Fatalf("publish: receipt=%+v err=%v", receipt, err)
+	}
+	merge := &conceptMerge{Receipt: receipt}
+	for _, r := range plan.Resolutions {
+		if r.Action != ConceptDelete {
+			tampered := r
+			tampered.Data = []byte("TAMPERED planned bytes that the remote does not hold\n")
+			merge.Paths = append(merge.Paths, tampered)
+		}
+	}
+	if len(merge.Paths) == 0 {
+		t.Fatal("fixture plan has no non-generated path to tamper with")
+	}
+	rb, rbErr := e.readBackConceptMerge(context.Background(), fx.branch, receipt.NewHEAD, merge)
+	if rb == nil || rb.BlobPaths != len(merge.Paths) || rb.BlobPaths == 0 {
+		t.Fatalf("readback did not exercise the blob check: rb=%+v paths=%d", rb, len(merge.Paths))
+	}
+	if rbErr == nil || rb.BlobsPreserved {
+		t.Fatalf("readback must fail on a blob the remote does not hold: rb=%+v err=%v", rb, rbErr)
+	}
+	if !strings.Contains(rbErr.Error(), "does not hold the planned bytes") {
+		t.Fatalf("readback failed for the wrong reason, want blob mismatch: %v", rbErr)
+	}
+}
+
+// Regression (#14090 slice 8, DoD 3 negative readback): a published commit whose second
+// parent is missing must fail readback. The remote holds a one-parent commit.
+func TestConceptReadbackRejectsRemoteMissingParent(t *testing.T) {
+	fx := newApplyRepo(t, t.TempDir(), applyRepoOptions{})
+	e := applyExecutor(fx.dir, t.TempDir(), &fx.in, nil)
+	receipt, err := e.Execute(context.Background(), fx.packet())
+	if err != nil || receipt == nil || receipt.Status != ExecuteStatusExecuted {
+		t.Fatalf("publish: receipt=%+v err=%v", receipt, err)
+	}
+	tree := strings.TrimSpace(gitOutput(t, fx.dir, "rev-parse", receipt.NewHEAD+"^{tree}"))
+	// The second parent exists locally, so the merge commit resolves both parents. Git
+	// cannot publish a commit whose parent the remote lacks, so the missing-parent
+	// condition is simulated by making the containment probe for that parent fail.
+	second := strings.TrimSpace(gitOutput(t, fx.dir, "commit-tree", tree, "-p", fx.head, "-m", "second parent"))
+	merged := strings.TrimSpace(gitOutput(t, fx.dir, "commit-tree", tree, "-p", fx.head, "-p", second, "-m", "merge"))
+	git(t, fx.dir, "push", "-q", "-f", "origin", merged+":refs/heads/"+fx.branch)
+	probe := func(ctx context.Context, repo string, args ...string) RunResult {
+		if len(args) == 4 && args[0] == "merge-base" && args[1] == "--is-ancestor" && args[2] == second {
+			return RunResult{Code: 1, Err: errors.New("simulated: remote lacks second parent")}
+		}
+		return RealRunner(ctx, repo, args...)
+	}
+	opts := ExecuteOptions{
+		Repo:              fx.dir,
+		ConceptUnion:      &fx.in,
+		ConceptApply:      true,
+		ConceptReceiptDir: t.TempDir(),
+		Runner:            probe,
+	}
+	pe := NewPacketExecutor(opts)
+	merge := &conceptMerge{Receipt: receipt}
+	rb, rbErr := pe.readBackConceptMerge(context.Background(), fx.branch, merged, merge)
+	if rbErr == nil {
+		t.Fatalf("readback must fail when the merge commit's second parent is not on the remote: rb=%+v", rb)
+	}
+	if !strings.Contains(rbErr.Error(), "is not contained") {
+		t.Fatalf("readback failed for the wrong reason, want parent containment: %v", rbErr)
+	}
 }

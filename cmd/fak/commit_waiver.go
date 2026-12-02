@@ -89,9 +89,13 @@ func (e *waiverUnrecordedError) Is(target error) bool {
 
 func (e *waiverUnrecordedError) Unwrap() error { return e.Err }
 
-// commitWaiverHookLookup reads git config; "" with a nil error means git answered with no
+// commitWaiverHookLookup reads the configured waiver hook. It is gitConfigWaiverHook
+// unless a test swaps it.
+var commitWaiverHookLookup = gitConfigWaiverHook
+
+// gitConfigWaiverHook reads git config; "" with a nil error means git answered with no
 // readable value. Only a git that could not answer (spawn failure, timeout) is an error.
-var commitWaiverHookLookup = func(root string) (string, error) {
+func gitConfigWaiverHook(root string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	args := []string{"config", "--get", commitWaiverHookGitConfig}
@@ -120,12 +124,18 @@ var commitWaiverHookRun = func(ctx context.Context, dir string, argv []string, o
 
 // recordCommitWaiver runs the configured waiver hook for a commit that landed under
 // a verification waiver. The commit already exists, so a hook failure is reported as
-// an unrecorded obligation rather than undone.
-func recordCommitWaiver(stderr io.Writer, verb, root string, res safecommit.Result, kind string) error {
+// an unrecorded obligation rather than undone. Each non-empty deferred check is passed
+// as a repeated --deferred argument. With none, the argv is the pre-existing shape.
+func recordCommitWaiver(stderr io.Writer, verb, root string, res safecommit.Result, kind string, deferred ...string) error {
 	if kind == "" || !res.Committed || res.SHA == "" {
 		return nil
 	}
 	hookArgs := []string{"--commit", res.SHA, "--waiver", kind}
+	for _, check := range deferred {
+		if check = strings.TrimSpace(check); check != "" {
+			hookArgs = append(hookArgs, "--deferred", check)
+		}
+	}
 	hook := strings.TrimSpace(os.Getenv(commitWaiverHookEnv))
 	if hook == "" {
 		configured, err := commitWaiverHookLookup(root)

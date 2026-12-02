@@ -37,8 +37,8 @@ func TestConceptApplyCreatesMergeCommitWithBothParents(t *testing.T) {
 	if !receipt.LocalCommitsContained || !receipt.PeerBytesPreserved {
 		t.Fatalf("local readback must hold: %+v", receipt)
 	}
-	if receipt.Pushed {
-		t.Fatal("concept apply must not publish")
+	if !receipt.Pushed || fx.remoteHead(t) != merge {
+		t.Fatalf("concept merge must publish to the remote branch: pushed=%v", receipt.Pushed)
 	}
 }
 

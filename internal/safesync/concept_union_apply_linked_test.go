@@ -43,8 +43,8 @@ func TestConceptApplyDefaultReceiptDirInLinkedWorktree(t *testing.T) {
 	if err != nil {
 		t.Fatalf("apply in linked worktree: %v", err)
 	}
-	if receipt == nil || receipt.Status != ConceptStatusApplied {
-		t.Fatalf("want APPLIED receipt, got %+v", receipt)
+	if receipt == nil || receipt.Status != ExecuteStatusExecuted {
+		t.Fatalf("want EXECUTED receipt, got %+v", receipt)
 	}
 	requireFile(t, linked, "docs/a.txt", "A2")
 

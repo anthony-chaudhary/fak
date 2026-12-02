@@ -1,11 +1,15 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
+	"io"
+	"os"
 	"strings"
 
 	"github.com/anthony-chaudhary/fak/internal/conceptcatalog"
+	"github.com/anthony-chaudhary/fak/internal/safecommit"
 	"github.com/anthony-chaudhary/fak/internal/safesync"
 )
 
@@ -36,7 +40,7 @@ func (p *conceptPathList) Set(v string) error {
 
 // conceptUnionFlags holds the explicit execute --concept-union opt-in inputs.
 type conceptUnionFlags struct {
-	enabled, apply                             bool
+	enabled, apply, ackDebt                    bool
 	baseRef, oursRef, theirsRef                string
 	observedBase, observedOurs, observedTheirs string
 	observedIndex, generatorPath               string
@@ -68,6 +72,36 @@ func (f conceptUnionFlags) input(repo string) *safesync.ConceptUnionInput {
 		ObservedIndexTree:  f.observedIndex,
 		GeneratorPath:      f.generatorPath,
 		Paths:              append([]safesync.ConceptPathSpec(nil), f.paths...),
+	}
+}
+
+// configuredCommitWaiverHook resolves the native waiver hook from the environment, then
+// git config. "" means no hook is configured.
+func configuredCommitWaiverHook(root string) (string, error) {
+	if hook := strings.TrimSpace(os.Getenv(commitWaiverHookEnv)); hook != "" {
+		return hook, nil
+	}
+	return commitWaiverHookLookup(root)
+}
+
+// verificationWaiver returns the native waiver hook for a concept merge that defers
+// required witnesses. It is nil unless the operator acknowledged that debt on this run,
+// so the default refuses such a packet before any write. An acknowledged waiver fails
+// closed: when no native hook is configured or the hook does not record the obligation,
+// the merge is refused before push.
+func (f conceptUnionFlags) verificationWaiver(root string, stderr io.Writer) safesync.VerificationWaiverFunc {
+	if !f.ackDebt {
+		return nil
+	}
+	return func(_ context.Context, req safesync.VerificationWaiverRequest) error {
+		hook, err := configuredCommitWaiverHook(root)
+		if err != nil {
+			return err
+		}
+		if hook == "" {
+			return fmt.Errorf("no native waiver hook configured (%s or git config %s)", commitWaiverHookEnv, commitWaiverHookGitConfig)
+		}
+		return recordCommitWaiver(stderr, "sync execute", root, safecommit.Result{Committed: true, SHA: req.MergeSHA}, req.Kind, req.Witnesses...)
 	}
 }
 

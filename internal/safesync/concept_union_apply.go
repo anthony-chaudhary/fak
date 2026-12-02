@@ -96,8 +96,8 @@ func describeConceptPlan(trees ConceptTreeIDs, resolutions []ConceptResolution, 
 // receipt is written before the first write. Each path is marked applied after its
 // write. The commit and its local readback come next, and the receipt is marked complete
 // last. A rerun with an in-progress receipt resumes only when the planned inputs are
-// unchanged. Otherwise it refuses with STALE_REF and writes nothing. Nothing is
-// published here.
+// unchanged. Otherwise it refuses with STALE_REF and writes nothing. The merge is
+// published by the executor's publish step, not here.
 func applyConceptUnion(trees ConceptTreeIDs, resolutions []ConceptResolution, opts conceptApplyOptions) (*ExecutionReceipt, error) {
 	digest, entries := describeConceptPlan(trees, resolutions, opts.TargetSHA)
 	data := map[string][]byte{}
@@ -196,7 +196,7 @@ func applyConceptUnion(trees ConceptTreeIDs, resolutions []ConceptResolution, op
 	preserved := verifySnapshotsEqual(peerBefore, peerAfter)
 	receipt := &ExecutionReceipt{
 		Schema: ExecuteReceiptSchema, Status: ConceptStatusApplied, TargetSHA: opts.TargetSHA,
-		LocalCommitsContained: contained, PeerBytesPreserved: preserved, Pushed: false, NewHEAD: rec.MergeCommit,
+		LocalCommitsContained: contained, PeerBytesPreserved: preserved, Pushed: false, NewHEAD: rec.MergeCommit, PreHead: rec.Head,
 		Detail: fmt.Sprintf("%d path(s) merged into local commit %s (parents %s, %s); not published", len(rec.Entries), rec.MergeCommit, rec.Head, opts.TargetSHA),
 	}
 	if !contained {

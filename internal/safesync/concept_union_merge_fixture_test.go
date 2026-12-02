@@ -19,6 +19,10 @@ type applyRepo struct {
 	head   string
 	target string
 	in     ConceptUnionInput
+	// remote is a local bare repository named origin. It holds base on branch, so a
+	// published merge is a fast-forward of the remote branch (#14090 slice 8).
+	remote string
+	branch string
 }
 
 type applyRepoOptions struct {
@@ -71,6 +75,12 @@ func newApplyRepo(t *testing.T, dir string, opts applyRepoOptions) applyRepo {
 	git(t, dir, "update-ref", "refs/heads/base", base)
 	git(t, dir, "update-ref", "refs/heads/theirs", theirs)
 
+	remote := filepath.Join(t.TempDir(), "remote.git")
+	git(t, dir, "init", "-q", "--bare", remote)
+	branch := strings.TrimSpace(gitOutput(t, dir, "symbolic-ref", "--short", "HEAD"))
+	git(t, dir, "remote", "add", "origin", remote)
+	git(t, dir, "push", "-q", "origin", "HEAD:refs/heads/"+branch)
+
 	in := ConceptUnionInput{
 		Repo:               dir,
 		BaseRef:            "refs/heads/base",
@@ -85,7 +95,7 @@ func newApplyRepo(t *testing.T, dir string, opts applyRepoOptions) applyRepo {
 			{Path: "docs/b.txt", Kind: ConceptSource},
 		},
 	}
-	return applyRepo{dir: dir, head: base, target: theirs, in: in}
+	return applyRepo{dir: dir, head: base, target: theirs, in: in, remote: remote, branch: branch}
 }
 
 // packet is the reconciliation packet the apply binds to: the merge target SHA.

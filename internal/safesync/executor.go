@@ -53,6 +53,27 @@ type ExecutionReceipt struct {
 	NewHEAD               string `json:"new_head"`
 	Reason                string `json:"reason,omitempty"`
 	Detail                string `json:"detail,omitempty"`
+	// DeferredChecks lists required witnesses covered by an acknowledged verification
+	// waiver. They were not run and are never reported as passed.
+	DeferredChecks []string `json:"deferred_checks,omitempty"`
+	// VerificationWaiver names the waiver kind recorded for the merge SHA.
+	VerificationWaiver string `json:"verification_waiver,omitempty"`
+	// RemoteReadback is the independent readback of the published branch.
+	RemoteReadback *RemoteReadback `json:"remote_readback,omitempty"`
+	// PreHead is the local HEAD before a concept apply. A refused merge restores to it.
+	PreHead string `json:"pre_head,omitempty"`
+	// HeadRestored is the head the branch was moved back to after a waiver refusal.
+	// It is empty when no restore was needed or the restore failed.
+	HeadRestored string `json:"head_restored,omitempty"`
+}
+
+// RemoteReadback is the independent check of a published concept merge on the remote.
+type RemoteReadback struct {
+	Ref              string `json:"ref"`
+	RemoteSHA        string `json:"remote_sha"`
+	ParentsContained bool   `json:"parents_contained"`
+	BlobsPreserved   bool   `json:"blobs_preserved"`
+	BlobPaths        int    `json:"blob_paths"`
 }
 
 // ExecuteOptions configures PacketExecutor.
@@ -79,6 +100,11 @@ type ExecuteOptions struct {
 	// defaults to <repo>/.git/fak-concept-union.
 	ConceptApply      bool   `json:"-"`
 	ConceptReceiptDir string `json:"-"`
+	// VerificationWaiver binds a concept merge that defers required witnesses. It is
+	// called with the merge SHA before push. A non-nil error means the obligation was
+	// not acknowledged, so the merge is refused before push. Nil refuses any packet
+	// that requires witnesses.
+	VerificationWaiver VerificationWaiverFunc `json:"-"`
 
 	conceptApplyFault func(path string) error
 }
@@ -137,8 +163,10 @@ func (e *PacketExecutor) Execute(ctx context.Context, packet *ReconciliationPack
 	if err != nil {
 		return conceptRefusedReceipt(packet.TargetSHA, RefuseUnresolved, "concept apply receipt dir: "+err.Error())
 	}
-	if receipt, err := guardConceptUnion(e.opts.ConceptUnion, packet.TargetSHA, apply, packet.RequiredWitnesses); receipt != nil || err != nil {
-		return receipt, err
+	if e.opts.ConceptUnion != nil {
+		// The concept path applies a local merge, then publishes it through the same
+		// verification, SafePush and remote readback steps as the packet path.
+		return e.executeConceptUnion(ctx, packet, apply, branch)
 	}
 
 	// 1. Verify packet integrity: current local HEAD == packet.LocalHead, target ref SHA == packet.TargetSHA, dirty paths match.
