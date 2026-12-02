@@ -15,8 +15,8 @@ the work, and durable-tickets discovered follow-on issues by default.
 Do not report completion without:
 1. **On-device test execution** (`CLAIM_TEST_GREEN`)
 2. **DOS diff audit** (`dos commit-audit HEAD` -> `diff-witnessed`)
-3. **Independent subagent cross-validation** (`CONFIRMED_VALID`)
-4. **Follow-on issue generation** (tickets filed by default for edge cases or soak needs)
+3. **Independent subagent cross-validation** (`CONFIRMED_VALID`) — *S0/S1 (`<=3`-file) leaf exemption*: S0/S1 leaves with an observed `fak validate --mine <paths>` (or WSL) pass are exempt from the mandatory 3-agent Verification Triad, redundant re-testing, and 3..50+ `fak-dev issue fanout`; verify with `dos commit-audit HEAD` + `fak done` (or one lightweight diff check) and file targeted `gh issue create` only if a concrete gap is found.
+4. **Follow-on issue generation** (tickets filed by default for S2+ / multi-package changes or discovered edge cases)
 
 ---
 
@@ -50,14 +50,14 @@ Compile without modifying in-tree binaries:
 fak-dev buildcheck --vet
 ```
 
-Execute the affected package tests on-device (routed through WSL on native Windows):
+Execute the affected package tests via `fak validate --mine <paths>` or WSL routing (never run native Windows `go test` or `./test.ps1` directly on the Windows host):
 
 ```bash
-# Whole affected test suite via repo seam:
-fak affected
+# Isolated build, vet, and test for your changed paths:
+fak validate --mine <changed-paths>
 
-# Or explicit package:
-.\test.ps1 ./internal/<changed-pkg>/...
+# Or route explicit package tests through WSL on Windows:
+wsl go test -v ./internal/<changed-pkg>/...
 ```
 
 Only proceed when the status is `CLAIM_TEST_GREEN`. An unrun or faulted test is `CLAIM_TEST_UNRUN`, never a pass.
@@ -77,9 +77,11 @@ Confirm the witness level is `diff-witnessed`. If the audit returns `CLAIM_UNWIT
 
 ---
 
-## Step 3 — Spawn Concurrent Verification Triad
+## Step 3 — Spawn Concurrent Verification Triad (S2+ / Multi-Package)
 
-Spawn a concurrent Verification Triad in a single message turn using multiple `task` tool calls to independently audit the landed work: `cross-validator` (adversarial audit) + `issue-auditor` (edge cases & ticket generation) + `tester` (regression & matrix execution).
+> **S0/S1 (`<=3`-file) leaf exemption:** Skip this 3-agent triad and redundant re-testing when the change is an S0/S1 leaf (`<=3` files) that already has an observed `fak validate --mine <paths>` (or WSL) green witness; proceed directly to Step 5 after `dos commit-audit HEAD`.
+
+For S2+ or multi-package changes, spawn a concurrent Verification Triad in a single message turn using multiple `task` tool calls to independently audit the landed work: `cross-validator` (adversarial audit) + `issue-auditor` (edge cases & ticket generation) + `tester` (regression & matrix execution).
 
 ```json
 [
@@ -104,7 +106,7 @@ Spawn a concurrent Verification Triad in a single message turn using multiple `t
     "parameters": {
       "subagent_type": "tester",
       "description": "Regression & matrix test execution",
-      "prompt": "You are a deterministic tester executing tests for commit HEAD on-device.\nYour task:\n1. Execute on-device package tests: `.\\test.ps1 ./internal/<pkg>/...` (or `go test -v ./internal/<pkg>` and `go vet ./internal/<pkg>`).\n2. Execute regression suites and matrix verification across affected packages.\n3. Observe actual test output and confirm deterministic execution without flaky passes.\n\nEmit a structured verdict:\n- VERDICT: CLAIM_TEST_GREEN | CLAIM_TEST_FAILED\n- EVIDENCE: on-device test command + exact exit code\n- TEST_SUMMARY: passed/failed count and execution duration"
+      "prompt": "You are a deterministic tester executing tests for commit HEAD on-device.\nYour task:\n1. Execute package tests via `fak validate --mine <changed-paths>` or WSL (`wsl go test -v ./internal/<pkg>/...` and `wsl go vet ./internal/<pkg>/...`); never run native Windows `go test` or `./test.ps1`.\n2. Execute regression suites and matrix verification across affected packages.\n3. Observe actual test output and confirm deterministic execution without flaky passes.\n\nEmit a structured verdict:\n- VERDICT: CLAIM_TEST_GREEN | CLAIM_TEST_FAILED\n- EVIDENCE: test command + exact exit code\n- TEST_SUMMARY: passed/failed count and execution duration"
     }
   }
 ]
@@ -116,8 +118,10 @@ Inspect the returned subagent verdicts. If `DEFECT_DETECTED` or tests fail, addr
 
 ## Step 4 — Auto-Ticket Discovered Issues by Default
 
+> **S0/S1 (`<=3`-file) leaf exemption:** S0/S1 leaves are exempt from the 3..50+ `fak-dev issue fanout`; only file a targeted `gh issue create` if an actual unhandled gap or edge case is discovered.
+
 Do not leave discovered edge cases, platform gaps, or follow-ons in chat text.
-By default, file durable GitHub tickets for all identified follow-on work:
+For S2+ spines or discovered gaps, file durable GitHub tickets:
 
 ```bash
 # Fan out 3..50+ follow-on QA/dogfood/edge-case issues from the spine commit:
