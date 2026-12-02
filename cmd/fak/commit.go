@@ -340,6 +340,7 @@ func runCommit(stdout, stderr io.Writer, argv []string) int {
 		// same red tree); BUILD_CHECK_TIMEOUT is contention (exit 3: the archive lost a race).
 		return refuseCommitBuildCheck(stdout, stderr, paths, buildCheck, buildReason, *asJSON)
 	}
+	warnBuildCheckUnrun(stderr, buildCheck)
 	waiver := commitVerificationWaiver(*noBuildCheck, buildCheckOff, buildCheck)
 	message = withVerificationWaiverTrailer(message, waiver)
 
@@ -389,6 +390,7 @@ func finalizeCommitEvidence(stderr io.Writer, root string, res safecommit.Result
 	// Attach the gate's outcome BEFORE scoring: a commit admitted without its prospective tree
 	// ever being compiled must not be graded like one that passed the gate (#6006).
 	res.BuildCheck = &buildCheck
+	res.BuildCheckDegraded = buildCheck.FailedOpen
 	completionClass := safecommit.CompletionVerifiedDelivery
 	if buildCheck.Outcome == safecommit.BuildCheckDisabled {
 		completionClass = safecommit.CompletionRecordOnly
@@ -700,7 +702,7 @@ func runCommitDrain(stdout, stderr io.Writer, argv []string) int {
 	}
 	buildCheck, admitBuild, buildReason := safecommit.DecideBuildCheck(buildCheckOutcome, buildCheckDetail, *allowBuildCheckTimeout)
 	if !admitBuild {
-		commitRes := safecommit.Result{Paths: plan.UnionPaths, Reason: buildReason, Detail: buildCheck.Detail, BuildCheck: &buildCheck}
+		commitRes := safecommit.Result{Paths: plan.UnionPaths, Reason: buildReason, Detail: buildCheck.Detail, BuildCheck: &buildCheck, BuildCheckDegraded: buildCheck.FailedOpen}
 		commitRes = safecommit.FinalizeEvidence(commitRes, safecommit.EvidenceContract{
 			CompletionClass: safecommit.CompletionVerifiedDelivery,
 			RequirePush:     *push,
@@ -722,6 +724,7 @@ func runCommitDrain(stdout, stderr io.Writer, argv []string) int {
 		return safecommit.ExitRefused
 	}
 
+	warnBuildCheckUnrun(stderr, buildCheck)
 	waiver := commitVerificationWaiver(*noBuildCheck, buildCheckOff, buildCheck)
 	commitRes, err := commitFn(context.Background(), safecommit.Options{
 		Dir:     root,
@@ -1041,6 +1044,9 @@ func renderCommitResult(stdout io.Writer, res safecommit.Result) {
 		renderCommitScore(stdout, res)
 		if res.BuildCheck != nil {
 			fmt.Fprintf(stdout, "  build check: %s (compiled=%t)\n", res.BuildCheck.Outcome, res.BuildCheck.Compiled)
+			if res.BuildCheck.FailedOpen {
+				fmt.Fprintf(stdout, "  WARNING %s: commit admitted UNCHECKED\n", res.BuildCheck.Warning)
+			}
 		}
 		renderCommitVelocity(stdout, res)
 		renderCommitReview(stdout, res)

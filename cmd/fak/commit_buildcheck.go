@@ -244,7 +244,7 @@ func commitValidateOwnedPaths(stderr io.Writer, root string, paths []string, tim
 		args = append(args, "--mine", path)
 	}
 	var stdout, diagnostics bytes.Buffer
-	code := runValidate(&stdout, &diagnostics, args)
+	code := commitRunValidate(&stdout, &diagnostics, args)
 	var res validateResult
 	if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
 		detail := strings.TrimSpace(diagnostics.String())
@@ -271,10 +271,36 @@ func commitValidateOwnedPaths(stderr io.Writer, root string, paths []string, tim
 	if code == 1 {
 		return safecommit.BuildCheckFailed, detail
 	}
+	if res.Reason == commitWSLPreflightReason {
+		// The validator refused before it touched the tree. The commit is admitted unchecked, so
+		// name the skip here: the validator's exit 2 would otherwise reach the operator as silence.
+		fmt.Fprintf(stderr, "fak commit: build-check skipped: %s (validator reason %s); the prospective tree was not validated\n", commitWSLPreflightPrefix, commitWSLPreflightReason)
+		return safecommit.BuildCheckSkippedInfra, commitWSLPreflightPrefix + ": " + detail
+	}
 	if diag := strings.TrimSpace(diagnostics.String()); diag != "" {
 		detail += "\nvalidator: " + diag
 	}
 	return safecommit.BuildCheckSkippedInfra, detail
+}
+
+// commitRunValidate is the validator entry point the commit gate calls. A package var so the
+// preflight-refusal path can be driven without a WSL host.
+var commitRunValidate = runValidate
+
+// commitWSLPreflightReason is the validator's typed refusal when the WSL capability preflight
+// fails; commitWSLPreflightPrefix is the detail token the commit result carries for it.
+const (
+	commitWSLPreflightReason = "WSL_CAPABILITY_PREFLIGHT_FAILED"
+	commitWSLPreflightPrefix = "WSL_PREFLIGHT_DOWN"
+)
+
+// warnBuildCheckUnrun is the loud, typed stderr line for a commit admitted without its prospective
+// tree ever being compiled. It is silent for a checked admission, so a green commit stays quiet.
+func warnBuildCheckUnrun(stderr io.Writer, bc safecommit.BuildCheckResult) {
+	if !bc.FailedOpen {
+		return
+	}
+	fmt.Fprintf(stderr, "WARNING %s: commit admitted UNCHECKED (%s)\n", bc.Warning, bc.Outcome)
 }
 
 func formatCommitValidationFailure(res validateResult, paths []string) string {

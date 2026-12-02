@@ -210,3 +210,29 @@ func mustJSON(t *testing.T, v any) string {
 	}
 	return string(b)
 }
+
+// TestDecideBuildCheckInfraAdmitsWithTypedWarning pins the fail-open admission to a typed,
+// machine-readable warning. An infra skip still admits (retrying cannot grow a toolchain), but
+// the admission must be visible on the wire, not only as a free-text stderr line.
+func TestDecideBuildCheckInfraAdmitsWithTypedWarning(t *testing.T) {
+	res, admit, reason := DecideBuildCheck(BuildCheckSkippedInfra, "WSL_PREFLIGHT_DOWN: preflight", false)
+	if !admit || reason != "" {
+		t.Fatalf("DecideBuildCheck(skipped-infra) = (admit=%v, reason=%q), want admitted", admit, reason)
+	}
+	if !res.FailedOpen {
+		t.Fatalf("FailedOpen=%v, want true", res.FailedOpen)
+	}
+	if res.Warning != BuildCheckUnrunWarning {
+		t.Fatalf("Warning = %q, want %q", res.Warning, BuildCheckUnrunWarning)
+	}
+	if BuildCheckUnrunWarning != "BUILD_CHECK_UNRUN_FAILED_OPEN" {
+		t.Fatalf("BuildCheckUnrunWarning = %q, the wire token is part of the contract", BuildCheckUnrunWarning)
+	}
+	// A green or disabled gate must not raise the degraded flag or a warning.
+	for _, o := range []BuildCheckOutcome{BuildCheckPassed, BuildCheckHeadRed, BuildCheckDisabled, BuildCheckNotApplicable} {
+		clean, _, _ := DecideBuildCheck(o, "", false)
+		if clean.FailedOpen || clean.Warning != "" {
+			t.Fatalf("outcome %q: FailedOpen=%v Warning=%q, want clean", o, clean.FailedOpen, clean.Warning)
+		}
+	}
+}

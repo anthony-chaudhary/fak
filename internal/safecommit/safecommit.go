@@ -297,6 +297,10 @@ type Result struct {
 	// it to the result it emits. Absent means the caller ran no gate at all, which is itself
 	// distinguishable from a gate that ran and passed (buildcheck.go).
 	BuildCheck *BuildCheckResult `json:"build_check,omitempty"`
+	// BuildCheckDegraded is true when the commit was admitted with its prospective tree never
+	// compiled (BuildCheck.FailedOpen). A top-level flag so a consumer need not descend into
+	// build_check to tell an unchecked admission from a checked one.
+	BuildCheckDegraded bool `json:"build_check_degraded,omitempty"`
 	// Delivery records only the authoring/recording transition. Compile admission, verification,
 	// integration, and release readiness remain independent receipts.
 	Delivery *workdelivery.AdapterObservation `json:"delivery,omitempty"`

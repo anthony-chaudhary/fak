@@ -58,6 +58,11 @@ const (
 	BuildCheckSkippedInfra BuildCheckOutcome = "skipped-infra"
 )
 
+// BuildCheckUnrunWarning is the typed warning carried when a commit was admitted although the
+// prospective tree was never compiled (FailedOpen). It is a wire token: a worker greps the JSON
+// for it rather than parsing stderr.
+const BuildCheckUnrunWarning = "BUILD_CHECK_UNRUN_FAILED_OPEN"
+
 // Pre-commit gate reasons. These are NOT part of RefusalReasons(): that vocabulary is the
 // executor's commit-STATE refusals, reported after staging, whereas the compile gate refuses
 // before any git effect and owns its own exit-code mapping (BuildCheckExitCode).
@@ -90,6 +95,9 @@ type BuildCheckResult struct {
 	// FailedOpen is true when the commit was admitted although the tree was never compiled.
 	// It is the audit field: "this commit is unchecked, and here is why it was allowed".
 	FailedOpen bool `json:"failed_open,omitempty"`
+	// Warning names the typed reason a FailedOpen admission is unchecked. Empty unless
+	// FailedOpen is true, so a consumer can branch on the token alone.
+	Warning string `json:"warning,omitempty"`
 	// Detail carries the compiler transcript (red outcomes) or the error that stopped the gate
 	// (skips), so the skip is diagnosable from the JSON alone rather than from stderr.
 	Detail string `json:"detail,omitempty"`
@@ -136,10 +144,12 @@ func DecideBuildCheck(outcome BuildCheckOutcome, detail string, allowTimeout boo
 			return res, false, ReasonBuildCheckTimeout
 		}
 		res.FailedOpen = true
+		res.Warning = BuildCheckUnrunWarning
 		return res, true, ""
 	case BuildCheckSkippedInfra:
 		// Cannot check, and retrying cannot make the host grow a toolchain: admit, but say so.
 		res.FailedOpen = true
+		res.Warning = BuildCheckUnrunWarning
 		return res, true, ""
 	default:
 		// passed / head-red / not-applicable / disabled. head-red is admitted although the tree
