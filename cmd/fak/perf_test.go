@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/anthony-chaudhary/fak/internal/gateway"
 	"github.com/anthony-chaudhary/fak/internal/perfledger"
 )
 
@@ -31,6 +33,70 @@ func perfFixture() []perfledger.Record {
 		perfledger.NewRecord(time.UnixMilli(1), "stop", perfledger.LocalitySelfHosted, 1000, 200, 500, 5*time.Second, time.Second),
 		perfledger.NewRecord(time.UnixMilli(2), "stop", perfledger.LocalityVendor, 100, 10, 0, 2*time.Second, 0),
 		perfledger.NewRecord(time.UnixMilli(3), "end_turn", perfledger.LocalitySelfHosted, 400, 40, 0, 3*time.Second, 500*time.Millisecond),
+	}
+}
+
+// fak-test:runtime fast est=100ms
+// fak-test:justify why=contract when=changed:cmd/fak/perf.go
+func TestInstallServePerfLedgerUsesStateRootOutsideScratchCWD(t *testing.T) {
+	stateRoot := filepath.Join(t.TempDir(), "fak-state")
+	work := t.TempDir()
+	t.Setenv(ledgerRootEnv, stateRoot)
+	t.Setenv("FAK_WORKSPACE_ROOT", "")
+	t.Chdir(work)
+
+	srv, err := gateway.New(gateway.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var errOut bytes.Buffer
+	installServePerfLedger(srv, "", &errOut)()
+	if strings.Contains(errOut.String(), "persistence skipped") {
+		t.Fatalf("state-root ledger was skipped: %s", errOut.String())
+	}
+	stateDir := filepath.Dir(filepath.Join(stateRoot, filepath.FromSlash(perfledger.DefaultLedgerRel)))
+	if info, err := os.Stat(stateDir); err != nil || !info.IsDir() {
+		t.Fatalf("state-root ledger directory = %q: info=%v err=%v", stateDir, info, err)
+	}
+	if _, err := os.Stat(filepath.Join(work, ".fak")); !os.IsNotExist(err) {
+		t.Fatalf("scratch cwd gained runtime state: %v", err)
+	}
+}
+
+// fak-test:runtime fast est=100ms
+// fak-test:justify why=contract when=changed:cmd/fak/perf.go
+func TestInstallServePerfLedgerSkipsWithoutStateRoot(t *testing.T) {
+	work := t.TempDir()
+	t.Setenv(ledgerRootEnv, "")
+	t.Setenv("FAK_WORKSPACE_ROOT", "")
+	t.Chdir(work)
+
+	srv, err := gateway.New(gateway.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var errOut bytes.Buffer
+	installServePerfLedger(srv, "", &errOut)()
+	if !strings.Contains(errOut.String(), "reason=state_root_unavailable") {
+		t.Fatalf("diagnostic = %q, want typed state-root reason", errOut.String())
+	}
+	if _, err := os.Stat(filepath.Join(work, ".fak")); !os.IsNotExist(err) {
+		t.Fatalf("scratch cwd gained runtime state: %v", err)
+	}
+}
+
+// fak-test:runtime fast est=100ms
+// fak-test:justify why=contract when=changed:cmd/fak/perf.go
+func TestInstallServePerfLedgerPreservesExplicitPath(t *testing.T) {
+	srv, err := gateway.New(gateway.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "explicit", "gateway-perf.jsonl")
+	var errOut bytes.Buffer
+	installServePerfLedger(srv, path, &errOut)()
+	if strings.Contains(errOut.String(), "persistence skipped") {
+		t.Fatalf("explicit ledger was skipped: %s", errOut.String())
 	}
 }
 

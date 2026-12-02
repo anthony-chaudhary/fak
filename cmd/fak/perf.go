@@ -24,6 +24,30 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/perfledger"
 )
 
+type perfLedgerSkipReason string
+
+const (
+	perfLedgerSkipStateRootUnavailable perfLedgerSkipReason = "state_root_unavailable"
+	perfLedgerSkipStateDirUnavailable  perfLedgerSkipReason = "state_dir_unavailable"
+)
+
+// perfLedgerSkipDiagnostic is a typed, machine-greppable explanation for why
+// the optional durable writer stayed memory-only. Serving must not fail because
+// its telemetry sink has no safe home.
+type perfLedgerSkipDiagnostic struct {
+	Reason perfLedgerSkipReason
+	Err    error
+}
+
+func (d *perfLedgerSkipDiagnostic) Error() string {
+	if d.Err != nil {
+		return fmt.Sprintf("gateway perf ledger persistence skipped: reason=%s: %v", d.Reason, d.Err)
+	}
+	return fmt.Sprintf("gateway perf ledger persistence skipped: reason=%s", d.Reason)
+}
+
+func (d *perfLedgerSkipDiagnostic) Unwrap() error { return d.Err }
+
 func cmdPerf(argv []string) { os.Exit(runPerf(os.Stdout, os.Stderr, argv)) }
 
 func runPerf(stdout, stderr io.Writer, argv []string) int {
@@ -147,6 +171,32 @@ func perfLedgerDefaultPath() string {
 	return filepath.Join(nightrunLedgerRoot(repoRoot()), filepath.FromSlash(perfledger.DefaultLedgerRel))
 }
 
+// resolveServePerfLedgerDefaultPath returns a durable default only when its
+// state/workspace root is authoritative. Unlike repoRoot, it never treats an
+// arbitrary process cwd as a repository when discovery fails.
+func resolveServePerfLedgerDefaultPath() (string, error) {
+	root := ""
+	if explicit := strings.TrimSpace(os.Getenv(ledgerRootEnv)); filepath.IsAbs(explicit) {
+		root = filepath.Clean(explicit)
+	} else if workspace := strings.TrimSpace(os.Getenv("FAK_WORKSPACE_ROOT")); filepath.IsAbs(workspace) {
+		if _, err := os.Stat(filepath.Join(workspace, "go.mod")); err == nil {
+			root = filepath.Clean(workspace)
+		}
+	}
+	if root == "" {
+		workspace := resolveRoot("")
+		if workspace == "" {
+			return "", &perfLedgerSkipDiagnostic{Reason: perfLedgerSkipStateRootUnavailable}
+		}
+		root = nightrunLedgerRoot(workspace)
+	}
+	path := filepath.Join(root, filepath.FromSlash(perfledger.DefaultLedgerRel))
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return "", &perfLedgerSkipDiagnostic{Reason: perfLedgerSkipStateDirUnavailable, Err: err}
+	}
+	return path, nil
+}
+
 // installServePerfLedger wires the durable perf ledger into a serving gateway:
 // it seeds the in-memory ring from the ledger tail, then starts the async
 // writer. "off" keeps the ring memory-only. The returned func flushes and
@@ -157,7 +207,12 @@ func installServePerfLedger(srv *gateway.Server, flagPath string, stderr io.Writ
 		return func() {}
 	}
 	if path == "" {
-		path = nightrunLedgerPath(perfledger.DefaultLedgerRel)
+		var err error
+		path, err = resolveServePerfLedgerDefaultPath()
+		if err != nil {
+			fmt.Fprintf(stderr, "fak: %v (non-fatal)\n", err)
+			return func() {}
+		}
 	} else if dir := filepath.Dir(path); dir != "" && dir != "." {
 		_ = os.MkdirAll(dir, 0o755)
 	}
