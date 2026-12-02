@@ -16,6 +16,7 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 	"github.com/anthony-chaudhary/fak/internal/guardvars"
 	"github.com/anthony-chaudhary/fak/internal/harnessres"
+	"github.com/anthony-chaudhary/fak/internal/model"
 	"github.com/anthony-chaudhary/fak/internal/resumemetrics"
 	"github.com/anthony-chaudhary/fak/internal/runtimeobs"
 )
@@ -129,6 +130,10 @@ type debugInferenceVars struct {
 	PrefillTokensPerSecond float64 `json:"prefill_tokens_per_second"`
 	DecodeTokensPerSecond  float64 `json:"decode_tokens_per_second"`
 	InflightMaxAgeSeconds  float64 `json:"inflight_max_age_seconds"`
+	// V41GroupedPaths are the process-global v41 grouped-projection path counters
+	// (union vs historical vs per-row matmul, plus union decline reasons). Rendered
+	// as inference.v41_grouped_paths so a live serve shows them without expvar.
+	V41GroupedPaths map[string]int64 `json:"v41_grouped_paths,omitempty"`
 }
 
 // debugUpstreamVars mirrors the upstream-error /metrics families into /debug/vars so live
@@ -321,6 +326,9 @@ type debugKernelVars struct {
 }
 
 var debugCUDAGraphReplays = compute.CUDAGraphReplays
+
+// debugV41GroupedPaths is a package var so tests can stub the model counter source.
+var debugV41GroupedPaths = model.V41GroupedPathSnapshot
 
 type debugMetricsVars struct {
 	HTTP                 []debugHTTPMetricVars           `json:"http"`
@@ -807,7 +815,7 @@ func (s *Server) debugVarsContext(ctx context.Context, now time.Time) debugVarsR
 			Admitted:         c.Admitted,
 			VDSOHitRatio:     ratio,
 		},
-		Inference:        inferenceVarsFromSnapshot(infer, inflightMaxAge),
+		Inference:        debugInferenceWithV41(inferenceVarsFromSnapshot(infer, inflightMaxAge)),
 		Upstream:         upstream,
 		VCache:           vcacheVarsFromSnapshot(infer),
 		CacheAttribution: observation.CacheAttribution,
@@ -1076,6 +1084,13 @@ func inferenceVarsFromSnapshot(snap inferenceSnapshot, inflightMaxAge float64) d
 		out.MeanTTFTSeconds = snap.prefillSecs / float64(snap.ttftTurns)
 	}
 	return out
+}
+
+// debugInferenceWithV41 folds the process-global v41 grouped-path counters into the
+// inference block. The source is an always-non-nil snapshot, so the block is never nil.
+func debugInferenceWithV41(v debugInferenceVars) debugInferenceVars {
+	v.V41GroupedPaths = debugV41GroupedPaths()
+	return v
 }
 
 func debugMemoryPlanDiff(p agent.Planner) *compute.MemoryPlanLedgerDiff {

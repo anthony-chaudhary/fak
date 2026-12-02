@@ -139,6 +139,9 @@ int fcuda_prefill_input_retire(void *expected, size_t bytes);
 int fcuda_d2h_checked(void *h, const void *d, size_t bytes);
 void fcuda_d2h(void *h, const void *d, size_t bytes);
 void fcuda_d2d(void *dst, const void *src, size_t bytes);
+/* fcuda_d2d_status: status-returning device-to-device copy on g_stream for the V4.1 row log.
+ * Returns 0 or the enqueue cudaError_t (as int); the caller treats non-zero as a selected failure. */
+int fcuda_d2d_status(void *dst, const void *src, size_t bytes);
 void fcuda_sync(void);
 double fcuda_event_elapsed_ms_start(void);
 double fcuda_event_elapsed_ms_end(void);
@@ -607,6 +610,24 @@ unsigned long long fcuda_q3k_mmvq_launch_count(void);
  * verbatim llama.cpp IQ2_XXS (66 B) / IQ2_XS (74 B) 256-element super-block stream; decode fused
  * into a warp-per-row GEMV, f32 activations, F32 accumulate (cuda/iq_gemv.cuh, oss-index TICKET-01). */
 void fcuda_iq2xxs_gemv(const uint8_t *dW, const float *dX, float *dY, int out, int in, int P);
+/* V4.1 grouped routed-expert panels (cuda/v41_routed_panel.cuh): activation and BF16 publication over
+ * borrowed F32 panels. Return 0 when enqueued (status record issued, caller reads it later), else a
+ * negative refusal or a positive/offset status. base is the element offset of the first lane row. */
+int fak_v41_routed_panel_compiled(int kind);
+int fak_v41_routed_panel_swiglu_chunk(const float *gate, const float *up, float *out, unsigned *status,
+                                      int width, int base, int rows, float limit, const float *weights, int site);
+int fak_v41_routed_panel_down_publish(const float *panel, float *out, unsigned *status,
+                                      int width, int base, int rows, unsigned site);
+/* fcuda_iq2xxs_gemv_multi / fcuda_q2k_gemv_multi (cuda/iq_gemv_multirow.cuh, cuda/quant_matmul_multirow.cuh):
+ * the same Y[P,out] = X[P,in] @ W^T contract, one launch per <=8 rows, each row bit-identical to the
+ * P=1 launch of the legacy kernel. Weight bytes are read once per super-block for all rows.
+ * Return 0, or 1 when the geometry is refused (nothing launched). */
+int fcuda_iq2xxs_gemv_multi(const uint8_t *dW, const float *dX, float *dY, int out, int in, int P);
+int fcuda_q2k_gemv_multi(const uint8_t *dQ2K, const float *dX, float *dY, int out, int in, int P);
+/* fcuda_iq2xs_gemv_multi / fcuda_iq1m_gemv_multi (cuda/iq_gemv_multirow.cuh): the same multi-row contract over
+ * resident IQ2_XS (74 B) and IQ1_M (56 B) weights; each row bit-identical to the rows=1 legacy launch. */
+int fcuda_iq2xs_gemv_multi(const uint8_t *dW, const float *dX, float *dY, int out, int in, int P);
+int fcuda_iq1m_gemv_multi(const uint8_t *dW, const float *dX, float *dY, int out, int in, int P);
 void fcuda_iq2xs_gemv(const uint8_t *dW, const float *dX, float *dY, int out, int in, int P);
 /* fcuda_iq1m_gemv / fcuda_iq4nl_gemv: the same contract over resident verbatim IQ1_M (56 B / 256)
  * and IQ4_NL (eight 18 B / 32 blocks = 144 B / 256) weights (cuda/iq_gemv.cuh, llama.cpp @571d0d54). */

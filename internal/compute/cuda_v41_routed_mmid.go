@@ -44,8 +44,14 @@ var (
 // opt-in. The model's batched routed layer also needs V41DeferredStatusBackend,
 // which CUDA does not implement yet, so selecting this tag alone does not route
 // a served layer through it.
-func (c *cudaBackend) V41RoutedIDAvailable() bool    { return c.cudaV41MMIDAvailable() }
-func (c *cudaBackend) V41RoutedFusedAvailable() bool { return c.cudaV41MMIDAvailable() }
+// Both probes are behind the routed-layer opt-in (FAK_CUDA_V41_ROUTED_LAYER=on or
+// the grouped-union switch); with it unset they answer false before any device probe.
+func (c *cudaBackend) V41RoutedIDAvailable() bool {
+	return v41RoutedLayerAdmitted() && c.cudaV41MMIDAvailable()
+}
+func (c *cudaBackend) V41RoutedFusedAvailable() bool {
+	return v41RoutedLayerAdmitted() && c.cudaV41MMIDAvailable()
+}
 
 func (c *cudaBackend) SupportsV41RoutedIDWeight(dt Dtype) bool { return dt == Q2_K || dt == Q3_K }
 func (c *cudaBackend) SupportsV41RoutedFusedGateUp(gate, up Dtype) bool {

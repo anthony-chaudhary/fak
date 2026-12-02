@@ -30,7 +30,7 @@ var _ V41RoutedSwiGLUBackend = (*cudaBackend)(nil)
 // without the tag does not compile this file at all, so untagged and
 // non-CUDA artifacts keep the host routes byte for byte.
 func (c *cudaBackend) V41RoutedSwiGLUAvailable() bool {
-	if c == nil {
+	if c == nil || !v41RoutedSwiGLUAdmitted() {
 		return false
 	}
 	cudaMu.Lock()
@@ -48,6 +48,10 @@ func (c *cudaBackend) V41RoutedSwiGLUAvailable() bool {
 // resident for the down projection and only the 16-byte status record crosses
 // to the host. No public Upload, Read or Free method runs while cudaMu is held.
 func (c *cudaBackend) V41RoutedSwiGLU(gate, up Tensor, limit, weight float32) (Tensor, error) {
+	// Env first: refuse before any cudaMu or device-state probe when not opted in.
+	if !v41RoutedSwiGLUAdmitted() {
+		return Tensor{}, c.cudaV41RoutedSwiGLUError(-3, nil)
+	}
 	return c.cudaV41RoutedSwiGLU(gate, up, limit, weight)
 }
 func (c *cudaBackend) cudaV41RoutedSwiGLUError(status int, cause error) error {

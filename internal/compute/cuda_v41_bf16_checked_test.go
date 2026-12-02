@@ -14,6 +14,8 @@ import (
 // compiling this test or by skipping it when CUDA is unavailable.
 // fak-test:runtime integration est=1s lane=optin
 func TestCUDAV41FinalNormChecked(t *testing.T) {
+	// The final-norm publication is default-off at runtime; this witness opts in explicitly.
+	t.Setenv("FAK_CUDA_V41_BF16_PUBLISH", "on")
 	var absent *cudaBackend
 	if absent.V41BF16CheckedAvailable() {
 		t.Fatal("nil backend advertised final-norm publication")

@@ -294,6 +294,8 @@ func v41MMIDVerdicts(t *testing.T, cb *cudaBackend, st V41DeferredStatus) []erro
 //
 // fak-test:runtime slow est=20s lane=cuda
 func TestCUDAV41RoutedMMIDParity(t *testing.T) {
+	// The routed layer is default-off at runtime; this parity witness opts in explicitly.
+	t.Setenv("FAK_CUDA_V41_ROUTED_LAYER", "on")
 	cb := q3kCUDAOrFail(t)
 	if !cb.V41RoutedIDAvailable() || !cb.V41RoutedFusedAvailable() {
 		t.Fatal("routed mmid candidate compiled but native admission refused")

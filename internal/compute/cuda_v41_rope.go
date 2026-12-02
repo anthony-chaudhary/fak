@@ -279,7 +279,10 @@ func (c *cudaBackend) cudaV41TailRoPEProbe(q, kv, table Tensor, kind int) int {
 			(*C.uint32_t)(qb.ptr), (*C.uint32_t)(kb.ptr), C.int(q.Shape[0]), C.int(q.Shape[1]), C.int(table.Shape[0]*2)))
 	case 3, 4: // Closed-state ownership probe, no arbitrary frees permitted.
 		return int(C.fak_v41_tail_rope_test_free(C.int(kind - 3)))
-	case 5:
+	case 5: // Unavailable unless the BF16 publication opt-in (or union) is set.
+		if !v41BF16PublishAdmitted() {
+			return -1
+		}
 		return int(C.fak_v41_tail_rope_bf16_state())
 	case 6: // Distinct allocation, but intentionally identical output pointers.
 		output, err := c.dallocDeviceOnlyClass(qb.n, MemoryActivation, "v41-tail-rope-alias-probe")

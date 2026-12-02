@@ -64,7 +64,11 @@ func v41PrefillExpertPanelOptedIn() bool {
 // for serving. Existing backends retain their admission contract; CUDA must
 // explicitly qualify this complete model path, not merely acquire deferred
 // methods during private reader/producer development. No environment override
-// can substitute for that qualification. Backends may explicitly decline too.
+// substitutes for device qualification. The one contract change, owner-directed for
+// the G4 lane, is an opt-in: the CUDA backend admits this layer only under
+// FAK_CUDA_V41_ROUTED_LAYER=on or FAK_CUDA_V41_GROUPED_UNION=on. That env is read in
+// compute, not here, so this function still answers only from the backend. Backends
+// may explicitly decline too.
 func v41RoutedLayerQualified(backend compute.Backend) bool {
 	if backend == nil {
 		return false
@@ -97,6 +101,9 @@ func (s *Session) v41RoutedLayerFunc() v41RoutedLayerFunc {
 		idBackend = nil
 	}
 	fusedBackend, _ := s.Backend.(compute.V41RoutedFusedBackend)
+	// Unchanged default: the fused path is selected unless FAK_V41_ROUTED_FUSED=0. It is
+	// unreachable on a default CUDA build because the layer itself is gated in compute
+	// (FAK_CUDA_V41_ROUTED_LAYER=on or the union switch), so no model-side env is needed.
 	if fusedBackend != nil && (os.Getenv(v41RoutedFusedEnv) == "0" || !fusedBackend.V41RoutedFusedAvailable()) {
 		fusedBackend = nil
 	}

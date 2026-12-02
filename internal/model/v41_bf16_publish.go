@@ -369,6 +369,19 @@ func v41DeferredBF16Publisher(backend compute.Backend, count int) (compute.V41De
 	return deferred, true
 }
 
+// v41RoutedDeferredBF16Publisher is the routed-cohort variant: it resolves through the
+// routed seam. In builds without the full-producer provider the answer equals
+// v41DeferredBF16Publisher. In full-qualification builds the seam admits the full producer
+// only under FAK_CUDA_V41_ROUTED_LAYER=on or FAK_CUDA_V41_GROUPED_UNION=on. This function
+// reads neither env; the backend's compute gate refuses, and the cohort keeps its scalar path.
+func v41RoutedDeferredBF16Publisher(backend compute.Backend, count int) (compute.V41DeferredStatusBackend, bool) {
+	deferred, ok := compute.ResolveV41RoutedDeferredStatus(backend)
+	if !ok || os.Getenv(v41DeferredBF16PublishEnv) == "0" || !deferred.SupportsV41DeferredStatus(count) {
+		return nil, false
+	}
+	return deferred, true
+}
+
 // v41ReadDeferredBF16 reads one deferred publication's status record and row
 // behind one host fence; the record is freed either way. verdict is exactly the
 // error the synchronous publication returns for the same record, and the row

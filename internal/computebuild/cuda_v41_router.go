@@ -85,3 +85,41 @@ func cudaV41RouterTags(cfg *CUDAConfig, tags string) string {
 	}
 	return tags
 }
+
+// cudaV41StrictNumericFlags is the canonical numeric set every V4.1 float candidate
+// compiles under. The router appends it only when its own ctx key is set, so a
+// candidate built with the router off must add whatever is still missing itself.
+var cudaV41StrictNumericFlags = []struct{ key, arg string }{
+	{"ftz", "--ftz=false"},
+	{"prec-div", "--prec-div=true"},
+	{"prec-sqrt", "--prec-sqrt=true"},
+	{"fmad", "--fmad=false"},
+}
+
+// cudaV41AppendMissingStrictNumeric appends each canonical strict flag whose key is
+// not already present in args or the NVCC_*_FLAGS env. Present keys are left alone:
+// their values were already contradiction-checked by the caller, so the default
+// build's argument list is unchanged when the router has already appended them.
+func cudaV41AppendMissingStrictNumeric(args, env []string) []string {
+	present := map[string]bool{}
+	scan := func(flags []string) {
+		for _, arg := range flags {
+			key, _, _ := strings.Cut(strings.TrimLeft(strings.Trim(arg, "\"'"), "-"), "=")
+			present[key] = true
+		}
+	}
+	scan(args)
+	for _, item := range env {
+		key, value, ok := strings.Cut(item, "=")
+		if ok && (key == "NVCC_PREPEND_FLAGS" || key == "NVCC_APPEND_FLAGS") {
+			scan(strings.Fields(value))
+		}
+	}
+	out := append([]string(nil), args...)
+	for _, flag := range cudaV41StrictNumericFlags {
+		if !present[flag.key] {
+			out = append(out, flag.arg)
+		}
+	}
+	return out
+}

@@ -19,6 +19,29 @@ type v41SharedHeadBackend interface {
 	V41SharedHeadAvailable(dtype compute.Dtype, out, in, maxRows int) bool
 }
 
+// v41SharedHeadProjector is implemented by backends whose shared head is a
+// row composition of rows=1 MatMul (CUDA) rather than BatchedMatMul. It is
+// consulted only for a head projection with rows > 1 that the backend has
+// already declared available.
+type v41SharedHeadProjector interface {
+	V41SharedHeadMatMul(w, X compute.Tensor, P int) compute.Tensor
+}
+
+// v41SharedHeadProjectorFor returns the backend's row-composition projector
+// only when the same backend's capability probe admits this exact head shape.
+// Otherwise it returns nil and the ordinary BatchedMatMul route is unchanged.
+func v41SharedHeadProjectorFor(be compute.Backend, dtype compute.Dtype, out, in, rows int) v41SharedHeadProjector {
+	p, ok := be.(v41SharedHeadProjector)
+	if !ok {
+		return nil
+	}
+	avail, ok := be.(v41SharedHeadBackend)
+	if !ok || !avail.V41SharedHeadAvailable(dtype, out, in, rows) {
+		return nil
+	}
+	return p
+}
+
 func (m *Model) v41SharedHeadAdmit(lanes []v41StepCohortLane) error {
 	decline := func() error {
 		return fmt.Errorf("%w: shared head dtype, layout or row-reduction capability is unsupported", errV41StepCohortDeclined)

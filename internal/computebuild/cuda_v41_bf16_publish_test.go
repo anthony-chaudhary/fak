@@ -23,7 +23,9 @@ func TestCUDAV41BF16PublishBuildContract(t *testing.T) {
 	}
 	cfg.EnableV41BF16Publish = true
 	ctx := context.WithValue(context.Background(), cudaV41BF16PublishKey{}, true)
-	want := append(append(append([]string(nil), base...), "-DFAK_CUDA_V41_BF16_PUBLISH"), strict...)
+	// The define plus the strict set the router has not supplied (router off here).
+	want := append(append([]string(nil), base...), "-DFAK_CUDA_V41_BF16_PUBLISH")
+	want = append(want, strict...)
 	if got, err := cudaV41BF16PublishFlags(ctx, base, nil); err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("flags=%v err=%v want=%v", got, err, want)
 	}

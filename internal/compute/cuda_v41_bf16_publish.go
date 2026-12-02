@@ -26,8 +26,13 @@ var _ V41BF16PublishBackend = (*cudaBackend)(nil)
 
 // SupportsV41BF16Publish describes this explicitly selected candidate and its
 // integer/grid-stride count domain, not transient stream or session health.
-// Neither ordinary CUDA builds nor device-only model admission are changed.
+// The FAK_CUDA_V41_BF16_PUBLISH opt-in (or the grouped-union switch) is checked
+// first: with it unset this answers false, so a flagged build's default path
+// keeps the host rounding that the plain build uses.
 func (c *cudaBackend) SupportsV41BF16Publish(count int) bool {
+	if !v41BF16PublishAdmitted() {
+		return false
+	}
 	return c != nil && count > 0 && count <= math.MaxInt32 && count <= math.MaxInt/4
 }
 
@@ -36,6 +41,10 @@ func (c *cudaBackend) SupportsV41BF16Publish(count int) bool {
 // capture. Only the checked 16-byte status crosses to the host, never the input
 // or output. A selected failure has no capability-decline or host-replay route.
 func (c *cudaBackend) V41BF16Publish(input Tensor, site uint32) (out Tensor, err error) {
+	// Defense: refuse before cudaMu or any device probe when not opted in.
+	if !v41BF16PublishAdmitted() {
+		return Tensor{}, &CUDAOpError{Op: "V41BF16Publish", Site: "v41-bf16-publish-preflight", Msg: "BF16 publication not opted in (FAK_CUDA_V41_BF16_PUBLISH=on)"}
+	}
 	cudaMu.Lock()
 	defer cudaMu.Unlock()
 	var output, statusBuf *cudaBuf

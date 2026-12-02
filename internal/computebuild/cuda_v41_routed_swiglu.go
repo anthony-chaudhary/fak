@@ -73,7 +73,10 @@ func cudaV41RoutedSwiGLUFlags(ctx context.Context, args, env []string) ([]string
 			return nil, fmt.Errorf("V4.1 routed-SwiGLU candidate requires %s=%s (got %q)", key, want, value)
 		}
 	}
-	return append(args, "-DFAK_CUDA_V41_ROUTED_SWIGLU", "--ftz=false", "--prec-div=true", "--prec-sqrt=true", "--fmad=false"), nil
+	// The define plus any strict numeric flag the router has not supplied. The router
+	// appends the same set only under its own ctx key, which FAK_CUDA_V41=0 can switch
+	// off. Union parity against the per-pick path must be re-witnessed on device.
+	return cudaV41AppendMissingStrictNumeric(append(args, "-DFAK_CUDA_V41_ROUTED_SWIGLU"), env), nil
 }
 
 func cudaV41RoutedSwiGLUTags(cfg *CUDAConfig, tags string) string {

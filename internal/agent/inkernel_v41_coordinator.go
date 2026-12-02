@@ -56,7 +56,7 @@ type inKernelV41Fatal struct {
 }
 
 func (p *InKernelPlanner) runV41DecodeCohort(cohort []*inKernelCoalesceRequest, decode func(context.Context, []*decodeLane, *model.Model) (inKernelV41DecodeReceipt, error)) {
-	fatal := p.runV41DecodeCohortCore(cohort, decode)
+	fatal := p.runV41DecodeCohortCore(cohort, func(int) inKernelV41DecodeFunc { return decode })
 	if fatal != nil {
 		if fatal.request != nil {
 			fatal.request.publishReceipt()
@@ -65,13 +65,19 @@ func (p *InKernelPlanner) runV41DecodeCohort(cohort []*inKernelCoalesceRequest, 
 	}
 }
 
-func (p *InKernelPlanner) runV41DecodeCohortCore(cohort []*inKernelCoalesceRequest, decode func(context.Context, []*decodeLane, *model.Model) (inKernelV41DecodeReceipt, error)) *inKernelV41Fatal {
+// inKernelV41DecodeFunc is one V4.1 decode driver for a locked cohort.
+type inKernelV41DecodeFunc func(context.Context, []*decodeLane, *model.Model) (inKernelV41DecodeReceipt, error)
+
+// runV41DecodeCohortCore takes the driver from pick only after LockCohort has
+// pruned canceled requests, so a cohort of one never reaches the batch driver.
+func (p *InKernelPlanner) runV41DecodeCohortCore(cohort []*inKernelCoalesceRequest, pick func(lanes int) inKernelV41DecodeFunc) *inKernelV41Fatal {
 	deviceWait := time.Now()
 	cohort = p.devMu.LockCohort(cohort)
 	if len(cohort) == 0 {
 		enginestep.Default.ObservePhase(enginestep.PhaseDeviceWait, time.Since(deviceWait))
 		return nil
 	}
+	decode := pick(len(cohort))
 	gateHeld := true
 	defer func() {
 		if gateHeld {

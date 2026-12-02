@@ -15,8 +15,10 @@ func cudaV41FullDeferredArchivePresent() bool {
 	return C.fak_v41_mmid_ordinary_compiled(1) == 0 && C.fak_v41_mmid_ordinary_compiled(2) == 0
 }
 
+// The routed layer is default-off: admission requires FAK_CUDA_V41_ROUTED_LAYER=on
+// or the grouped-union switch. The env check runs before the archive probe.
 func (c *cudaBackend) V41RoutedLayerQualified() bool {
-	return c != nil && cudaV41FullDeferredArchivePresent()
+	return c != nil && v41RoutedLayerAdmitted() && cudaV41FullDeferredArchivePresent()
 }
 
 // Supply full producers only to the two cancellation-owned routed seams.
@@ -25,6 +27,9 @@ func (c *cudaBackend) V41RoutedLayerQualified() bool {
 // Compiled-feature probes are stable; a later sticky fault cannot revoke an
 // already selected cancellation/readback owner.
 func (c *cudaBackend) V41RoutedDeferredStatusForModel() (V41DeferredStatusBackend, bool) {
+	// Admission requires FAK_CUDA_V41_ROUTED_LAYER=on or the grouped-union switch; with
+	// both off the seam answers (nil, false) before any archive probe. The grouped-union
+	// switch alone still gates the grouped projection (V41RoutedExpertGroupAvailable).
 	if !c.V41RoutedLayerQualified() {
 		return nil, false
 	}

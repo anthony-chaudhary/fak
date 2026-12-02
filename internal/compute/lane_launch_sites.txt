@@ -229,6 +229,9 @@ internal/compute/cuda/iq_gemv.cuh	k_iq1m_gemv	256	256	literal	dim3((out + 7) / 8
 internal/compute/cuda/iq_gemv.cuh	k_iq2xs_gemv	256	256	literal	dim3((out + 7) / 8, P)	0
 internal/compute/cuda/iq_gemv.cuh	k_iq2xxs_gemv	256	256	literal	dim3((out + 7) / 8, P)	0
 internal/compute/cuda/iq_gemv.cuh	k_iq4nl_gemv	256	256	literal	dim3((out + 7) / 8, P)	0
+internal/compute/cuda/iq_gemv_multirow.cuh	k_iq1m_gemv_multi<P>	256	256	literal	dim3((out + 7) / 8)	0
+internal/compute/cuda/iq_gemv_multirow.cuh	k_iq2xs_gemv_multi<P>	256	256	literal	dim3((out + 7) / 8)	0
+internal/compute/cuda/iq_gemv_multirow.cuh	k_iq2xxs_gemv_multi<P>	256	256	literal	dim3((out + 7) / 8)	0
 internal/compute/cuda/kv_fp8.cuh	fak_kv_fp8::attention	128	128	literal	tokens*heads	shared
 internal/compute/cuda/kv_fp8.cuh	fak_kv_fp8::dequantize	256	256	literal	rows	0
 internal/compute/cuda/kv_fp8.cuh	fak_kv_fp8::quantize	256	256	literal	rows	0
@@ -318,6 +321,7 @@ internal/compute/cuda/quant_matmul.cuh	k_q6k_gemm<4>	256	256	literal	dim3((o + 7
 internal/compute/cuda/quant_matmul.cuh	k_q8_gemm	256	256	literal	dim3((out + 7) / 8, P)	0
 internal/compute/cuda/quant_matmul.cuh	k_q8_gemm_rowtile	kQ8TileWarps * 32	256	resolved-chain	dim3(tiles, outGroups)	0
 internal/compute/cuda/quant_matmul.cuh	k_q8_quant_act	quant_threads	0	runtime	dim3(nblk, P)	0
+internal/compute/cuda/quant_matmul_multirow.cuh	k_q2k_gemv_multi<P>	256	256	literal	dim3((out + 7) / 8)	0
 internal/compute/cuda/qwen35_attention_postprocess.cuh	k_qwen35_attention_postprocess	256	256	literal	tokens * 32	0
 internal/compute/cuda/qwen35_gdn.cuh	k_fp16_split	256	256	literal	(wn + 255) / 256	0
 internal/compute/cuda/qwen35_gdn.cuh	k_fp16_split	256	256	literal	(xn + 255) / 256	0
@@ -396,6 +400,10 @@ internal/compute/cuda/v41_embed_gather.cuh	v41_eg_q5	64	64	literal	blocks<65535?
 internal/compute/cuda/v41_embed_gather.cuh	v41_eg_rows	64	64	literal	blocks	0
 internal/compute/cuda/v41_exact_routed_batch.cuh	k_v41x_gather	256	256	literal	blocks	0
 internal/compute/cuda/v41_exact_routed_batch.cuh	k_v41x_routed_swiglu	256	256	literal	blocks	0
+internal/compute/cuda/v41_routed_panel.cuh	k_v41_routed_panel_bf16_init	rows	0	runtime	1	0
+internal/compute/cuda/v41_routed_panel.cuh	k_v41_routed_panel_publish	128	128	literal	dim3(blocksX, rows)	0
+internal/compute/cuda/v41_routed_panel.cuh	k_v41_routed_panel_swiglu	128	128	literal	dim3(blocksX, rows)	0
+internal/compute/cuda/v41_routed_panel.cuh	k_v41_routed_panel_swiglu_init	rows	0	runtime	1	0
 internal/compute/cuda/v41_sparse_sink_exact.cuh	k_v41s_score	sblock	512	resolved-chain	sgrid	0
 internal/compute/cuda/v41_sparse_sink_exact.cuh	k_v41s_softmax	FAK_V41S_SOFTMAX_THREADS	256	resolved-chain	mgrid	0
 internal/compute/cuda/v41_sparse_sink_exact.cuh	k_v41s_status	128	128	literal	sblocks	0

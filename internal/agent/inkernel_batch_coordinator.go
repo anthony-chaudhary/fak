@@ -217,6 +217,12 @@ func (p *InKernelPlanner) runCoalescedGenerateKind(ctx context.Context, run func
 		receiptReady: make(chan struct{}),
 		enqueued:     time.Now(),
 	}
+	// The V4.1 window is opt-in via FAK_V41_COALESCE_GAP_MS (default 0). Qwen and
+	// generic cohorts keep the planner's configured gap.
+	gap := p.coalesceGap
+	if kind == inKernelCoalesceV41 {
+		gap = v41CoalesceGapFromEnv()
+	}
 	p.coalesceMu.Lock()
 	p.coalesceReady = append(p.coalesceReady, req)
 	enginestep.Default.SetQueueDepth(len(p.coalesceReady))
@@ -225,7 +231,7 @@ func (p *InKernelPlanner) runCoalescedGenerateKind(ctx context.Context, run func
 		p.coalesceRunning = true
 	}
 	var notify chan struct{}
-	if p.coalesceGap > 0 {
+	if gap > 0 {
 		if p.coalesceNotify == nil {
 			p.coalesceNotify = make(chan struct{}, 1)
 		}
@@ -246,18 +252,19 @@ func (p *InKernelPlanner) runCoalescedGenerateKind(ctx context.Context, run func
 			defer func() { hookPanic = recover() }()
 			if hook != nil {
 				hook()
-			} else if p.coalesceGap > 0 {
+			} else if gap > 0 {
 				maxWait := p.coalesceMaxWait
 				if maxWait <= 0 {
-					maxWait = max(cohortbatch.DefaultMaxWait, p.coalesceGap)
+					maxWait = max(cohortbatch.DefaultMaxWait, gap)
 				}
 				limit := inKernelDecodeCohortMax
 				if kind == inKernelCoalesceV41 {
 					limit = 4
+					maxWait = min(maxWait, v41CoalesceGapCap)
 				}
-				cohortbatch.WaitBurst(
+				cohortWaitBurst(
 					cohortbatch.AdmissionConfig{
-						Gap:      p.coalesceGap,
+						Gap:      gap,
 						MaxWait:  maxWait,
 						MaxWidth: limit,
 						Clock:    p.coalesceClock,
@@ -392,7 +399,9 @@ func (p *InKernelPlanner) drainCoalescedGenerates() {
 		enginestep.Default.ObservePhase(enginestep.PhaseCohortWait, time.Since(req.enqueued))
 	}
 	if kind == inKernelCoalesceV41 {
-		fatal := p.runV41DecodeCohortCore(cohort, inKernelDecodeV41Lanes)
+		// The driver is chosen inside runV41DecodeCohortCore on the post-LockCohort
+		// length. A cohort of one (c=1) takes the serial driver and never calls StepV41Batch.
+		fatal := p.runV41DecodeCohortCore(cohort, inKernelV41DriverForLanes)
 		p.finishCoalescedCohort()
 		if fatal != nil && fatal.request != nil {
 			fatal.request.publishReceipt()

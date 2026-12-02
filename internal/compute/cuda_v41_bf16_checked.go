@@ -6,8 +6,9 @@ var _ V41BF16CheckedBackend = (*cudaBackend)(nil)
 
 // V41BF16CheckedAvailable binds the final-norm consumer to the existing checked
 // CUDA publication implementation. It retains that implementation's explicit
-// build fence; ordinary CUDA builds do not acquire this capability.
-func (c *cudaBackend) V41BF16CheckedAvailable() bool { return c != nil }
+// build fence and now also its runtime opt-in: with FAK_CUDA_V41_BF16_PUBLISH
+// unset (and no grouped-union switch) the final norm keeps the plain host path.
+func (c *cudaBackend) V41BF16CheckedAvailable() bool { return c != nil && v41BF16PublishAdmitted() }
 
 // V41BF16Checked admits only the two final-norm sites, then delegates to the
 // existing finite/RNE publication. That operation owns the CUDA lock, device-only

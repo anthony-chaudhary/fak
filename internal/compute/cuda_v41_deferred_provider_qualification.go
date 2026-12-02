@@ -8,7 +8,9 @@ package compute
 // Do not probe native state here: issued work must retain its cleanup reader
 // after a sticky fault. Each submitted read still performs native admission.
 func (c *cudaBackend) V41DeferredStatusForModel() (V41DeferredStatusBackend, bool) {
-	if c == nil {
+	// Default-off: the provider_off answer unless FAK_CUDA_V41_DEFERRED_READ=on or
+	// the grouped-union switch is set. Checked before any native probe.
+	if c == nil || !v41DeferredReadAdmitted() {
 		return nil, false
 	}
 	return &cudaV41DeferredQualification{owner: c, readOnly: true}, true

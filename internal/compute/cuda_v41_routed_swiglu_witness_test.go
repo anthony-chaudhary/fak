@@ -90,6 +90,8 @@ func TestCUDAV41RoutedSwiGLUWitness(t *testing.T) {
 		}
 		t.Logf("operator evidence %s=%s; verify against receipts", key, os.Getenv(key))
 	}
+	// Routed SwiGLU is default-off at runtime; this device witness opts in explicitly.
+	t.Setenv("FAK_CUDA_V41_ROUTED_SWIGLU", "on")
 	c, ok := Pick("cuda").(*cudaBackend)
 	if !ok || c == nil {
 		t.Fatal("CUDA backend absent")

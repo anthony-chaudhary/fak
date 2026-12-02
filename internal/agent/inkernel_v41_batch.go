@@ -17,32 +17,61 @@ import (
 // StepV41Batch and public Session.Step acquire their own recording-domain owner.
 func inKernelDecodeV41Lanes(ctx context.Context, lanes []*decodeLane, m *model.Model) (inKernelV41DecodeReceipt, error) {
 	return inKernelDecodeV41LanesWithOps(ctx, lanes, inKernelV41DecodeOps{
-		batch: m.StepV41Batch,
-		serial: func(s *model.Session, token int) (logits []float32, err error) {
-			defer func() {
-				if primary := recover(); primary != nil {
-					var handled bool
-					err, handled = recoverDevicePanic(primary)
-					if !handled {
-						panic(primary)
-					}
-				}
-			}()
-			return s.Step(token), nil
-		},
-		wait: func(ctx context.Context) error {
-			// Mutex ownership has no notification API. A bounded sleep avoids
-			// spinning; every retry rechecks each request's cancellation.
-			timer := time.NewTimer(time.Millisecond)
-			defer timer.Stop()
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-timer.C:
-				return nil
-			}
-		},
+		batch:  m.StepV41Batch,
+		serial: inKernelV41SerialStep,
+		wait:   inKernelV41BusyWait,
 	})
+}
+
+// inKernelV41DriverForLanes selects the V4.1 driver for a locked cohort of n lanes.
+func inKernelV41DriverForLanes(n int) inKernelV41DecodeFunc {
+	if n == 1 {
+		return inKernelDecodeV41SingleLane
+	}
+	return inKernelDecodeV41Lanes
+}
+
+// inKernelDecodeV41SingleLane is the c=1 driver. A cohort of one never reaches
+// StepV41Batch: every step takes the serial Session.Step path with the same token.
+func inKernelDecodeV41SingleLane(ctx context.Context, lanes []*decodeLane, m *model.Model) (inKernelV41DecodeReceipt, error) {
+	_ = m
+	return inKernelDecodeV41LanesWithOps(ctx, lanes, inKernelV41DecodeOps{
+		batch: func(input []model.V41BatchLane) (model.V41BatchResult, error) {
+			out := model.V41BatchResult{Lanes: make([]model.V41BatchLaneResult, len(input))}
+			for i, lane := range input {
+				out.Lanes[i].ID = lane.ID
+			}
+			return out, model.ErrV41BatchUnavailable
+		},
+		serial: inKernelV41SerialStep,
+		wait:   inKernelV41BusyWait,
+	})
+}
+
+func inKernelV41SerialStep(s *model.Session, token int) (logits []float32, err error) {
+	defer func() {
+		if primary := recover(); primary != nil {
+			var handled bool
+			err, handled = recoverDevicePanic(primary)
+			if !handled {
+				panic(primary)
+			}
+		}
+	}()
+	return s.Step(token), nil
+}
+
+func inKernelV41BusyWait(ctx context.Context) error {
+	// Mutex ownership has no notification API. A bounded sleep avoids
+	// spinning; every retry rechecks each request's cancellation.
+	timer := time.NewTimer(time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 type inKernelV41DecodeReceipt struct {
@@ -232,6 +261,9 @@ func inKernelDecodeV41LanesWithOps(ctx context.Context, lanes []*decodeLane, ops
 				}
 			}
 			if errors.Is(batchErr, model.ErrV41BatchBusy) {
+				// Busy waits stay ctx-aware for as long as the owner is held. The serial
+				// Session.Step fallback blocks on the owner without a context, so it could
+				// strand a cancelled lane behind a peer's forward pass.
 				waitStart := time.Now()
 				err := ops.wait(ctx)
 				enginestep.Default.ObservePhase(enginestep.PhaseDeviceWait, time.Since(waitStart))
@@ -241,6 +273,8 @@ func inKernelDecodeV41LanesWithOps(ctx context.Context, lanes []*decodeLane, ops
 				}
 				continue // Keep the chosen token, RNG, counts, emit and gen unchanged.
 			}
+			// Unavailable falls through to the serial Session.Step below with the same
+			// token. No batch replay occurs.
 			committed := 0
 			for _, lane := range input {
 				p := byID[lane.ID]

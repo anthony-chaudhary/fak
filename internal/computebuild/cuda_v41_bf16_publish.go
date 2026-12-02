@@ -45,7 +45,10 @@ func prepareCUDAV41BF16Publish(cfg *CUDAConfig) error {
 	return nil
 }
 
-// Strict numeric flags apply to the monolithic object, including peer candidates.
+// Adds the -D define plus any strict numeric flag the router has not supplied. The
+// contradiction check below refuses an env or arg that pins a conflicting value. The
+// monolithic object is shared with the non-candidate float kernels, so the opt-in
+// build must not compile them under the default fmad=true.
 func cudaV41BF16PublishFlags(ctx context.Context, args, env []string) ([]string, error) {
 	enabled, _ := ctx.Value(cudaV41BF16PublishKey{}).(bool)
 	if !enabled {
@@ -78,7 +81,9 @@ func cudaV41BF16PublishFlags(ctx context.Context, args, env []string) ([]string,
 			return nil, fmt.Errorf("V4.1 BF16 publication selection requires %s=%s (got %q)", key, want, value)
 		}
 	}
-	return append(args, "-DFAK_CUDA_V41_BF16_PUBLISH", "--ftz=false", "--prec-div=true", "--prec-sqrt=true", "--fmad=false"), nil
+	// The strict numeric set is appended only where the router has not already
+	// supplied it, so the opt-in build is self-contained with the router off.
+	return cudaV41AppendMissingStrictNumeric(append(args, "-DFAK_CUDA_V41_BF16_PUBLISH"), env), nil
 }
 
 func cudaV41BF16PublishTags(cfg *CUDAConfig, tags string) string {

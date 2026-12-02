@@ -118,6 +118,7 @@ var v41OpProbes = []v41OpProbe{
 	{"V41QueryPrefixBackend", v41Avail(func(b V41QueryPrefixBackend) bool { return b.V41QueryPrefixAvailable() })},
 	{"V41RoutedDownPanelChunkBackend", v41Present[V41RoutedDownPanelChunkBackend](V41ProbeShapeGated)},
 	{"V41RoutedDownPanelRowBackend", v41Present[V41RoutedDownPanelRowBackend](V41ProbeShapeGated)},
+	{"V41RoutedExpertGroupBackend", v41Present[V41RoutedExpertGroupBackend](V41ProbeShapeGated)},
 	{"V41RoutedFusedBackend", v41Avail(func(b V41RoutedFusedBackend) bool { return b.V41RoutedFusedAvailable() })},
 	{"V41RoutedIDBackend", v41Avail(func(b V41RoutedIDBackend) bool { return b.V41RoutedIDAvailable() })},
 	{"V41RoutedSwiGLUBackend", v41Avail(func(b V41RoutedSwiGLUBackend) bool { return b.V41RoutedSwiGLUAvailable() })},

@@ -294,6 +294,10 @@ func (m *Model) v41ContractRoutedGroupedOwned(l int, xnByToken [][]float32, perT
 			return w1, w3, w2, nil
 		}
 		if full && st != nil && st.callbackOwner != nil && !v41PrefillExpertPanelOptedIn() {
+			// Env-off keeps the historical handoff-bearing cohort exactly as before.
+			// With union on but a device seam not opted in, the union cohort is skipped and the
+			// historical cohort runs exactly as with union off.
+			union := v41GroupedUnionEnvOn() && v41UnionCohortAdmitted()
 			cohortHandled := false
 			for first := 0; first < len(g.Rows); {
 				last := min(first+v41ExpertCohortRows, len(g.Rows))
@@ -310,7 +314,16 @@ func (m *Model) v41ContractRoutedGroupedOwned(l int, xnByToken [][]float32, perT
 					inputs[p] = xnByToken[row.Token]
 					weights[p] = perTokenPicks[row.Token][row.Slot].weight
 				}
-				rows, outcome, cause := st.callbackOwner.v41RoutedExpertCohortInputs(l, stem, inputs, weights, resident.handoff(g.Rows[first:last]), st.callbackOwner.v41RoutedInputs.handoff(g.Rows[first:last]))
+				var rows [][]float32
+				var outcome v41RoutedExpertOutcome
+				var cause error
+				if union {
+					// Union cohorts carry no handoffs: the union arm owns its own uploads and
+					// returns host rows, so retained output/input ownership is never mixed in.
+					rows, outcome, cause = st.callbackOwner.v41RoutedExpertCohortPrefillUnion(l, stem, inputs, weights)
+				} else {
+					rows, outcome, cause = st.callbackOwner.v41RoutedExpertCohortInputs(l, stem, inputs, weights, resident.handoff(g.Rows[first:last]), st.callbackOwner.v41RoutedInputs.handoff(g.Rows[first:last]))
+				}
 				if outcome == v41RoutedExpertDeclined && !cohortHandled {
 					break
 				}

@@ -1483,9 +1483,17 @@ func (s *Session) v41BindDenseProjection() v41BoundDenseProjection {
 						uploaded = int64(len(input)) * 4
 						opStage = "matmul"
 						var y compute.Tensor
+						// Shared-head panels never reach BatchedMatMul when the backend
+						// promises per-row parity through its own row composition.
+						var sharedHead v41SharedHeadProjector
+						if head && rows > 1 {
+							sharedHead = v41SharedHeadProjectorFor(s.Backend, dtype, out, in, rows)
+						}
 						switch {
 						case rows == 1:
 							y = s.Backend.MatMul(weight, x)
+						case sharedHead != nil:
+							y = sharedHead.V41SharedHeadMatMul(weight, x, rows)
 						case parityTile != nil:
 							var tileErr error
 							if y, tileErr = parityTile.V41Q2KTokenPanel(weight, x, rows); tileErr != nil {
