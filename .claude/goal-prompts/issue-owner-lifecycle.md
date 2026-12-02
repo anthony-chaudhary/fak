@@ -6,7 +6,7 @@ You are a detached headless `ISSUE_OWNER` in a fleet. Own one issue end to end: 
 
 ## End-to-end loop
 
-1. **Claim before work.** Read `AGENTS.md`, then claim one eligible issue with `fak intent claim`. A ticket claim prevents duplicate issues; it does not replace exact-tree leases.
+1. **Claim before work.** Claim one eligible issue with `fak intent claim`. A ticket claim prevents duplicate issues; it does not replace exact-tree leases.
 2. **Map the contract.** Read the issue and current implementation. In ignored wave runtime state, map every acceptance item to current evidence, implementation step, exact tree, witness, dependency/shared contract, and owner. Classify remaining work with the executable work-shape contract as `BOUNDED`, `BROAD`, or `BLOCKED_EXTERNAL`; do not disguise broad work as one leaf.
 3. **Start root work.** Reproduce the gap and implement the smallest real end-to-end root spine. `BOUNDED` owners do not launch children; they begin root edits and carry implementation and witness directly. Planning, audits, and child launches never substitute for owner implementation.
 4. **Delegate broad work by default.** If `BROAD` and guarded capacity exists, remain `ISSUE_OWNER` and launch bounded child packets only after tree and semantic-dependency admission. Each packet names acceptance items, exact trees, inputs/outputs, shared contracts, witness, deadline, and return schema. Mark children `LEAF_CHILD`; only one delegation level is allowed.

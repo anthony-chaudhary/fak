@@ -135,3 +135,85 @@ func TestFindingsAreSortedAndStable(t *testing.T) {
 		}
 	}
 }
+
+func TestActiveRetiredTombstones(t *testing.T) {
+	p := "Run bench on strix1, strix2, strix3, qwen2.5-72b, owned-rtx5090-raider, and boostrun."
+	got := Lint(p, Known{})
+	wantTokens := map[string]bool{
+		"strix1": true, "strix2": true, "strix3": true,
+		"qwen2.5-72b": true, "owned-rtx5090-raider": true, "boostrun": true,
+	}
+	if len(got) != len(wantTokens) {
+		t.Fatalf("want %d tombstone findings, got %d: %+v", len(wantTokens), len(got), got)
+	}
+	for _, f := range got {
+		if f.Kind != ActiveRetiredTombstone || !wantTokens[f.Token] {
+			t.Fatalf("unexpected finding: %+v", f)
+		}
+	}
+
+	exempt := "[RETIRED/HISTORICAL] strix1, qwen2.5-72b, owned-rtx5090-raider, boostrun.\n" +
+		"Tombstones: never use strix2 or strix3; do not target boostrun."
+	if got := Lint(exempt, Known{}); len(got) != 0 {
+		t.Fatalf("exempted tombstones should not lint, got %+v", got)
+	}
+}
+
+func TestDosArbitrateWithoutLiveLeases(t *testing.T) {
+	bad := "Take a lane using the dos_arbitrate MCP tool before editing."
+	got := Lint(bad, Known{})
+	if len(got) != 1 || got[0].Kind != DosArbitrateWithoutLiveLeases {
+		t.Fatalf("want DosArbitrateWithoutLiveLeases, got %+v", got)
+	}
+
+	okWithArg := "Call dos_arbitrate with live_leases populated from dos lease-lane."
+	if got := Lint(okWithArg, Known{}); len(got) != 0 {
+		t.Fatalf("dos_arbitrate with live_leases should not lint, got %+v", got)
+	}
+
+	okWarn := "Do NOT use `dos_arbitrate` MCP, which reads zero live leases."
+	if got := Lint(okWarn, Known{}); len(got) != 0 {
+		t.Fatalf("dos_arbitrate prohibition should not lint, got %+v", got)
+	}
+}
+
+func TestBareIssueScrubCheck(t *testing.T) {
+	for _, bad := range []string{
+		"Run `fak-issue-scrub --check` before creating the issue.",
+		"Run `fak-issue-scrub --check <draft.md>` before creating the issue.",
+		"Run `fak-issue-scrub --check draft.md`.",
+	} {
+		got := Lint(bad, Known{})
+		if len(got) != 1 || got[0].Kind != BareIssueScrubCheck {
+			t.Fatalf("prompt %q: want BareIssueScrubCheck, got %+v", bad, got)
+		}
+	}
+
+	for _, ok := range []string{
+		"Run `fak-issue-scrub --check < draft.md`.",
+		"Run `fak-run fak-issue-scrub --check < <draft>`.",
+		"Run `cat draft.md | fak-issue-scrub --check`.",
+		"Run `fak-issue-scrub --check <<< \"body\"`.",
+	} {
+		if got := Lint(ok, Known{}); len(got) != 0 {
+			t.Fatalf("prompt %q: should not lint, got %+v", ok, got)
+		}
+	}
+}
+
+func TestDefaultDenyPolicyClaim(t *testing.T) {
+	bad := "fak guard enforces a default-deny policy on all tool calls."
+	got := Lint(bad, Known{})
+	if len(got) != 1 || got[0].Kind != DefaultDenyPolicyClaim {
+		t.Fatalf("want DefaultDenyPolicyClaim, got %+v", got)
+	}
+
+	for _, ok := range []string{
+		"fak uses default_open (permissive default); default_deny is an explicit operator lever.",
+		"Use default_open, not default-deny.",
+	} {
+		if got := Lint(ok, Known{}); len(got) != 0 {
+			t.Fatalf("prompt %q: should not lint, got %+v", ok, got)
+		}
+	}
+}

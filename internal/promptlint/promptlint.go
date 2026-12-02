@@ -56,6 +56,19 @@ const (
 	// StaleRefusalToken: the prompt names an UPPER_SNAKE refusal token as an enforced
 	// gate, but no fak reason registry declares it — a retired or misspelled token.
 	StaleRefusalToken Kind = "STALE_REFUSAL_TOKEN"
+	// ActiveRetiredTombstone: the prompt names a retired hardware/model/provider
+	// tombstone (strix1..3, qwen2.5*, owned-rtx5090-raider, boostrun) without a
+	// [RETIRED/HISTORICAL] marker or explicit prohibition rule.
+	ActiveRetiredTombstone Kind = "ACTIVE_RETIRED_TOMBSTONE"
+	// DosArbitrateWithoutLiveLeases: the prompt recommends the dos_arbitrate MCP
+	// tool without passing live_leases (which causes it to read zero live leases).
+	DosArbitrateWithoutLiveLeases Kind = "DOS_ARBITRATE_WITHOUT_LIVE_LEASES"
+	// BareIssueScrubCheck: the prompt invokes `fak-issue-scrub --check` without a
+	// stdin redirect (`<`) or pipe (`|`), which fails since it is stdin-only.
+	BareIssueScrubCheck Kind = "BARE_ISSUE_SCRUB_CHECK"
+	// DefaultDenyPolicyClaim: the prompt claims a default-deny policy contradicting
+	// fak's `default_open` structural floor without qualifying it as an operator lever.
+	DefaultDenyPolicyClaim Kind = "DEFAULT_DENY_POLICY_CLAIM"
 )
 
 // Finding is one drift the monitor found: what kind, the offending token exactly as the
@@ -171,11 +184,11 @@ func snippet(s string, start, end int) string {
 	return strings.Join(strings.Fields(ctx), " ")
 }
 
-// Lint folds the prompt's executable claims against Known and returns every claim that no
-// longer resolves. Findings are sorted (kind, then token) for a stable, diffable report.
-// A nil Known.Verbs skips the verb dimension; a nil Known.Reasons skips the reason
-// dimension — so a caller with only one registry loaded lints only what it can vouch for,
-// rather than flagging everything as stale.
+// Lint folds the prompt's executable claims against Known and runs structural
+// root-cause lints, returning every finding sorted (kind, then token) for a stable,
+// diffable report. A nil Known.Verbs skips the verb dimension; a nil Known.Reasons skips
+// the reason dimension — so a caller with only one registry loaded lints only what it
+// can vouch for, rather than flagging everything as stale.
 func Lint(prompt string, known Known) []Finding {
 	var out []Finding
 	if known.Verbs != nil {
@@ -192,12 +205,130 @@ func Lint(prompt string, known Known) []Finding {
 			}
 		}
 	}
+	for _, m := range extractActiveTombstones(prompt) {
+		out = append(out, Finding{Kind: ActiveRetiredTombstone, Token: m.Token, Context: m.Context})
+	}
+	for _, m := range extractDosArbitrateWithoutLiveLeases(prompt) {
+		out = append(out, Finding{Kind: DosArbitrateWithoutLiveLeases, Token: m.Token, Context: m.Context})
+	}
+	for _, m := range extractBareIssueScrubCheck(prompt) {
+		out = append(out, Finding{Kind: BareIssueScrubCheck, Token: m.Token, Context: m.Context})
+	}
+	for _, m := range extractDefaultDenyClaims(prompt) {
+		out = append(out, Finding{Kind: DefaultDenyPolicyClaim, Token: m.Token, Context: m.Context})
+	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].Kind != out[j].Kind {
 			return out[i].Kind < out[j].Kind
 		}
 		return out[i].Token < out[j].Token
 	})
+	return out
+}
+
+var (
+	tombstoneRe          = regexp.MustCompile(`(?i)\b(?:strix[1-3]|qwen2(?:\.)?5(?:[a-z0-9_-]|\.[a-z0-9_-])*|owned-rtx5090-raider|boostrun)\b`)
+	tombstoneMarkerRe    = regexp.MustCompile(`(?i)\[(?:retired/historical|retired|historical)\]`)
+	prohibitionRe        = regexp.MustCompile(`(?i)\b(?:never|do\s+not|don't)\s+(?:use|wake|lease|ssh|dial|select|cite|run|target|touch|pick|choose|route|deploy)\b`)
+	dosArbitrateRe       = regexp.MustCompile(`\bdos_arbitrate\b`)
+	dosArbitrateWarnRe   = regexp.MustCompile(`(?i)\b(?:do\s+not|don't|never|avoid)\s+(?:use|call|run|invoke)\b|\breads\s+(?:nothing|zero)\b`)
+	issueScrubCheckRe    = regexp.MustCompile(`fak-issue-scrub[^\n]*--check`)
+	issueScrubPipeRe     = regexp.MustCompile(`\|[^\n]*fak-issue-scrub`)
+	issueScrubRedirectRe = regexp.MustCompile(`fak-issue-scrub[^\n]*(?:<<<|<\s+\S|<[^\s<>` + "`" + `]+(?:\s|$|` + "`" + `))`)
+	defaultDenyRe        = regexp.MustCompile(`(?i)\bdefault[-_ ]deny\b`)
+	defaultOpenExemptRe  = regexp.MustCompile(`(?i)\b(?:default[-_ ]open|permissive)\b`)
+	defaultDenyLeverRe   = regexp.MustCompile(`(?i)\b(?:operator\s+lever|explicit\s+lever|opt-in|explicit(?:ly)?\s+(?:configured|enabled|requested|selected)|not\s+default[-_ ]deny|never\s+default[-_ ]deny|instead\s+of\s+default[-_ ]deny|rather\s+than\s+default[-_ ]deny)\b`)
+)
+
+func lineBounds(s string, pos int) (int, int) {
+	start := strings.LastIndexByte(s[:pos], '\n')
+	if start < 0 {
+		start = 0
+	} else {
+		start++
+	}
+	endRel := strings.IndexByte(s[pos:], '\n')
+	end := len(s)
+	if endRel >= 0 {
+		end = pos + endRel
+	}
+	return start, end
+}
+
+func extractActiveTombstones(prompt string) []Mention {
+	seen := map[string]bool{}
+	var out []Mention
+	for _, loc := range tombstoneRe.FindAllStringIndex(prompt, -1) {
+		tok := prompt[loc[0]:loc[1]]
+		key := strings.ToLower(tok)
+		if seen[key] {
+			continue
+		}
+		ls, le := lineBounds(prompt, loc[0])
+		line := prompt[ls:le]
+		if tombstoneMarkerRe.MatchString(line) || prohibitionRe.MatchString(line) {
+			continue
+		}
+		seen[key] = true
+		out = append(out, Mention{Token: tok, Context: snippet(prompt, loc[0], loc[1])})
+	}
+	return out
+}
+
+func extractDosArbitrateWithoutLiveLeases(prompt string) []Mention {
+	var out []Mention
+	for _, loc := range dosArbitrateRe.FindAllStringIndex(prompt, -1) {
+		ls, le := lineBounds(prompt, loc[0])
+		line := prompt[ls:le]
+		if strings.Contains(line, "live_leases") || dosArbitrateWarnRe.MatchString(line) {
+			continue
+		}
+		if strings.ContainsAny(line, "({") {
+			hi := le + 200
+			if hi > len(prompt) {
+				hi = len(prompt)
+			}
+			if strings.Contains(prompt[ls:hi], "live_leases") {
+				continue
+			}
+		}
+		out = append(out, Mention{Token: "dos_arbitrate", Context: snippet(prompt, loc[0], loc[1])})
+		break
+	}
+	return out
+}
+
+func extractBareIssueScrubCheck(prompt string) []Mention {
+	var out []Mention
+	for _, loc := range issueScrubCheckRe.FindAllStringIndex(prompt, -1) {
+		ls, le := lineBounds(prompt, loc[0])
+		line := prompt[ls:le]
+		if issueScrubPipeRe.MatchString(line) || issueScrubRedirectRe.MatchString(line) {
+			continue
+		}
+		out = append(out, Mention{Token: "fak-issue-scrub --check", Context: snippet(prompt, loc[0], loc[1])})
+		break
+	}
+	return out
+}
+
+func extractDefaultDenyClaims(prompt string) []Mention {
+	seen := map[string]bool{}
+	var out []Mention
+	for _, loc := range defaultDenyRe.FindAllStringIndex(prompt, -1) {
+		tok := prompt[loc[0]:loc[1]]
+		key := strings.ToLower(tok)
+		if seen[key] {
+			continue
+		}
+		ls, le := lineBounds(prompt, loc[0])
+		line := prompt[ls:le]
+		if defaultOpenExemptRe.MatchString(line) || defaultDenyLeverRe.MatchString(line) {
+			continue
+		}
+		seen[key] = true
+		out = append(out, Mention{Token: tok, Context: snippet(prompt, loc[0], loc[1])})
+	}
 	return out
 }
 
