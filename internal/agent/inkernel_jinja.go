@@ -25,6 +25,21 @@ type NativeChatTemplate struct {
 	program      *nativeJinjaProgram
 	sourceSHA256 string
 	modelID      string
+	placement    SystemPlacement
+}
+
+// nativeLeadingSystemRefusal is the exception text Qwen-family jinja templates raise on a
+// non-leading system message. Its presence in the template source is the per-backend
+// declaration that the template is leading-only (SystemPlacementLeadingOnly).
+const nativeLeadingSystemRefusal = "System message must be at the beginning"
+
+// SystemPlacement reports the declared system-message placement of this template. A nil
+// template declares SystemPlacementAny, so the fold never applies without a declaration.
+func (t *NativeChatTemplate) SystemPlacement() SystemPlacement {
+	if t == nil {
+		return SystemPlacementAny
+	}
+	return t.placement
 }
 
 func (t *NativeChatTemplate) String() string {
@@ -61,7 +76,11 @@ func NewNativeChatTemplate(source, expectedSHA256, modelID string) (*NativeChatT
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrNativeChatTemplate, err)
 	}
-	return &NativeChatTemplate{program: program, sourceSHA256: expectedSHA256, modelID: modelID}, nil
+	placement := SystemPlacementAny
+	if strings.Contains(source, nativeLeadingSystemRefusal) {
+		placement = SystemPlacementLeadingOnly
+	}
+	return &NativeChatTemplate{program: program, sourceSHA256: expectedSHA256, modelID: modelID, placement: placement}, nil
 }
 
 // LoadNativeChatTemplateFile reads one explicitly selected operator-owned file.
@@ -191,6 +210,9 @@ func (p *InKernelPlanner) renderNativeChatTemplate(ctx context.Context, messages
 	if err := p.admitNativeChatTemplate(messages, tools, sp); err != nil {
 		return nil, err
 	}
+	// Leading-only templates get late system messages folded into user turns before the
+	// render; any other template keeps the transcript byte-identical.
+	messages = placeSystemMessages(messages, p.nativeChatTemplate.SystemPlacement())
 	parts, err := p.nativeChatTemplate.program.render(ctx, func(s *jinjaState) *jinjaScope {
 		root := &jinjaScope{vars: map[string]*jinjaValue{}}
 		msgs := s.value("array")

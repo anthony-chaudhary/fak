@@ -915,6 +915,11 @@ func separateMessageReasoning(msg *Message) {
 // OpenAI Responses API.
 // ---------------------------------------------------------------------------
 
+// Placement decision: the Responses adapter does NOT fold late system messages. Its input
+// items carry a typed system/developer role the Responses backend accepts mid-stream, so
+// folding would rewrite a legal transcript and move a non-strict cache prefix. The
+// leading-only fold is reserved for chat-completions backends that declare
+// SystemPlacementLeadingOnly (see system_placement.go).
 type openAIResponsesAdapter struct{}
 
 // Provider reports ProviderOpenAIResponses (the OpenAI Responses-API wire).

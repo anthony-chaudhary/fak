@@ -20,16 +20,24 @@ type inkling2RunPlanner struct {
 	device compute.Backend
 	tok    *tokenizer.Tokenizer
 	eos    int
+	// placement is the backend's declared system placement; the zero value (Any) leaves
+	// the transcript unchanged.
+	placement SystemPlacement
 }
+
+// inkling2Placement is the Inkling 2 checkpoint's declared system placement. Its template
+// renders a system message at any position (inkling2RunPromptPlaced emits every role in
+// order), so the declaration is SystemPlacementAny and nothing is folded.
+const inkling2Placement = SystemPlacementAny
 
 // NewInkling2RunPlanner binds the interactive text runner to its checkpoint.
 func NewInkling2RunPlanner(name string, m *ggufload.Inkling2LoopModel, tok *tokenizer.Tokenizer, eos int) Planner {
-	return &inkling2RunPlanner{name: name, model: m, tok: tok, eos: eos}
+	return &inkling2RunPlanner{name: name, model: m, tok: tok, eos: eos, placement: inkling2Placement}
 }
 
 // NewInkling2DeviceRunPlanner binds the runner to a model whose weights live on be.
 func NewInkling2DeviceRunPlanner(name string, m *ggufload.Inkling2LoopModel, be compute.Backend, tok *tokenizer.Tokenizer, eos int) Planner {
-	return &inkling2RunPlanner{name: name, model: m, device: be, tok: tok, eos: eos}
+	return &inkling2RunPlanner{name: name, model: m, device: be, tok: tok, eos: eos, placement: inkling2Placement}
 }
 
 func (p *inkling2RunPlanner) Model() string { return p.name }
@@ -37,12 +45,19 @@ func (p *inkling2RunPlanner) Model() string { return p.name }
 // The text-only profile of the checkpoint template. Keep operator content ordinary,
 // including text that happens to spell a model control token.
 func inkling2RunPrompt(messages []Message, sp SampleParams) ([]tokenizer.Segment, error) {
+	return inkling2RunPromptPlaced(messages, sp, SystemPlacementAny)
+}
+
+// inkling2RunPromptPlaced renders the transcript after applying the backend's declared
+// system placement. Raw completions are never folded.
+func inkling2RunPromptPlaced(messages []Message, sp SampleParams, placement SystemPlacement) ([]tokenizer.Segment, error) {
 	if sp.RawPrompt {
 		if len(messages) != 1 || messages[0].Role != RoleUser {
 			return nil, fmt.Errorf("Inkling 2 raw completion needs a single user prompt")
 		}
 		return []tokenizer.Segment{{Text: messages[0].Content}}, nil
 	}
+	messages = placeSystemMessages(messages, placement)
 	level, ok := map[string]string{"": "0.9", "none": "0", "minimal": "0.1", "low": "0.2", "medium": "0.7", "high": "0.9", "xhigh": "0.99", "max": "0.99"}[sp.ReasoningEffort]
 	if !ok {
 		return nil, fmt.Errorf("Inkling 2: unsupported effort %q", sp.ReasoningEffort)
@@ -146,7 +161,7 @@ func (p *inkling2RunPlanner) Complete(ctx context.Context, messages []Message, t
 	if err := validateNativeSamplingParams(sp); err != nil {
 		return nil, err
 	}
-	segments, err := inkling2RunPrompt(messages, sp)
+	segments, err := inkling2RunPromptPlaced(messages, sp, p.placement)
 	if err != nil {
 		return nil, err
 	}

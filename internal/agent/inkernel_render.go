@@ -250,6 +250,9 @@ func renderOrnithQwen35Transcript(b *strings.Builder, messages []Message, tools 
 	// Request-level response-format/tool-choice constraints are prepended as a
 	// synthetic system message. Fold every system message in transcript order so
 	// that instruction cannot displace the caller's original safety prompt.
+	// Intent (deliberate, not gated on SystemPlacementLeadingOnly): this renderer emits
+	// one leading system block by construction, so every transcript it renders is already
+	// leading-only; gating it would only change a path whose cache prefix is stable.
 	var systemParts []string
 	for _, message := range messages {
 		if message.Role != RoleSystem {

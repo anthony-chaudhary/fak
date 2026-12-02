@@ -33,6 +33,16 @@ func CompleteLocalAppChat(ctx context.Context, client *http.Client, endpoint, mo
 // CompleteOpenAIChat performs one bounded, non-streaming completion against an
 // OpenAI-compatible endpoint. It does not retry or select a fallback provider.
 func CompleteOpenAIChat(ctx context.Context, client *http.Client, endpoint, model string, messages []Message) (string, error) {
+	return CompleteOpenAIChatPlaced(ctx, client, endpoint, model, messages, SystemPlacementAny)
+}
+
+// CompleteOpenAIChatPlaced is CompleteOpenAIChat with the target backend's declared system
+// placement applied before the wire. SystemPlacementAny is the default and sends the
+// transcript unchanged. SystemPlacementLeadingOnly folds late system messages, but no
+// production caller passes it yet: the local app transport (CompleteLocalAppChat) builds a
+// leading-only system+user transcript and sends Any. Wiring a leading-only backend here is
+// the follow-up 20261202-strict-placement-openai-adapter-gate.
+func CompleteOpenAIChatPlaced(ctx context.Context, client *http.Client, endpoint, model string, messages []Message, placement SystemPlacement) (string, error) {
 	if client == nil {
 		return "", errors.New("agent: nil OpenAI chat client")
 	}
@@ -40,7 +50,7 @@ func CompleteOpenAIChat(ctx context.Context, client *http.Client, endpoint, mode
 		"model":       model,
 		"stream":      false,
 		"temperature": 0,
-		"messages":    openAIWireMessages(messages),
+		"messages":    openAIWireMessages(placeSystemMessages(messages, placement)),
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {

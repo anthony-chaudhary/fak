@@ -27,6 +27,9 @@ type GoalContinuationSession struct {
 	denialsTotal             int
 	denialsByReason          map[string]int
 	denials                  []string
+	// Placement is the backend's declared system placement for the world-state message.
+	// The zero value (SystemPlacementAny) emits the system message unchanged.
+	Placement SystemPlacement
 }
 
 const (
@@ -105,6 +108,14 @@ type ProgressDelta = TurnProgress
 // GoalContinuationOption configures optional parameters for GoalContinuationSession.
 type GoalContinuationOption func(*GoalContinuationSession)
 
+// WithGoalPlacement declares the backend's system placement for the world-state message.
+// The default (no option) is SystemPlacementAny, which emits the message unchanged.
+func WithGoalPlacement(p SystemPlacement) GoalContinuationOption {
+	return func(g *GoalContinuationSession) {
+		g.Placement = p
+	}
+}
+
 // WithMaxTurns configures the session budget.
 func WithMaxTurns(maxTurns int) GoalContinuationOption {
 	return func(g *GoalContinuationSession) {
@@ -146,6 +157,7 @@ func NewGoalContinuationSession(goalID, goalStatement string, opts ...GoalContin
 		MaxConsecutiveNoProgress: DefaultMaxConsecutiveNoProgress,
 		StallDetector:            detector,
 		denialsByReason:          make(map[string]int),
+		Placement:                SystemPlacementAny,
 	}
 	for _, opt := range opts {
 		opt(sess)
@@ -359,6 +371,24 @@ type WorldStateUpdate struct {
 // A full injection is emitted only on the first turn (turn 0), explicit drift, or forced request.
 // It is an idempotent context formatter: it does not consume turn budget or mutate stall detector state (#11649).
 func (g *GoalContinuationSession) FormatWorldState(currentEnv map[string]string, forceFull bool) (WorldStateUpdate, Message) {
+	up, msg := g.formatWorldState(currentEnv, forceFull)
+	return up, g.placeWorldStateMessage(msg)
+}
+
+// placeWorldStateMessage folds the world-state system message into a user turn when the
+// session's backend declares a leading-only template. The fold mirrors
+// foldLateSystemMessages' output shape. Any other placement returns msg unchanged.
+func (g *GoalContinuationSession) placeWorldStateMessage(msg Message) Message {
+	if g.Placement != SystemPlacementLeadingOnly || msg.Role != RoleSystem {
+		return msg
+	}
+	if strings.TrimSpace(msg.Content) == "" {
+		return msg
+	}
+	return Message{Role: RoleUser, Content: "[system]\n" + msg.Content}
+}
+
+func (g *GoalContinuationSession) formatWorldState(currentEnv map[string]string, forceFull bool) (WorldStateUpdate, Message) {
 	if g.BranchBlocked || g.turnsDelivered >= g.effectiveMaxTurns() {
 		g.BranchBlocked = true
 		if g.StallReason == "" {
