@@ -13,7 +13,7 @@ func TestConceptUnionRefusesStructuralHazards(t *testing.T) {
 		requireRefusal(t, err, RefuseStaleIndex)
 	})
 	t.Run("symlink on theirs side is never unioned", func(t *testing.T) {
-		_, err := PlanConceptUnion(conceptInput(ConceptPathInput{
+		_, err := PlanConceptUnion(conceptInput(conceptFixture{
 			Path: "docs/link.md", Kind: ConceptSource,
 			Base:   conceptBlob("x\n"),
 			Ours:   conceptBlob("x\n"),
@@ -23,17 +23,41 @@ func TestConceptUnionRefusesStructuralHazards(t *testing.T) {
 	})
 	t.Run("file path is a directory on another side", func(t *testing.T) {
 		_, err := PlanConceptUnion(conceptInput(
-			ConceptPathInput{Path: "docs/area", Kind: ConceptSource,
+			conceptFixture{Path: "docs/area", Kind: ConceptSource,
 				Base: conceptBlob("a\n"), Ours: conceptBlob("a\n"), Theirs: conceptBlob("a\n")},
-			ConceptPathInput{Path: "docs/area/child.md", Kind: ConceptSource,
+			conceptFixture{Path: "docs/area/child.md", Kind: ConceptSource,
 				Base: conceptBlob("c\n"), Ours: conceptBlob("c\n"), Theirs: conceptBlob("c\n")},
 		))
 		requireRefusal(t, err, RefuseFileDirCollision)
 	})
 	t.Run("same path registered twice refuses", func(t *testing.T) {
-		p := ConceptPathInput{Path: "docs/dup.md", Kind: ConceptSource,
+		p := conceptFixture{Path: "docs/dup.md", Kind: ConceptSource,
 			Base: conceptBlob("d\n"), Ours: conceptBlob("d\n"), Theirs: conceptBlob("d\n")}
 		_, err := PlanConceptUnion(conceptInput(p, p))
 		requireRefusal(t, err, RefuseSourceCollision)
+	})
+}
+
+// Regression (slice 4b): the appended glossary tail must be exactly whole glossary
+// sections. A balanced, line-terminated tail that is not a section still refuses.
+func TestConceptUnionRefusesGlossaryTailThatIsNotWholeSections(t *testing.T) {
+	base := "# Glossary\n\n## alpha\nbase text\n"
+	t.Run("theirs appends a stray paragraph with no section heading", func(t *testing.T) {
+		_, err := PlanConceptUnion(conceptInput(conceptFixture{
+			Path: "docs/concept-glossary.md", Kind: ConceptAppendOnly,
+			Base:   conceptBlob(base),
+			Ours:   conceptBlob(base + "\n## beta\nours\n"),
+			Theirs: conceptBlob(base + "\nstray paragraph\n"),
+		}))
+		requireRefusal(t, err, RefuseMarkdownSyntax)
+	})
+	t.Run("ours appends a level-1 title rewrite", func(t *testing.T) {
+		_, err := PlanConceptUnion(conceptInput(conceptFixture{
+			Path: "docs/concept-glossary.md", Kind: ConceptAppendOnly,
+			Base:   conceptBlob(base),
+			Ours:   conceptBlob(base + "\n# Other title\n\n## beta\nours\n"),
+			Theirs: conceptBlob(base + "\n## gamma\ntheirs\n"),
+		}))
+		requireRefusal(t, err, RefuseMarkdownSyntax)
 	})
 }

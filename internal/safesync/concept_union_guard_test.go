@@ -10,7 +10,7 @@ import (
 func TestConceptUnionRefusesAmbiguousGlossaryAnchor(t *testing.T) {
 	base := "# Glossary\n\n## alpha\nbase text\n"
 	t.Run("same heading appended on both sides", func(t *testing.T) {
-		_, err := PlanConceptUnion(conceptInput(ConceptPathInput{
+		_, err := PlanConceptUnion(conceptInput(conceptFixture{
 			Path: "docs/concept-glossary.md", Kind: ConceptAppendOnly,
 			Base:   conceptBlob(base),
 			Ours:   conceptBlob(base + "\n## beta\nours\n"),
@@ -19,7 +19,7 @@ func TestConceptUnionRefusesAmbiguousGlossaryAnchor(t *testing.T) {
 		requireRefusal(t, err, RefuseAnchorAmbiguous)
 	})
 	t.Run("appended heading duplicates a base anchor", func(t *testing.T) {
-		_, err := PlanConceptUnion(conceptInput(ConceptPathInput{
+		_, err := PlanConceptUnion(conceptInput(conceptFixture{
 			Path: "docs/concept-glossary.md", Kind: ConceptAppendOnly,
 			Base:   conceptBlob(base),
 			Ours:   conceptBlob(base + "\n## alpha\nagain\n"),
@@ -29,16 +29,15 @@ func TestConceptUnionRefusesAmbiguousGlossaryAnchor(t *testing.T) {
 	})
 }
 
-// Regression: a generated output changed on both sides can only be regenerated
-// when the generator is identical on ours and theirs; drift refuses.
+// Regression: a generator pin that differs between ours and theirs refuses, read
+// natively from the generator path in each derived tree.
 func TestConceptUnionRefusesGeneratorDrift(t *testing.T) {
-	generated := ConceptPathInput{
+	generated := conceptFixture{
 		Path: "docs/concept/INDEX.md", Kind: ConceptGenerated,
 		Base: conceptBlob("i0"), Ours: conceptBlob("i1"), Theirs: conceptBlob("i2"),
 	}
 	in := conceptInput(generated)
-	in.GeneratorOurs = "gen-1"
-	in.GeneratorTheirs = "gen-2"
+	conceptFake(in).put("theirs-tree", "tools/gen.txt", conceptBlob("gen-2"))
 	_, err := PlanConceptUnion(in)
 	requireRefusal(t, err, RefuseGeneratorDrift)
 
@@ -51,12 +50,11 @@ func TestConceptUnionRefusesGeneratorDrift(t *testing.T) {
 // Integration: the executor plans the union read-only before any write and
 // returns a REFUSED receipt with the typed code. No Git state is touched.
 func TestConceptUnionExecutorRefusesBeforeWrites(t *testing.T) {
-	in := conceptInput(ConceptPathInput{
+	in := conceptInput(conceptFixture{
 		Path: "docs/concept/INDEX.md", Kind: ConceptGenerated,
 		Base: conceptBlob("i0"), Ours: conceptBlob("i1"), Theirs: conceptBlob("i2"),
 	})
-	in.GeneratorOurs = "gen-1"
-	in.GeneratorTheirs = "gen-2"
+	conceptFake(in).put("theirs-tree", "tools/gen.txt", conceptBlob("gen-2"))
 
 	exec := NewPacketExecutor(ExecuteOptions{Repo: t.TempDir(), ConceptUnion: &in})
 	receipt, err := exec.Execute(context.Background(), &ReconciliationPacket{})
@@ -77,7 +75,7 @@ func TestConceptUnionExecutorRefusesBeforeWrites(t *testing.T) {
 // Integration: a stale observed ref refuses through the executor with STALE_REF.
 func TestConceptUnionExecutorRefusesStaleRef(t *testing.T) {
 	in := conceptInput()
-	in.ObservedOursSHA = "moved"
+	in.ObservedOursTree = "moved"
 	receipt, err := NewPacketExecutor(ExecuteOptions{Repo: t.TempDir(), ConceptUnion: &in}).
 		Execute(context.Background(), &ReconciliationPacket{})
 	if err == nil || receipt == nil || receipt.Reason != string(RefuseStaleRef) {

@@ -2,26 +2,100 @@ package safesync
 
 import (
 	"errors"
+	"fmt"
+	"sort"
+	"strings"
 	"testing"
 )
+
+// fakeConceptGit is an in-memory Git reader. Refs map to trees, and each tree maps
+// repo-relative paths to blobs. Absent paths read back as Exists=false.
+type fakeConceptGit struct {
+	refs  map[string]string
+	index string
+	trees map[string]map[string]ConceptBlob
+}
+
+func (f *fakeConceptGit) RevTree(rev string) (string, error) {
+	if tree, ok := f.refs[rev]; ok {
+		return tree, nil
+	}
+	return "", fmt.Errorf("unknown revision %s", rev)
+}
+
+func (f *fakeConceptGit) IndexTree() (string, error) {
+	return f.index, nil
+}
+
+func (f *fakeConceptGit) Blob(tree, p string) (ConceptBlob, error) {
+	return f.trees[tree][p], nil
+}
+
+// put writes one blob into a fake tree.
+func (f *fakeConceptGit) put(tree, p string, b ConceptBlob) {
+	f.trees[tree][p] = b
+}
+
+// conceptFixture is one registered path with its bytes on each side.
+type conceptFixture struct {
+	Path               string
+	Kind               ConceptPathKind
+	Base, Ours, Theirs ConceptBlob
+}
 
 func conceptBlob(s string) ConceptBlob {
 	return ConceptBlob{Exists: true, Data: []byte(s)}
 }
 
-func conceptInput(paths ...ConceptPathInput) ConceptUnionInput {
-	return ConceptUnionInput{
-		BaseSHA:           "base",
-		OursSHA:           "ours",
-		TheirsSHA:         "theirs",
-		ObservedOursSHA:   "ours",
-		ObservedTheirsSHA: "theirs",
-		IndexTree:         "tree",
-		ObservedIndexTree: "tree",
-		GeneratorOurs:     "gen-1",
-		GeneratorTheirs:   "gen-1",
-		Paths:             paths,
+// conceptGenerator derives INDEX from the merged files: one "path size" line per file.
+func conceptGenerator(merged map[string][]byte) (map[string][]byte, error) {
+	var names []string
+	for p := range merged {
+		names = append(names, p)
 	}
+	sort.Strings(names)
+	var b strings.Builder
+	for _, p := range names {
+		fmt.Fprintf(&b, "%s %d\n", p, len(merged[p]))
+	}
+	return map[string][]byte{"docs/concept/INDEX.md": []byte(b.String())}, nil
+}
+
+// conceptInput builds a union over an in-memory repository. Refs base, ours and theirs
+// point at trees that hold exactly the fixture bytes, and the observed ids match them.
+func conceptInput(fixtures ...conceptFixture) ConceptUnionInput {
+	git := &fakeConceptGit{
+		refs:  map[string]string{"base": "base-tree", "ours": "ours-tree", "theirs": "theirs-tree"},
+		index: "index-tree",
+		trees: map[string]map[string]ConceptBlob{"base-tree": {}, "ours-tree": {}, "theirs-tree": {}},
+	}
+	for _, tree := range []string{"base-tree", "ours-tree", "theirs-tree"} {
+		git.put(tree, "tools/gen.txt", conceptBlob("gen-1"))
+	}
+	in := ConceptUnionInput{
+		Git:                git,
+		BaseRef:            "base",
+		OursRef:            "ours",
+		TheirsRef:          "theirs",
+		ObservedBaseTree:   "base-tree",
+		ObservedOursTree:   "ours-tree",
+		ObservedTheirsTree: "theirs-tree",
+		ObservedIndexTree:  "index-tree",
+		GeneratorPath:      "tools/gen.txt",
+		Generate:           conceptGenerator,
+	}
+	for _, f := range fixtures {
+		in.Paths = append(in.Paths, ConceptPathSpec{Path: f.Path, Kind: f.Kind})
+		git.put("base-tree", f.Path, f.Base)
+		git.put("ours-tree", f.Path, f.Ours)
+		git.put("theirs-tree", f.Path, f.Theirs)
+	}
+	return in
+}
+
+// conceptFake returns the in-memory reader behind a conceptInput union.
+func conceptFake(in ConceptUnionInput) *fakeConceptGit {
+	return in.Git.(*fakeConceptGit)
 }
 
 func findResolution(t *testing.T, plan ConceptUnionPlan, p string) ConceptResolution {
@@ -54,13 +128,13 @@ func TestConceptUnionSourceCorpusAndAppendPreservation(t *testing.T) {
 	theirs := base + "\n## gamma\ntheirs section\n"
 
 	in := conceptInput(
-		ConceptPathInput{Path: "internal/x/a.go", Kind: ConceptSource,
+		conceptFixture{Path: "internal/x/a.go", Kind: ConceptSource,
 			Base: conceptBlob("A\n"), Ours: conceptBlob("A1\n"), Theirs: conceptBlob("A\n")},
-		ConceptPathInput{Path: "corpus/b.txt", Kind: ConceptSource,
+		conceptFixture{Path: "corpus/b.txt", Kind: ConceptSource,
 			Base: conceptBlob("B\n"), Ours: conceptBlob("B\n"), Theirs: conceptBlob("B2\n")},
-		ConceptPathInput{Path: "docs/concept-glossary.md", Kind: ConceptAppendOnly,
+		conceptFixture{Path: "docs/concept-glossary.md", Kind: ConceptAppendOnly,
 			Base: conceptBlob(base), Ours: conceptBlob(ours), Theirs: conceptBlob(theirs)},
-		ConceptPathInput{Path: "docs/concept/INDEX.md", Kind: ConceptGenerated,
+		conceptFixture{Path: "docs/concept/INDEX.md", Kind: ConceptGenerated,
 			Base: conceptBlob("i0"), Ours: conceptBlob("i1"), Theirs: conceptBlob("i2")},
 	)
 	plan, err := PlanConceptUnion(in)
@@ -82,22 +156,24 @@ func TestConceptUnionSourceCorpusAndAppendPreservation(t *testing.T) {
 	if len(gl.Data) < len(base) || string(gl.Data[:len(base)]) != base {
 		t.Fatalf("glossary lost common base prefix")
 	}
-	if r := findResolution(t, plan, "docs/concept/INDEX.md"); r.Action != ConceptRegenerate || r.Data != nil {
-		t.Fatalf("generated output must regenerate without bytes: %+v", r)
+	// The generated index is regenerated from the merged non-generated tree.
+	wantIndex := fmt.Sprintf("corpus/b.txt 3\ndocs/concept-glossary.md %d\ninternal/x/a.go 3\n", len(want))
+	if r := findResolution(t, plan, "docs/concept/INDEX.md"); r.Action != ConceptRegenerate || string(r.Data) != wantIndex {
+		t.Fatalf("generated output must regenerate from the merged tree:\n got %q\nwant %q", r.Data, wantIndex)
 	}
 }
 
 // Regression 2: unknown Markdown overlap and non-appending glossary edits refuse.
 func TestConceptUnionRefusesUnknownMarkdownOverlap(t *testing.T) {
 	t.Run("unregistered markdown changed on both sides", func(t *testing.T) {
-		_, err := PlanConceptUnion(conceptInput(ConceptPathInput{
+		_, err := PlanConceptUnion(conceptInput(conceptFixture{
 			Path: "docs/guide.md", Kind: ConceptSource,
 			Base: conceptBlob("x\n"), Ours: conceptBlob("y\n"), Theirs: conceptBlob("z\n"),
 		}))
 		requireRefusal(t, err, RefuseUnknownMarkdown)
 	})
 	t.Run("glossary edit rewrites the common base", func(t *testing.T) {
-		_, err := PlanConceptUnion(conceptInput(ConceptPathInput{
+		_, err := PlanConceptUnion(conceptInput(conceptFixture{
 			Path: "docs/concept-glossary.md", Kind: ConceptAppendOnly,
 			Base:   conceptBlob("# G\n\n## a\nold\n"),
 			Ours:   conceptBlob("# G\n\n## a\nnew\n"),
@@ -105,9 +181,9 @@ func TestConceptUnionRefusesUnknownMarkdownOverlap(t *testing.T) {
 		}))
 		requireRefusal(t, err, RefuseAppendPrefix)
 	})
-	t.Run("stale ours ref refuses before any union", func(t *testing.T) {
+	t.Run("stale ours tree refuses before any union", func(t *testing.T) {
 		in := conceptInput()
-		in.ObservedOursSHA = "moved"
+		in.ObservedOursTree = "moved"
 		_, err := PlanConceptUnion(in)
 		requireRefusal(t, err, RefuseStaleRef)
 	})
