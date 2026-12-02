@@ -794,3 +794,54 @@ func TestInkling2BatchC1UsesFusedScalarKernels(t *testing.T) {
 		t.Fatalf("expected C=1 decode to dispatch Ink2MatVec/Ink2MatVecQ8, got matVec=%d matVecQ8=%d", d.matVec, d.matVecQ8)
 	}
 }
+
+func TestInkling2BatchGraphPreservedAcrossShorterC1Cohort(t *testing.T) {
+	t.Setenv("FAK_INKLING2_COHORT_PREFILL", "1")
+	t.Setenv("FAK_INKLING2_GRAPH", "1")
+	t.Setenv("FAK_INKLING2_BATCH_GRAPH", "1")
+	t.Setenv("FAK_INKLING2_BATCH_PREFIX_CACHE_MIB", "64")
+	d := newFakeInk2GraphCohort()
+	bt := NewInkling2LoopCohorts(fakeInk2CohortModel(), d)
+	if _, err := bt.UsePrefixStore(func(k string) (string, bool) {
+		if k == "FAK_INKLING2_BATCH_PREFIX_CACHE_MIB" {
+			return "64", true
+		}
+		return "", false
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defer bt.Close()
+
+	// First C=1 cohort: ctx = 320 (200 + 120).
+	req1 := []Inkling2LoopBatchRequest{
+		{Prompt: make([]int, 200), MaxTokens: 120, Emit: func(int) bool { return true }},
+	}
+	if _, err := bt.Generate(req1); err != nil {
+		t.Fatal(err)
+	}
+	if !bt.b.graphReady {
+		t.Fatal("expected graphReady=true after first C=1 cohort")
+	}
+	if d.graphBegins != 1 || d.graphEnds != 1 || d.graphResets != 1 {
+		t.Fatalf("after 1st C=1 cohort: begins=%d ends=%d resets=%d, want (1,1,1)", d.graphBegins, d.graphEnds, d.graphResets)
+	}
+	launchesAfterFirst := d.graphLaunches
+
+	// Second shorter C=1 cohort within reuse slack: ctx = 256 (200 + 56).
+	// Must preserve graphCtx=320 and graphReady without resetting or re-capturing.
+	req2 := []Inkling2LoopBatchRequest{
+		{Prompt: make([]int, 200), MaxTokens: 56, Emit: func(int) bool { return true }},
+	}
+	if _, err := bt.Generate(req2); err != nil {
+		t.Fatal(err)
+	}
+	if !bt.b.graphReady {
+		t.Fatal("expected graphReady=true after shorter C=1 cohort within reuse slack")
+	}
+	if d.graphBegins != 1 || d.graphEnds != 1 || d.graphResets != 1 {
+		t.Fatalf("after shorter C=1 cohort: begins=%d ends=%d resets=%d, want (1,1,1)", d.graphBegins, d.graphEnds, d.graphResets)
+	}
+	if d.graphLaunches <= launchesAfterFirst {
+		t.Fatalf("expected graphLaunches to advance on 2nd cohort: %d -> %d", launchesAfterFirst, d.graphLaunches)
+	}
+}
