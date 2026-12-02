@@ -3,6 +3,9 @@ package model
 import (
 	"errors"
 	"math"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/anthony-chaudhary/fak/internal/compute"
@@ -658,5 +661,31 @@ func TestMoEExpertBinderSetRefillSourceAndTwoStreamPinning(t *testing.T) {
 	binder.SetRefillSource(nil)
 	if _, err := binder.PrepareExpertPtrs(1, []int32{3}); err != nil {
 		t.Fatalf("PrepareExpertPtrs after SetRefillSource(nil): %v", err)
+	}
+}
+
+// TestMoEExpertBinderHasProductionCallers locks that MoEExpertBinder is wired
+// into non-test production code in internal/model/ rather than remaining test-only.
+func TestMoEExpertBinderHasProductionCallers(t *testing.T) {
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatalf("os.ReadDir: %v", err)
+	}
+	var callers []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") || name == "moe_expert_binder.go" {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(".", name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		if strings.Contains(string(data), "NewMoEExpertBinder(") {
+			callers = append(callers, name)
+		}
+	}
+	if len(callers) == 0 {
+		t.Fatal("MoEExpertBinder has no non-test production callers in internal/model")
 	}
 }

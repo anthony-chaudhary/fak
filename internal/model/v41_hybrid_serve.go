@@ -54,6 +54,8 @@ type v41HybridServeState struct {
 	device v41DeviceQ8Dispatcher
 	// stager owns the device tables and arenas behind device; released with the hybrid state.
 	stager v41DeviceQ8Stager
+	// binder tracks MoE expert slot residency and refill transport for device layers.
+	binder *MoEExpertBinder
 	// deviceSkip marks device layers with a non-resident projection; they keep the existing route.
 	deviceSkip map[int]bool
 }

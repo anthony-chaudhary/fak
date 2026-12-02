@@ -75,6 +75,61 @@ func (m *Model) v41Q8ResidentKey(layer, expert, proj int) string {
 	return key
 }
 
+// v41ExpertPtrHALForBackend selects the ExpertPtrHAL for be, adapting
+// compute.Inkling2ExpertPtrDevice when available and falling back to the
+// cpu-ref oracle otherwise.
+func v41ExpertPtrHALForBackend(be compute.Backend) compute.ExpertPtrHAL {
+	if dev, ok := be.(compute.Inkling2ExpertPtrDevice); ok {
+		return compute.NewCUDAExpertPtrHALAdapter(dev)
+	}
+	return compute.NewCPUExpertPtrOracle()
+}
+
+// v41NewDeviceQ8Binder constructs an MoEExpertBinder wired with the backend's
+// ExpertPtrHAL and a UVA/H2D ExpertRefillSource for the device-placed layers of m.
+func v41NewDeviceQ8Binder(m *Model, be compute.Backend, deviceLayers []int, deviceRoutedBytes int64) (*MoEExpertBinder, error) {
+	if m == nil || !m.Cfg.IsMoE() {
+		return nil, fmt.Errorf("%w: device q8 binder requires an MoE model", ErrV41StaticPlacement)
+	}
+	moeLayers := MoELayerIndices(m.Cfg)
+	if len(moeLayers) == 0 {
+		return nil, fmt.Errorf("%w: device q8 binder found no MoE layers", ErrV41StaticPlacement)
+	}
+	expertBytes := int64(m.Cfg.HiddenSize) * 4
+	if expertBytes <= 0 {
+		expertBytes = 4096
+	}
+	if deviceRoutedBytes > 0 && len(deviceLayers) > 0 {
+		if perExpert := deviceRoutedBytes / int64(len(deviceLayers)*m.Cfg.NumExperts); perExpert > 0 {
+			expertBytes = perExpert
+		}
+	}
+	fullLayers := len(deviceLayers)
+	if fullLayers > len(moeLayers) {
+		fullLayers = len(moeLayers)
+	}
+	totalVRAM := int64(len(moeLayers))*int64(m.Cfg.NumExperts)*expertBytes + expertBytes
+	hal := v41ExpertPtrHALForBackend(be)
+	refillSrc, err := compute.NewHALExpertRefillSource(hal, compute.ExpertRefillTierUVAH2D)
+	if err != nil {
+		return nil, fmt.Errorf("%w: refill source: %w", ErrV41StaticPlacement, err)
+	}
+	binder, err := NewMoEExpertBinder(MoEExpertBinderConfig{
+		Model:          m.Cfg,
+		Family:         MoEFamilyDeepSeek,
+		HAL:            hal,
+		TotalVRAMBytes: totalVRAM,
+		HeadroomRatio:  1.0,
+		ExpertBytes:    expertBytes,
+		FullLayers:     fullLayers,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%w: expert binder: %w", ErrV41StaticPlacement, err)
+	}
+	binder.SetRefillSource(refillSrc)
+	return binder, nil
+}
+
 // v41InstallDeviceQ8 binds the device q8 path to the device layers of the placement. It runs after
 // the routed projections are pinned on ring and the hybrid state is installed. It does nothing
 // unless FAK_V41_Q8_CONTRACT=1. A device layer with any non-resident projection is left on the
@@ -104,8 +159,19 @@ func (m *Model) v41InstallDeviceQ8(be compute.Backend, ring *pagedRing, placemen
 	if err != nil {
 		return err
 	}
+	var binder *MoEExpertBinder
+	if len(built) > 0 && m.Cfg.IsMoE() && m.Cfg.NumLayers > 0 {
+		binder, err = v41NewDeviceQ8Binder(m, be, built, placement.DeviceRoutedBytes)
+		if err != nil {
+			if stage != nil {
+				stage.release()
+			}
+			return err
+		}
+	}
 	m.bindV41DeviceQ8Layers(v41NewDeviceQ8Dispatcher(stage), ring.isResident, keys)
 	m.v41Hybrid.stager = stage
+	m.v41Hybrid.binder = binder
 	return nil
 }
 

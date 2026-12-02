@@ -133,6 +133,10 @@ func (m *Model) v41ReleaseDeviceQ8() {
 	}
 	hs := m.v41Hybrid
 	hs.device = nil
+	if hs.binder != nil {
+		hs.binder.Close()
+		hs.binder = nil
+	}
 	if hs.stager != nil {
 		hs.stager.release()
 		hs.stager = nil

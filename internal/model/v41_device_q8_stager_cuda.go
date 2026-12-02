@@ -36,6 +36,7 @@ type v41Q8LayerDev struct {
 type v41DeviceQ8CUDAStager struct {
 	limit  float32
 	layers map[int]*v41Q8LayerDev
+	binder *MoEExpertBinder
 }
 
 // v41NewDeviceQ8Stager builds the device tables and arenas for layers. Each layer must be fully
@@ -56,6 +57,14 @@ func v41NewDeviceQ8Stager(m *Model, be compute.Backend, ring *pagedRing, layers 
 			return nil, err
 		}
 		s.layers[l] = L
+	}
+	if m.Cfg.IsMoE() && m.Cfg.NumLayers > 0 {
+		binder, err := v41NewDeviceQ8Binder(m, be, layers, 0)
+		if err != nil {
+			s.release()
+			return nil, err
+		}
+		s.binder = binder
 	}
 	return s, nil
 }
@@ -192,6 +201,10 @@ func (L *v41Q8LayerDev) release() {
 
 // release frees every layer of the stager.
 func (s *v41DeviceQ8CUDAStager) release() {
+	if s.binder != nil {
+		s.binder.Close()
+		s.binder = nil
+	}
 	for _, L := range s.layers {
 		L.release()
 	}

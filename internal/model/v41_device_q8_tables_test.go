@@ -3,6 +3,8 @@ package model
 import (
 	"fmt"
 	"testing"
+
+	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
 // TestV41Q8KeysByLayerOrderAndShape pins the keysByLayer layout the residency bind reads: every
@@ -111,5 +113,45 @@ func TestV41InstallDeviceQ8FailsClosedWithoutRing(t *testing.T) {
 	}
 	if m.v41Hybrid.device != nil {
 		t.Fatal("a refused install must not bind a device dispatcher")
+	}
+}
+
+// TestV41NewDeviceQ8BinderProductionWiring verifies that the V4.1 device q8 stager
+// path constructs a valid MoEExpertBinder with an ExpertRefillSource and releases it
+// cleanly via v41ReleaseDeviceQ8.
+func TestV41NewDeviceQ8BinderProductionWiring(t *testing.T) {
+	m := &Model{}
+	m.Cfg.HiddenSize = 512
+	m.Cfg.NumLayers = 4
+	m.Cfg.NumExperts = 8
+	m.Cfg.FirstKDenseReplace = 1
+	m.Cfg.DeepSeekV41 = &DeepSeekV41Config{}
+
+	placement := V41StaticPlacementOutcome{
+		DeviceLayers:      []int{1, 2},
+		HostLayers:        []int{3},
+		DeviceRoutedBytes: 16 << 20,
+	}
+	m.v41Hybrid = newV41HybridServeState(placement, nil)
+
+	binder, err := v41NewDeviceQ8Binder(m, compute.Default(), placement.DeviceLayers, placement.DeviceRoutedBytes)
+	if err != nil {
+		t.Fatalf("v41NewDeviceQ8Binder: %v", err)
+	}
+	if binder.Family() != MoEFamilyDeepSeek {
+		t.Fatalf("binder.Family() = %q, want %q", binder.Family(), MoEFamilyDeepSeek)
+	}
+	rs := binder.RefillSource()
+	if rs == nil || rs.Tier() != compute.ExpertRefillTierUVAH2D {
+		t.Fatalf("binder.RefillSource() = %v, want non-nil %q", rs, compute.ExpertRefillTierUVAH2D)
+	}
+	if sizing := binder.Sizing(); sizing.NumMoELayers != 3 || sizing.FullLayers != 2 {
+		t.Fatalf("unexpected sizing: %+v", sizing)
+	}
+
+	m.v41Hybrid.binder = binder
+	m.v41ReleaseDeviceQ8()
+	if m.v41Hybrid.binder != nil {
+		t.Fatal("v41ReleaseDeviceQ8 must clear hybrid binder")
 	}
 }
