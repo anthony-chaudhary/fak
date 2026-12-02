@@ -236,7 +236,20 @@ func runMacBenchValidateComparison(stdout, stderr io.Writer, argv []string) int 
 		fmt.Fprintf(stderr, "fak macbench validate-comparison: decode packet: %v\n", err)
 		return 1
 	}
+	result := struct {
+		Schema       string                      `json:"schema"`
+		Valid        bool                        `json:"valid"`
+		PacketSHA256 string                      `json:"packet_sha256"`
+		CampaignArms macbench.CampaignArmReceipt `json:"campaign_arms"`
+	}{
+		Schema: "fak.macbench.comparison.validation.v1",
+	}
 	if err := macbench.ValidateComparisonPacket(packet); err != nil {
+		campaignArms := macbench.BindCampaignArms(packet)
+		if *asJSON && !campaignArms.Accepted {
+			result.CampaignArms = campaignArms
+			_ = writeIndentedJSONNoEscape(stdout, result)
+		}
 		fmt.Fprintf(stderr, "fak macbench validate-comparison: %v\n", err)
 		return 1
 	}
@@ -244,16 +257,19 @@ func runMacBenchValidateComparison(stdout, stderr io.Writer, argv []string) int 
 		fmt.Fprintf(stderr, "fak macbench validate-comparison: %v\n", err)
 		return 1
 	}
-	digest := fmt.Sprintf("%x", sha256.Sum256(raw))
-	result := struct {
-		Schema       string `json:"schema"`
-		Valid        bool   `json:"valid"`
-		PacketSHA256 string `json:"packet_sha256"`
-	}{
-		Schema:       "fak.macbench.comparison.validation.v1",
-		Valid:        true,
-		PacketSHA256: digest,
+	campaignArms := macbench.BindCampaignArms(packet)
+	result.CampaignArms = campaignArms
+	if !campaignArms.Accepted {
+		if *asJSON {
+			_ = writeIndentedJSONNoEscape(stdout, result)
+		} else {
+			fmt.Fprintln(stderr, "fak macbench validate-comparison: campaign arm identity refused")
+		}
+		return 1
 	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(raw))
+	result.Valid = true
+	result.PacketSHA256 = digest
 	if *asJSON {
 		_ = writeIndentedJSONNoEscape(stdout, result)
 	} else {

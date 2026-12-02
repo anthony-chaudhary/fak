@@ -407,6 +407,78 @@ func TestMacBenchValidateComparisonPublishesOnlyExactMatchedPacket(t *testing.T)
 	}
 }
 
+// fak-test:runtime fast est=100ms lane=default
+func TestMacBenchValidateComparisonCampaignArmRef(t *testing.T) {
+	packet := validCLIComparisonPacket()
+	dir := t.TempDir()
+	writeCLIComparisonEvidence(t, dir, &packet)
+	path := dir + "/packet.json"
+	writePacket := func(t *testing.T) {
+		t.Helper()
+		raw, err := json.Marshal(packet)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writePacket(t)
+
+	t.Run("accepted exact refs", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		code := runMacBench(&stdout, &stderr, []string{"validate-comparison", "--input", path, "--json"})
+		if code != 0 {
+			t.Fatalf("code=%d stderr=%s", code, stderr.String())
+		}
+		var result struct {
+			Valid        bool                        `json:"valid"`
+			PacketSHA256 string                      `json:"packet_sha256"`
+			CampaignArms macbench.CampaignArmReceipt `json:"campaign_arms"`
+		}
+		if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+			t.Fatalf("decode validation: %v\n%s", err, stdout.String())
+		}
+		if !result.Valid || len(result.PacketSHA256) != 2*sha256.Size || !result.CampaignArms.Accepted || !strings.HasSuffix(result.CampaignArms.Schema, ".v1") {
+			t.Fatalf("validation = %+v", result)
+		}
+		if len(result.CampaignArms.Bindings) != len(packet.Arms) {
+			t.Fatalf("bindings = %+v", result.CampaignArms.Bindings)
+		}
+		for i, binding := range result.CampaignArms.Bindings {
+			wantRef := (macbench.CampaignArmRef{CampaignID: packet.CampaignID, ArmName: packet.Arms[i].Name})
+			if binding.Ref != wantRef || binding.SubjectID != packet.Arms[i].Artifact.SHA256 {
+				t.Fatalf("binding[%d] = %+v, want ref=%+v subject_id=%q", i, binding, wantRef, packet.Arms[i].Artifact.SHA256)
+			}
+		}
+	})
+
+	t.Run("typed refusal has no partial success", func(t *testing.T) {
+		packet.CampaignID = ""
+		writePacket(t)
+		var stdout, stderr bytes.Buffer
+		code := runMacBench(&stdout, &stderr, []string{"validate-comparison", "--input", path, "--json"})
+		if code != 1 {
+			t.Fatalf("code=%d stderr=%s", code, stderr.String())
+		}
+		var result struct {
+			Valid        bool                        `json:"valid"`
+			PacketSHA256 string                      `json:"packet_sha256"`
+			CampaignArms macbench.CampaignArmReceipt `json:"campaign_arms"`
+		}
+		if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+			t.Fatalf("decode refusal: %v\n%s", err, stdout.String())
+		}
+		refusal, err := json.Marshal(result.CampaignArms.Refusal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Valid || result.PacketSHA256 != "" || result.CampaignArms.Accepted || len(result.CampaignArms.Bindings) != 0 || !strings.HasSuffix(result.CampaignArms.Schema, ".v1") || string(refusal) == "null" || string(refusal) == "{}" {
+			t.Fatalf("partial or untyped refusal: result=%+v refusal=%s", result, refusal)
+		}
+	})
+}
+
 func TestMacBenchValidateComparisonRejectsUnknownFields(t *testing.T) {
 	packet := validCLIComparisonPacket()
 	b, _ := json.Marshal(packet)
@@ -435,7 +507,7 @@ func TestMacBenchValidateComparisonRejectsTamperedEvidenceFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
-	code := runMacBench(&stdout, &stderr, []string{"validate-comparison", "--input", path})
+	code := runMacBench(&stdout, &stderr, []string{"validate-comparison", "--input", path, "--json"})
 	if code == 0 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "sha256 mismatch") {
 		t.Fatalf("tampered evidence code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}

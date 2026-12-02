@@ -1361,3 +1361,133 @@ type streamResponse struct {
 		TotalTokens      int `json:"total_tokens"`
 	} `json:"usage,omitempty"`
 }
+
+const CampaignArmReceiptSchema = "fak.macbench.campaign-arm-receipt.v1"
+
+// CampaignArmRef is the logical, campaign-qualified name of one comparison
+// role. ArmName alone is deliberately not a reference.
+type CampaignArmRef struct {
+	CampaignID string `json:"campaign_id"`
+	ArmName    string `json:"arm_name"`
+}
+
+// CampaignArmBinding keeps the logical role separate from the immutable
+// subject identity derived from the artifact bytes.
+type CampaignArmBinding struct {
+	Ref       CampaignArmRef `json:"ref"`
+	SubjectID string         `json:"subject_id"`
+}
+
+type CampaignArmRefusal struct {
+	Code   string          `json:"code"`
+	Reason string          `json:"reason"`
+	Action string          `json:"action"`
+	Ref    *CampaignArmRef `json:"ref,omitempty"`
+}
+
+type CampaignArmReceipt struct {
+	Schema   string               `json:"schema"`
+	Accepted bool                 `json:"accepted"`
+	Bindings []CampaignArmBinding `json:"bindings"`
+	Refusal  *CampaignArmRefusal  `json:"refusal,omitempty"`
+}
+
+// BindCampaignArms derives immutable subject IDs from artifact bytes and binds
+// them to fully-qualified campaign roles. Any invalid or duplicate reference
+// refuses the whole receipt; callers never receive a successful partial map.
+func BindCampaignArms(packets ...ComparisonPacket) CampaignArmReceipt {
+	receipt := CampaignArmReceipt{Schema: CampaignArmReceiptSchema, Bindings: []CampaignArmBinding{}}
+	if len(packets) == 0 {
+		return refuseCampaignArms(receipt, "missing_packets", "at least one comparison packet is required", "provide_validated_packets", nil)
+	}
+	seen := make(map[CampaignArmRef]struct{})
+	for _, packet := range packets {
+		if !canonicalCampaignComponent(packet.CampaignID) {
+			return refuseCampaignArms(receipt, "invalid_campaign_id", "campaign_id must be a nonempty canonical string", "provide_qualified_campaign_id", nil)
+		}
+		if len(packet.Arms) == 0 {
+			ref := CampaignArmRef{CampaignID: packet.CampaignID}
+			return refuseCampaignArms(receipt, "missing_arms", "comparison packet must contain at least one arm", "provide_campaign_arms", &ref)
+		}
+		for _, arm := range packet.Arms {
+			ref := CampaignArmRef{CampaignID: packet.CampaignID, ArmName: arm.Name}
+			if !canonicalCampaignComponent(arm.Name) {
+				return refuseCampaignArms(receipt, "invalid_arm_name", "arm_name must be a nonempty canonical string", "provide_qualified_arm_name", &ref)
+			}
+			if _, duplicate := seen[ref]; duplicate {
+				return refuseCampaignArms(receipt, "duplicate_campaign_arm_ref", "campaign_id and arm_name must form a unique qualified reference", "deduplicate_campaign_arm", &ref)
+			}
+			seen[ref] = struct{}{}
+			subjectID := arm.Artifact.SHA256
+			if subjectID == "" {
+				return refuseCampaignArms(receipt, "missing_subject_identity", "artifact.sha256 is required for immutable subject identity", "provide_artifact_sha256", &ref)
+			}
+			if !canonicalSubjectSHA256(subjectID) {
+				return refuseCampaignArms(receipt, "noncanonical_subject_identity", "artifact.sha256 must be exactly 64 lowercase hexadecimal characters", "provide_canonical_artifact_sha256", &ref)
+			}
+			receipt.Bindings = append(receipt.Bindings, CampaignArmBinding{Ref: ref, SubjectID: subjectID})
+		}
+	}
+	for _, packet := range packets {
+		if err := ValidateComparisonPacket(packet); err != nil {
+			ref := CampaignArmRef{CampaignID: packet.CampaignID}
+			return refuseCampaignArms(receipt, "invalid_comparison_packet", "comparison packet failed ValidateComparisonPacket", "repair_comparison_packet", &ref)
+		}
+	}
+	sort.Slice(receipt.Bindings, func(i, j int) bool {
+		if receipt.Bindings[i].Ref.CampaignID == receipt.Bindings[j].Ref.CampaignID {
+			return receipt.Bindings[i].Ref.ArmName < receipt.Bindings[j].Ref.ArmName
+		}
+		return receipt.Bindings[i].Ref.CampaignID < receipt.Bindings[j].Ref.CampaignID
+	})
+	receipt.Accepted = true
+	return receipt
+}
+
+// ResolveCampaignArm resolves only a fully-qualified reference. In particular,
+// a repeated short label such as "control" can never select across campaigns.
+func ResolveCampaignArm(receipt CampaignArmReceipt, ref CampaignArmRef) (CampaignArmBinding, *CampaignArmRefusal) {
+	if !canonicalCampaignComponent(ref.CampaignID) {
+		return CampaignArmBinding{}, campaignArmRefusal("unqualified_campaign_arm_ref", "campaign_id is required; arm_name alone is ambiguous", "provide_campaign_id_and_arm_name", &ref)
+	}
+	if !canonicalCampaignComponent(ref.ArmName) {
+		return CampaignArmBinding{}, campaignArmRefusal("invalid_campaign_arm_ref", "arm_name must be a nonempty canonical string", "provide_campaign_id_and_arm_name", &ref)
+	}
+	if !receipt.Accepted || receipt.Refusal != nil {
+		return CampaignArmBinding{}, campaignArmRefusal("receipt_not_accepted", "campaign arm bindings are unavailable from a refused receipt", "repair_binding_refusal", &ref)
+	}
+	for _, binding := range receipt.Bindings {
+		if binding.Ref == ref {
+			return binding, nil
+		}
+	}
+	return CampaignArmBinding{}, campaignArmRefusal("unknown_campaign_arm_ref", "qualified campaign arm reference is not bound", "use_bound_campaign_arm_ref", &ref)
+}
+
+func refuseCampaignArms(receipt CampaignArmReceipt, code, reason, action string, ref *CampaignArmRef) CampaignArmReceipt {
+	receipt.Accepted = false
+	receipt.Bindings = []CampaignArmBinding{}
+	receipt.Refusal = campaignArmRefusal(code, reason, action, ref)
+	return receipt
+}
+
+func campaignArmRefusal(code, reason, action string, ref *CampaignArmRef) *CampaignArmRefusal {
+	var retained *CampaignArmRef
+	if ref != nil {
+		copy := *ref
+		retained = &copy
+	}
+	return &CampaignArmRefusal{Code: code, Reason: reason, Action: action, Ref: retained}
+}
+
+func canonicalCampaignComponent(value string) bool {
+	return value != "" && strings.TrimSpace(value) == value
+}
+
+func canonicalSubjectSHA256(value string) bool {
+	if len(value) != 64 || strings.ToLower(value) != value {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil
+}

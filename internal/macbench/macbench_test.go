@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -833,5 +835,165 @@ func TestDefaultRequestTimeoutIsConservative(t *testing.T) {
 	}
 	if got := normalizeOptions(Options{}).RequestTimeout; got != DefaultRequestTimeout {
 		t.Fatalf("normalizeOptions did not apply the default: %s", got)
+	}
+}
+
+// fak-test:runtime fast est=100ms lane=default
+func TestSubjectIdentityDeduplicatesBytesAcrossCampaigns(t *testing.T) {
+	campaignA, campaignB := validCampaignPackets()
+	receipt := BindCampaignArms(campaignB, campaignA)
+	if !receipt.Accepted || receipt.Refusal != nil || len(receipt.Bindings) != 6 {
+		t.Fatalf("accepted binding receipt malformed: %+v", receipt)
+	}
+	for i, name := range []string{"fak-native", "llama.cpp", "mlx"} {
+		left, right := receipt.Bindings[i], receipt.Bindings[i+3]
+		if left.Ref != (CampaignArmRef{CampaignID: "campaign-a", ArmName: name}) || right.Ref != (CampaignArmRef{CampaignID: "campaign-b", ArmName: name}) {
+			t.Fatalf("bindings not deterministically qualified: left=%+v right=%+v", left, right)
+		}
+		if left.SubjectID != right.SubjectID {
+			t.Fatalf("identical bytes manufactured distinct subject IDs: left=%+v right=%+v", left, right)
+		}
+	}
+	if receipt.Bindings[0].SubjectID == receipt.Bindings[1].SubjectID {
+		t.Fatalf("distinct artifact bytes collapsed into shared subject: %+v", receipt.Bindings[:3])
+	}
+}
+
+// fak-test:runtime fast est=100ms lane=default
+func TestSubjectIdentityRefusesNoncanonicalDigestWithoutPartialBindings(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		digest string
+		code   string
+		reason string
+		action string
+	}{
+		{"missing", "", "missing_subject_identity", "artifact.sha256 is required for immutable subject identity", "provide_artifact_sha256"},
+		{"uppercase", strings.Repeat("A", 64), "noncanonical_subject_identity", "artifact.sha256 must be exactly 64 lowercase hexadecimal characters", "provide_canonical_artifact_sha256"},
+		{"prefixed", "sha256:" + strings.Repeat("a", 64), "noncanonical_subject_identity", "artifact.sha256 must be exactly 64 lowercase hexadecimal characters", "provide_canonical_artifact_sha256"},
+		{"nonhex", strings.Repeat("g", 64), "noncanonical_subject_identity", "artifact.sha256 must be exactly 64 lowercase hexadecimal characters", "provide_canonical_artifact_sha256"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			valid, invalid := validCampaignPackets()
+			invalid.Arms[0].Artifact.SHA256 = tt.digest
+			receipt := BindCampaignArms(valid, invalid)
+			wantRef := CampaignArmRef{CampaignID: "campaign-b", ArmName: "fak-native"}
+			assertCampaignArmReceiptRefusal(t, receipt, tt.code, tt.reason, tt.action, &wantRef)
+		})
+	}
+}
+
+// fak-test:runtime fast est=100ms lane=default
+func TestCampaignArmRefRequiresQualificationAndAllowsRepeatedLabels(t *testing.T) {
+	campaignA, campaignB := validCampaignPackets()
+	receipt := BindCampaignArms(campaignA, campaignB)
+	short := CampaignArmRef{ArmName: "fak-native"}
+	if _, refusal := ResolveCampaignArm(receipt, short); !reflect.DeepEqual(refusal, &CampaignArmRefusal{
+		Code: "unqualified_campaign_arm_ref", Reason: "campaign_id is required; arm_name alone is ambiguous", Action: "provide_campaign_id_and_arm_name", Ref: &short,
+	}) {
+		t.Fatalf("short ref refusal=%+v", refusal)
+	}
+	for _, campaign := range []string{"campaign-a", "campaign-b"} {
+		binding, refusal := ResolveCampaignArm(receipt, CampaignArmRef{CampaignID: campaign, ArmName: "fak-native"})
+		if refusal != nil || binding.SubjectID != strings.Repeat("1", 64) || binding.Ref.CampaignID != campaign {
+			t.Fatalf("qualified resolution failed for %s: binding=%+v refusal=%+v", campaign, binding, refusal)
+		}
+	}
+}
+
+// fak-test:runtime fast est=100ms lane=default
+func TestCampaignArmRefBindRefusalMachineFields(t *testing.T) {
+	valid := validCampaignPacket("campaign-a")
+	invalidCampaign := validCampaignPacket("campaign-a")
+	invalidCampaign.CampaignID = ""
+	missingArms := ComparisonPacket{CampaignID: "campaign-empty"}
+	invalidArm := validCampaignPacket("campaign-a")
+	invalidArm.Arms[0].Name = " fak-native"
+	invalidPacket := validCampaignPacket("campaign-a")
+	invalidPacket.Schema = ""
+	duplicate := validCampaignPacket("campaign-a")
+	for _, tt := range []struct {
+		name    string
+		packets []ComparisonPacket
+		code    string
+		reason  string
+		action  string
+		ref     *CampaignArmRef
+	}{
+		{"missing packets", nil, "missing_packets", "at least one comparison packet is required", "provide_validated_packets", nil},
+		{"invalid campaign", []ComparisonPacket{invalidCampaign}, "invalid_campaign_id", "campaign_id must be a nonempty canonical string", "provide_qualified_campaign_id", nil},
+		{"missing arms", []ComparisonPacket{missingArms}, "missing_arms", "comparison packet must contain at least one arm", "provide_campaign_arms", &CampaignArmRef{CampaignID: "campaign-empty"}},
+		{"invalid arm", []ComparisonPacket{invalidArm}, "invalid_arm_name", "arm_name must be a nonempty canonical string", "provide_qualified_arm_name", &CampaignArmRef{CampaignID: "campaign-a", ArmName: " fak-native"}},
+		{"duplicate qualified arm", []ComparisonPacket{valid, duplicate}, "duplicate_campaign_arm_ref", "campaign_id and arm_name must form a unique qualified reference", "deduplicate_campaign_arm", &CampaignArmRef{CampaignID: "campaign-a", ArmName: "fak-native"}},
+		{"invalid packet", []ComparisonPacket{invalidPacket}, "invalid_comparison_packet", "comparison packet failed ValidateComparisonPacket", "repair_comparison_packet", &CampaignArmRef{CampaignID: "campaign-a"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assertCampaignArmReceiptRefusal(t, BindCampaignArms(tt.packets...), tt.code, tt.reason, tt.action, tt.ref)
+		})
+	}
+}
+
+// fak-test:runtime fast est=100ms lane=default
+func TestCampaignArmRefResolveRefusalMachineFields(t *testing.T) {
+	campaignA, campaignB := validCampaignPackets()
+	accepted := BindCampaignArms(campaignA, campaignB)
+	invalidPacket := campaignA
+	invalidPacket.Schema = ""
+	refused := BindCampaignArms(invalidPacket)
+	for _, tt := range []struct {
+		name    string
+		receipt CampaignArmReceipt
+		ref     CampaignArmRef
+		want    CampaignArmRefusal
+	}{
+		{"invalid arm", accepted, CampaignArmRef{CampaignID: "campaign-a", ArmName: " unknown"}, CampaignArmRefusal{Code: "invalid_campaign_arm_ref", Reason: "arm_name must be a nonempty canonical string", Action: "provide_campaign_id_and_arm_name"}},
+		{"receipt refused", refused, CampaignArmRef{CampaignID: "campaign-a", ArmName: "fak-native"}, CampaignArmRefusal{Code: "receipt_not_accepted", Reason: "campaign arm bindings are unavailable from a refused receipt", Action: "repair_binding_refusal"}},
+		{"unknown ref", accepted, CampaignArmRef{CampaignID: "campaign-a", ArmName: "unknown"}, CampaignArmRefusal{Code: "unknown_campaign_arm_ref", Reason: "qualified campaign arm reference is not bound", Action: "use_bound_campaign_arm_ref"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, got := ResolveCampaignArm(tt.receipt, tt.ref)
+			tt.want.Ref = &tt.ref
+			if !reflect.DeepEqual(got, &tt.want) {
+				t.Fatalf("resolve refusal=%+v want=%+v", got, tt.want)
+			}
+		})
+	}
+}
+
+// fak-test:runtime fast est=100ms lane=default
+func TestCampaignArmRefReceiptGolden(t *testing.T) {
+	campaignA, campaignB := validCampaignPackets()
+	accepted := BindCampaignArms(campaignB, campaignA)
+	refused := BindCampaignArms(campaignA, campaignA)
+	want := []CampaignArmReceipt{accepted, refused}
+	raw, err := os.ReadFile("testdata/campaign_arm_receipts.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []CampaignArmReceipt
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		pretty, _ := json.MarshalIndent(want, "", "  ")
+		t.Fatalf("golden mismatch; want:\n%s", pretty)
+	}
+}
+
+func validCampaignPackets() (ComparisonPacket, ComparisonPacket) {
+	return validCampaignPacket("campaign-a"), validCampaignPacket("campaign-b")
+}
+
+func validCampaignPacket(campaignID string) ComparisonPacket {
+	packet := validComparisonPacket()
+	packet.CampaignID = campaignID
+	return packet
+}
+
+func assertCampaignArmReceiptRefusal(t *testing.T, receipt CampaignArmReceipt, code, reason, action string, ref *CampaignArmRef) {
+	t.Helper()
+	want := &CampaignArmRefusal{Code: code, Reason: reason, Action: action, Ref: ref}
+	if receipt.Accepted || receipt.Bindings == nil || len(receipt.Bindings) != 0 || !reflect.DeepEqual(receipt.Refusal, want) {
+		t.Fatalf("refused receipt=%+v want refusal=%+v and zero non-nil bindings", receipt, want)
 	}
 }

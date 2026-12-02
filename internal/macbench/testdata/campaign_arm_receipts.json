@@ -1,0 +1,25 @@
+[
+  {
+    "schema": "fak.macbench.campaign-arm-receipt.v1",
+    "accepted": true,
+    "bindings": [
+      {"ref": {"campaign_id": "campaign-a", "arm_name": "fak-native"}, "subject_id": "1111111111111111111111111111111111111111111111111111111111111111"},
+      {"ref": {"campaign_id": "campaign-a", "arm_name": "llama.cpp"}, "subject_id": "2222222222222222222222222222222222222222222222222222222222222222"},
+      {"ref": {"campaign_id": "campaign-a", "arm_name": "mlx"}, "subject_id": "3333333333333333333333333333333333333333333333333333333333333333"},
+      {"ref": {"campaign_id": "campaign-b", "arm_name": "fak-native"}, "subject_id": "1111111111111111111111111111111111111111111111111111111111111111"},
+      {"ref": {"campaign_id": "campaign-b", "arm_name": "llama.cpp"}, "subject_id": "2222222222222222222222222222222222222222222222222222222222222222"},
+      {"ref": {"campaign_id": "campaign-b", "arm_name": "mlx"}, "subject_id": "3333333333333333333333333333333333333333333333333333333333333333"}
+    ]
+  },
+  {
+    "schema": "fak.macbench.campaign-arm-receipt.v1",
+    "accepted": false,
+    "bindings": [],
+    "refusal": {
+      "code": "duplicate_campaign_arm_ref",
+      "reason": "campaign_id and arm_name must form a unique qualified reference",
+      "action": "deduplicate_campaign_arm",
+      "ref": {"campaign_id": "campaign-a", "arm_name": "fak-native"}
+    }
+  }
+]
