@@ -81,6 +81,10 @@ type Config struct {
 	// BOSTokenID is a GGUF tokenizer's declared BOS id (tokenizer.ggml.bos_token_id)
 	// for families whose prompt must start with it; nil when not carried.
 	BOSTokenID *int `json:"-"`
+	// AddBOSToken preserves tokenizer.ggml.add_bos_token as a tri-state policy.
+	// Nil means the checkpoint did not declare it and callers retain their legacy
+	// family behavior; non-nil false/true must be honored exactly.
+	AddBOSToken *bool `json:"-"`
 	// eosJSONDecoded preserves explicit zero/null across later JSON overlays.
 	eosJSONDecoded bool
 

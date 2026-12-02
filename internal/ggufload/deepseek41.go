@@ -434,8 +434,9 @@ func applyDeepSeek41Config(f *File, p string, cfg *model.Config, ropeDim int) er
 	if err := applyDeepSeek41HParams(f, p, cfg); err != nil {
 		return err
 	}
-	// The GGUF tokenizer does not add BOS to raw text, but the reference expects
-	// the prompt to start with it (vcruz305/llama.cpp@5210c7c raw completion).
+	// Carry the declared BOS id separately from tokenizer.ggml.add_bos_token.
+	// Native raw prompt construction uses the latter's tri-state policy and keeps
+	// legacy prepend behavior only when that policy key is absent.
 	if v, ok := f.Uint64("tokenizer.ggml.bos_token_id"); ok && v <= uint64(^uint32(0)>>1) {
 		bos := int(v)
 		cfg.BOSTokenID = &bos

@@ -181,6 +181,12 @@ func TestDFlash2TargetIdentityRefusals(t *testing.T) {
 		t.Fatal("BOS mutation escaped binding")
 	}
 	p.m.Cfg.BOSTokenID = nil
+	addBOS := false
+	p.m.Cfg.AddBOSToken = &addBOS
+	if err := target.ValidateBinding(p.m, p.tok, p.backend, true, false); err == nil {
+		t.Fatal("add-BOS policy mutation escaped binding")
+	}
+	p.m.Cfg.AddBOSToken = nil
 	p.backend.(*dflash2GateBackend).owner = new(sync.Mutex)
 	if err := target.ValidateBinding(p.m, p.tok, p.backend, true, false); err == nil {
 		t.Fatal("mutable owner escaped registration")

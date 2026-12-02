@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/anthony-chaudhary/fak/internal/model"
@@ -28,6 +29,35 @@ func TestV41RawPromptOnlyForRawDeepSeekV41(t *testing.T) {
 		}
 	}
 }
+
+// Explicit add_bos_token controls raw V4.1 input construction, while an absent
+// key keeps the historical prepend and an already explicit BOS is never doubled.
+// fak-test:runtime fast est=1ms
+func TestV41RawBOSPolicyTriStateAndDedup(t *testing.T) {
+	bos := 0
+	for _, tc := range []struct {
+		name string
+		add  *bool
+		ids  []int
+		want []int
+	}{
+		{name: "undeclared_legacy", ids: []int{671}, want: []int{0, 671}},
+		{name: "explicit_true", add: boolPointer(true), ids: []int{671}, want: []int{0, 671}},
+		{name: "explicit_false", add: boolPointer(false), ids: []int{671}, want: []int{671}},
+		{name: "already_explicit", add: boolPointer(true), ids: []int{0, 671}, want: []int{0, 671}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := model.NewSynthetic(model.Config{ModelType: "deepseek41", HiddenSize: 4, NumLayers: 1, NumHeads: 1, NumKVHeads: 1, HeadDim: 4, IntermediateSize: 8, VocabSize: 16, RMSNormEps: 1e-5, RopeTheta: 10000, BOSTokenID: &bos, AddBOSToken: tc.add, EOSTokenID: -1})
+			p := &InKernelPlanner{m: m}
+			got := p.applyInKernelBOS(append([]int(nil), tc.ids...), SampleParams{RawPrompt: true})
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("ids=%v want=%v", got, tc.want)
+			}
+		})
+	}
+}
+
+func boolPointer(v bool) *bool { return &v }
 
 // The V4.1 template closes each assistant reply with EOS and opens the next
 // generation as a non-thinking assistant turn.

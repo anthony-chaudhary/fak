@@ -2,16 +2,21 @@ package agent_test
 
 import (
 	"bufio"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/base64"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/anthony-chaudhary/fak/internal/agent"
+	"github.com/anthony-chaudhary/fak/internal/ggufload"
 	"github.com/anthony-chaudhary/fak/internal/tokenizer"
 )
 
@@ -97,6 +102,76 @@ func TestV41RawCompletionPromptIsBOSPlusPromptTokens(t *testing.T) {
 	}
 	if raw.RendererID != "deepseek41-raw-bos-v1" {
 		t.Fatalf("raw V4.1 renderer = %q", raw.RendererID)
+	}
+}
+
+// The committed published GGUF header declares add_bos_token=false. Feed its
+// production Config and embedded tokenizer through native EncodePrompt and pin the
+// exact raw /v1/completions token stream: no implicit BOS, no chat-template spacing.
+// fak-test:justify why=regression when=changed:internal/agent/**,internal/ggufload/**
+// fak-test:runtime medium est=3s lane=default
+func TestV41RawGGUFAddBOSFalseProducesPinnedInputIDs(t *testing.T) {
+	paths, err := filepath.Glob(filepath.Join("..", "ggufload", "testdata", "deepseek41_q2k_header", "*.gguf.gz"))
+	if err != nil || len(paths) != 7 {
+		t.Fatalf("V4.1 GGUF fixture: %d shards, err %v", len(paths), err)
+	}
+	sort.Strings(paths)
+	shards := make([]*ggufload.File, len(paths))
+	for i, path := range paths {
+		compressed, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zr, err := gzip.NewReader(bytes.NewReader(compressed))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := io.ReadAll(io.LimitReader(zr, 16<<20))
+		_ = zr.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		shards[i], err = ggufload.Read(bytes.NewReader(raw))
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+	}
+	header, err := ggufload.MergeShardHeaders(shards[0], shards[1:]...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := header.Config()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AddBOSToken == nil || *cfg.AddBOSToken {
+		t.Fatalf("fixture add_bos_token=%v, want explicit false", cfg.AddBOSToken)
+	}
+	gt, ok := header.GGMLTokenizer()
+	if !ok || gt.AddBOS == nil || *gt.AddBOS {
+		t.Fatalf("embedded tokenizer add_bos_token=%v present=%v", gt.AddBOS, ok)
+	}
+	tok, err := tokenizer.FromGGML(gt.Tokens, gt.Merges, gt.TokenTypes, gt.Pre)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := v41CompressorHTTPModel(t)
+	m.Cfg = cfg
+	planner := agent.NewInKernelPlanner(m, tok, "native", false, nil, false)
+	for _, probe := range []struct {
+		text string
+		want []int
+	}{
+		{text: "The chemical symbol for gold is", want: []int{671, 7658, 7380, 362, 8495, 344}},
+		{text: "The capital of France is", want: []int{671, 6102, 294, 8760, 344}},
+	} {
+		got, err := planner.EncodePrompt(context.Background(), []agent.Message{{Role: agent.RoleUser, Content: probe.text}}, nil, agent.WithRawPrompt())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got.TokenIDs, probe.want) || got.RendererID != "deepseek41-raw-v1" {
+			t.Fatalf("raw %q = %s %v, want deepseek41-raw-v1 %v", probe.text, got.RendererID, got.TokenIDs, probe.want)
+		}
 	}
 }
 

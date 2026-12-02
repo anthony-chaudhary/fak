@@ -82,14 +82,15 @@ func dflash2TargetFingerprint(m *model.Model, tok *tokenizer.Tokenizer) ([32]byt
 	if m == nil || tok == nil {
 		return zero, errors.New("dflash2: model and tokenizer required")
 	}
-	// Config's normal JSON omits BOS/EOS, so bind them explicitly.
+	// Config's normal JSON omits tokenizer special-token policy, so bind it explicitly.
 	b, err := json.Marshal(struct {
 		Config    model.Config
 		BOS       *int
+		AddBOS    *bool
 		EOS       int
 		EOSList   []int
 		Tokenizer string
-	}{m.Cfg, m.Cfg.BOSTokenID, m.Cfg.EOSTokenID, m.Cfg.EOSTokenIDs, tok.Identity()})
+	}{m.Cfg, m.Cfg.BOSTokenID, m.Cfg.AddBOSToken, m.Cfg.EOSTokenID, m.Cfg.EOSTokenIDs, tok.Identity()})
 	if err != nil {
 		return zero, err
 	}

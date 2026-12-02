@@ -241,6 +241,9 @@ func (f *File) Config() (model.Config, error) {
 		MaxPositionEmbeddings: intValueOrZero(f, p+"context_length"),
 		HiddenAct:             "silu",
 	}
+	if v, ok := f.Bool("tokenizer.ggml.add_bos_token"); ok {
+		cfg.AddBOSToken = &v
+	}
 	if ropeDim > 0 && ropeDim < headDim {
 		cfg.PartialRotaryFactor = float64(ropeDim) / float64(headDim)
 	}

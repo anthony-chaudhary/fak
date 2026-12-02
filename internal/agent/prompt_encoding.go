@@ -169,8 +169,8 @@ func (p *InKernelPlanner) preparePrompt(ctx context.Context, messages []Message,
 	if p.nativeChatTemplate != nil && len(ids) == 0 {
 		return preparedPrompt{}, fmt.Errorf("%w: empty encoded prompt", ErrNativeChatTemplate)
 	}
-	if raw && p.m.Cfg.BOSTokenID != nil && !usedIncrementalMemo {
-		ids = append([]int{*p.m.Cfg.BOSTokenID}, ids...)
+	if raw && !usedIncrementalMemo {
+		ids = p.applyInKernelBOS(ids, sp)
 	}
 	var multimodal *model.MultimodalRequest
 	var multimodalEncoding *PromptMultimodalEncoding
@@ -206,8 +206,8 @@ func (p *InKernelPlanner) preparePrompt(ctx context.Context, messages []Message,
 }
 
 // inKernelRawV41Prompt reports a raw-completion request on DeepSeek V4.1: the text
-// is encoded as is and prefixed with the GGUF's BOS, matching the reference fork's
-// raw completion instead of the ChatML template other families use.
+// is encoded as is and follows the GGUF's declared BOS policy instead of the
+// ChatML template other families use.
 func inKernelRawV41Prompt(cfg model.Config, sp SampleParams) bool {
 	return sp.RawPrompt && cfg.IsDeepSeekV41()
 }
@@ -237,7 +237,10 @@ func joinPromptSegments(segs []tokenizer.Segment) string {
 
 func inKernelPromptRendererID(cfg model.Config, sp SampleParams) string {
 	if inKernelRawV41Prompt(cfg, sp) {
-		return "deepseek41-raw-bos-v1"
+		if cfg.AddBOSToken == nil || *cfg.AddBOSToken {
+			return "deepseek41-raw-bos-v1"
+		}
+		return "deepseek41-raw-v1"
 	}
 	if cfg.IsDeepSeekV41() {
 		return deepSeekV41ChatRendererID

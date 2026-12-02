@@ -21,9 +21,15 @@ func TestDeepSeek41PublishedTokenizerPolicy(t *testing.T) {
 		t.Fatalf("runtime special ids BOS=%v EOS=%d, want %d/%d",
 			cfg.BOSTokenID, cfg.EOSTokenID, deepSeek41PublishedBOSTokenID, deepSeek41PublishedEOSTokenID)
 	}
+	if cfg.AddBOSToken == nil || *cfg.AddBOSToken {
+		t.Fatalf("runtime add-BOS policy=%v, want explicit false from published header", cfg.AddBOSToken)
+	}
 	gt, ok := f.GGMLTokenizer()
 	if !ok || len(gt.Tokens) != deepSeek41PublishedVocabSize {
 		t.Fatalf("embedded tokenizer tokens=%d present=%t", len(gt.Tokens), ok)
+	}
+	if gt.AddBOS == nil || *gt.AddBOS {
+		t.Fatalf("embedded tokenizer add-BOS policy=%v, want explicit false", gt.AddBOS)
 	}
 	for id, want := range deepSeek41PublishedTokenIDs {
 		if got := gt.Tokens[id]; got != want {

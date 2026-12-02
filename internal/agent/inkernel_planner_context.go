@@ -193,14 +193,20 @@ func (p *InKernelPlanner) RenderIncrementalContext(messages []Message, tools []T
 	return plan.Prompt, p.applyInKernelBOS(plan.IDs, sp), plan.Stats, nil
 }
 
-// applyInKernelBOS prepends the GGUF-declared BOS id for a raw DeepSeek V4.1 completion
-// request, mirroring preparePrompt. It is a no-op for every other renderer.
+// applyInKernelBOS applies the GGUF-declared BOS policy for a raw DeepSeek V4.1
+// completion request, mirroring preparePrompt. An absent add_bos_token retains the
+// historical prepend. Explicit false suppresses it; an already-present BOS is never
+// duplicated. It is a no-op for every other renderer.
 func (p *InKernelPlanner) applyInKernelBOS(ids []int, sp SampleParams) []int {
 	if p == nil || p.m == nil {
 		return ids
 	}
-	if inKernelRawV41Prompt(p.m.Cfg, sp) && p.m.Cfg.BOSTokenID != nil {
-		return append([]int{*p.m.Cfg.BOSTokenID}, ids...)
+	cfg := p.m.Cfg
+	if !inKernelRawV41Prompt(cfg, sp) || cfg.BOSTokenID == nil || (cfg.AddBOSToken != nil && !*cfg.AddBOSToken) {
+		return ids
+	}
+	if len(ids) == 0 || ids[0] != *cfg.BOSTokenID {
+		return append([]int{*cfg.BOSTokenID}, ids...)
 	}
 	return ids
 }

@@ -12,6 +12,8 @@ type GGMLTokenizer struct {
 	TokenTypes []int32
 	BOS        int // -1 when unset
 	EOS        int // -1 when unset
+	// AddBOS is nil when tokenizer.ggml.add_bos_token is undeclared.
+	AddBOS *bool
 }
 
 // GGMLTokenizer extracts the embedded byte-level BPE tokenizer arrays. ok is true
@@ -49,6 +51,9 @@ func (f *File) GGMLTokenizer() (*GGMLTokenizer, bool) {
 	}
 	if v, ok := f.Uint64("tokenizer.ggml.eos_token_id"); ok && v <= uint64(int(^uint(0)>>1)) {
 		gt.EOS = int(v)
+	}
+	if v, ok := f.Bool("tokenizer.ggml.add_bos_token"); ok {
+		gt.AddBOS = &v
 	}
 	return gt, true
 }
