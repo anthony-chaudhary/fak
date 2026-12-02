@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,16 +49,28 @@ func TestWorkerLandMaterializerConfirmsOverlayAndReportsWarmSnapshots(t *testing
 		if !res.OK || res.SymptomVerdict != symptomVerdictConfirmed {
 			t.Fatalf("attempt=%d result=%+v", attempt, res)
 		}
-		_, raw, ok := strings.Cut(res.Detail, " | witness_snapshots=")
-		if !ok {
-			t.Fatalf("missing native materialization evidence: %+v", res)
-		}
-		var events []workerworktree.WitnessSnapshotEvent
-		if err := json.Unmarshal([]byte(raw), &events); err != nil {
+		terminal := withSymptomVerdict(workerworktree.Result{OK: true}, res, io.Discard)
+		raw, err := json.Marshal(terminal)
+		if err != nil {
 			t.Fatal(err)
 		}
+		var receipt struct {
+			SymptomVerdict   string                                `json:"symptom_verdict"`
+			WitnessSnapshots []workerworktree.WitnessSnapshotEvent `json:"witness_snapshots"`
+			Detail           string                                `json:"detail"`
+		}
+		if err := json.Unmarshal(raw, &receipt); err != nil {
+			t.Fatal(err)
+		}
+		if receipt.SymptomVerdict != symptomVerdictConfirmed || receipt.Detail != "" {
+			t.Fatalf("unexpected terminal receipt: %s", raw)
+		}
+		events := receipt.WitnessSnapshots
 		if len(events) != 4 {
 			t.Fatalf("events=%+v", events)
+		}
+		if strings.Contains(res.Detail, "witness_snapshots=") {
+			t.Fatalf("snapshot events escaped into symptom detail: %q", res.Detail)
 		}
 		prepared := map[string]string{}
 		released := map[string]bool{}

@@ -202,8 +202,9 @@ type Result struct {
 	// SymptomVerdict is the closed fix(*) symptom-witness token: SYMPTOM_CONFIRMED,
 	// a SYMPTOM_ABSTAIN_* advisory (the land proceeds), or the refusal subtype
 	// under Code SYMPTOM_UNWITNESSED. Empty when no symptom witness ran.
-	SymptomVerdict  string `json:"symptom_verdict,omitempty"`
-	SymptomAdvisory string `json:"symptom_advisory,omitempty"`
+	SymptomVerdict   string                 `json:"symptom_verdict,omitempty"`
+	SymptomAdvisory  string                 `json:"symptom_advisory,omitempty"`
+	WitnessSnapshots []WitnessSnapshotEvent `json:"witness_snapshots,omitempty"`
 	// pooled is internal lifecycle evidence: unlike generic same-key reuse, this
 	// Prepare exclusively reserved an idle member and may safely destroy it if the
 	// post-materialization owner/state write fails.

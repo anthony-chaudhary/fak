@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
@@ -62,6 +61,10 @@ func splitTagList(s string) []string {
 // overrides it for large packages or a loaded host.
 const defaultWorkerLandSymptomTimeout = 10 * time.Minute
 
+// maxWorkerLandWitnessSnapshots bounds terminal receipt growth independently
+// of symptom output size. Only typed acquisition/release events cross the merge.
+const maxWorkerLandWitnessSnapshots = 8
+
 func verifyWorkerLandSymptom(wtPath, ref string, extraTags []string, timeout time.Duration) workerworktree.Result {
 	return verifyWorkerLandSymptomSelected(wtPath, ref, extraTags, nil, timeout)
 }
@@ -75,18 +78,14 @@ func verifyWorkerLandSymptomSelected(wtPath, ref string, extraTags, testSelector
 	defer cancel()
 	var snapshots []workerworktree.WitnessSnapshotEvent
 	ctx = workerworktree.WithWitnessSnapshotObserver(ctx, func(event workerworktree.WitnessSnapshotEvent) {
-		if len(snapshots) < 8 {
+		if len(snapshots) < maxWorkerLandWitnessSnapshots {
 			snapshots = append(snapshots, event)
 		}
 	})
 	ctx = witness.WithExecutionMaterializer(ctx, workerworktree.AcquireWitnessSnapshot)
 	outcome, detail := resolver.ResolveSymptomWithDetail(ctx, ref, true)
 	res := workerLandSymptomVerdict(outcome, detail, timeout)
-	if len(snapshots) > 0 {
-		if evidence, err := json.Marshal(snapshots); err == nil {
-			res.Detail += " | witness_snapshots=" + string(evidence)
-		}
-	}
+	res.WitnessSnapshots = snapshots
 	if excerpt := resolver.SymptomFailureExcerpt(); !res.OK && excerpt != "" {
 		res.Detail += " | " + excerpt
 	}
@@ -192,6 +191,13 @@ func withSymptomVerdict(res, symptom workerworktree.Result, stderr io.Writer) wo
 	if res.OK && symptom.SymptomAdvisory != "" {
 		res.SymptomAdvisory = symptom.SymptomAdvisory
 		fmt.Fprintln(stderr, "advisory: "+symptom.SymptomAdvisory)
+	}
+	if len(symptom.WitnessSnapshots) > 0 {
+		count := len(symptom.WitnessSnapshots)
+		if count > maxWorkerLandWitnessSnapshots {
+			count = maxWorkerLandWitnessSnapshots
+		}
+		res.WitnessSnapshots = append([]workerworktree.WitnessSnapshotEvent(nil), symptom.WitnessSnapshots[:count]...)
 	}
 	return res
 }
