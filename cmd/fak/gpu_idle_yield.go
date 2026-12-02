@@ -42,11 +42,12 @@ type gpuIdleExitGovernor struct {
 	after func(time.Duration) <-chan time.Time
 }
 
-// defaultGPUIdleExit is the default idle window for the Mac turnkey server.
-// Short enough that a queued benchmark proceeds promptly (the #13135 need),
-// long enough that an interactive agent's between-turn think-time does not
-// churn the model load.
-const defaultGPUIdleExit = 2 * time.Minute
+// standaloneGPUIdleExit gives queued GPU work a chance to run while leaving
+// time for an interactive agent to think between turns.
+const standaloneGPUIdleExit = 2 * time.Minute
+
+// This is the flag's default. Explicit durations are handled by flag parsing.
+var defaultGPUIdleExit = currentGPUIdleExitDefault()
 
 // newGPUIdleExitGovernor builds an idle-exit governor. A non-positive idle
 // disables it and returns nil, preserving the historical process-lifetime holder

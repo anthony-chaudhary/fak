@@ -25,6 +25,7 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/processalive"
 	"github.com/anthony-chaudhary/fak/internal/servicespec"
 	"github.com/anthony-chaudhary/fak/internal/systemservice"
+	"github.com/anthony-chaudhary/fak/pkg/processlock"
 )
 
 // `fak up off|on|status` is the first-class switch for the default-on native
@@ -38,8 +39,8 @@ import (
 //     bootout`, and wait until the process and the port are gone. With --for a
 //     detached waker runs `on` when the window lapses, unless `on` ran first.
 //   - on: `launchctl enable`, `launchctl bootstrap` from the plist on disk
-//     (re-bootstrapping a loaded job whose cached definition is stale), clear
-//     the marker, and wait until /healthz reports ready.
+//     (re-bootstrapping a loaded job whose cached definition is stale), wait
+//     until /healthz reports ready, then clear the marker.
 //   - status: label, pid, loaded/disabled, marker, health, the GPU lease
 //     holder, and whether the loaded job has drifted from its plist.
 //
@@ -666,9 +667,7 @@ func runUpServiceOff(stdout, stderr io.Writer, argv []string, deps upServiceDeps
 			marker.WakerPID = pid
 			// Record the waker only while this off's marker is still current: a
 			// short window may already have lapsed and been restored.
-			if cur, err := readUpDevOffMarker(t.label, deps); err == nil && cur.Token == marker.Token {
-				_ = writeUpDevOffMarker(marker, deps)
-			}
+			_, _ = updateUpDevOffMarkerIfToken(t.label, marker.Token, marker, deps)
 		}
 	}
 	st.DevOff = marker
@@ -707,7 +706,7 @@ func waitUpServiceGone(ctx context.Context, t upServiceTarget, st *upServiceStat
 func runUpServiceOn(stdout, stderr io.Writer, argv []string, deps upServiceDeps) int {
 	fs := flag.NewFlagSet("up on", flag.ContinueOnError)
 	common := registerUpServiceCommonFlags(fs)
-	wait := fs.Duration("wait", 10*time.Minute, "how long to wait for /healthz to report ready (the model load)")
+	wait := fs.Duration("wait", 10*time.Minute, "how long to wait for /healthz to report ready; retain the dev-off marker on timeout")
 	noWait := fs.Bool("no-wait", false, "return after bootstrap without waiting for /healthz")
 	lapseToken := fs.String("lapse-token", "", "internal: run as the `off --for` waker bound to this marker token")
 	lapseAt := fs.Int64("lapse-at", 0, "internal: unix time the `off --for` window lapses")
@@ -738,13 +737,13 @@ func runUpServiceOn(stdout, stderr io.Writer, argv []string, deps upServiceDeps)
 	st.PlistArgs = plistArgs
 	st.Addr = upServiceAddrFromArgs(plistArgs)
 
-	if *lapseToken != "" {
-		// The waker re-checks right before acting, so an `off` issued while
-		// it slept is never overridden.
-		if m, err := readUpDevOffMarker(t.label, deps); err != nil || m.Token != *lapseToken {
-			fmt.Fprintf(stdout, "fak up on: dev-off marker for %s changed; nothing to restore\n", t.label)
-			return 0
-		}
+	markerAtStart, markerAtStartErr := readUpDevOffMarker(t.label, deps)
+	if *lapseToken != "" && (markerAtStartErr != nil || markerAtStart.Token != *lapseToken) {
+		fmt.Fprintf(stdout, "fak up on: dev-off marker for %s changed; nothing to restore\n", t.label)
+		return 0
+	}
+	if errors.Is(markerAtStartErr, os.ErrNotExist) {
+		markerAtStartErr = nil
 	}
 	if out, err := st.launchctl(ctx, deps, "enable", t.target); err != nil {
 		fmt.Fprintf(stderr, "fak up on: launchctl enable %s: %v %s\n", t.target, err, strings.TrimSpace(string(out)))
@@ -792,12 +791,12 @@ func runUpServiceOn(stdout, stderr io.Writer, argv []string, deps upServiceDeps)
 			}
 		}
 	}
-	// The service is enabled and loaded again: the dev-off intent is over, and
-	// any --for waker finds its token gone and exits.
-	if err := removeUpDevOffMarker(t.label, deps); err != nil {
-		fmt.Fprintf(stderr, "fak up on: clear dev-off marker: %v\n", err)
-	}
 	if *noWait {
+		// --no-wait explicitly asks to return after bootstrap, so preserve its
+		// existing immediate marker-clear behavior without waiting for readiness.
+		if err := removeUpDevOffMarker(t.label, deps); err != nil {
+			fmt.Fprintf(stderr, "fak up on: clear dev-off marker: %v\n", err)
+		}
 		final := observeUpService(ctx, t, deps)
 		final.LaunchctlUsed = st.LaunchctlUsed
 		return finishUpServiceVerb(stdout, stderr, "on", *common.asJSON, final, upServiceStatusExitCode(final.Verdict))
@@ -814,6 +813,33 @@ func runUpServiceOn(stdout, stderr io.Writer, argv []string, deps upServiceDeps)
 		}
 		return finishUpServiceVerb(stdout, stderr, "on", *common.asJSON, final, 1)
 	}
+	// A waited `on` ends only the dev-off intent it observed before launch. Until
+	// readiness the marker remains durable; a newer `off` wins and is preserved.
+	if markerAtStartErr != nil {
+		err := markerAtStartErr
+		fmt.Fprintf(stderr, "fak up on: inspect dev-off marker before clear: %v\n", err)
+		final.Detail = fmt.Sprintf("service is ready, but the dev-off marker could not be inspected safely: %v", err)
+		final.Next = "fix the marker state, then run `fak up on` again to finish restoring the service"
+		return finishUpServiceVerb(stdout, stderr, "on", *common.asJSON, final, 1)
+	}
+	expectedToken := ""
+	if markerAtStart != nil {
+		expectedToken = markerAtStart.Token
+	}
+	currentMarker, removed, err := removeUpDevOffMarkerIfToken(t.label, expectedToken, deps)
+	if err != nil {
+		fmt.Fprintf(stderr, "fak up on: clear dev-off marker: %v\n", err)
+		final.Detail = fmt.Sprintf("service is ready, but the dev-off marker could not be cleared: %v", err)
+		final.Next = "fix the marker state, then run `fak up on` again to finish restoring the service"
+		return finishUpServiceVerb(stdout, stderr, "on", *common.asJSON, final, 1)
+	}
+	if !removed {
+		final.DevOff = currentMarker
+		final.Detail = "service became ready, but a newer dev-off marker appeared during startup; it was preserved"
+		final.Next = "the newer `fak up off` intent won; inspect with `fak up status`"
+		return finishUpServiceVerb(stdout, stderr, "on", *common.asJSON, final, 1)
+	}
+	final.DevOff = nil
 	return finishUpServiceVerb(stdout, stderr, "on", *common.asJSON, final, 0)
 }
 
@@ -960,7 +986,26 @@ func readUpDevOffMarker(label string, deps upServiceDeps) (*upDevOffMarker, erro
 	return &m, nil
 }
 
+func withUpDevOffMarkerLock(label string, deps upServiceDeps, fn func() error) error {
+	dir, err := deps.stateDir()
+	if err != nil {
+		return err
+	}
+	release, err := processlock.Try(dir, label+".dev-off.lock")
+	if err != nil {
+		return fmt.Errorf("dev-off marker lock: %w", err)
+	}
+	defer release()
+	return fn()
+}
+
 func writeUpDevOffMarker(m *upDevOffMarker, deps upServiceDeps) error {
+	return withUpDevOffMarkerLock(m.Label, deps, func() error {
+		return writeUpDevOffMarkerUnlocked(m, deps)
+	})
+}
+
+func writeUpDevOffMarkerUnlocked(m *upDevOffMarker, deps upServiceDeps) error {
 	path, err := upDevOffMarkerPath(m.Label, deps)
 	if err != nil {
 		return err
@@ -976,6 +1021,12 @@ func writeUpDevOffMarker(m *upDevOffMarker, deps upServiceDeps) error {
 }
 
 func removeUpDevOffMarker(label string, deps upServiceDeps) error {
+	return withUpDevOffMarkerLock(label, deps, func() error {
+		return removeUpDevOffMarkerUnlocked(label, deps)
+	})
+}
+
+func removeUpDevOffMarkerUnlocked(label string, deps upServiceDeps) error {
 	path, err := upDevOffMarkerPath(label, deps)
 	if err != nil {
 		return err
@@ -984,6 +1035,56 @@ func removeUpDevOffMarker(label string, deps upServiceDeps) error {
 		return err
 	}
 	return nil
+}
+
+func updateUpDevOffMarkerIfToken(label, token string, replacement *upDevOffMarker, deps upServiceDeps) (bool, error) {
+	updated := false
+	err := withUpDevOffMarkerLock(label, deps, func() error {
+		current, err := readUpDevOffMarker(label, deps)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if current.Token != token {
+			return nil
+		}
+		if err := writeUpDevOffMarkerUnlocked(replacement, deps); err != nil {
+			return err
+		}
+		updated = true
+		return nil
+	})
+	return updated, err
+}
+
+// removeUpDevOffMarkerIfToken atomically binds the final read and remove to one
+// per-label lock. An empty expected token means `on` observed no marker before
+// launch; any marker now present is newer and must survive.
+func removeUpDevOffMarkerIfToken(label, expectedToken string, deps upServiceDeps) (*upDevOffMarker, bool, error) {
+	var current *upDevOffMarker
+	removed := false
+	err := withUpDevOffMarkerLock(label, deps, func() error {
+		var err error
+		current, err = readUpDevOffMarker(label, deps)
+		if errors.Is(err, os.ErrNotExist) {
+			current, removed = nil, true
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if expectedToken == "" || current.Token != expectedToken {
+			return nil
+		}
+		if err := removeUpDevOffMarkerUnlocked(label, deps); err != nil {
+			return err
+		}
+		current, removed = nil, true
+		return nil
+	})
+	return current, removed, err
 }
 
 func newUpDevOffToken() string {

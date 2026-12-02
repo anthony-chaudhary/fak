@@ -1821,3 +1821,111 @@ func TestUpServiceContractOnNoWaitExitFollowsFinalVerdict(t *testing.T) {
 		})
 	}
 }
+
+func TestUpServiceContractOnMarkerReadiness(t *testing.T) {
+	t.Run("timeout retains marker", func(t *testing.T) {
+		f := newFakeUpLaunchdRunning(fakeUpServicePlistArgs)
+		f.loaded, f.listening, f.readyAfter = false, false, -1
+		deps := f.deps(t, t.TempDir())
+		upContractWriteMarker(t, deps, f.now, time.Time{})
+
+		st, rc, stderr := runUpServiceJSON(t, deps, "on", "--wait", "0s")
+		if rc != 1 || st.Verdict != upServiceVerdictNotReady {
+			t.Fatalf("rc=%d verdict=%s stderr=%s", rc, st.Verdict, stderr)
+		}
+		if _, err := readUpDevOffMarker("com.fak.up", deps); err != nil {
+			t.Fatalf("timeout removed dev-off marker: %v", err)
+		}
+	})
+
+	t.Run("readiness precedes marker clear", func(t *testing.T) {
+		f := newFakeUpLaunchdRunning(fakeUpServicePlistArgs)
+		f.loaded, f.listening, f.readyAfter = false, false, 1
+		deps := f.deps(t, t.TempDir())
+		upContractWriteMarker(t, deps, f.now, time.Time{})
+		innerGet := deps.httpGet
+		markerSeenDuringProbe := false
+		deps.httpGet = func(ctx context.Context, url string) (int, []byte, error) {
+			if _, err := readUpDevOffMarker("com.fak.up", deps); err != nil {
+				t.Errorf("marker missing during readiness probe: %v", err)
+			} else {
+				markerSeenDuringProbe = true
+			}
+			return innerGet(ctx, url)
+		}
+
+		st, rc, stderr := runUpServiceJSON(t, deps, "on", "--wait", "4s")
+		if rc != 0 || st.Verdict != upServiceVerdictOn || !markerSeenDuringProbe || st.DevOff != nil {
+			t.Fatalf("rc=%d verdict=%s marker_seen=%v dev_off=%+v stderr=%s", rc, st.Verdict, markerSeenDuringProbe, st.DevOff, stderr)
+		}
+		if _, err := readUpDevOffMarker("com.fak.up", deps); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("ready service retained dev-off marker: %v", err)
+		}
+	})
+
+	t.Run("newer off during readiness wins", func(t *testing.T) {
+		f := newFakeUpLaunchdRunning(fakeUpServicePlistArgs)
+		f.loaded, f.listening, f.readyAfter = false, false, 1
+		deps := f.deps(t, t.TempDir())
+		upContractWriteMarker(t, deps, f.now, time.Time{})
+		innerGet := deps.httpGet
+		wroteNewer := false
+		deps.httpGet = func(ctx context.Context, url string) (int, []byte, error) {
+			if !wroteNewer {
+				wroteNewer = true
+				newer := &upDevOffMarker{Schema: upDevOffMarkerSchema, Label: "com.fak.up", Since: f.now, Token: "newer-off-token", CreatedBy: "fak up off"}
+				if err := writeUpDevOffMarker(newer, deps); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return innerGet(ctx, url)
+		}
+
+		st, rc, stderr := runUpServiceJSON(t, deps, "on", "--wait", "4s")
+		if rc != 1 || st.Verdict != upServiceVerdictOn || st.DevOff == nil || st.DevOff.Token != "newer-off-token" ||
+			!strings.Contains(st.Detail, "newer dev-off marker") {
+			t.Fatalf("rc=%d verdict=%s dev_off=%+v detail=%q stderr=%s", rc, st.Verdict, st.DevOff, st.Detail, stderr)
+		}
+		if current, err := readUpDevOffMarker("com.fak.up", deps); err != nil || current.Token != "newer-off-token" {
+			t.Fatalf("newer marker was not preserved: %+v, %v", current, err)
+		}
+	})
+
+	t.Run("unreadable marker is a visible failure", func(t *testing.T) {
+		f := newFakeUpLaunchdRunning(fakeUpServicePlistArgs)
+		f.loaded, f.listening = false, false
+		deps := f.deps(t, t.TempDir())
+		markerPath, err := upDevOffMarkerPath("com.fak.up", deps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(markerPath, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(markerPath, "keep"), []byte("occupied"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		st, rc, stderr := runUpServiceJSON(t, deps, "on")
+		if rc != 1 || st.Verdict != upServiceVerdictOn ||
+			!strings.Contains(st.Detail, "could not be inspected safely") || !strings.Contains(stderr, "inspect dev-off marker") {
+			t.Fatalf("rc=%d verdict=%s detail=%q stderr=%q", rc, st.Verdict, st.Detail, stderr)
+		}
+	})
+
+	t.Run("no-wait keeps immediate clear", func(t *testing.T) {
+		f := newFakeUpLaunchdRunning(fakeUpServicePlistArgs)
+		f.loaded, f.listening, f.readyAfter = false, false, -1
+		deps := f.deps(t, t.TempDir())
+		upContractWriteMarker(t, deps, f.now, time.Time{})
+		deps.sleep = func(d time.Duration) { t.Fatalf("on --no-wait slept %s", d) }
+
+		st, rc, stderr := runUpServiceJSON(t, deps, "on", "--no-wait")
+		if rc != 0 || st.Verdict != upServiceVerdictStarting {
+			t.Fatalf("rc=%d verdict=%s stderr=%s", rc, st.Verdict, stderr)
+		}
+		if _, err := readUpDevOffMarker("com.fak.up", deps); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("no-wait retained dev-off marker: %v", err)
+		}
+	})
+}
