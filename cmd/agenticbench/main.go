@@ -13,6 +13,9 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "ale" {
+		os.Exit(runALE(os.Stdout, os.Stderr, os.Args[2:], osCommandRunner{}))
+	}
 	root := flag.String("root", ".", "repo root containing the benchmark artifacts")
 	out := flag.String("out", "", "write rollup JSON to this path (default stdout)")
 	md := flag.String("md", "", "write markdown summary to this path")
