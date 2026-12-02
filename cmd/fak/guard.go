@@ -24,7 +24,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/pathutil"
 	"github.com/anthony-chaudhary/fak/internal/resume"
 	"github.com/anthony-chaudhary/fak/internal/session"
-	"github.com/anthony-chaudhary/fak/internal/toolcallcontrol"
 )
 
 func cmdGuard(argv []string) {
@@ -755,80 +754,17 @@ func cmdManageCommand(commandName string, argv []string) {
 	} else {
 		fmt.Fprintf(os.Stderr, "fak guard: lifecycle IPC unavailable; external hooks will use /metrics fallback: %v\n", lifecycleErr)
 	}
-	var preCompactInstall guardPreCompactInstall
-	var preCompactEnv [][2]string
 	installersStarted := time.Now()
-	command, preCompactEnv, preCompactInstall, err = installGuardPreCompactHook(command, *gf.preCompactHook, gwURL)
-	if err != nil {
-		abortChildWiring(cancel, "Claude PreCompact hook setup", err, 1)
-	}
-	injected = append(injected, preCompactEnv...)
-	// Install the deny-all auto-continue Stop hook, MERGING it into the SAME --settings file the
-	// PreCompact hook wrote (preCompactInstall.SettingsPath; "" when PreCompact is off, in which
-	// case the Stop hook writes + injects its own). This is the harness half of the deny-all
-	// false-stop fix: it resumes the agent past a turn the floor refused entirely. See guard_stophook.go.
-	handoffCfg := cmdManageTaskHandoffConfig(cancel, launchPlan, guardSetFlags, *gf.taskHandoffMode, *gf.taskHandoffFile, *gf.taskHandoffRepo, *gf.taskHandoffLive, *gf.probeMode)
-	// Resolve the operator-directed gate mode with the operator-absent cap: an attended interactive
-	// child is capped so a human's genuine question can always end the turn; a headless child — or an
-	// interactive child an orchestrator marked unattended (guardOperatorUnattended, #4951) — reaches
-	// enforce. Same guardChildInteractive signal the task-handoff gate leans on above, plus the
-	// operator-presence axis that tells an operator-driven interactive session from an attended one.
-	operatorDirectedMode := guardOperatorDirectedEffectiveMode(*gf.operatorDirected, guardSetFlags["operator-directed"], launchPlan.interactive(), guardOperatorUnattended())
-	var stopHookInstall guardStopHookInstall
-	var stopHookEnv [][2]string
-	command, stopHookEnv, stopHookInstall, err = installGuardStopHook(command, gf.denyAllSettings.Mode, gwURL, preCompactInstall.SettingsPath, gf.denyAllSettings.Warn, gf.denyAllSettings.Final, gf.denyAllSettings.Max, gf.denyAllSettings.SameStop, operatorDirectedMode, handoffCfg)
-	if err != nil {
-		abortChildWiring(cancel, "Claude Stop hook setup", err, 1)
-	}
-	injected = append(injected, stopHookEnv...)
-	// Seam 4 of the tool process table: observation hooks (PreToolUse/PostToolUse/
-	// SessionEnd -> the toolproc journal), merged into the SAME --settings file the
-	// PreCompact/Stop installers wrote. Observe-by-default and fail-open: the hook
-	// adapter always exits 0, so this can never wedge the child. See guard_toolproc_hooks.go.
-	toolprocSettings := stopHookInstall.SettingsPath
-	if toolprocSettings == "" {
-		toolprocSettings = preCompactInstall.SettingsPath
-	}
-	var toolprocHookEnv [][2]string
-	var toolprocInstall guardToolprocInstall
-	command, toolprocHookEnv, toolprocInstall, err = installGuardToolprocHooks(command, *gf.toolprocHooks, toolprocSettings)
-	if err != nil {
-		abortChildWiring(cancel, "toolproc hook setup", err, 1)
-	}
-	injected = append(injected, toolprocHookEnv...)
-	if mode := toolcallcontrol.ParseMode(*gf.toolcallControl); mode != toolcallcontrol.ModeOff {
-		injected = append(injected, [2]string{"FAK_TOOLCALL_CONTROL_MODE", string(mode)})
-	}
-	// Discoverability affordance (#3092): a SessionStart hook that injects a one-line hint
-	// naming fak's MCP entry verbs into the first turn, so the agent reaches past Claude
-	// Code's deferred-tool wall instead of running as a generic coder. Merged into the SAME
-	// --settings file the hooks above wrote. On by default; FAK_GUARD_AFFORDANCE_MODE=off opts
-	// out for a lean harness.
-	sessionStartSettings := guardSharedHookSettingsPath(toolprocInstall, stopHookInstall, preCompactInstall)
-	// A headless/fleet worker (a `-p` child, not an attended TUI) is admitted onto the
-	// long-horizon MANAGED posture: its SessionStart injection carries the persistence +
-	// managed-context rule (#3512), where keep-going-past-a-long-window matters most and no
-	// human is present to drive it. An attended interactive session gets the base affordance
-	// only. Same headless signal the task-handoff gate leans on above (guardChildInteractive).
-	sessionStartManaged := !launchPlan.interactive()
-	// Thread the guard trace id into the hook argv so the running SessionStart hook holds both
-	// ids and can record the A1 uuid<->trace identity join (#4112/#4113).
-	var sessionStartInstall guardSessionStartInstall
-	command, sessionStartInstall, err = installGuardSessionStartHookForProfile(command, launchPlan.harnessProfile(), os.Getenv(guardSessionStartEnvMode), sessionStartManaged, sessionStartSettings, guardTraceID)
-	if err != nil {
-		abortChildWiring(cancel, "provider SessionStart hook setup", err, 1)
-	}
-	routingSettings := sessionStartSettings
-	if strings.TrimSpace(sessionStartInstall.SettingsPath) != "" {
-		routingSettings = sessionStartInstall.SettingsPath
-	}
-	command, _, err = installGuardClaudeRoutingEnv(command, injected, routingSettings)
-	if err != nil {
-		abortChildWiring(cancel, "Claude routing env setup", err, 1)
-	}
-	// First-class `fak guard -- codex`: Codex reads custom upstreams from `-c`
-	// provider overrides, not OPENAI_BASE_URL. Repoint only Codex children, after the
-	// Claude-specific hook installers have had a chance to no-op.
+	wire := cmdManageChildHookWiring(guardManageHookInputs{
+		gf: gf, cancel: cancel, command: command, injected: injected, launchPlan: launchPlan,
+		gwURL: gwURL, guardTraceID: guardTraceID, setFlags: guardSetFlags,
+	})
+	command, injected, launchPlan = wire.command, wire.injected, wire.launchPlan
+	preCompactInstall, stopHookInstall, sessionStartInstall := wire.preCompactInstall, wire.stopHookInstall, wire.sessionStartInstall
+	handoffCfg := wire.handoffCfg
+	// First-class `fak guard -- codex`: Codex reads custom upstreams from `-c` provider overrides,
+	// not OPENAI_BASE_URL. Repoint only Codex children, after the Claude-specific hook installers
+	// have had a chance to no-op.
 	command, codexInstall := installGuardCodexConfigForProfile(command, launchPlan.harnessProfile(), *gf.codexConfig, gwURL, *gf.apiKeyEnv, *gf.codexHome)
 	if *gf.approveForMe && len(command) > 0 && launchPlan.isCodex() {
 		command = configureGuardCodexApproveForMe(command)
@@ -845,10 +781,8 @@ func cmdManageCommand(commandName string, argv []string) {
 		os.Exit(2)
 	}
 	injected = append(injected, codexAuthEnv...)
-	// First-class `fak guard -- pi`: Pi (earendil-works) speaks the Anthropic wire but its
-	// client reads baseUrl from provider config, not ANTHROPIC_BASE_URL, so the env repoint
-	// cannot route it. Prepend a session-scoped `-e` extension that registers the anthropic
-	// provider at the gateway. Pi-only; no-ops for every other child. See guard_pi.go.
+	// First-class `fak guard -- pi`: Pi speaks the Anthropic wire but reads baseUrl from provider
+	// config, so the env repoint cannot route it. Pi-only; no-ops for every other child.
 	command, piInstall, err := installGuardPiExtension(command, *gf.piExtension, gwURL)
 	if err != nil {
 		abortChildWiring(cancel, "Pi extension setup", err, 1)
@@ -872,33 +806,7 @@ func cmdManageCommand(commandName string, argv []string) {
 			cancelGateway()
 		}
 	}
-	var opencodeInstall openCodeConfigInstall
-	if guardIsOpencode(launchPlan.agentBaseName()) {
-		var opencodeEnv [][2]string
-		opencodeLimits := discoverGuardOpenCodeModelLimits(gwURL, *gf.model)
-		opencodeModel := *gf.model
-		if strings.TrimSpace(opencodeModel) == "" {
-			opencodeModel = opencodeLimits.ID
-		}
-		opencodeEnv, opencodeInstall = installGuardOpenCodeConfig(launchPlan.executableCommand(), gwURL, opencodeModel, os.Getenv, opencodeLimits)
-		injected = append(injected, opencodeEnv...)
-		if opencodeInstall.Applied {
-			command = opencodeInstall.Command
-			launchPlan = launchPlan.withExecutableCommand(command)
-		}
-	}
-	injected = append(injected, guardClaudeAutoCompactWindowInjection(up, *gf.model, command)...)
-	// Headless workers: make editor/pager-opening git forms (a `git commit` with no message
-	// source, incl. a `-m` after `--`; `git rebase -i`) fail fast instead of hanging on a
-	// TTY-less $EDITOR — the top recurring stall in the trajectory audit (#2365). No-op for an
-	// attended interactive child; never overrides an inherited value. See guard_provider.go.
-	injected = append(injected, guardGitNonInteractiveEnv(command, os.Getenv)...)
-	// Carry THIS launch's session-scope allow id into the child (#5417), so an in-session
-	// `fak guard allow --session <tool>` writes the overlay this guard actually reads and drops
-	// — and so the child cannot inherit an outer guard's id and write into a live peer
-	// session's layer instead. Appended late on purpose: both spawn paths take the last value
-	// bound to a name, so this overwrites any ambient one. See guard_allow_scope.go.
-	injected = append(injected, guardAllowSessionScopeChildEnv())
+	command, injected, launchPlan, opencodeInstall := cmdManageChildEnvTail(command, injected, launchPlan, gf, gwURL, up)
 	// Live discovery (#1499): register fak's runtime self-query/memory/search surface
 	// MCP tools into the wrapped Claude child by default, so a default `fak guard --
 	// claude` session can reach them with no manual .mcp.json setup.
