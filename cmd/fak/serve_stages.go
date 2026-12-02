@@ -53,6 +53,7 @@ type serveRuntime struct {
 	explicitFlags   map[string]bool
 
 	chatBackend             compute.Backend
+	cudaRefusal             *cudaAutoRefusalError
 	useMetal                bool
 	ep                      epRankConfig
 	nativeContext           serveNativeContextResolution
@@ -386,11 +387,44 @@ func runServePolicyCheck(policyPath string) {
 	fmt.Printf("OK  %s  (manifest valid; every deny cites a closed-vocabulary reason)\n\n%s", policyPath, policy.SummaryRuntime(rt))
 }
 
+// recordServeCUDARefusal preserves selection.cudaRefusal on the runtime and
+// surfaces it in startup messages and stderr when --backend auto falls back
+// from CUDA to Vulkan or CPU.
+func (rt *serveRuntime) recordServeCUDARefusal(selection serveBackendSelection, stderr io.Writer) {
+	if rt == nil || selection.cudaRefusal == nil {
+		return
+	}
+	rt.cudaRefusal = selection.cudaRefusal
+	msg, ok := serveCUDARefusalStartupMessage(selection)
+	if !ok {
+		return
+	}
+	rt.addStartupMessage(msg)
+	if stderr != nil {
+		fmt.Fprintf(stderr, "fak serve: %s\n", msg.Text)
+	}
+}
+
+func (rt *serveRuntime) surfaceServeBackendAutoRefusal(sf *serveFlags) {
+	if rt == nil || sf == nil || sf.backendName == nil {
+		return
+	}
+	if rt.chatBackend != nil && rt.chatBackend.Name() == "cuda" {
+		return
+	}
+	selection, err := resolveServeBackendSelectionFromEnv(*sf.backendName)
+	if err != nil {
+		return
+	}
+	rt.recordServeCUDARefusal(selection, os.Stderr)
+}
+
 // loadModel eagerly loads the GGUF weights and the in-kernel tokenizer before the
 // listener binds. For a sharded expert-parallel rank it also dials the process
 // group and wires the rank-local forward; the dialed group lands on rt.epGroup and
 // is closed by cmdServe's deferred closeEPGroup.
 func (rt *serveRuntime) loadModel(sf *serveFlags) {
+	rt.surfaceServeBackendAutoRefusal(sf)
 	if rt.loadInkling2LoopModel(sf) {
 		rt.addStartupMessage(inkling2ExplicitSpecDiagnosticFor(rt.inkling2SpecDecode, os.LookupEnv))
 		return

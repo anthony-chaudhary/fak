@@ -177,3 +177,41 @@ func TestBackendAutoProbeErrorTypedRefusal(t *testing.T) {
 		t.Fatalf("cuda refusal %v does not wrap cause %v", sel.cudaRefusal, probeErr)
 	}
 }
+
+// fak-test:runtime fast est=2ms lane=default
+func TestBackendAutoHostPolicyPreservesCUDARefusal(t *testing.T) {
+	vulkan := &backendAutoProbeFake{name: "vulkan"}
+	probeErr := errors.New("cuda init receipt missing")
+	cuda := &backendAutoProbeFake{name: "cuda"}
+
+	sel, err := resolveServeBackendSelectionForHostPolicy(
+		"auto", "", "linux",
+		backendAutoLookup(cuda, vulkan),
+		func(compute.Backend) (compute.CUDACoverage, error) { return compute.CUDAUncovered, probeErr },
+		false, nil,
+	)
+	if err != nil {
+		t.Fatalf("host policy fallback failed: %v", err)
+	}
+	if sel.name != "vulkan" {
+		t.Fatalf("selected %q, want vulkan", sel.name)
+	}
+	assertCUDASkip(t, sel.cudaRefusal, cudaSkipProbeError, "cuda init receipt missing")
+
+	msg, ok := serveCUDARefusalStartupMessage(sel)
+	if !ok {
+		t.Fatal("expected startup message for non-nil cudaRefusal")
+	}
+	if msg.Source != "serve" || msg.Kind != "compute-backend-fallback" || msg.Level != "warning" {
+		t.Fatalf("unexpected startup message metadata: %+v", msg)
+	}
+	for _, want := range []string{string(cudaSkipProbeError), "cuda init receipt missing", "vulkan"} {
+		if !strings.Contains(msg.Text, want) {
+			t.Fatalf("startup message %q missing %q", msg.Text, want)
+		}
+	}
+
+	if _, ok := serveCUDARefusalStartupMessage(serveBackendSelection{name: "cuda"}); ok {
+		t.Fatal("expected no startup message when cudaRefusal is nil")
+	}
+}

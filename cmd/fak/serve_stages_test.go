@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/anthony-chaudhary/fak/internal/compute"
@@ -186,5 +188,60 @@ func TestServeStages_StrixKVReleaseFreesBuffers(t *testing.T) {
 	orphan.releaseStrixKVBuffers()
 	if orphan.strixKVAllocation.AllocatedBytes != 0 || len(orphan.strixKVAllocation.Buffers) != 0 {
 		t.Fatalf("release with nil manager must zero the record, got %+v", orphan.strixKVAllocation)
+	}
+}
+
+// fak-test:runtime fast est=2ms lane=default
+func TestServeStages_CUDARefusalPreservedAndSurfaced(t *testing.T) {
+	vulkan := &backendAutoProbeFake{name: "vulkan"}
+	uncovered := func(compute.Backend) (compute.CUDACoverage, error) { return compute.CUDAUncovered, nil }
+	cuda := &backendAutoProbeFake{name: "cuda"}
+
+	selVulkan, err := resolveServeBackendSelection("auto", "", "linux", backendAutoLookup(cuda, vulkan), uncovered)
+	if err != nil {
+		t.Fatalf("resolveServeBackendSelection(vulkan): %v", err)
+	}
+	var stderrBuf bytes.Buffer
+	rt := &serveRuntime{}
+	rt.recordServeCUDARefusal(selVulkan, &stderrBuf)
+
+	if rt.cudaRefusal == nil || rt.cudaRefusal.Reason != cudaSkipArchUncovered {
+		t.Fatalf("rt.cudaRefusal = %+v, want reason %q", rt.cudaRefusal, cudaSkipArchUncovered)
+	}
+	if len(rt.startupMessages) != 1 {
+		t.Fatalf("startupMessages = %+v, want 1", rt.startupMessages)
+	}
+	msg := rt.startupMessages[0]
+	if msg.Kind != "compute-backend-fallback" || msg.Level != "warning" {
+		t.Fatalf("unexpected startup message: %+v", msg)
+	}
+	if !strings.Contains(msg.Text, string(cudaSkipArchUncovered)) || !strings.Contains(msg.Text, "vulkan") {
+		t.Fatalf("startup message %q missing refusal reason or fallback target", msg.Text)
+	}
+	if !strings.Contains(stderrBuf.String(), string(cudaSkipArchUncovered)) || !strings.Contains(stderrBuf.String(), "vulkan") {
+		t.Fatalf("stderr %q missing refusal reason or fallback target", stderrBuf.String())
+	}
+
+	// CPU fallback when neither CUDA nor Vulkan is available.
+	selCPU, err := resolveServeBackendSelection("auto", "", "windows", backendAutoLookup(nil, nil), uncovered)
+	if err != nil {
+		t.Fatalf("resolveServeBackendSelection(cpu): %v", err)
+	}
+	stderrBuf.Reset()
+	rtCPU := &serveRuntime{}
+	rtCPU.recordServeCUDARefusal(selCPU, &stderrBuf)
+	if rtCPU.cudaRefusal == nil || rtCPU.cudaRefusal.Reason != cudaSkipNotRegistered {
+		t.Fatalf("rtCPU.cudaRefusal = %+v, want reason %q", rtCPU.cudaRefusal, cudaSkipNotRegistered)
+	}
+	if len(rtCPU.startupMessages) != 1 || !strings.Contains(rtCPU.startupMessages[0].Text, "cpu") {
+		t.Fatalf("CPU fallback startupMessages = %+v, want cpu fallback message", rtCPU.startupMessages)
+	}
+
+	// No-op when cudaRefusal is nil.
+	stderrBuf.Reset()
+	rtClean := &serveRuntime{}
+	rtClean.recordServeCUDARefusal(serveBackendSelection{name: "cuda"}, &stderrBuf)
+	if rtClean.cudaRefusal != nil || len(rtClean.startupMessages) != 0 || stderrBuf.Len() != 0 {
+		t.Fatalf("clean selection should not record refusal, got refusal=%v msgs=%+v stderr=%q", rtClean.cudaRefusal, rtClean.startupMessages, stderrBuf.String())
 	}
 }

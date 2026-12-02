@@ -348,6 +348,22 @@ func lookupRegisteredServeBackend(name string) (compute.Backend, error) {
 	return be, nil
 }
 
+// resolveServeBackendSelectionFromEnv resolves the process-global backend
+// selection without Halo admission so startup surfaces can read selection.cudaRefusal.
+func resolveServeBackendSelectionFromEnv(backendName string) (serveBackendSelection, error) {
+	return resolveServeBackendSelection(backendName, os.Getenv("FAK_BACKEND"), runtime.GOOS, lookupRegisteredServeBackend, probeServeCUDAArchCoverage)
+}
+
+// resolveServeBackendSelectionForPolicy resolves the backend selection under an
+// execution policy while preserving selection.cudaRefusal for startup logging.
+func resolveServeBackendSelectionForPolicy(backendName string, policy *serveExecutionPolicy) (serveBackendSelection, error) {
+	halo, _, err := computestrix.DetectPhysicalGFX1151("", "")
+	if err != nil {
+		return serveBackendSelection{}, &haloHardwareDetectionError{Cause: err}
+	}
+	return resolveServeBackendSelectionForHostPolicy(backendName, os.Getenv("FAK_BACKEND"), runtime.GOOS, lookupRegisteredServeBackend, probeServeCUDAArchCoverage, halo, policy)
+}
+
 func resolveServeChatBackend(backendName string) (compute.Backend, error) {
 	return resolveServeChatBackendForPolicy(backendName, nil)
 }
@@ -356,11 +372,11 @@ func resolveServeChatBackend(backendName string) (compute.Backend, error) {
 // policy: an admitted bringup policy lifts the GFX1151 device-only refusal and
 // serves the selected backend (nil = host CPU) instead.
 func resolveServeChatBackendForPolicy(backendName string, policy *serveExecutionPolicy) (compute.Backend, error) {
-	halo, _, err := computestrix.DetectPhysicalGFX1151("", "")
+	selection, err := resolveServeBackendSelectionForPolicy(backendName, policy)
 	if err != nil {
-		return nil, &haloHardwareDetectionError{Cause: err}
+		return nil, err
 	}
-	return resolveServeChatBackendForHostPolicy(backendName, os.Getenv("FAK_BACKEND"), runtime.GOOS, lookupRegisteredServeBackend, halo, policy)
+	return selection.backend, nil
 }
 
 // resolveServeChatBackendForHost is the deterministic admission seam. Production passes
@@ -370,17 +386,44 @@ func resolveServeChatBackendForHost(backendName, envValue, goos string, lookup s
 }
 
 func resolveServeChatBackendForHostPolicy(backendName, envValue, goos string, lookup serveBackendLookup, halo bool, policy *serveExecutionPolicy) (compute.Backend, error) {
-	selection, err := resolveServeBackendSelection(backendName, envValue, goos, lookup, probeServeCUDAArchCoverage)
+	selection, err := resolveServeBackendSelectionForHostPolicy(backendName, envValue, goos, lookup, probeServeCUDAArchCoverage, halo, policy)
 	if err != nil {
 		return nil, err
 	}
+	return selection.backend, nil
+}
+
+// resolveServeBackendSelectionForHostPolicy is the full-selection admission seam
+// that preserves selection.cudaRefusal alongside the admitted compute.Backend.
+func resolveServeBackendSelectionForHostPolicy(backendName, envValue, goos string, lookup serveBackendLookup, probe serveCUDAProbe, halo bool, policy *serveExecutionPolicy) (serveBackendSelection, error) {
+	selection, err := resolveServeBackendSelection(backendName, envValue, goos, lookup, probe)
+	if err != nil {
+		return serveBackendSelection{}, err
+	}
 	if !halo {
-		return selection.backend, nil
+		return selection, nil
 	}
 	if err := policy.admit(haloBackendRefusal(selection)); err != nil {
-		return nil, err
+		return serveBackendSelection{}, err
 	}
-	return selection.backend, nil
+	return selection, nil
+}
+
+// serveCUDARefusalStartupMessage renders a structured startup warning when
+// --backend auto probed CUDA and fell back to Vulkan or CPU.
+func serveCUDARefusalStartupMessage(selection serveBackendSelection) (gateway.StartupMessage, bool) {
+	if selection.cudaRefusal == nil {
+		return gateway.StartupMessage{}, false
+	}
+	fallback := selection.name
+	if fallback == "" {
+		fallback = serveBackendCPU
+	}
+	text := fmt.Sprintf("backend=auto skipped cuda (%s) -> fell back to %s", selection.cudaRefusal.Reason, fallback)
+	if selection.cudaRefusal.Cause != nil {
+		text = fmt.Sprintf("backend=auto skipped cuda (%s: %v) -> fell back to %s", selection.cudaRefusal.Reason, selection.cudaRefusal.Cause, fallback)
+	}
+	return newServeStartupMessage("serve", "compute-backend-fallback", "warning", text), true
 }
 
 // haloBackendRefusal is the GFX1151 device-only verdict on a backend selection.
