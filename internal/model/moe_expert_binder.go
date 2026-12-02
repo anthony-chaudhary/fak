@@ -140,6 +140,7 @@ type moeLayerBinding struct {
 	modelLayer  int
 	moeOrdinal  int
 	pool        *compute.ExpertSlotPool
+	pins        *compute.ExpertSlotPinTable
 	tbl         *compute.ExpertPtrHALTable
 	mappedAddrs []compute.ExpertSlotAddr
 	vramAddrs   []compute.ExpertSlotAddr
@@ -158,6 +159,9 @@ type MoEExpertBinder struct {
 	mp          *compute.MultiLayerExpertSlotPool
 	sizing      MoEExpertBinderSizing
 	expertBytes int64
+
+	refillMu     sync.RWMutex
+	refillSource compute.ExpertRefillSource
 
 	moeLayers    []int
 	layerToMoE   map[int]int
@@ -228,10 +232,12 @@ func NewMoEExpertBinder(cfg MoEExpertBinderConfig) (*MoEExpertBinder, error) {
 	bindings := make([]*moeLayerBinding, len(moeLayers))
 	for ord, modelLayer := range moeLayers {
 		layerToMoE[modelLayer] = ord
+		pool := mp.Layer(ord)
 		bindings[ord] = &moeLayerBinding{
 			modelLayer: modelLayer,
 			moeOrdinal: ord,
-			pool:       mp.Layer(ord),
+			pool:       pool,
+			pins:       compute.NewExpertSlotPinTable(pool.ExpertLimit()),
 		}
 	}
 
@@ -246,6 +252,37 @@ func NewMoEExpertBinder(cfg MoEExpertBinderConfig) (*MoEExpertBinder, error) {
 		layerToMoE:   layerToMoE,
 		layerBinding: bindings,
 	}, nil
+}
+
+// SetRefillSource configures an optional pluggable compute.ExpertRefillSource
+// (UVA/H2D, PCIe P2P, GPUDirect RDMA, or GPUDirect Storage cuFile). Passing nil
+// reverts refills to the default ExpertPtrHAL copy path.
+func (b *MoEExpertBinder) SetRefillSource(src compute.ExpertRefillSource) {
+	b.refillMu.Lock()
+	defer b.refillMu.Unlock()
+	b.refillSource = src
+}
+
+// RefillSource returns the currently configured ExpertRefillSource, or nil if
+// the default ExpertPtrHAL copy path is active.
+func (b *MoEExpertBinder) RefillSource() compute.ExpertRefillSource {
+	b.refillMu.RLock()
+	defer b.refillMu.RUnlock()
+	return b.refillSource
+}
+
+func (b *MoEExpertBinder) copySlotAsync(layer int, dst, src compute.ExpertSlotAddr, nbytes int, stream compute.ExpertRefillStream) error {
+	if rs := b.RefillSource(); rs != nil {
+		return rs.RefillSlotAsync(layer, dst, src, nbytes, stream)
+	}
+	return b.hal.CopyExpertSlotAsync(dst, src, nbytes)
+}
+
+func (b *MoEExpertBinder) syncStream(stream compute.ExpertRefillStream) error {
+	if rs := b.RefillSource(); rs != nil {
+		return rs.SyncStream(stream)
+	}
+	return b.hal.SyncExpertStream()
 }
 
 // Family returns the resolved MoEFamily for this binder.
@@ -334,14 +371,14 @@ func (b *MoEExpertBinder) BindLayer(layer int, mappedAddrs, vramAddrs []compute.
 	copy(entries, mCopy)
 
 	for s := 0; s < limit; s++ {
-		if err := b.hal.CopyExpertSlotAsync(vCopy[s], mCopy[s], int(b.expertBytes)); err != nil {
+		if err := b.copySlotAsync(layer, vCopy[s], mCopy[s], int(b.expertBytes), compute.ExpertStreamCompute); err != nil {
 			b.hal.FreePtrTable(tbl)
 			return fmt.Errorf("moe_expert_binder: layer %d warm-fill slot %d: %w", layer, s, err)
 		}
 		entries[s] = vCopy[s]
 	}
 	if limit > 0 {
-		if err := b.hal.SyncExpertStream(); err != nil {
+		if err := b.syncStream(compute.ExpertStreamCompute); err != nil {
 			b.hal.FreePtrTable(tbl)
 			return fmt.Errorf("moe_expert_binder: layer %d warm-fill sync: %w", layer, err)
 		}
@@ -409,10 +446,97 @@ func (b *MoEExpertBinder) PrepareExpertPtrs(layer int, ids []int32) (int, error)
 
 	lb.mu.Lock()
 	defer lb.mu.Unlock()
-	return b.prepareLocked(lb, ids)
+	return b.prepareLocked(lb, ids, compute.ExpertStreamCompute)
 }
 
-func (b *MoEExpertBinder) prepareLocked(lb *moeLayerBinding, ids []int32) (int, error) {
+// PrefetchNextLayer schedules L+1 expert refills on compute.ExpertStreamPrefetch
+// while enforcing the 2-stream slot-pinning contract so in-flight pinned slots
+// cannot be evicted.
+func (b *MoEExpertBinder) PrefetchNextLayer(layer int, ids []int32) (int, error) {
+	b.closeMu.RLock()
+	defer b.closeMu.RUnlock()
+	if b.closed {
+		return 0, fmt.Errorf("moe_expert_binder: binder is closed")
+	}
+
+	lb, err := b.bindingFor(layer)
+	if err != nil {
+		return 0, err
+	}
+
+	lb.mu.Lock()
+	defer lb.mu.Unlock()
+	return b.prepareLocked(lb, ids, compute.ExpertStreamPrefetch)
+}
+
+// PinLayerExperts pins the currently resident VRAM slots for ids on
+// compute.ExpertStreamCompute and returns the deduplicated pinned slot indices.
+func (b *MoEExpertBinder) PinLayerExperts(layer int, ids []int32) ([]int, error) {
+	b.closeMu.RLock()
+	defer b.closeMu.RUnlock()
+	if b.closed {
+		return nil, fmt.Errorf("moe_expert_binder: binder is closed")
+	}
+	lb, err := b.bindingFor(layer)
+	if err != nil {
+		return nil, err
+	}
+	lb.mu.Lock()
+	defer lb.mu.Unlock()
+	if !lb.bound {
+		return nil, fmt.Errorf("moe_expert_binder: layer %d is not bound", layer)
+	}
+
+	seen := make(map[int]struct{}, len(ids))
+	pinned := make([]int, 0, len(ids))
+	for _, id := range ids {
+		slot := lb.pool.SlotOf(int(id))
+		if slot < 0 {
+			continue
+		}
+		if _, ok := seen[slot]; ok {
+			continue
+		}
+		if _, err := lb.pins.Pin(slot, compute.ExpertStreamCompute); err != nil {
+			for _, s := range pinned {
+				_, _ = lb.pins.Unpin(s, compute.ExpertStreamCompute)
+			}
+			return nil, err
+		}
+		seen[slot] = struct{}{}
+		pinned = append(pinned, slot)
+	}
+	return pinned, nil
+}
+
+// UnpinLayerSlots releases compute-stream pins acquired by PinLayerExperts.
+func (b *MoEExpertBinder) UnpinLayerSlots(layer int, slots []int) error {
+	lb, err := b.bindingFor(layer)
+	if err != nil {
+		return err
+	}
+	lb.mu.Lock()
+	defer lb.mu.Unlock()
+	for _, slot := range slots {
+		if _, err := lb.pins.Unpin(slot, compute.ExpertStreamCompute); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// LayerSlotPinRefCount returns the current pin ref-count for slot on layer.
+func (b *MoEExpertBinder) LayerSlotPinRefCount(layer, slot int) (int, error) {
+	lb, err := b.bindingFor(layer)
+	if err != nil {
+		return 0, err
+	}
+	lb.mu.Lock()
+	defer lb.mu.Unlock()
+	return lb.pins.RefCount(slot), nil
+}
+
+func (b *MoEExpertBinder) prepareLocked(lb *moeLayerBinding, ids []int32, stream compute.ExpertRefillStream) (int, error) {
 	if !lb.bound || lb.tbl == nil {
 		return 0, fmt.Errorf("moe_expert_binder: layer %d is not bound", lb.modelLayer)
 	}
@@ -425,14 +549,31 @@ func (b *MoEExpertBinder) prepareLocked(lb *moeLayerBinding, ids []int32) (int, 
 		return 0, nil
 	}
 
+	var prefetchPinned []int
+	defer func() {
+		for _, slot := range prefetchPinned {
+			_, _ = lb.pins.Unpin(slot, compute.ExpertStreamPrefetch)
+		}
+	}()
+
 	eb := int(b.expertBytes)
 	for _, r := range refills {
 		if r.Slot < 0 || r.Slot >= len(lb.vramAddrs) || r.ExpertID < 0 || r.ExpertID >= len(lb.mappedAddrs) {
 			continue
 		}
+		if lb.pins != nil {
+			if stream == compute.ExpertStreamPrefetch {
+				if err := lb.pins.TryPinForPrefetch(r.Slot); err != nil {
+					return 0, fmt.Errorf("moe_expert_binder: layer %d prefetch expert %d -> slot %d: %w", lb.modelLayer, r.ExpertID, r.Slot, err)
+				}
+				prefetchPinned = append(prefetchPinned, r.Slot)
+			} else if !lb.pins.CanEvict(r.Slot) {
+				return 0, fmt.Errorf("moe_expert_binder: layer %d refill expert %d -> slot %d: %w", lb.modelLayer, r.ExpertID, r.Slot, compute.ErrSlotPinnedInFlight)
+			}
+		}
 		dst := lb.vramAddrs[r.Slot]
 		src := lb.mappedAddrs[r.ExpertID]
-		if err := b.hal.CopyExpertSlotAsync(dst, src, eb); err != nil {
+		if err := b.copySlotAsync(lb.modelLayer, dst, src, eb, stream); err != nil {
 			return 0, fmt.Errorf("moe_expert_binder: layer %d refill expert %d -> slot %d: %w", lb.modelLayer, r.ExpertID, r.Slot, err)
 		}
 		if r.EvictedExpertID >= 0 && r.EvictedExpertID < len(lb.entries) {
@@ -441,7 +582,7 @@ func (b *MoEExpertBinder) prepareLocked(lb *moeLayerBinding, ids []int32) (int, 
 		lb.entries[r.ExpertID] = dst
 	}
 
-	if err := b.hal.SyncExpertStream(); err != nil {
+	if err := b.syncStream(stream); err != nil {
 		return 0, fmt.Errorf("moe_expert_binder: layer %d sync refill stream: %w", lb.modelLayer, err)
 	}
 	if err := b.hal.WritePtrTable(lb.tbl, lb.entries); err != nil {
@@ -487,7 +628,7 @@ func (b *MoEExpertBinder) ExpertMatVec(
 	lb.mu.Lock()
 	defer lb.mu.Unlock()
 
-	if _, err := b.prepareLocked(lb, ids[:k]); err != nil {
+	if _, err := b.prepareLocked(lb, ids[:k], compute.ExpertStreamCompute); err != nil {
 		return err
 	}
 	return b.hal.ExpertMatVecIndirect(lb.tbl, expertRows, inCols, dtype, ids, x, xStride, y, k, scale, situ)

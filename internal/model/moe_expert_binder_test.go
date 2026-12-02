@@ -1,6 +1,7 @@
 package model
 
 import (
+	"errors"
 	"math"
 	"testing"
 
@@ -530,5 +531,132 @@ func TestMoEExpertBinderValidationErrors(t *testing.T) {
 	binder.Close() // idempotent
 	if _, err := binder.PrepareExpertPtrs(0, []int32{0}); err == nil {
 		t.Fatal("expected error after Close")
+	}
+}
+
+type spyExpertRefillSource struct {
+	tier    compute.ExpertRefillTier
+	inner   compute.ExpertRefillSource
+	copies  int
+	syncs   int
+	streams []compute.ExpertRefillStream
+}
+
+func (s *spyExpertRefillSource) Tier() compute.ExpertRefillTier { return s.tier }
+func (s *spyExpertRefillSource) Name() string                   { return "spy:" + string(s.tier) }
+func (s *spyExpertRefillSource) RefillSlotAsync(layer int, dst, src compute.ExpertSlotAddr, nbytes int, stream compute.ExpertRefillStream) error {
+	s.copies++
+	s.streams = append(s.streams, stream)
+	return s.inner.RefillSlotAsync(layer, dst, src, nbytes, stream)
+}
+func (s *spyExpertRefillSource) SyncStream(stream compute.ExpertRefillStream) error {
+	s.syncs++
+	return s.inner.SyncStream(stream)
+}
+
+func TestMoEExpertBinderSetRefillSourceAndTwoStreamPinning(t *testing.T) {
+	oracle := compute.NewCPUExpertPtrOracle()
+	be := compute.Default()
+
+	const (
+		nExperts   = 4
+		expertRows = 4
+		inCols     = 8
+		k          = 2
+	)
+	expertBytes := int64(expertRows * inCols * 4)
+
+	binder, err := NewMoEExpertBinder(MoEExpertBinderConfig{
+		Model: Config{
+			ModelType:        "qwen3_moe",
+			NumLayers:        2,
+			NumExperts:       nExperts,
+			NumExpertsPerTok: k,
+		},
+		HAL:            oracle,
+		TotalVRAMBytes: 2*2*expertBytes + 1024, // 2 layers * 2 slots each
+		DenseBytes:     512,
+		ReserveBytes:   512,
+		ExpertBytes:    expertBytes,
+	})
+	if err != nil {
+		t.Fatalf("NewMoEExpertBinder: %v", err)
+	}
+	defer binder.Close()
+
+	halSrc, err := compute.NewHALExpertRefillSource(oracle, compute.ExpertRefillTierGPUDirectStorage)
+	if err != nil {
+		t.Fatalf("NewHALExpertRefillSource: %v", err)
+	}
+	spy := &spyExpertRefillSource{
+		tier:  compute.ExpertRefillTierGPUDirectStorage,
+		inner: halSrc,
+	}
+	binder.SetRefillSource(spy)
+	if got := binder.RefillSource(); got != spy {
+		t.Fatalf("RefillSource() = %v, want spy", got)
+	}
+
+	stackData := make([]float32, nExperts*expertRows*inCols)
+	for i := range stackData {
+		stackData[i] = float32(i+1) * 0.125
+	}
+	for l := 0; l < 2; l++ {
+		mapped := compute.NewF32(be, []int{nExperts * expertRows, inCols}, stackData)
+		vram := compute.NewF32(be, []int{2 * expertRows, inCols}, make([]float32, 2*expertRows*inCols))
+		if err := binder.BindLayerTensors(l, mapped, vram); err != nil {
+			t.Fatalf("BindLayerTensors(%d): %v", l, err)
+		}
+	}
+	// Warm-fill copied 2 slots per layer = 4 copies, 2 syncs.
+	if spy.copies != 4 || spy.syncs != 2 {
+		t.Fatalf("after warm-fill: copies=%d syncs=%d, want (4, 2)", spy.copies, spy.syncs)
+	}
+
+	// Pin both resident slots (experts 0, 1 -> slots 0, 1) on layer 0 for in-flight compute.
+	pinnedSlots, err := binder.PinLayerExperts(0, []int32{0, 1})
+	if err != nil {
+		t.Fatalf("PinLayerExperts: %v", err)
+	}
+	if len(pinnedSlots) != 2 {
+		t.Fatalf("pinnedSlots = %v, want 2 slots", pinnedSlots)
+	}
+	if rc, err := binder.LayerSlotPinRefCount(0, 0); err != nil || rc != 1 {
+		t.Fatalf("LayerSlotPinRefCount(0, 0) = (%d, %v), want (1, nil)", rc, err)
+	}
+
+	// Prefetching a cold expert (2) into layer 0 while all slots are pinned must
+	// be blocked with ErrSlotPinnedInFlight and must NOT issue a refill copy.
+	copiesBefore := spy.copies
+	if _, err := binder.PrefetchNextLayer(0, []int32{2}); !errors.Is(err, compute.ErrSlotPinnedInFlight) {
+		t.Fatalf("PrefetchNextLayer while pinned = %v, want ErrSlotPinnedInFlight", err)
+	}
+	if spy.copies != copiesBefore {
+		t.Fatalf("spy.copies changed during blocked prefetch: %d -> %d", copiesBefore, spy.copies)
+	}
+
+	// Unpin layer 0 slots; prefetching cold expert 3 on ExpertStreamPrefetch now succeeds.
+	if err := binder.UnpinLayerSlots(0, pinnedSlots); err != nil {
+		t.Fatalf("UnpinLayerSlots: %v", err)
+	}
+	if rc, err := binder.LayerSlotPinRefCount(0, 0); err != nil || rc != 0 {
+		t.Fatalf("LayerSlotPinRefCount(0, 0) after unpin = (%d, %v), want (0, nil)", rc, err)
+	}
+
+	nRefills, err := binder.PrefetchNextLayer(1, []int32{2})
+	if err != nil {
+		t.Fatalf("PrefetchNextLayer(1, [2]): %v", err)
+	}
+	if nRefills != 1 {
+		t.Fatalf("PrefetchNextLayer(1, [2]) refills = %d, want 1", nRefills)
+	}
+	if spy.streams[len(spy.streams)-1] != compute.ExpertStreamPrefetch {
+		t.Fatalf("last refill stream = %v, want ExpertStreamPrefetch", spy.streams[len(spy.streams)-1])
+	}
+
+	// Clearing SetRefillSource(nil) reverts cleanly to the default HAL path.
+	binder.SetRefillSource(nil)
+	if _, err := binder.PrepareExpertPtrs(1, []int32{3}); err != nil {
+		t.Fatalf("PrepareExpertPtrs after SetRefillSource(nil): %v", err)
 	}
 }
