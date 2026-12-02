@@ -41,7 +41,7 @@ func TestConceptApplyRefusesInterruptedReceiptWithDashedHead(t *testing.T) {
 			return os.ErrDeadlineExceeded
 		}
 		return nil
-	}).Execute(context.Background(), fx.packet())
+	}).Execute(context.Background(), fx.packet(t))
 	if err == nil {
 		t.Fatal("injected failure must leave an interrupted receipt")
 	}
@@ -55,7 +55,7 @@ func TestConceptApplyRefusesInterruptedReceiptWithDashedHead(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	receipt, _ := applyExecutor(fx.dir, receiptDir, &fx.in, nil).Execute(context.Background(), fx.packet())
+	receipt, _ := applyExecutor(fx.dir, receiptDir, &fx.in, nil).Execute(context.Background(), fx.packet(t))
 	if receipt == nil || receipt.Reason != string(RefuseUnresolved) {
 		t.Fatalf("want %s refusal for a dashed head, got %+v", RefuseUnresolved, receipt)
 	}

@@ -56,8 +56,9 @@ func TestConceptUnionExecutorRefusesBeforeWrites(t *testing.T) {
 	})
 	conceptFake(in).put("theirs-tree", "tools/gen.txt", conceptBlob("gen-2"))
 
-	exec := NewPacketExecutor(ExecuteOptions{Repo: t.TempDir(), ConceptUnion: &in})
-	receipt, err := exec.Execute(context.Background(), &ReconciliationPacket{})
+	// The planner refusal is checked directly: the executor runs the shared integrity gates
+	// before the planner, so it cannot reach this refusal in a repository-less test.
+	receipt, _, err := guardConceptUnion(&in, "", nil, nil, nil)
 	if err == nil {
 		t.Fatal("expected refusal, got nil error")
 	}
@@ -72,15 +73,24 @@ func TestConceptUnionExecutorRefusesBeforeWrites(t *testing.T) {
 	}
 }
 
-// Integration: a stale observed ref refuses through the executor with STALE_REF.
+// Execute-level: a stale observed ours tree refuses through the executor with STALE_REF
+// on a real repository, and HEAD and the worktree are left untouched.
 func TestConceptUnionExecutorRefusesStaleRef(t *testing.T) {
-	in := conceptInput()
+	fx := newApplyRepo(t, t.TempDir(), applyRepoOptions{})
+	in := fx.in
 	in.ObservedOursTree = "moved"
-	receipt, err := NewPacketExecutor(ExecuteOptions{Repo: t.TempDir(), ConceptUnion: &in}).
-		Execute(context.Background(), &ReconciliationPacket{})
+	packet := fx.packet(t)
+	receipt, err := applyExecutor(fx.dir, t.TempDir(), &in, nil).Execute(context.Background(), packet)
 	if err == nil || receipt == nil || receipt.Reason != string(RefuseStaleRef) {
 		t.Fatalf("want STALE_REF refusal, got receipt=%+v err=%v", receipt, err)
 	}
+	if receipt.Pushed || receipt.NewHEAD != "" {
+		t.Fatalf("refused execution must not report a write: %+v", receipt)
+	}
+	if got := fx.headSHA(t); got != fx.head {
+		t.Fatalf("HEAD moved on a refused run: %s want %s", got, fx.head)
+	}
+	requireFile(t, fx.dir, "docs/a.txt", "a1")
 }
 
 // Regression: the union planner is review-only and has no apply step. A clean
@@ -94,8 +104,7 @@ func TestConceptUnionExecutorRefusesCleanPlanWithoutApply(t *testing.T) {
 	if _, err := PlanConceptUnion(in); err != nil {
 		t.Fatalf("fixture must plan cleanly: %v", err)
 	}
-	receipt, err := NewPacketExecutor(ExecuteOptions{Repo: t.TempDir(), ConceptUnion: &in}).
-		Execute(context.Background(), &ReconciliationPacket{})
+	receipt, _, err := guardConceptUnion(&in, "", nil, nil, nil)
 	if err == nil {
 		t.Fatal("expected apply-unsupported refusal, got nil error")
 	}
@@ -108,4 +117,17 @@ func TestConceptUnionExecutorRefusesCleanPlanWithoutApply(t *testing.T) {
 	if receipt.Pushed || receipt.NewHEAD != "" || receipt.LocalCommitsContained {
 		t.Fatalf("refused execution must not report a write: %+v", receipt)
 	}
+
+	// Execute-level: a clean concept plan without the apply opt-in is refused on a real
+	// repository, and nothing is written, committed or published.
+	fx := newApplyRepo(t, t.TempDir(), applyRepoOptions{})
+	exec := NewPacketExecutor(ExecuteOptions{Repo: fx.dir, ConceptUnion: &fx.in})
+	got, err := exec.Execute(context.Background(), fx.packet(t))
+	if err == nil || got == nil || got.Reason != string(RefuseApplyUnsupported) {
+		t.Fatalf("want APPLY_UNSUPPORTED through Execute, got receipt=%+v err=%v", got, err)
+	}
+	if got.Pushed || fx.headSHA(t) != fx.head {
+		t.Fatalf("refused execution wrote or published: pushed=%v head=%s", got.Pushed, fx.headSHA(t))
+	}
+	requireFile(t, fx.dir, "docs/a.txt", "a1")
 }

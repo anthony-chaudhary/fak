@@ -1,6 +1,7 @@
 package safesync
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -98,9 +99,23 @@ func newApplyRepo(t *testing.T, dir string, opts applyRepoOptions) applyRepo {
 	return applyRepo{dir: dir, head: base, target: theirs, in: in, remote: remote, branch: branch}
 }
 
-// packet is the reconciliation packet the apply binds to: the merge target SHA.
-func (r applyRepo) packet() *ReconciliationPacket {
-	return &ReconciliationPacket{TargetSHA: r.target}
+// packet is the reconciliation packet the apply binds to, generated from the repository's
+// current state as the planner does. A concept packet is planned as
+// semantic-conflict-review, which the concept path accepts (#14090 slice 9). Its LocalHead
+// and DirtyPaths are read now, so the shared executor integrity gates see the same state.
+func (r applyRepo) packet(t *testing.T) *ReconciliationPacket {
+	t.Helper()
+	dirty, err := workingTreeDirtyPaths(context.Background(), RealRunner, r.dir)
+	if err != nil {
+		t.Fatalf("packet dirty paths: %v", err)
+	}
+	return &ReconciliationPacket{
+		TargetRef:   "refs/heads/theirs",
+		TargetSHA:   r.target,
+		LocalHead:   r.headSHA(t),
+		DirtyPaths:  dirty,
+		Disposition: DispositionSemanticConflictReview,
+	}
 }
 
 // headSHA resolves the current HEAD of the fixture repository.

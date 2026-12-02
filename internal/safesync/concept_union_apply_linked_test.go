@@ -39,7 +39,7 @@ func TestConceptApplyDefaultReceiptDirInLinkedWorktree(t *testing.T) {
 		Repo:         linked,
 		ConceptUnion: &in,
 		ConceptApply: true,
-	}).Execute(context.Background(), fx.packet())
+	}).Execute(context.Background(), fx.packet(t))
 	if err != nil {
 		t.Fatalf("apply in linked worktree: %v", err)
 	}

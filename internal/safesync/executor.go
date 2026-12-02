@@ -65,6 +65,9 @@ type ExecutionReceipt struct {
 	// HeadRestored is the head the branch was moved back to after a waiver refusal.
 	// It is empty when no restore was needed or the restore failed.
 	HeadRestored string `json:"head_restored,omitempty"`
+	// Notes records non-fatal outcomes that did not change the verdict, such as a
+	// post-commit hook that failed or timed out after the merge was committed.
+	Notes []string `json:"notes,omitempty"`
 }
 
 // RemoteReadback is the independent check of a published concept merge on the remote.
@@ -100,6 +103,9 @@ type ExecuteOptions struct {
 	// defaults to <repo>/.git/fak-concept-union.
 	ConceptApply      bool   `json:"-"`
 	ConceptReceiptDir string `json:"-"`
+	// ConceptHookTimeout bounds each concept commit hook run. Zero means
+	// ConceptCommitHookTimeoutDefault. A hook past it fails with CONCEPT_COMMIT_HOOK_TIMEOUT.
+	ConceptHookTimeout time.Duration `json:"-"`
 	// VerificationWaiver binds a concept merge that defers required witnesses. It is
 	// called with the merge SHA before push. A non-nil error means the obligation was
 	// not acknowledged, so the merge is refused before push. Nil refuses any packet
@@ -163,11 +169,9 @@ func (e *PacketExecutor) Execute(ctx context.Context, packet *ReconciliationPack
 	if err != nil {
 		return conceptRefusedReceipt(packet.TargetSHA, RefuseUnresolved, "concept apply receipt dir: "+err.Error())
 	}
-	if e.opts.ConceptUnion != nil {
-		// The concept path applies a local merge, then publishes it through the same
-		// verification, SafePush and remote readback steps as the packet path.
-		return e.executeConceptUnion(ctx, packet, apply, branch)
-	}
+	// The concept path shares steps 1-3 with the packet path (#14090 slice 9). It only
+	// diverges at the write step, after the writer lease is held.
+	conceptPath := e.opts.ConceptUnion != nil
 
 	// 1. Verify packet integrity: current local HEAD == packet.LocalHead, target ref SHA == packet.TargetSHA, dirty paths match.
 	// If target moved -> error with reason TARGET_MOVED.
@@ -192,7 +196,10 @@ func (e *PacketExecutor) Execute(ctx context.Context, packet *ReconciliationPack
 	if err != nil {
 		return nil, fmt.Errorf("resolve HEAD: %w", err)
 	}
-	if curHead != packet.LocalHead {
+	// An interrupted concept apply can leave HEAD on its own merge commit (the window after
+	// update-ref and before the receipt records it). That HEAD is adopted only when
+	// conceptAdoptionInput proves it. Any other movement still refuses PATHSPEC_RACE.
+	if curHead != packet.LocalHead && e.conceptAdoptionInput(packet, apply) == nil {
 		receipt := &ExecutionReceipt{
 			Schema:    ExecuteReceiptSchema,
 			Status:    ExecuteStatusRefused,
@@ -207,7 +214,11 @@ func (e *PacketExecutor) Execute(ctx context.Context, packet *ReconciliationPack
 	if err != nil {
 		return nil, fmt.Errorf("inspect dirty paths: %w", err)
 	}
-	if !pathsEqual(curDirty, packet.DirtyPaths) {
+	// An interrupted concept apply already wrote its planned bytes. Those planned paths
+	// are exempt from the comparison only when the apply receipt proves them (see
+	// conceptResumedPaths). Any other dirt still refuses.
+	resumed := e.conceptResumedPaths(packet, apply)
+	if !pathsEqual(dropPaths(curDirty, resumed), dropPaths(packet.DirtyPaths, resumed)) {
 		receipt := &ExecutionReceipt{
 			Schema:    ExecuteReceiptSchema,
 			Status:    ExecuteStatusRefused,
@@ -221,7 +232,14 @@ func (e *PacketExecutor) Execute(ctx context.Context, packet *ReconciliationPack
 	// 2. Check packet.Dispatchable == true and disposition in allowed set (safe-disjoint, trivial-superset, owner-authorized-path-suspend).
 	// If semantic-conflict-review -> error with reason DIVERGED_OVERLAP.
 	// If wait-for-owner -> error with reason LEASE_OWNER_UNAVAILABLE.
-	if !packet.Dispatchable || !isAllowedDisposition(packet.Disposition) {
+	dispatchOK := packet.Dispatchable && isAllowedDisposition(packet.Disposition)
+	if conceptPath {
+		// A concept packet is non-dispatchable by construction: the planner marks it
+		// semantic-conflict-review. The concept path accepts only that disposition, and
+		// the planner's clean verdict plus the hook-running merge gate the write.
+		dispatchOK = packet.Disposition == DispositionSemanticConflictReview
+	}
+	if !dispatchOK {
 		var reason, detail string
 		switch packet.Disposition {
 		case DispositionSemanticConflictReview:
@@ -270,6 +288,12 @@ func (e *PacketExecutor) Execute(ctx context.Context, packet *ReconciliationPack
 	defer func() { _ = lease.Release() }()
 	stopHeartbeat := lease.keepAlive(now)
 	defer stopHeartbeat()
+
+	if conceptPath {
+		// Step 4 for the concept path: plan-checked local merge, hook-running commit,
+		// then SafePush and remote readback. The writer lease above covers all of it.
+		return e.executeConceptUnion(ctx, packet, apply, branch)
+	}
 
 	// Snapshot peer dirty bytes before executing graph operation
 	peerPaths := identifyPeerPaths(curDirty, packet.Disposition, e.opts.SuspendPaths)

@@ -14,7 +14,7 @@ import (
 // index matches the new HEAD so the apply leaves no staged residue.
 func TestConceptApplyCreatesMergeCommitWithBothParents(t *testing.T) {
 	fx := newApplyRepo(t, t.TempDir(), applyRepoOptions{})
-	receipt, err := applyExecutor(fx.dir, t.TempDir(), &fx.in, nil).Execute(context.Background(), fx.packet())
+	receipt, err := applyExecutor(fx.dir, t.TempDir(), &fx.in, nil).Execute(context.Background(), fx.packet(t))
 	if err != nil {
 		t.Fatalf("apply: %v", err)
 	}
@@ -53,7 +53,7 @@ func TestConceptApplyPreservesPeerDirtyBytes(t *testing.T) {
 	if err := os.WriteFile(peer, []byte("peer wip\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	receipt, err := applyExecutor(fx.dir, t.TempDir(), &fx.in, nil).Execute(context.Background(), fx.packet())
+	receipt, err := applyExecutor(fx.dir, t.TempDir(), &fx.in, nil).Execute(context.Background(), fx.packet(t))
 	if err != nil {
 		t.Fatalf("apply: %v", err)
 	}

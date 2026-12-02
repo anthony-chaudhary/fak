@@ -1,6 +1,7 @@
 package safesync
 
 import (
+	"bytes"
 	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // ConceptStatusApplied is the receipt status for a clean union whose bytes were
@@ -53,6 +55,9 @@ type conceptApplyReceipt struct {
 	// MergeCommit is the local merge commit the apply created. It is empty until the
 	// commit exists, so a rerun knows whether the commit step still has to run.
 	MergeCommit string `json:"merge_commit,omitempty"`
+	// Notes records non-fatal outcomes of the local merge, such as a post-commit hook that
+	// failed or timed out. The merge stands. The note is the only trace of that hook.
+	Notes []string `json:"notes,omitempty"`
 }
 
 // conceptApplyOptions binds one guarded apply to its repository and receipt directory.
@@ -61,6 +66,8 @@ type conceptApplyOptions struct {
 	Repo       string
 	ReceiptDir string
 	TargetSHA  string
+	// HookTimeout bounds each commit hook run. Zero means ConceptCommitHookTimeoutDefault.
+	HookTimeout time.Duration
 	// Fault, when set, is consulted before each path is written. Tests inject a
 	// failure here to interrupt the apply mid-way.
 	Fault func(path string) error
@@ -176,11 +183,29 @@ func applyConceptUnion(trees ConceptTreeIDs, resolutions []ConceptResolution, op
 	}
 
 	if rec.MergeCommit == "" {
-		merge, err := commitConceptMerge(opts.Repo, rec.Head, opts.TargetSHA, rec.Entries, data, opts.ReceiptDir)
+		hookTimeout := opts.HookTimeout
+		if hookTimeout <= 0 {
+			hookTimeout = ConceptCommitHookTimeoutDefault
+		}
+		merge, note, err := commitConceptMerge(opts.Repo, rec.Head, opts.TargetSHA, rec.Entries, data, opts.ReceiptDir, hookTimeout)
 		if err != nil {
+			// The receipt stays in progress with the planned bytes uncommitted, so a
+			// rerun resumes at the commit. HEAD and the remote are unchanged in every
+			// hook case below. Each case fails closed with its own code.
+			switch {
+			case errors.Is(err, errConceptHookUnavailable):
+				return conceptRefusedReceipt(opts.TargetSHA, RefuseHookUnavailable, err.Error())
+			case errors.Is(err, errConceptHookTimeout):
+				return conceptFailedReceipt(opts.TargetSHA, RefuseHookTimeout, err.Error())
+			case errors.Is(err, errConceptHookRefused):
+				return conceptRefusedReceipt(opts.TargetSHA, RefuseCommitHook, err.Error())
+			}
 			return nil, err
 		}
 		rec.MergeCommit = merge
+		if note != "" {
+			rec.Notes = append(rec.Notes, note)
+		}
 		if err := writeConceptApplyReceipt(receiptPath, rec); err != nil {
 			return nil, err
 		}
@@ -198,6 +223,7 @@ func applyConceptUnion(trees ConceptTreeIDs, resolutions []ConceptResolution, op
 		Schema: ExecuteReceiptSchema, Status: ConceptStatusApplied, TargetSHA: opts.TargetSHA,
 		LocalCommitsContained: contained, PeerBytesPreserved: preserved, Pushed: false, NewHEAD: rec.MergeCommit, PreHead: rec.Head,
 		Detail: fmt.Sprintf("%d path(s) merged into local commit %s (parents %s, %s); not published", len(rec.Entries), rec.MergeCommit, rec.Head, opts.TargetSHA),
+		Notes:  append([]string(nil), rec.Notes...),
 	}
 	if !contained {
 		receipt.Status = ExecuteStatusFailed
@@ -285,4 +311,88 @@ func writeConceptApplyReceipt(path string, rec conceptApplyReceipt) error {
 		return err
 	}
 	return nil
+}
+
+// conceptAdoptionInput returns the concept input an interrupted apply resumes against when HEAD
+// already is the merge commit that apply created. This is the crash window after update-ref and
+// before the receipt records MergeCommit. The receipt is in progress with no MergeCommit, its
+// digest matches the plan derived from its pre-apply head, and HEAD satisfies
+// conceptAdoptableMerge. The plan then runs against that pre-apply head, which is what the
+// receipt digest was derived from. Any other HEAD movement returns nil and stays a refusal.
+func (e *PacketExecutor) conceptAdoptionInput(packet *ReconciliationPacket, apply *conceptApplyOptions) *ConceptUnionInput {
+	if e.opts.ConceptUnion == nil || apply == nil || !apply.enabled || apply.ReceiptDir == "" {
+		return nil
+	}
+	prior, err := readConceptApplyReceipt(filepath.Join(apply.ReceiptDir, conceptApplyReceiptFile))
+	if err != nil || prior == nil || prior.Status != conceptReceiptProgress || prior.MergeCommit != "" || !conceptRevOK(prior.Head) {
+		return nil
+	}
+	tree, err := conceptGitOut(e.opts.Repo, nil, nil, "rev-parse", "--verify", "--quiet", prior.Head+"^{tree}")
+	if err != nil {
+		return nil
+	}
+	in := *e.opts.ConceptUnion
+	in.OursRef = prior.Head
+	in.ObservedOursTree = tree
+	plan, err := PlanConceptUnion(in)
+	if err != nil {
+		return nil
+	}
+	digest, entries := describeConceptPlan(plan.Trees, plan.Resolutions, packet.TargetSHA)
+	if digest != prior.Digest {
+		return nil
+	}
+	data := make(map[string][]byte, len(plan.Resolutions))
+	for _, r := range plan.Resolutions {
+		data[r.Path] = r.Data
+	}
+	if _, err := conceptAdoptableMerge(e.opts.Repo, prior.Head, packet.TargetSHA, entries, data, apply.ReceiptDir); err != nil {
+		return nil
+	}
+	return &in
+}
+
+// conceptResumedPaths returns the planned paths an interrupted concept apply already
+// wrote. They are exempt from the step-1 dirty comparison only when every condition holds:
+// the apply receipt is in progress, its digest matches the packet's concept inputs, and the
+// worktree bytes equal the planned bytes (a planned delete: the file is absent). Any other
+// dirt still refuses DIRTY_WRITE_OVERLAP. It returns nil when nothing is exempt. The plan runs
+// against the adoption input when an interrupted apply left HEAD on its merge commit.
+func (e *PacketExecutor) conceptResumedPaths(packet *ReconciliationPacket, apply *conceptApplyOptions) map[string]bool {
+	in := e.opts.ConceptUnion
+	if adopt := e.conceptAdoptionInput(packet, apply); adopt != nil {
+		in = adopt
+	}
+	if in == nil || apply == nil || !apply.enabled || apply.ReceiptDir == "" {
+		return nil
+	}
+	plan, err := PlanConceptUnion(*in)
+	if err != nil {
+		return nil
+	}
+	digest, _ := describeConceptPlan(plan.Trees, plan.Resolutions, packet.TargetSHA)
+	prior, err := readConceptApplyReceipt(filepath.Join(apply.ReceiptDir, conceptApplyReceiptFile))
+	if err != nil || prior == nil || prior.Status != conceptReceiptProgress || prior.Digest != digest {
+		return nil
+	}
+	resumed := map[string]bool{}
+	for _, r := range plan.Resolutions {
+		if conceptWorktreeMatchesPlan(e.opts.Repo, r) {
+			resumed[filepath.ToSlash(r.Path)] = true
+		}
+	}
+	return resumed
+}
+
+// conceptWorktreeMatchesPlan reports whether one planned path already holds its planned
+// bytes in the worktree. A path that escapes the repository never matches.
+func conceptWorktreeMatchesPlan(repo string, r ConceptResolution) bool {
+	if strings.HasPrefix(r.Path, "/") || strings.Contains(r.Path, "..") {
+		return false
+	}
+	b, err := os.ReadFile(filepath.Join(repo, filepath.FromSlash(r.Path)))
+	if r.Action == ConceptDelete {
+		return errors.Is(err, fs.ErrNotExist)
+	}
+	return err == nil && bytes.Equal(b, r.Data)
 }

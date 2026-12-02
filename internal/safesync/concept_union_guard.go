@@ -21,10 +21,11 @@ func (e *PacketExecutor) conceptApplyOptions() (*conceptApplyOptions, error) {
 		dir = filepath.Join(gitDir, "fak-concept-union")
 	}
 	return &conceptApplyOptions{
-		enabled:    e.opts.ConceptApply,
-		Repo:       e.opts.Repo,
-		ReceiptDir: dir,
-		Fault:      e.opts.conceptApplyFault,
+		enabled:     e.opts.ConceptApply,
+		Repo:        e.opts.Repo,
+		ReceiptDir:  dir,
+		HookTimeout: e.opts.ConceptHookTimeout,
+		Fault:       e.opts.conceptApplyFault,
 	}, nil
 }
 
@@ -106,6 +107,48 @@ func conceptRefusedReceipt(targetSHA string, code ConceptRefusalCode, detail str
 	return receipt, &ExecuteError{Reason: string(code), Detail: detail}
 }
 
+// conceptFailedReceipt is the receipt for a concept apply that could not reach a verdict,
+// such as a commit hook killed at its timeout. It is FAILED rather than REFUSED, and it
+// still fails closed: nothing is committed past the unfinished step and nothing is pushed.
+func conceptFailedReceipt(targetSHA string, code ConceptRefusalCode, detail string) (*ExecutionReceipt, error) {
+	receipt := &ExecutionReceipt{
+		Schema:    ExecuteReceiptSchema,
+		Status:    ExecuteStatusFailed,
+		TargetSHA: targetSHA,
+		Reason:    string(code),
+		Detail:    detail,
+	}
+	return receipt, &ExecuteError{Reason: string(code), Detail: detail}
+}
+
+// MarkConceptPacket records the operator's --concept-union opt-in on a packet. The
+// concept path accepts only semantic-conflict-review, so an allowed disposition
+// (trivial-superset, safe-disjoint or owner-authorized-path-suspend) is re-dispositioned
+// to it. The planner and the hook-running merge remain the write gates. A packet already
+// blocked (owner-handoff-required, wait-for-owner) is left unchanged, so the executor
+// refuses it with its own reason.
+func MarkConceptPacket(pkt *ReconciliationPacket) {
+	if pkt == nil || !isAllowedDisposition(pkt.Disposition) {
+		return
+	}
+	pkt.Disposition = DispositionSemanticConflictReview
+	pkt.Dispatchable = false
+}
+
+// dropPaths returns paths without the entries named in drop, compared slash-normalized.
+func dropPaths(paths []string, drop map[string]bool) []string {
+	if len(drop) == 0 {
+		return paths
+	}
+	out := make([]string, 0, len(paths))
+	for _, p := range paths {
+		if !drop[filepath.ToSlash(p)] {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 // ConceptVerificationWaiverKind is the waiver kind recorded for a concept merge that
 // defers required witnesses. The native waiver hook receives it as the --waiver value.
 const ConceptVerificationWaiverKind = "concept-verification-debt"
@@ -125,7 +168,12 @@ type VerificationWaiverFunc func(ctx context.Context, req VerificationWaiverRequ
 // executeConceptUnion runs the concept path. The guard plans, checks the opt-in and the
 // waiver, then applies the merge locally. A clean apply is published by publishConceptMerge.
 func (e *PacketExecutor) executeConceptUnion(ctx context.Context, packet *ReconciliationPacket, apply *conceptApplyOptions, branch string) (*ExecutionReceipt, error) {
-	refusal, merge, err := guardConceptUnion(e.opts.ConceptUnion, packet.TargetSHA, apply, packet.RequiredWitnesses, e.opts.VerificationWaiver)
+	// The plan runs against the adoption input when an interrupted apply left HEAD on its merge.
+	in := e.opts.ConceptUnion
+	if adopt := e.conceptAdoptionInput(packet, apply); adopt != nil {
+		in = adopt
+	}
+	refusal, merge, err := guardConceptUnion(in, packet.TargetSHA, apply, packet.RequiredWitnesses, e.opts.VerificationWaiver)
 	if merge == nil {
 		return refusal, err
 	}

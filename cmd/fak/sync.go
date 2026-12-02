@@ -417,6 +417,13 @@ func runSync(stdout, stderr io.Writer, argv []string) int {
 			}
 		}
 
+		if conceptFlags.enabled {
+			// --concept-union declares this execution a concept merge. The concept path
+			// accepts only semantic-conflict-review, so an allowed packet is marked as one
+			// here. The planner still decides the write. Blocked packets stay as they are.
+			safesync.MarkConceptPacket(pkt)
+		}
+
 		execOpts := safesync.ExecuteOptions{
 			Repo:               repoPath,
 			Remote:             *remote,

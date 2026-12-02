@@ -27,7 +27,7 @@ func applyExecutor(repo, receiptDir string, in *ConceptUnionInput, fault func(st
 func TestConceptApplyWritesCleanPlanThroughExecutor(t *testing.T) {
 	fx := newApplyRepo(t, t.TempDir(), applyRepoOptions{})
 	receiptDir := t.TempDir()
-	receipt, err := applyExecutor(fx.dir, receiptDir, &fx.in, nil).Execute(context.Background(), fx.packet())
+	receipt, err := applyExecutor(fx.dir, receiptDir, &fx.in, nil).Execute(context.Background(), fx.packet(t))
 	if err != nil {
 		t.Fatalf("apply: %v", err)
 	}
@@ -60,7 +60,7 @@ func TestConceptApplyResumesInterruptedReceipt(t *testing.T) {
 			return injected
 		}
 		return nil
-	}).Execute(context.Background(), fx.packet())
+	}).Execute(context.Background(), fx.packet(t))
 	if err == nil {
 		t.Fatal("injected mid-apply failure must surface")
 	}
@@ -81,7 +81,7 @@ func TestConceptApplyResumesInterruptedReceipt(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(fx.dir, "docs", "a.txt"), []byte("SENTINEL"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	receipt, err := applyExecutor(fx.dir, receiptDir, &fx.in, nil).Execute(context.Background(), fx.packet())
+	receipt, err := applyExecutor(fx.dir, receiptDir, &fx.in, nil).Execute(context.Background(), fx.packet(t))
 	if err != nil || receipt == nil || receipt.Status != ExecuteStatusExecuted {
 		t.Fatalf("resume: receipt=%+v err=%v", receipt, err)
 	}
@@ -102,14 +102,14 @@ func TestConceptApplyRefusesResumeWhenInputsMoved(t *testing.T) {
 			return errors.New("injected")
 		}
 		return nil
-	}).Execute(context.Background(), fx.packet())
+	}).Execute(context.Background(), fx.packet(t))
 
 	// Ours moves after the interrupted apply: a new commit on HEAD.
 	if err := os.WriteFile(filepath.Join(fx.dir, "docs", "a.txt"), []byte("A3"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	git(t, fx.dir, "commit", "-q", "-am", "ours moved")
-	receipt, err := applyExecutor(fx.dir, receiptDir, &fx.in, nil).Execute(context.Background(), fx.packet())
+	receipt, err := applyExecutor(fx.dir, receiptDir, &fx.in, nil).Execute(context.Background(), fx.packet(t))
 	if err == nil || receipt == nil || receipt.Status != ExecuteStatusRefused || receipt.Reason != string(RefuseStaleRef) {
 		t.Fatalf("want REFUSED STALE_REF on moved inputs, got receipt=%+v err=%v", receipt, err)
 	}
@@ -124,7 +124,7 @@ func TestConceptApplyRefusesDirtyPlannedPath(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(fx.dir, "docs", "a.txt"), []byte("peer edit"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	receipt, err := applyExecutor(fx.dir, receiptDir, &fx.in, nil).Execute(context.Background(), fx.packet())
+	receipt, err := applyExecutor(fx.dir, receiptDir, &fx.in, nil).Execute(context.Background(), fx.packet(t))
 	if err == nil || receipt == nil || receipt.Reason != ReasonDirtyWriteOverlap {
 		t.Fatalf("want DIRTY_WRITE_OVERLAP refusal, got receipt=%+v err=%v", receipt, err)
 	}
@@ -139,7 +139,7 @@ func TestConceptApplyRefusesDirtyPlannedPath(t *testing.T) {
 func TestConceptApplyRefusesTheirsChangeOutsidePlan(t *testing.T) {
 	fx := newApplyRepo(t, t.TempDir(), applyRepoOptions{extraInTheirs: true})
 	receiptDir := t.TempDir()
-	receipt, err := applyExecutor(fx.dir, receiptDir, &fx.in, nil).Execute(context.Background(), fx.packet())
+	receipt, err := applyExecutor(fx.dir, receiptDir, &fx.in, nil).Execute(context.Background(), fx.packet(t))
 	if err == nil || receipt == nil || receipt.Reason != string(RefuseOutsidePlan) {
 		t.Fatalf("want %s refusal, got receipt=%+v err=%v", RefuseOutsidePlan, receipt, err)
 	}
@@ -159,7 +159,7 @@ func TestConceptApplyRefusesTheirsChangeOutsidePlan(t *testing.T) {
 func TestConceptApplyRefusesUnacknowledgedVerificationDebt(t *testing.T) {
 	fx := newApplyRepo(t, t.TempDir(), applyRepoOptions{})
 	receiptDir := t.TempDir()
-	packet := fx.packet()
+	packet := fx.packet(t)
 	packet.RequiredWitnesses = []string{"build check", "tests"}
 	receipt, err := applyExecutor(fx.dir, receiptDir, &fx.in, nil).Execute(context.Background(), packet)
 	if err == nil || receipt == nil || receipt.Reason != string(RefuseVerificationDebt) {
@@ -185,7 +185,7 @@ func TestConceptApplyRecordsReceiptBeforeFirstWrite(t *testing.T) {
 			return errors.New("injected crash before a.txt")
 		}
 		return nil
-	}).Execute(context.Background(), fx.packet())
+	}).Execute(context.Background(), fx.packet(t))
 	if err == nil {
 		t.Fatal("injected failure before the first write must surface")
 	}
@@ -222,7 +222,7 @@ func publishExecutor(repo, receiptDir string, in *ConceptUnionInput, waiver Veri
 // readback proves both parents are ancestors and every non-generated blob is preserved.
 func TestConceptPublishPushesMergeAndReadsBackRemote(t *testing.T) {
 	fx := newApplyRepo(t, t.TempDir(), applyRepoOptions{})
-	receipt, err := applyExecutor(fx.dir, t.TempDir(), &fx.in, nil).Execute(context.Background(), fx.packet())
+	receipt, err := applyExecutor(fx.dir, t.TempDir(), &fx.in, nil).Execute(context.Background(), fx.packet(t))
 	if err != nil {
 		t.Fatalf("publish: %v", err)
 	}
@@ -243,7 +243,7 @@ func TestConceptPublishPushesMergeAndReadsBackRemote(t *testing.T) {
 // remote branch must not move.
 func TestConceptPublishRefusesDebtWhenWaiverFails(t *testing.T) {
 	fx := newApplyRepo(t, t.TempDir(), applyRepoOptions{})
-	packet := fx.packet()
+	packet := fx.packet(t)
 	packet.RequiredWitnesses = []string{"build check", "tests"}
 	waiverErr := errors.New("waiver hook refused")
 	receipt, err := publishExecutor(fx.dir, t.TempDir(), &fx.in, func(context.Context, VerificationWaiverRequest) error {
@@ -277,7 +277,7 @@ func TestConceptPublishRefusesDebtWhenWaiverFails(t *testing.T) {
 // deferred and never reports them as run or passed.
 func TestConceptPublishBindsMergeAndDefersChecks(t *testing.T) {
 	fx := newApplyRepo(t, t.TempDir(), applyRepoOptions{})
-	packet := fx.packet()
+	packet := fx.packet(t)
 	packet.RequiredWitnesses = []string{"build check", "tests"}
 	var bound VerificationWaiverRequest
 	receipt, err := publishExecutor(fx.dir, t.TempDir(), &fx.in, func(_ context.Context, req VerificationWaiverRequest) error {
@@ -317,7 +317,7 @@ func TestConceptPublishRefusesDivergedRemote(t *testing.T) {
 	fx := newApplyRepo(t, t.TempDir(), applyRepoOptions{})
 	peer := strings.TrimSpace(gitOutput(t, fx.dir, "commit-tree", strings.TrimSpace(gitOutput(t, fx.dir, "rev-parse", "HEAD^{tree}")), "-p", fx.head, "-m", "peer"))
 	git(t, fx.dir, "push", "-q", "origin", peer+":refs/heads/"+fx.branch)
-	receipt, err := applyExecutor(fx.dir, t.TempDir(), &fx.in, nil).Execute(context.Background(), fx.packet())
+	receipt, err := applyExecutor(fx.dir, t.TempDir(), &fx.in, nil).Execute(context.Background(), fx.packet(t))
 	if err == nil && receipt != nil && receipt.Status == ExecuteStatusExecuted {
 		t.Fatalf("diverged remote must not report a publish: %+v", receipt)
 	}
@@ -341,7 +341,7 @@ func TestConceptReadbackRejectsMutatedRemoteBlob(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := applyExecutor(fx.dir, t.TempDir(), &fx.in, nil)
-	receipt, err := e.Execute(context.Background(), fx.packet())
+	receipt, err := e.Execute(context.Background(), fx.packet(t))
 	if err != nil || receipt == nil || receipt.Status != ExecuteStatusExecuted {
 		t.Fatalf("publish: receipt=%+v err=%v", receipt, err)
 	}
@@ -373,7 +373,7 @@ func TestConceptReadbackRejectsMutatedRemoteBlob(t *testing.T) {
 func TestConceptReadbackRejectsRemoteMissingParent(t *testing.T) {
 	fx := newApplyRepo(t, t.TempDir(), applyRepoOptions{})
 	e := applyExecutor(fx.dir, t.TempDir(), &fx.in, nil)
-	receipt, err := e.Execute(context.Background(), fx.packet())
+	receipt, err := e.Execute(context.Background(), fx.packet(t))
 	if err != nil || receipt == nil || receipt.Status != ExecuteStatusExecuted {
 		t.Fatalf("publish: receipt=%+v err=%v", receipt, err)
 	}
