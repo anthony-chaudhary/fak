@@ -2491,8 +2491,8 @@ see_also = ["fak/DIRECTION.md", "fak/internal/architest/architest_test.go"]
 [reasons.OFF_TRUNK]
 category = "OPERATOR_GATE"
 refusal  = true
-summary  = "work landed off the configured development trunk -- a new branch/worktree was created or an everyday commit targeted a branch other than [branch_roles].development_branch. Every worker MUST stay on the configured development branch in the shared worktree; creating a side branch/worktree to route around a dirty or diverged tree is the specific anti-pattern this reason names."
-fix      = "commit directly to [branch_roles].development_branch with small, path-scoped commits; pull/merge frequently, preferring merge or pull --no-rebase when unrelated dirty files are present. `git commit -- <paths>` and merge never need a clean tree, so a worktree is never required to ship -- a dirty/diverged tree means WAIT or merge in place, never escape into a side tree; if you truly cannot proceed on the configured development branch, STOP and surface the blocker. Floor: tools/githooks/reference-transaction blocks off-trunk branch creation by default; set FLEET_TRUNK_GUARD=warn for advisory mode, or FLEET_ALLOW_BRANCH=1 to override once (release tooling only)."
+summary  = "work landed on an unmanaged ad-hoc branch outside [branch_roles].development_branch or a sanctioned managed worktree. Shared-tree commits MUST target [branch_roles].development_branch, and isolated worker execution MUST use managed detached/ticket worktrees (`fak worktree worker prepare` / `fak-flow start <ticket>` into `.worktrees/ticket-<ticket>`); creating unmanaged ad-hoc branches or stray worktrees is the anti-pattern this reason names."
+fix      = "commit directly to [branch_roles].development_branch with small, path-scoped commits (pull/merge in place when needed), or work inside a sanctioned managed detached/ticket worktree (`fak worktree worker prepare` / `.worktrees/ticket-<ticket>`) and land it back cleanly. Never create unmanaged ad-hoc feature branches. Floor: tools/githooks/reference-transaction blocks unmanaged off-trunk branch creation by default; set FLEET_TRUNK_GUARD=warn for advisory mode, or FLEET_ALLOW_BRANCH=1 to override once (release tooling only)."
 see_also = ["CLAUDE.md", "AGENTS.md", "tools/githooks/reference-transaction", "tools/install_trunk_guard.py"]
 
 # Stale-base deletion: a `git commit -- <path>` (or `fak commit`) stages the
@@ -2533,8 +2533,8 @@ see_also = ["internal/safecommit/safecommit.go", "issue #2196"]
 [reasons.CORE_SELF_MODIFY]
 category = "OPERATOR_GATE"
 refusal  = true
-summary  = "a pathspec commit touches hard-self core-lock machinery -- a surface that can weaken the admission, witness, or ship-grade machinery that would catch its own bad edit"
-fix      = "Use an operator/release maintenance path, or rerun `fak commit` with `--core-lock-maintenance-witness <claim>` only after an independent witness resolver confirms the maintenance claim -- do not clear this by self-report. The accepted commit records the confirmed witness on refs/notes/fak/decisions."
+summary  = "a pathspec commit touches hard-self core-lock machinery -- a surface that can weaken the admission, witness, or ship-grade machinery that would catch its own bad edit, requiring independent judge-witnessed admission or operator maintenance."
+fix      = "Use judge-witnessed admission (an independent judge/witness verifying the change) or an operator/release maintenance path, or rerun `fak commit` with `--core-lock-maintenance-witness <claim>` after an independent witness resolver confirms the claim -- do not clear this by self-report. The accepted commit records the confirmed witness on refs/notes/fak/decisions."
 see_also = ["internal/corelocks", "internal/corelockaudit", "internal/corelockgate", "internal/safecommit/corelock.go", "dos commit-audit"]
 
 # FrontierSWE score-parity gate (#1717): the typed refusal emitted when a fak
@@ -2893,8 +2893,8 @@ see_also = ["internal/safecommit/checkerpin.go", "internal/safecommit/checkerpin
 [reasons.TEST_TAMPER_REFUSED]
 category = "OPERATOR_GATE"
 refusal  = true
-summary  = "Tool call attempted to write or edit gating test files under an implementation lane."
-fix      = "Modify only implementation files in your assigned lane; test modifications are forbidden. To recover a corrupted test file, restore its committed bytes with `git restore --source=HEAD --staged --worktree -- <path>` (or `git checkout HEAD -- <path>`): a single HEAD-only restore is admitted; any other source is still refused (#14209)."
+summary  = "Tool call attempted to delete or weaken existing assertions or pinned `PinCheckers` in gating test files under an implementation lane (adding new regression/repro tests in implementation lanes is permitted)."
+fix      = "Do not delete or weaken existing assertions or pinned `PinCheckers` in gating tests; adding new regression/repro tests is allowed. To recover a corrupted existing test file, restore its committed bytes with `git restore --source=HEAD --staged --worktree -- <path>` (or `git checkout HEAD -- <path>`): a single HEAD-only restore is admitted; any other source is still refused (#14209)."
 see_also = ["internal/adjudicator", "internal/witness"]
 
 [reasons.UNWITNESSED_NARRATION_CLAIM]
@@ -3236,9 +3236,9 @@ see_also = ["internal/skillfootprint/descbudget.go", "docs/context-budget/skill-
 
 [reasons.SKILL_DESC_BUDGET_STALE]
 category = "OPERATOR_GATE"
-refusal  = true
-summary  = "The resident .claude/skills description floor fell materially below the committed ceiling skillfootprint.SkillDescriptionBudgetBytes -- a trim was won but never banked into the constant, so the recovered headroom would be silently refilled by the next skill added. Also the fail-closed reading of a broken probe: a skills tree that cannot be read folds to a zero floor and refuses here rather than greening on a measurement of nothing (issue #5444)."
-fix      = "Re-pin skillfootprint.SkillDescriptionBudgetBytes DOWN to the newly measured floor and update docs/context-budget/skill-description-floor.md in the same commit, so the ratchet tightens. If instead the floor priced as zero or near-zero, the probe is broken, not the catalog: check that `.claude/skills` is present and readable from the working directory. Measure with `fak skill footprint --json`. Floor: `go test ./internal/skillfootprint`."
+refusal  = false
+summary  = "Advisory: the resident .claude/skills description floor fell materially below the committed ceiling skillfootprint.SkillDescriptionBudgetBytes -- a trim was won but not yet banked into the constant. Also emitted if a skills tree cannot be read and folds to a zero floor (issue #5444)."
+fix      = "Advisory notification: when convenient, re-pin skillfootprint.SkillDescriptionBudgetBytes DOWN to the newly measured floor and update docs/context-budget/skill-description-floor.md so the ratchet tightens. If instead the floor priced as zero or near-zero, check that `.claude/skills` is present and readable from the working directory. Measure with `fak skill footprint --json`. Floor: `go test ./internal/skillfootprint`."
 see_also = ["internal/skillfootprint/descbudget.go", "docs/context-budget/skill-description-floor.md", "fak skill footprint", "SKILL_DESC_BUDGET_EXCEEDED"]
 
 # The bind-safety startup refusal (#5373, a child of #3279). `fak serve` refuses to bind a

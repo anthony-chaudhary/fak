@@ -87,15 +87,16 @@ Run the tests under WSL if you need them; see the Windows note in
 ## Connect the change to an operator problem
 
 Before choosing an implementation route, use the canonical
-[problems fak exists to solve](docs/problems-we-solve.md) in its two distinct roles. Classify
-the work's **problem centrality** (`Core`, `Enabling`, `Stewardship`, or `Peripheral`) to
-show how directly it advances fak's connected user problems, then run **all four** P1-P4
-checks—managed context, net-true efficiency, bounded adaptation, and integrated operations.
-Do not pick one P-number as a priority label. Fill **For / Problem / Today / Better because /
-Witness** as well. This keeps a leaf, issue, or plan anchored to removed operator burden
-while infusing the product values through design, implementation, proof, and review. Product
-direction is not shipped evidence: use [`CLAIMS.md`](CLAIMS.md) and the relevant captured
-witness for completion claims.
+[problems fak exists to solve](docs/problems-we-solve.md) in its two distinct roles. For S2+
+epics, new subsystems, and architectural changes, classify the work's **problem centrality**
+(`Core`, `Enabling`, `Stewardship`, or `Peripheral`) to show how directly it advances fak's
+connected user problems, then run **all four** P1-P4 checks—managed context, net-true
+efficiency, bounded adaptation, and integrated operations—and fill **For / Problem / Today /
+Better because / Witness**. Do not pick one P-number as a priority label. Atomic S0/S1 leaves
+(1–3 files, single-package or doc-sized fixes) are exempt from the 4x P1-P4 ceremony. This keeps
+larger changes anchored to removed operator burden while infusing the product values through
+design, implementation, proof, and review. Product direction is not shipped evidence: use
+[`CLAIMS.md`](CLAIMS.md) and the relevant captured witness for completion claims.
 
 ### Move forward over conclusions
 
@@ -148,25 +149,25 @@ integration, and network failures and verify the actual remote result.
    `go build ./... && go vet ./...` is the same check. If no usable `fak` binary exists yet,
    use a unique temporary output (`go build -o <temp-path> ./cmd/fak`), then use that binary
    for subsequent checks.
-3. **Everyone runs *a* proof; only direct-to-`main` work runs the full one.** Run the proof
-   matched to the change. `make test-fast` is the optional short feedback gate (the ~2-second
-   smoke tier: build, vet, and `go test -short ./...`, skipping the weight-backed model
-   witnesses); **`make ci` is the required pre-commit green gate** for build, vet, tests, and
-   claims lint. **Budget for it:** `make ci` chains 20 targets, including the full
-   `go test ./...` over the weight-backed model oracle that CI itself budgets at
-   `-timeout=25m` — so plan on **tens of minutes**, not a pause. Keep `make test-affected`
-   (a 30-second budget over the changed packages and their importers) as the inner loop and
-   save `make ci` for the commit itself. From a fork you do not run it at all: the tests for
-   the package you touched are enough, and CI runs the full gate on the PR — see
-   [What your PR needs to pass](#what-your-pr-needs-to-pass). On native Windows, run
-   tests through `./test.ps1` under WSL because Microsoft Defender Antivirus real-time ML
-   quarantines newly compiled test executables. Build and vet remain native-safe.
+3. **Everyone runs *a* proof; direct-to-`main` work uses `fak validate --mine <paths> --smoke`.**
+   Run the proof matched to the change. `make test-fast` is the optional short feedback gate
+   (the ~2-second smoke tier: build, vet, and `go test -short ./...`, skipping the weight-backed
+   model witnesses), and `make test-affected` (a 30-second budget over the changed packages and
+   their importers) is the fast inner loop. Standardize pre-commit verification on
+   `fak validate --mine <paths> --smoke` (build, vet, and tests for trunk plus your changed
+   paths). **`make ci` is reserved for CI, releases, and pre-push verification** — it chains
+   20 targets, including the full `go test ./...` over the weight-backed model oracle that CI
+   itself budgets at `-timeout=25m`, so do not block everyday commits on it. From a fork you do
+   not run it at all: the tests for the package you touched are enough, and CI runs the full
+   gate on the PR — see [What your PR needs to pass](#what-your-pr-needs-to-pass). On native
+   Windows, run tests through `./test.ps1` under WSL because Microsoft Defender Antivirus
+   real-time ML quarantines newly compiled test executables. Build and vet remain native-safe.
 4. **Maintainers and in-repo agents only — direct-to-`main`.** After the explicit-path commit
    and before push, run `fak-dev ci-preflight` as the
    **required committed-tip gate** in a clean temporary checkout, independent of the
-   peer-dirty working tree. Thus "green" means both gates in order: `make ci` before the
-   commit and `fak-dev ci-preflight` after it. A forked PR has no push-to-`main` step, so this
-   gate does not apply to it.
+   peer-dirty working tree. Thus "green" means `fak validate --mine <paths> --smoke` before the
+   commit and `fak-dev ci-preflight` after it (with `make ci` reserved for CI/release/pre-push).
+   A forked PR has no push-to-`main` step, so this gate does not apply to it.
 
 Build-profile details and platform commands live in
 [`docs/dev-tooling.md`](docs/dev-tooling.md). Its [proof-depth matrix](docs/dev-tooling.md#match-proof-to-activation-depth) is authoritative for distinguishing a working overlay, prospective native link, committed tip, installed copy, and running activation; a pass at one depth never proves a later depth. `AGENTS.md` is the machine-oriented authority

@@ -178,7 +178,14 @@ if [ -n "$companion" ]; then
     fi
 
     echo "Running 5-Gate boundary verification..."
-    if ! (env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_COMMON_DIR -u GIT_PREFIX go -C "$companion" run ./cmd/fak-boundary check --staged --staged-scope public --fak-dir "$WORKTREE_ROOT" --private-dir "$companion"); then
+    if command -v fak-run >/dev/null 2>&1; then
+        if ! (cd "$companion" && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_COMMON_DIR -u GIT_PREFIX fak-run fak-boundary check --staged --staged-scope public --fak-dir "$WORKTREE_ROOT" --private-dir "$companion"); then
+            echo "" >&2
+            echo "❌ COMMIT BLOCKED: 5-Gate boundary encapsulation or placement violation detected!" >&2
+            echo "   Please review diagnostics above and see BOUNDARY.md for remediation." >&2
+            exit 1
+        fi
+    elif ! (env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_COMMON_DIR -u GIT_PREFIX go -C "$companion" run ./cmd/fak-boundary check --staged --staged-scope public --fak-dir "$WORKTREE_ROOT" --private-dir "$companion"); then
         echo "" >&2
         echo "❌ COMMIT BLOCKED: 5-Gate boundary encapsulation or placement violation detected!" >&2
         echo "   Please review diagnostics above and see BOUNDARY.md for remediation." >&2
@@ -215,7 +222,13 @@ else
     echo "ℹ️ Standalone public checkout (no companion fak-private detected)."
     if [ -d "$WORKTREE_ROOT/cmd/fak-dev" ]; then
         echo "Running public boundary lint..."
-        if ! go run ./cmd/fak-dev boundary; then
+        if command -v fak-run >/dev/null 2>&1; then
+            if ! fak-run fak-dev boundary; then
+                echo "" >&2
+                echo "❌ COMMIT BLOCKED: Public boundary check failed!" >&2
+                exit 1
+            fi
+        elif ! go run ./cmd/fak-dev boundary; then
             echo "" >&2
             echo "❌ COMMIT BLOCKED: Public boundary check failed!" >&2
             exit 1

@@ -13,7 +13,8 @@
               "-delegate",
               "repoguard"
             ],
-            "type": "command"
+            "type": "command",
+            "timeout": 15
           }
         ],
         "matcher": "Bash|Read|Write|Edit"
@@ -26,7 +27,8 @@
               "hook",
               "pretool"
             ],
-            "type": "command"
+            "type": "command",
+            "timeout": 15
           }
         ],
         "matcher": "Bash|Write|Edit|mcp__.*dos.*"
@@ -41,7 +43,8 @@
               "hook",
               "stop"
             ],
-            "type": "command"
+            "type": "command",
+            "timeout": 30
           }
         ]
       }
