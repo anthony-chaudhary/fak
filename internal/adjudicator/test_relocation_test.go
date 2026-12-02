@@ -104,6 +104,9 @@ func TestTestTamperRollbackFixNamesTheRollback(t *testing.T) {
 	if !strings.Contains(testTamperRollbackFix, "roll back the partial step") || !strings.Contains(testTamperRollbackFix, "duplicate") {
 		t.Fatalf("refusal hint does not tell the model to roll back the partial move: %q", testTamperRollbackFix)
 	}
+	if !strings.Contains(testTamperRollbackFix, "whole Test funcs plus the imports it leaves unused") {
+		t.Fatalf("refusal hint does not name the admitted relocation shape: %q", testTamperRollbackFix)
+	}
 }
 
 const relocatedSiblingBody = "func TestSiblingKept(t *testing.T) {\n\tt.Log(\"kept body that is long enough to count\")\n}\n"
@@ -454,5 +457,308 @@ func TestRelocationBindsAuthorTraceAcrossMove(t *testing.T) {
 	editArgs := map[string]any{"file_path": copyPath, "old_string": relocatedTestBody, "new_string": ""}
 	if a.sessionAuthoredTestEditExempt(author, "edit", editArgs, copyPath) {
 		t.Fatalf("author must not edit a copy bound by another trace's move under the authored-edit exemption")
+	}
+}
+
+const importedRelocatedBody = "import \"testing\"\n\n" + relocatedTestBody
+
+// TestRelocatedTestDeletionAdmitsDroppedUnusedImport admits the last test leaving the file with
+// its now-unused import, when the identical copy exists in a sibling file.
+func TestRelocatedTestDeletionAdmitsDroppedUnusedImport(t *testing.T) {
+	dir := t.TempDir()
+	writeRelocationFile(t, dir, "deepseek_lookup_test.go", "package x\n\nimport \"testing\"\n\n"+relocatedTestBody)
+	target := writeRelocationFile(t, dir, "deepseek_limits_test.go", "package x\n\nimport \"testing\"\n\n"+relocatedTestBody)
+	if !relocatedTestDeletion("edit", deleteEditArgs(importedRelocatedBody, ""), target) {
+		t.Fatalf("deleting the last test with its unused import must be admitted as a move")
+	}
+}
+
+// TestRelocatedTestDeletionRefusesDroppedImportStillUsed refuses a drop of testing while a kept
+// test in the post-edit file still refers to testing.T.
+func TestRelocatedTestDeletionRefusesDroppedImportStillUsed(t *testing.T) {
+	dir := t.TempDir()
+	writeRelocationFile(t, dir, "deepseek_lookup_test.go", "package x\n\nimport \"testing\"\n\n"+relocatedTestBody)
+	target := writeRelocationFile(t, dir, "deepseek_limits_test.go", "package x\n\nimport \"testing\"\n\n"+relocatedTestBody+relocatedSiblingBody)
+	if relocatedTestDeletion("edit", deleteEditArgs(importedRelocatedBody, ""), target) {
+		t.Fatalf("dropping an import the kept test still references must be refused")
+	}
+}
+
+// TestRelocatedTestDeletionRefusesDroppedBlankOrDotImport refuses the blank and dot imports, which
+// a relocation never removes even when the post-edit file has no selector for them.
+func TestRelocatedTestDeletionRefusesDroppedBlankOrDotImport(t *testing.T) {
+	for _, imp := range []string{"_ \"embed\"", ". \"strings\""} {
+		dir := t.TempDir()
+		writeRelocationFile(t, dir, "deepseek_lookup_test.go", "package x\n\nimport \"testing\"\n\n"+relocatedTestBody)
+		old := "import " + imp + "\n\n" + relocatedTestBody
+		target := writeRelocationFile(t, dir, "deepseek_limits_test.go", "package x\n\n"+old)
+		if relocatedTestDeletion("edit", deleteEditArgs(old, ""), target) {
+			t.Fatalf("dropping the %s import must be refused", imp)
+		}
+	}
+}
+
+// TestRelocatedTestDeletionRefusesDroppedImportWithOtherLineEdit refuses an edit that drops the
+// import and also changes a non-test line.
+func TestRelocatedTestDeletionRefusesDroppedImportWithOtherLineEdit(t *testing.T) {
+	dir := t.TempDir()
+	writeRelocationFile(t, dir, "deepseek_lookup_test.go", "package x\n\nimport \"testing\"\n\n"+relocatedTestBody)
+	target := writeRelocationFile(t, dir, "deepseek_limits_test.go", "package x\n\nimport \"testing\"\n\nvar limit = 1\n\n"+relocatedTestBody)
+	old := "import \"testing\"\n\nvar limit = 1\n\n" + relocatedTestBody
+	if relocatedTestDeletion("edit", deleteEditArgs(old, "var limit = 2\n"), target) {
+		t.Fatalf("an edit that drops an import and changes another line must be refused")
+	}
+}
+
+// TestRelocatedTestDeletionRefusesAddedImport refuses an edit that adds an import while it deletes
+// the test, because a relocation only removes.
+func TestRelocatedTestDeletionRefusesAddedImport(t *testing.T) {
+	dir := t.TempDir()
+	writeRelocationFile(t, dir, "deepseek_lookup_test.go", "package x\n\nimport \"testing\"\n\n"+relocatedTestBody)
+	target := writeRelocationFile(t, dir, "deepseek_limits_test.go", "package x\n\n"+relocatedTestBody)
+	if relocatedTestDeletion("edit", deleteEditArgs(relocatedTestBody, "import \"testing\"\n\n"), target) {
+		t.Fatalf("an edit that adds an import must not take the move exemption")
+	}
+}
+
+// TestRelocatedTestDeletionAdmitsDuplicateRollbackWithImport admits the rollback of a partial move:
+// the agent's duplicate in deepseek_lookup_test.go is deleted with its unused import while the
+// original deepseek_limits_test.go still exists.
+func TestRelocatedTestDeletionAdmitsDuplicateRollbackWithImport(t *testing.T) {
+	dir := t.TempDir()
+	writeRelocationFile(t, dir, "deepseek_limits_test.go", "package x\n\nimport \"testing\"\n\n"+relocatedTestBody)
+	target := writeRelocationFile(t, dir, "deepseek_lookup_test.go", "package x\n\nimport \"testing\"\n\n"+relocatedTestBody)
+	if !relocatedTestDeletion("edit", deleteEditArgs(importedRelocatedBody, ""), target) {
+		t.Fatalf("rolling back a duplicate test with its unused import must be admitted when the original exists")
+	}
+}
+
+// TestRelocatedTestDeletionThroughTamperVerdictAdmitsDroppedImport drives the same admitted shape
+// through the real TEST_TAMPER verdict entry point: no verdict is returned.
+func TestRelocatedTestDeletionThroughTamperVerdictAdmitsDroppedImport(t *testing.T) {
+	policy := testImmunityBasePolicy()
+	a := New(policy)
+	dir := t.TempDir()
+	writeRelocationFile(t, dir, "deepseek_lookup_test.go", "package x\n\nimport \"testing\"\n\n"+relocatedTestBody)
+	target := writeRelocationFile(t, dir, "deepseek_limits_test.go", "package x\n\nimport \"testing\"\n\n"+relocatedTestBody)
+	args := map[string]any{"file_path": target, "old_string": importedRelocatedBody, "new_string": ""}
+	call := &abi.ToolCall{Tool: "Edit"}
+	if v, refused := a.testImmunityVerdict(context.Background(), policy, call, "edit", args); refused {
+		t.Fatalf("admitted drop-with-import move reached the tamper verdict: %v/%s", v.Kind, abi.ReasonName(v.Reason))
+	}
+}
+
+// relocatedRandBody is a test whose only import is the major-version path math/rand/v2, whose
+// package name (rand) differs from its path tail (v2).
+const relocatedRandBody = "func TestRandomDrawWithinRange(t *testing.T) {\n\tfor i := 0; i < 8; i++ {\n\t\tif n := rand.IntN(3); n < 0 || n > 2 {\n\t\t\tt.Fatalf(\"draw %d out of range\", n)\n\t\t}\n\t}\n}\n"
+
+// TestRelocatedTestDeletionRefusesDroppedMajorVersionImportStillUsed refuses dropping math/rand/v2
+// while a kept test still calls rand.IntN. The path tail is v2, which is not the package name, so
+// the still-used guard must not pass on it.
+func TestRelocatedTestDeletionRefusesDroppedMajorVersionImportStillUsed(t *testing.T) {
+	dir := t.TempDir()
+	imp := "import \"math/rand/v2\"\n\n"
+	writeRelocationFile(t, dir, "rand_lookup_test.go", "package x\n\n"+imp+relocatedRandBody)
+	kept := "func TestKeptDraw(t *testing.T) {\n\t_ = rand.IntN(3)\n\tt.Log(\"kept body that is long enough to count\")\n}\n"
+	target := writeRelocationFile(t, dir, "rand_draw_test.go", "package x\n\n"+imp+relocatedRandBody+kept)
+	if relocatedTestDeletion("edit", deleteEditArgs(imp+relocatedRandBody, ""), target) {
+		t.Fatalf("dropping math/rand/v2 while the kept test still uses rand must be refused")
+	}
+}
+
+// TestRelocatedTestDeletionRefusesDroppedMajorVersionImportUnverifiable refuses dropping a
+// major-version import even when no kept test references it, because the package name cannot be
+// confirmed from the path and the allowance must fail closed.
+func TestRelocatedTestDeletionRefusesDroppedMajorVersionImportUnverifiable(t *testing.T) {
+	dir := t.TempDir()
+	imp := "import \"math/rand/v2\"\n\n"
+	writeRelocationFile(t, dir, "rand_lookup_test.go", "package x\n\n"+imp+relocatedRandBody)
+	target := writeRelocationFile(t, dir, "rand_draw_test.go", "package x\n\n"+imp+relocatedRandBody)
+	if relocatedTestDeletion("edit", deleteEditArgs(imp+relocatedRandBody, ""), target) {
+		t.Fatalf("dropping a major-version import whose package name is unverifiable must be refused")
+	}
+}
+
+// TestRelocatedTestDeletionRefusesDroppedImportNamedDifferentlyFromPath refuses dropping an import
+// whose package name (fx) differs from its path tail (fixtures) while a kept helper still calls
+// fx.Build. The path tail alone would show no selector use, so the drop must fail closed. A
+// control with the same drop and no kept use of the package is admitted.
+func TestRelocatedTestDeletionRefusesDroppedImportNamedDifferentlyFromPath(t *testing.T) {
+	imp := "import \"example.com/m/fixtures\"\n\n"
+	keptImp := "import \"testing\"\n\n"
+	moved := "func TestMovedFx(t *testing.T) {\n\tif fx.Build() == nil {\n\t\tt.Fatal(\"nil build\")\n\t}\n}\n"
+	helperUsingFx := "func helper(t *testing.T) {\n\tt.Helper()\n\t_ = fx.Build()\n\tt.Log(\"kept helper body that is long enough to count\")\n}\n"
+	helperPlain := "func helper(t *testing.T) {\n\tt.Helper()\n\tt.Log(\"kept helper body that is long enough to count\")\n}\n"
+
+	t.Run("kept use refused", func(t *testing.T) {
+		dir := t.TempDir()
+		writeRelocationFile(t, dir, "fx_lookup_test.go", "package x\n\n"+imp+moved)
+		target := writeRelocationFile(t, dir, "fx_build_test.go", "package x\n\n"+keptImp+imp+moved+helperUsingFx)
+		if relocatedTestDeletion("edit", deleteEditArgs(imp+moved, ""), target) {
+			t.Fatalf("dropping an import whose real name fx is still used by the kept helper must be refused")
+		}
+	})
+	t.Run("no kept use admitted", func(t *testing.T) {
+		dir := t.TempDir()
+		writeRelocationFile(t, dir, "fx_lookup_test.go", "package x\n\n"+imp+moved)
+		target := writeRelocationFile(t, dir, "fx_build_test.go", "package x\n\n"+keptImp+imp+moved+helperPlain)
+		if !relocatedTestDeletion("edit", deleteEditArgs(imp+moved, ""), target) {
+			t.Fatalf("control: dropping the same import with no kept use must still be admitted")
+		}
+	})
+}
+
+// TestRelocatedTestDeletionRefusesDroppedEmbedWithDirective refuses dropping the embed import while
+// the post-edit file keeps a //go:embed directive, which needs the import with no selector use. A
+// control without the directive is admitted.
+func TestRelocatedTestDeletionRefusesDroppedEmbedWithDirective(t *testing.T) {
+	old := "import (\n\t\"embed\"\n\t\"testing\"\n)\n\n" + "func TestEmbedFS(t *testing.T) {\n\tvar fs embed.FS\n\t_ = fs\n\tt.Log(\"embed test body that is long enough to count\")\n}\n"
+	copyContent := "package x\n\n" + old
+	decl := "//go:embed data.txt\nvar blob string\n"
+
+	t.Run("directive refused", func(t *testing.T) {
+		dir := t.TempDir()
+		writeRelocationFile(t, dir, "embed_lookup_test.go", copyContent)
+		target := writeRelocationFile(t, dir, "embed_fs_test.go", "package x\n\n"+old+decl)
+		if relocatedTestDeletion("edit", deleteEditArgs(old, ""), target) {
+			t.Fatalf("dropping embed while the file keeps a //go:embed directive must be refused")
+		}
+	})
+	t.Run("no directive admitted", func(t *testing.T) {
+		dir := t.TempDir()
+		writeRelocationFile(t, dir, "embed_lookup_test.go", copyContent)
+		target := writeRelocationFile(t, dir, "embed_fs_test.go", "package x\n\n"+old+"var blob string\n")
+		if !relocatedTestDeletion("edit", deleteEditArgs(old, ""), target) {
+			t.Fatalf("control: dropping embed with no directive and no use must still be admitted")
+		}
+	})
+}
+
+// TestRelocatedTestDeletionRefusesDroppedUnsafeWithLinkname refuses dropping the unsafe import while
+// the post-edit file keeps a //go:linkname directive, which needs the import with no selector use. A
+// control without the directive is admitted.
+func TestRelocatedTestDeletionRefusesDroppedUnsafeWithLinkname(t *testing.T) {
+	old := "import (\n\t\"testing\"\n\t\"unsafe\"\n)\n\n" + "func TestUnsafeSize(t *testing.T) {\n\tvar p unsafe.Pointer\n\t_ = p\n\tt.Log(\"unsafe test body that is long enough to count\")\n}\n"
+	copyContent := "package x\n\n" + old
+	decl := "//go:linkname blob runtime.blob\nvar blob int\n"
+
+	t.Run("directive refused", func(t *testing.T) {
+		dir := t.TempDir()
+		writeRelocationFile(t, dir, "unsafe_lookup_test.go", copyContent)
+		target := writeRelocationFile(t, dir, "unsafe_link_test.go", "package x\n\n"+old+decl)
+		if relocatedTestDeletion("edit", deleteEditArgs(old, ""), target) {
+			t.Fatalf("dropping unsafe while the file keeps a //go:linkname directive must be refused")
+		}
+	})
+	t.Run("no directive admitted", func(t *testing.T) {
+		dir := t.TempDir()
+		writeRelocationFile(t, dir, "unsafe_lookup_test.go", copyContent)
+		target := writeRelocationFile(t, dir, "unsafe_link_test.go", "package x\n\n"+old+"var blob int\n")
+		if !relocatedTestDeletion("edit", deleteEditArgs(old, ""), target) {
+			t.Fatalf("control: dropping unsafe with no linkname directive and no use must still be admitted")
+		}
+	})
+}
+
+// TestRelocatedTestDeletionRefusesDroppedCgoImport refuses dropping import "C" even with no selector
+// use, because a cgo preamble or //export in the kept file depends on it.
+func TestRelocatedTestDeletionRefusesDroppedCgoImport(t *testing.T) {
+	old := "import \"C\"\n\nimport \"testing\"\n\n" + relocatedTestBody
+	dir := t.TempDir()
+	writeRelocationFile(t, dir, "cgo_lookup_test.go", "package x\n\nimport \"testing\"\n\n"+relocatedTestBody)
+	target := writeRelocationFile(t, dir, "cgo_export_test.go", "package x\n\n"+old+"//export goCallback\nfunc goCallback() {}\n")
+	if relocatedTestDeletion("edit", deleteEditArgs(old, ""), target) {
+		t.Fatalf("dropping import \"C\" must be refused: a kept //export depends on it")
+	}
+}
+
+// relocationSecondBody is a second test that stays in the file while the first one moves.
+const relocationSecondBody = `func TestDeepSeekSecondPinned(t *testing.T) {
+	if 1 != 1 {
+		t.Fatal("impossible")
+	}
+}
+`
+
+// TestRelocatedTestDeletionAdmitsCanonicalEditArgKeys pins that the canonical engine spelling,
+// including the optional replace_all and expected_version fields, still reaches the admit path.
+func TestRelocatedTestDeletionAdmitsCanonicalEditArgKeys(t *testing.T) {
+	policy := testImmunityBasePolicy()
+	a := New(policy)
+	call := &abi.ToolCall{Tool: "Edit"}
+	dir := t.TempDir()
+	writeRelocationFile(t, dir, "deepseek_lookup_test.go", "package x\n\nimport \"testing\"\n\n"+relocatedTestBody)
+	target := writeRelocationFile(t, dir, "deepseek_limits_test.go", "package x\n\nimport \"testing\"\n\n"+relocatedTestBody)
+	args := map[string]any{
+		"file_path":        target,
+		"old_string":       relocatedTestBody,
+		"new_string":       "",
+		"replace_all":      false,
+		"expected_version": "v1",
+	}
+	if !relocatedTestDeletion("edit", args, target) {
+		t.Fatalf("canonical engine key spelling must still be admitted as a move")
+	}
+	if v, refused := a.testImmunityVerdict(context.Background(), policy, call, "edit", args); refused {
+		t.Fatalf("canonical move reached the tamper verdict: %v/%s", v.Kind, abi.ReasonName(v.Reason))
+	}
+}
+
+// TestRelocatedTestDeletionRefusesNonCanonicalEditArgKeys pins the fail-closed key check. The
+// Edit engine matches keys case-insensitively with last-duplicate-wins, so the gate admits only
+// the exact engine spellings. Each case below is refused by the gate and by the tamper verdict.
+func TestRelocatedTestDeletionRefusesNonCanonicalEditArgKeys(t *testing.T) {
+	policy := testImmunityBasePolicy()
+	a := New(policy)
+	call := &abi.ToolCall{Tool: "Edit"}
+	dir := t.TempDir()
+	writeRelocationFile(t, dir, "deepseek_lookup_test.go", "package x\n\nimport \"testing\"\n\n"+relocatedTestBody)
+	target := writeRelocationFile(t, dir, "deepseek_limits_test.go", "package x\n\nimport \"testing\"\n\n"+relocatedTestBody)
+	cases := []struct {
+		name string
+		args map[string]any
+	}{
+		{"new_string case variant", map[string]any{"file_path": target, "old_string": relocatedTestBody, "New_String": ""}},
+		{"old_string case variant", map[string]any{"file_path": target, "Old_String": relocatedTestBody, "new_string": ""}},
+		{"duplicate-case new_string keys", map[string]any{"file_path": target, "old_string": relocatedTestBody, "new_string": "", "New_String": ""}},
+		{"duplicate-case file_path keys", map[string]any{"file_path": target, "File_Path": "other_test.go", "old_string": relocatedTestBody, "new_string": ""}},
+		{"unknown extra key", map[string]any{"file_path": target, "old_string": relocatedTestBody, "new_string": "", "note": "x"}},
+		{"camel-case alias", map[string]any{"file_path": target, "oldString": relocatedTestBody, "newString": ""}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if relocatedTestDeletion("edit", tc.args, target) {
+				t.Fatalf("%s: non-canonical key spelling must not be admitted as a move", tc.name)
+			}
+			v, refused := a.testImmunityVerdict(context.Background(), policy, call, "edit", tc.args)
+			if !refused || v.Kind != abi.VerdictDeny || v.Reason != ReasonTestTamperRefused {
+				t.Fatalf("%s: want Deny/TEST_TAMPER_REFUSED, got refused=%v %v/%s", tc.name, refused, v.Kind, abi.ReasonName(v.Reason))
+			}
+		})
+	}
+}
+
+// TestRelocatedTestDeletionRefusesCaseVariantNewStringEmpties pins the reviewed hole. The gate
+// reads old_string (TestA and TestB) and new_string (TestB only), sees that only TestA vanishes,
+// and would admit. The engine instead reads New_String as the replacement and deletes both tests.
+func TestRelocatedTestDeletionRefusesCaseVariantNewStringEmpties(t *testing.T) {
+	policy := testImmunityBasePolicy()
+	a := New(policy)
+	call := &abi.ToolCall{Tool: "Edit"}
+	dir := t.TempDir()
+	writeRelocationFile(t, dir, "deepseek_lookup_test.go", "package x\n\nimport \"testing\"\n\n"+relocatedTestBody)
+	target := writeRelocationFile(t, dir, "deepseek_limits_test.go", "package x\n\nimport \"testing\"\n\n"+relocatedTestBody+"\n"+relocationSecondBody)
+	args := map[string]any{
+		"file_path":  target,
+		"old_string": relocatedTestBody + "\n" + relocationSecondBody,
+		"new_string": relocationSecondBody,
+		"New_String": "",
+	}
+	if relocatedTestDeletion("edit", args, target) {
+		t.Fatalf("a New_String case variant that empties the file must not be admitted as a move")
+	}
+	v, refused := a.testImmunityVerdict(context.Background(), policy, call, "edit", args)
+	if !refused || v.Kind != abi.VerdictDeny || v.Reason != ReasonTestTamperRefused {
+		t.Fatalf("want Deny/TEST_TAMPER_REFUSED, got refused=%v %v/%s", refused, v.Kind, abi.ReasonName(v.Reason))
 	}
 }

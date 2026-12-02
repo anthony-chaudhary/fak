@@ -469,7 +469,7 @@ func (a *Adjudicator) testImmunityVerdict(ctx context.Context, p Policy, c *abi.
 					"target":      target,
 					"lane":        lane,
 					"description": desc,
-					"fix":         testTamperRollbackFix,
+					"fix":         testEditRefusalFix(lowerTool, args, target),
 				},
 			}, nil), true
 		}

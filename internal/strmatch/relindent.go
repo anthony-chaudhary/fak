@@ -90,6 +90,60 @@ func RelativeIndentMatchCount(content, oldStr string) (int, bool) {
 	return count, true
 }
 
+// EditSpan reports the byte range content[start:end] that an Edit with old_string oldStr
+// replaces, by the same rule MatchAndReplaceRelativeIndent applies: a byte-exact occurrence
+// first, else one relative-indentation window. count is the number of candidate matches
+// (exact occurrences when any exist, otherwise tolerant windows). ok is true only when
+// count is exactly 1, the one case in which the Edit engine applies the edit; no match and
+// an ambiguous match both leave the file unchanged. Callers that gate an edit read the
+// on-disk text at content[start:end], so they judge the bytes the engine would remove.
+// An empty old_string is never a match.
+func EditSpan(content, oldStr string) (start, end, count int, ok bool) {
+	if oldStr == "" {
+		return 0, 0, 0, false
+	}
+	if n := strings.Count(content, oldStr); n > 0 {
+		if n != 1 {
+			return 0, 0, n, false
+		}
+		start = strings.Index(content, oldStr)
+		return start, start + len(oldStr), 1, true
+	}
+	contentLines := splitLines(content)
+	oldLines := splitLines(oldStr)
+	first, n := tolerantWindow(contentLines, oldLines)
+	if n != 1 {
+		return 0, 0, n, false
+	}
+	for _, l := range contentLines[:first] {
+		start += len(l.text) + len(l.end)
+	}
+	end = start
+	for _, l := range contentLines[first : first+len(oldLines)] {
+		end += len(l.text) + len(l.end)
+	}
+	return start, end, 1, true
+}
+
+// EditReplacement reports the span content[start:end] that an Edit with old_string oldStr
+// replaces, and repl, the text the Edit engine writes in its place. An exact occurrence writes
+// newStr unchanged. A tolerant match writes newStr re-indented onto the matched block, exactly as
+// MatchAndReplaceRelativeIndent does, so repl can differ from newStr inside raw-string literals.
+// A gate that judges what lands must judge repl, not newStr. ok is true only when EditSpan
+// reports exactly one match.
+func EditReplacement(content, oldStr, newStr string) (start, end int, repl string, ok bool) {
+	start, end, _, ok = EditSpan(content, oldStr)
+	if !ok {
+		return 0, 0, "", false
+	}
+	if strings.Contains(content, oldStr) {
+		return start, end, newStr, true
+	}
+	block := splitLines(content[start:end])
+	base := leadingWhitespace(firstNonBlankLine(block))
+	return start, end, reindent(block, splitLines(newStr), base), true
+}
+
 // tolerantWindow slides a window the length of oldLines over contentLines and
 // counts windows whose per-line trimmed content equals oldLines' trimmed
 // content. It returns the index of the first match and the total count.
