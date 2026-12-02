@@ -1,3 +1,5 @@
+//go:build cuda || fak_hostiq_cgo
+
 /*
  * hostiq kernels. See hostiq.h for the contract.
  *

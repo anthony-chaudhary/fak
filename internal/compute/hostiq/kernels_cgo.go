@@ -1,4 +1,4 @@
-//go:build cgo
+//go:build cgo && (cuda || fak_hostiq_cgo)
 
 package hostiq
 
