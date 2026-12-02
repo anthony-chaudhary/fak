@@ -14,7 +14,7 @@ import (
 )
 
 // ConceptStatusApplied is the receipt status for a clean union whose bytes were
-// written to the worktree. It is not a commit or a publish.
+// written to the worktree and recorded as a local merge commit. It is not a publish.
 const ConceptStatusApplied = "APPLIED"
 
 // ConceptApplyReceiptSchema versions the interrupted-state receipt file.
@@ -48,7 +48,11 @@ type conceptApplyReceipt struct {
 	Status  string              `json:"status"`
 	Digest  string              `json:"digest"`
 	Target  string              `json:"target_sha"`
+	Head    string              `json:"head_sha,omitempty"`
 	Entries []conceptApplyEntry `json:"entries"`
+	// MergeCommit is the local merge commit the apply created. It is empty until the
+	// commit exists, so a rerun knows whether the commit step still has to run.
+	MergeCommit string `json:"merge_commit,omitempty"`
 }
 
 // conceptApplyOptions binds one guarded apply to its repository and receipt directory.
@@ -87,34 +91,66 @@ func describeConceptPlan(trees ConceptTreeIDs, resolutions []ConceptResolution, 
 	return hex.EncodeToString(h.Sum(nil)), entries
 }
 
-// applyConceptUnion writes a clean plan's union bytes into the worktree. A durable
-// in-progress receipt is written before the first write. Each path is marked applied
-// after its write, and the receipt is marked complete at the end. A rerun with an
-// in-progress receipt resumes only when the planned inputs are unchanged. Otherwise it
-// refuses with STALE_REF and writes nothing.
+// applyConceptUnion writes a clean plan's union bytes into the worktree and records them
+// as a local merge commit with parents HEAD and the target. A durable in-progress
+// receipt is written before the first write. Each path is marked applied after its
+// write. The commit and its local readback come next, and the receipt is marked complete
+// last. A rerun with an in-progress receipt resumes only when the planned inputs are
+// unchanged. Otherwise it refuses with STALE_REF and writes nothing. Nothing is
+// published here.
 func applyConceptUnion(trees ConceptTreeIDs, resolutions []ConceptResolution, opts conceptApplyOptions) (*ExecutionReceipt, error) {
 	digest, entries := describeConceptPlan(trees, resolutions, opts.TargetSHA)
 	data := map[string][]byte{}
+	planned := map[string]bool{}
 	for _, r := range resolutions {
 		data[r.Path] = r.Data
+		planned[r.Path] = true
 	}
 	if err := os.MkdirAll(opts.ReceiptDir, 0o755); err != nil {
 		return nil, fmt.Errorf("concept apply receipt dir: %w", err)
 	}
 	receiptPath := filepath.Join(opts.ReceiptDir, conceptApplyReceiptFile)
 
-	rec := conceptApplyReceipt{Schema: ConceptApplyReceiptSchema, Status: conceptReceiptProgress, Digest: digest, Target: opts.TargetSHA, Entries: entries}
 	prior, err := readConceptApplyReceipt(receiptPath)
 	if err != nil {
 		return nil, err
 	}
+	var rec conceptApplyReceipt
 	if prior != nil && prior.Status == conceptReceiptProgress {
 		if prior.Digest != digest {
-			return conceptApplyRefused(opts, RefuseStaleRef, "inputs moved since the interrupted apply; interrupted receipt not resumed"), &ConceptRefusal{Code: RefuseStaleRef, Detail: "interrupted receipt digest differs"}
+			return conceptRefusedReceipt(opts.TargetSHA, RefuseStaleRef, "inputs moved since the interrupted apply; interrupted receipt not resumed")
+		}
+		// The receipt's revisions are later passed to git. A leading dash would parse as
+		// an option, so a receipt that carries one is refused before any git call.
+		if !conceptRevOK(prior.Head) || (prior.MergeCommit != "" && !conceptRevOK(prior.MergeCommit)) {
+			return conceptRefusedReceipt(opts.TargetSHA, RefuseUnresolved, "interrupted receipt carries an invalid head or merge commit; receipt not resumed")
 		}
 		rec = *prior
-	} else if err := writeConceptApplyReceipt(receiptPath, rec); err != nil {
+	} else {
+		head, refusal := preflightConceptMerge(opts.Repo, trees, planned, opts.TargetSHA)
+		if refusal != nil {
+			return conceptRefusedReceipt(opts.TargetSHA, refusal.Code, refusal.Detail)
+		}
+		dirty, err := conceptWorktreeHits(opts.Repo, planned)
+		if err != nil {
+			return nil, err
+		}
+		if len(dirty) > 0 {
+			return conceptRefusedReceipt(opts.TargetSHA, RefuseDirtyOverlap, "planned path(s) have uncommitted edits: "+strings.Join(dirty, ", "))
+		}
+		rec = conceptApplyReceipt{Schema: ConceptApplyReceiptSchema, Status: conceptReceiptProgress, Digest: digest, Target: opts.TargetSHA, Head: head, Entries: entries}
+		if err := writeConceptApplyReceipt(receiptPath, rec); err != nil {
+			return nil, err
+		}
+	}
+
+	peers, err := conceptPeerPaths(opts.Repo, planned)
+	if err != nil {
 		return nil, err
+	}
+	peerBefore, err := snapshotFileBytes(opts.Repo, peers)
+	if err != nil {
+		return nil, fmt.Errorf("snapshot peer bytes: %w", err)
 	}
 
 	for i := range rec.Entries {
@@ -139,18 +175,54 @@ func applyConceptUnion(trees ConceptTreeIDs, resolutions []ConceptResolution, op
 		}
 	}
 
+	if rec.MergeCommit == "" {
+		merge, err := commitConceptMerge(opts.Repo, rec.Head, opts.TargetSHA, rec.Entries, data, opts.ReceiptDir)
+		if err != nil {
+			return nil, err
+		}
+		rec.MergeCommit = merge
+		if err := writeConceptApplyReceipt(receiptPath, rec); err != nil {
+			return nil, err
+		}
+	}
+
+	// Local readback: the merge commit must contain both the pre-apply HEAD and the
+	// target, and peer dirty bytes outside the plan must be unchanged.
+	contained := conceptIsAncestor(opts.Repo, rec.Head, rec.MergeCommit) && conceptIsAncestor(opts.Repo, opts.TargetSHA, rec.MergeCommit)
+	peerAfter, err := snapshotFileBytes(opts.Repo, peers)
+	if err != nil {
+		return nil, fmt.Errorf("snapshot peer bytes after apply: %w", err)
+	}
+	preserved := verifySnapshotsEqual(peerBefore, peerAfter)
+	receipt := &ExecutionReceipt{
+		Schema: ExecuteReceiptSchema, Status: ConceptStatusApplied, TargetSHA: opts.TargetSHA,
+		LocalCommitsContained: contained, PeerBytesPreserved: preserved, Pushed: false, NewHEAD: rec.MergeCommit,
+		Detail: fmt.Sprintf("%d path(s) merged into local commit %s (parents %s, %s); not published", len(rec.Entries), rec.MergeCommit, rec.Head, opts.TargetSHA),
+	}
+	if !contained {
+		receipt.Status = ExecuteStatusFailed
+		receipt.Reason = "LOCAL_COMMITS_NOT_CONTAINED"
+		receipt.Detail = "merge commit does not contain the pre-apply HEAD and the target"
+		return receipt, &ExecuteError{Reason: receipt.Reason, Detail: receipt.Detail}
+	}
+	if !preserved {
+		receipt.Status = ExecuteStatusFailed
+		receipt.Reason = "PEER_BYTES_CORRUPTED"
+		receipt.Detail = "peer dirty bytes were modified during the apply"
+		return receipt, &ExecuteError{Reason: receipt.Reason, Detail: receipt.Detail}
+	}
+
 	rec.Status = conceptReceiptComplete
 	if err := writeConceptApplyReceipt(receiptPath, rec); err != nil {
 		return nil, err
 	}
-	return &ExecutionReceipt{
-		Schema: ExecuteReceiptSchema, Status: ConceptStatusApplied, TargetSHA: opts.TargetSHA,
-		Detail: fmt.Sprintf("%d path(s) written to the worktree; no commit or publish performed", len(rec.Entries)),
-	}, nil
+	return receipt, nil
 }
 
-func conceptApplyRefused(opts conceptApplyOptions, code ConceptRefusalCode, detail string) *ExecutionReceipt {
-	return &ExecutionReceipt{Schema: ExecuteReceiptSchema, Status: ExecuteStatusRefused, TargetSHA: opts.TargetSHA, Reason: string(code), Detail: detail}
+// conceptRevOK reports whether a receipt revision is safe to hand to git: it must be
+// set and must not begin with a dash.
+func conceptRevOK(rev string) bool {
+	return rev != "" && !strings.HasPrefix(rev, "-")
 }
 
 // writeConceptPath writes or deletes one planned path inside the repository.
@@ -186,15 +258,31 @@ func readConceptApplyReceipt(path string) (*conceptApplyReceipt, error) {
 	return &rec, nil
 }
 
-// writeConceptApplyReceipt replaces the receipt atomically through a temp file.
+// writeConceptApplyReceipt replaces the receipt atomically. The temp file gets a unique
+// name in the receipt directory, so two writers or a leftover file cannot collide on a
+// fixed name.
 func writeConceptApplyReceipt(path string, rec conceptApplyReceipt) error {
 	b, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(b, '\n'), 0o644); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	tmp := f.Name()
+	if _, err := f.Write(append(b, '\n')); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }

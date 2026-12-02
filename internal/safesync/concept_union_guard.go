@@ -2,7 +2,9 @@ package safesync
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
+	"strings"
 )
 
 // conceptApplyOptions binds the executor's apply opt-in and receipt location. The
@@ -30,7 +32,7 @@ func (e *PacketExecutor) conceptApplyOptions() (*conceptApplyOptions, error) {
 // ConceptRefusal code. A clean plan is refused CONCEPT_APPLY_UNSUPPORTED unless the
 // operator opted in to apply. With the opt-in, the clean plan's bytes are written to
 // the worktree through applyConceptUnion, which keeps an interrupted-state receipt.
-func guardConceptUnion(in *ConceptUnionInput, targetSHA string, apply *conceptApplyOptions) (*ExecutionReceipt, error) {
+func guardConceptUnion(in *ConceptUnionInput, targetSHA string, apply *conceptApplyOptions, requiredWitnesses []string) (*ExecutionReceipt, error) {
 	if in == nil {
 		return nil, nil
 	}
@@ -45,6 +47,11 @@ func guardConceptUnion(in *ConceptUnionInput, targetSHA string, apply *conceptAp
 	if apply == nil || !apply.enabled {
 		return conceptRefusedReceipt(targetSHA, RefuseApplyUnsupported,
 			"clean concept union plan; writing it needs the explicit --concept-apply opt-in")
+	}
+	if len(requiredWitnesses) > 0 {
+		return conceptRefusedReceipt(targetSHA, RefuseVerificationDebt, fmt.Sprintf(
+			"packet requires witnesses %s that the concept apply path does not run; commit verification waivers are not wired into the safesync packet path, so nothing is written or pushed with unrun checks",
+			strings.Join(requiredWitnesses, ", ")))
 	}
 	opts := *apply
 	opts.TargetSHA = targetSHA

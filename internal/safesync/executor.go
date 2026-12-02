@@ -137,7 +137,7 @@ func (e *PacketExecutor) Execute(ctx context.Context, packet *ReconciliationPack
 	if err != nil {
 		return conceptRefusedReceipt(packet.TargetSHA, RefuseUnresolved, "concept apply receipt dir: "+err.Error())
 	}
-	if receipt, err := guardConceptUnion(e.opts.ConceptUnion, packet.TargetSHA, apply); receipt != nil || err != nil {
+	if receipt, err := guardConceptUnion(e.opts.ConceptUnion, packet.TargetSHA, apply, packet.RequiredWitnesses); receipt != nil || err != nil {
 		return receipt, err
 	}
 
