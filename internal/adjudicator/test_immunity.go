@@ -81,6 +81,61 @@ func resolveLane(ctx context.Context, p Policy, c *abi.ToolCall, args map[string
 	return ""
 }
 
+func isTicketLaneName(s string) bool {
+	lower := strings.ToLower(strings.TrimSpace(s))
+	return (strings.HasPrefix(lower, "ticket-") && len(lower) > len("ticket-")) ||
+		(strings.HasPrefix(lower, "issue-") && len(lower) > len("issue-"))
+}
+
+func normalizeTicketLane(raw string) string {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	if lower == "" {
+		return ""
+	}
+	if isTicketLaneName(lower) {
+		return lower
+	}
+	if strings.HasPrefix(lower, "#") && len(lower) > 1 {
+		return "issue-" + strings.TrimPrefix(lower, "#")
+	}
+	return "ticket-" + lower
+}
+
+// resolveTicketLane returns a host-designated ticket or issue lane identifier
+// (e.g. "ticket-2588", "issue-11448"), or "" if none is present. Model-supplied
+// args are never consulted.
+func resolveTicketLane(ctx context.Context, p Policy, c *abi.ToolCall, a *Adjudicator) string {
+	if c != nil && c.Meta != nil {
+		for _, k := range []string{"ticket_lane", "ticket_id", "ticket"} {
+			if v := normalizeTicketLane(c.Meta[k]); v != "" {
+				return v
+			}
+		}
+		for _, k := range []string{"lane", "session_lane", "work_lane", "task_lane"} {
+			if v := strings.TrimSpace(c.Meta[k]); isTicketLaneName(v) {
+				return strings.ToLower(v)
+			}
+		}
+	}
+	if l := strings.TrimSpace(LaneFromContext(ctx)); isTicketLaneName(l) {
+		return strings.ToLower(l)
+	}
+	if a != nil {
+		if s := a.devEdit.Load(); s != nil {
+			if isTicketLaneName(s.att.Lane) {
+				return strings.ToLower(strings.TrimSpace(s.att.Lane))
+			}
+			if issue := strings.TrimSpace(strings.TrimPrefix(s.att.Issue, "#")); issue != "" {
+				return "issue-" + strings.ToLower(issue)
+			}
+		}
+	}
+	if isTicketLaneName(p.Lane) {
+		return strings.ToLower(strings.TrimSpace(p.Lane))
+	}
+	return ""
+}
+
 // IsTestLane reports whether lane is explicitly designated as a test lane.
 func IsTestLane(lane string, p Policy) bool {
 	trimmed := strings.TrimSpace(lane)
@@ -428,12 +483,13 @@ func (a *Adjudicator) testImmunityVerdict(ctx context.Context, p Policy, c *abi.
 			if newTestFileAuthorshipExempt(lowerTool, args, target) {
 				// Pure authorship of a NEW Go test file cannot weaken an existing
 				// gating suite; admit it even under an implementation lane.
-				a.noteTestAuthorship(c, args, target)
+				a.noteTestAuthorshipWithContext(ctx, p, c, args, target)
 				continue
 			}
-			if a.sessionAuthoredTestEditExempt(c, lowerTool, args, target) {
-				// A test file this adjudicator admitted as new earlier in the trace,
-				// still holding the admitted content, is in-progress authorship.
+			if a.sessionAuthoredTestEditExemptWithContext(ctx, p, c, lowerTool, args, target) {
+				// A test file admitted as new earlier in the trace or within the
+				// same ticket lane, still holding the admitted content, is
+				// in-progress authorship.
 				continue
 			}
 			if a.devEditAttested(ctx, c, target) {

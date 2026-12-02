@@ -3,10 +3,12 @@ package adjudicator
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -28,8 +30,9 @@ const testAuthorshipLimit = 256
 const maxAlternateDepth = 4
 
 type testAuthorshipKey struct {
-	trace string
-	path  string
+	trace      string
+	ticketLane string
+	path       string
 }
 
 // testAuthorship is what this adjudicator itself admitted for one new test
@@ -64,7 +67,15 @@ func testAuthorshipPathKey(resolved string) string {
 // cannot be pinned (no trace, a path through a link, a missing parent
 // directory, a full ledger) records nothing.
 func (a *Adjudicator) noteTestAuthorship(c *abi.ToolCall, args map[string]any, target string) {
-	if a == nil || c == nil || c.TraceID == "" {
+	a.noteTestAuthorshipWithContext(context.Background(), Policy{}, c, args, target)
+}
+
+func (a *Adjudicator) noteTestAuthorshipWithContext(ctx context.Context, p Policy, c *abi.ToolCall, args map[string]any, target string) {
+	if a == nil || c == nil {
+		return
+	}
+	ticketLane := resolveTicketLane(ctx, p, c, a)
+	if c.TraceID == "" && ticketLane == "" {
 		return
 	}
 	content, ok := args["content"].(string)
@@ -88,15 +99,25 @@ func (a *Adjudicator) noteTestAuthorship(c *abi.ToolCall, args map[string]any, t
 	if !os.SameFile(dir, dir) {
 		return
 	}
-	key := testAuthorshipKey{trace: c.TraceID, path: testAuthorshipPathKey(resolved)}
-	if _, exists := a.testAuthored.Load(key); !exists {
-		if a.testAuthoredCount.Load() >= testAuthorshipLimit {
-			return
-		}
-		a.testAuthoredCount.Add(1)
-	}
+	pathKey := testAuthorshipPathKey(resolved)
 	digest := testContentDigest(content)
-	a.testAuthored.Store(key, testAuthorship{dir: dir, digests: [2][sha256.Size]byte{digest, digest}})
+	entry := testAuthorship{dir: dir, digests: [2][sha256.Size]byte{digest, digest}}
+	storeKey := func(key testAuthorshipKey) {
+		if _, exists := a.testAuthored.Load(key); !exists {
+			if a.testAuthoredCount.Load() >= testAuthorshipLimit {
+				return
+			}
+			a.testAuthoredCount.Add(1)
+		}
+		a.testAuthored.Store(key, entry)
+	}
+	if c.TraceID != "" {
+		storeKey(testAuthorshipKey{trace: c.TraceID, path: pathKey})
+	}
+	if ticketLane != "" {
+		storeKey(testAuthorshipKey{ticketLane: ticketLane, path: pathKey})
+		storeTicketAuthorship(resolved, ticketLane, pathKey, entry.digests)
+	}
 }
 
 func (a *Adjudicator) retireTestAuthorship(key testAuthorshipKey) {
@@ -130,6 +151,9 @@ func (a *Adjudicator) bindRelocationCopies(c *abi.ToolCall, copies []string) {
 		}
 		entry.bound = true
 		a.testAuthored.Store(key, entry)
+		if key.ticketLane != "" {
+			retireTicketAuthorship(key.path, key.ticketLane, key.path)
+		}
 		return true
 	})
 }
@@ -169,7 +193,15 @@ func (a *Adjudicator) resetTestAuthorship() {
 //   - the post-edit content must be reconstructable from unambiguous arguments
 //     and must not carry a vacuous-pass vector.
 func (a *Adjudicator) sessionAuthoredTestEditExempt(c *abi.ToolCall, lowerTool string, args map[string]any, target string) bool {
-	if a == nil || c == nil || c.TraceID == "" {
+	return a.sessionAuthoredTestEditExemptWithContext(context.Background(), Policy{}, c, lowerTool, args, target)
+}
+
+func (a *Adjudicator) sessionAuthoredTestEditExemptWithContext(ctx context.Context, p Policy, c *abi.ToolCall, lowerTool string, args map[string]any, target string) bool {
+	if a == nil || c == nil {
+		return false
+	}
+	ticketLane := resolveTicketLane(ctx, p, c, a)
+	if c.TraceID == "" && ticketLane == "" {
 		return false
 	}
 	if _, isCmd := commandArg(args); isCmd {
@@ -187,22 +219,43 @@ func (a *Adjudicator) sessionAuthoredTestEditExempt(c *abi.ToolCall, lowerTool s
 	if resolved == "" || !strings.HasSuffix(strings.ToLower(filepath.Base(resolved)), "_test.go") {
 		return false
 	}
-	key := testAuthorshipKey{trace: c.TraceID, path: testAuthorshipPathKey(resolved)}
-	v, found := a.testAuthored.Load(key)
-	if !found {
+	pathKey := testAuthorshipPathKey(resolved)
+	traceKey := testAuthorshipKey{trace: c.TraceID, path: pathKey}
+	ticketKey := testAuthorshipKey{ticketLane: ticketLane, path: pathKey}
+
+	var entry testAuthorship
+	var foundTrace, foundTicket, foundDisk bool
+	if c.TraceID != "" {
+		if v, ok := a.testAuthored.Load(traceKey); ok {
+			if e, typed := v.(testAuthorship); typed {
+				entry, foundTrace = e, true
+			}
+		}
+	}
+	if !foundTrace && ticketLane != "" {
+		if v, ok := a.testAuthored.Load(ticketKey); ok {
+			if e, typed := v.(testAuthorship); typed {
+				entry, foundTicket = e, true
+			}
+		} else if e, ok := loadTicketAuthorship(resolved, ticketLane, pathKey); ok {
+			entry, foundDisk = e, true
+		}
+	}
+	if !foundTrace && !foundTicket && !foundDisk {
 		return false
 	}
-	entry, typed := v.(testAuthorship)
-	if !typed || entry.bound {
+	if entry.bound {
 		return false
 	}
 	parent := filepath.Dir(resolved)
 	if !plainDirectoryChain(parent) {
 		return false
 	}
-	dir, err := os.Stat(parent)
-	if err != nil || !os.SameFile(entry.dir, dir) {
-		return false
+	if entry.dir != nil {
+		dir, err := os.Stat(parent)
+		if err != nil || !os.SameFile(entry.dir, dir) {
+			return false
+		}
 	}
 	info, err := os.Lstat(resolved)
 	if err != nil || !info.Mode().IsRegular() || info.Size() > maxAuthoredTestEditBytes {
@@ -214,7 +267,13 @@ func (a *Adjudicator) sessionAuthoredTestEditExempt(c *abi.ToolCall, lowerTool s
 	}
 	switch repositoryKnowledge(resolved, existing) {
 	case repoKnowsFile:
-		a.retireTestAuthorship(key)
+		if c.TraceID != "" {
+			a.retireTestAuthorship(traceKey)
+		}
+		if ticketLane != "" {
+			a.retireTestAuthorship(ticketKey)
+			retireTicketAuthorship(resolved, ticketLane, pathKey)
+		}
 		return false
 	case repoUnknown:
 		return false
@@ -232,8 +291,110 @@ func (a *Adjudicator) sessionAuthoredTestEditExempt(c *abi.ToolCall, lowerTool s
 	}
 	// The edit may fail to apply, so the content it replaces stays acceptable.
 	entry.digests = [2][sha256.Size]byte{current, testContentDigest(post)}
-	a.testAuthored.Store(key, entry)
+	if foundTrace {
+		a.testAuthored.Store(traceKey, entry)
+	}
+	if ticketLane != "" {
+		if foundTicket || foundDisk {
+			if entry.dir == nil {
+				if dir, err := os.Stat(parent); err == nil && dir.IsDir() {
+					entry.dir = dir
+				}
+			}
+			a.testAuthored.Store(ticketKey, entry)
+		}
+		storeTicketAuthorship(resolved, ticketLane, pathKey, entry.digests)
+	}
 	return true
+}
+
+type ticketAuthorshipRecord struct {
+	TicketLane string    `json:"ticket_lane"`
+	Path       string    `json:"path"`
+	Digests    [2]string `json:"digests"`
+}
+
+func enclosingGitDir(file string) (string, bool) {
+	dir := filepath.Dir(file)
+	for {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			indexPath, err := repositoryIndexPath(dir)
+			if err != nil {
+				return "", false
+			}
+			return filepath.Dir(indexPath), true
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", false
+		}
+		dir = parent
+	}
+}
+
+func ticketAuthorshipRecordPath(resolved, ticketLane, pathKey string) (string, bool) {
+	if ticketLane == "" || pathKey == "" {
+		return "", false
+	}
+	gitDir, ok := enclosingGitDir(resolved)
+	if !ok {
+		return "", false
+	}
+	sum := sha256.Sum256([]byte(ticketLane + "\x00" + pathKey))
+	return filepath.Join(gitDir, "fak-test-authorship", hex.EncodeToString(sum[:])+".json"), true
+}
+
+func storeTicketAuthorship(resolved, ticketLane, pathKey string, digests [2][sha256.Size]byte) {
+	recPath, ok := ticketAuthorshipRecordPath(resolved, ticketLane, pathKey)
+	if !ok {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(recPath), 0o755); err != nil {
+		return
+	}
+	rec := ticketAuthorshipRecord{
+		TicketLane: ticketLane,
+		Path:       pathKey,
+		Digests:    [2]string{hex.EncodeToString(digests[0][:]), hex.EncodeToString(digests[1][:])},
+	}
+	data, err := json.Marshal(rec)
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(recPath, data, 0o644)
+}
+
+func loadTicketAuthorship(resolved, ticketLane, pathKey string) (testAuthorship, bool) {
+	recPath, ok := ticketAuthorshipRecordPath(resolved, ticketLane, pathKey)
+	if !ok {
+		return testAuthorship{}, false
+	}
+	data, err := os.ReadFile(recPath)
+	if err != nil {
+		return testAuthorship{}, false
+	}
+	var rec ticketAuthorshipRecord
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return testAuthorship{}, false
+	}
+	if rec.TicketLane != ticketLane || rec.Path != pathKey {
+		return testAuthorship{}, false
+	}
+	var out testAuthorship
+	for i := 0; i < 2; i++ {
+		b, err := hex.DecodeString(rec.Digests[i])
+		if err != nil || len(b) != sha256.Size {
+			return testAuthorship{}, false
+		}
+		copy(out.digests[i][:], b)
+	}
+	return out, true
+}
+
+func retireTicketAuthorship(resolved, ticketLane, pathKey string) {
+	if recPath, ok := ticketAuthorshipRecordPath(resolved, ticketLane, pathKey); ok {
+		_ = os.Remove(recPath)
+	}
 }
 
 // testContentDigest hashes content exactly, apart from line-ending style.

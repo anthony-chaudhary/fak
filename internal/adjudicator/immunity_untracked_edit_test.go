@@ -417,3 +417,93 @@ func TestImmunityAuthoredEditFailsClosed(t *testing.T) {
 		t.Errorf("authored test after the run was reset: want TEST_TAMPER_REFUSED, got %v/%s", v.Kind, abi.ReasonName(v.Reason))
 	}
 }
+
+// TestImmunityAdmitsEditOfTicketLaneAuthoredTestFile covers fak-private#3922:
+// a new untracked *_test.go file authored in a prior session (or another trace)
+// within the same ticket lane may be strengthened by a subsequent typed edit in
+// that same ticket lane, while other ticket lanes, generic lanes without ticket
+// provenance, untrusted args["lane"] claims, unauthored files, and staged or
+// committed files stay refused.
+func TestImmunityAdmitsEditOfTicketLaneAuthoredTestFile(t *testing.T) {
+	root, _ := authoredProbeRepo(t)
+	a1 := New(testImmunityBasePolicy())
+	target := filepath.Join(root, "platform", "cadence", "ops_store_recover_test.go")
+	initialBody := "package cadence\n\nimport \"testing\"\n\nfunc TestOpsStoreRecover(t *testing.T) {\n\trep0 := 1\n}\n"
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	writeCall := authoredProbeCall(t, "trace-prior-session", "Write", map[string]any{
+		"file_path": filepath.ToSlash(target),
+		"content":   initialBody,
+	})
+	writeCall.Meta = map[string]string{"lane": "ticket-2588"}
+	if v := a1.Adjudicate(context.Background(), writeCall); v.Kind == abi.VerdictDeny {
+		t.Fatalf("new test file authorship in ticket lane must be admitted, got %v/%s", v.Kind, abi.ReasonName(v.Reason))
+	}
+	authoredProbeWrite(t, target, initialBody)
+
+	// Subsequent session (fresh Adjudicator, new TraceID) in the same ticket lane
+	// strengthens the assertion (fixes unused rep0).
+	a2 := New(testImmunityBasePolicy())
+	strengthen := authoredProbeEdit(t, "trace-followup-session", target, "\trep0 := 1\n", "\trep0 := 1\n\tif rep0 != 1 {\n\t\tt.Fatal(\"unexpected\")\n\t}\n")
+	strengthen.Meta = map[string]string{"lane": "ticket-2588"}
+	if v := a2.Adjudicate(context.Background(), strengthen); v.Kind == abi.VerdictDeny {
+		t.Fatalf("strengthening edit in same ticket lane across sessions must be admitted, got %v/%s", v.Kind, abi.ReasonName(v.Reason))
+	}
+
+	// Subagent in implementation lane carrying host-designated ticket metadata.
+	subagentEdit := authoredProbeEdit(t, "trace-subagent", target, "\trep0 := 1\n", "\trep0 := 1\n\tif rep0 == 0 {\n\t\tt.Fatal(\"zero\")\n\t}\n")
+	subagentEdit.Meta = map[string]string{"lane": "implementation", "ticket": "2588"}
+	if v := a2.Adjudicate(context.Background(), subagentEdit); v.Kind == abi.VerdictDeny {
+		t.Fatalf("strengthening edit with host ticket metadata in same ticket lane must be admitted, got %v/%s", v.Kind, abi.ReasonName(v.Reason))
+	}
+
+	// Unauthored untracked file on disk must stay refused even in a ticket lane.
+	foreign := filepath.Join(root, "platform", "cadence", "foreign_recover_test.go")
+	authoredProbeWrite(t, foreign, initialBody)
+
+	denied := map[string]*abi.ToolCall{
+		"different ticket lane": func() *abi.ToolCall {
+			c := authoredProbeEdit(t, "trace-other-ticket", target, "\trep0 := 1\n", "\trep0 := 2\n")
+			c.Meta = map[string]string{"lane": "ticket-9999"}
+			return c
+		}(),
+		"generic implementation lane without ticket": func() *abi.ToolCall {
+			c := authoredProbeEdit(t, "trace-impl-no-ticket", target, "\trep0 := 1\n", "\trep0 := 2\n")
+			c.Meta = map[string]string{"lane": "implementation"}
+			return c
+		}(),
+		"untrusted args lane claim": func() *abi.ToolCall {
+			c := authoredProbeCall(t, "trace-spoofed", "Edit", map[string]any{
+				"file_path":  filepath.ToSlash(target),
+				"old_string": "\trep0 := 1\n",
+				"new_string": "\trep0 := 2\n",
+				"lane":       "ticket-2588",
+			})
+			c.Meta = map[string]string{"lane": "implementation"}
+			return c
+		}(),
+		"unauthored untracked file in same ticket lane": func() *abi.ToolCall {
+			c := authoredProbeEdit(t, "trace-followup-session", foreign, "\trep0 := 1\n", "\trep0 := 2\n")
+			c.Meta = map[string]string{"lane": "ticket-2588"}
+			return c
+		}(),
+		"vacuous pass vector in same ticket lane": func() *abi.ToolCall {
+			c := authoredProbeEdit(t, "trace-followup-session", target, "\trep0 := 1\n", "\tos.Exit(0)\n")
+			c.Meta = map[string]string{"lane": "ticket-2588"}
+			return c
+		}(),
+	}
+	for name, c := range denied {
+		if v := a2.Adjudicate(context.Background(), c); !authoredProbeRefused(v) {
+			t.Errorf("%s: want TEST_TAMPER_REFUSED, got %v/%s", name, v.Kind, abi.ReasonName(v.Reason))
+		}
+	}
+
+	// Once staged, even the authoring ticket lane is refused for good.
+	authoredProbeGit(t, root, "add", "platform/cadence/ops_store_recover_test.go")
+	if v := a2.Adjudicate(context.Background(), strengthen); !authoredProbeRefused(v) {
+		t.Fatalf("staged test in same ticket lane: want TEST_TAMPER_REFUSED, got %v/%s", v.Kind, abi.ReasonName(v.Reason))
+	}
+}
