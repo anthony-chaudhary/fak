@@ -192,6 +192,7 @@ type AuditTranscriptRow struct {
 	schemaShapes                     map[string]auditShapeSet
 	fragmentDigest                   string
 	fragmentDigests                  map[string]struct{}
+	integrityFindings                []IntegrityFinding
 }
 
 // AuditBottleneckRow ranks sessions by exact accounted tokens. DominantBucket
@@ -265,6 +266,7 @@ type AuditSummaryRow struct {
 	AntigravityManageTaskStatusCalls    int                           `json:"antigravity_manage_task_status_calls,omitempty"`
 	AntigravityStaleBannerHits          int                           `json:"antigravity_stale_banner_hits,omitempty"`
 	AntigravitySpillOutputReads         int                           `json:"antigravity_spill_output_reads,omitempty"`
+	Integrity                           *IntegritySummary             `json:"integrity,omitempty"`
 }
 
 // AuditDeltaRow compares one higher-is-worse metric with a prior summary.
@@ -335,6 +337,7 @@ type AuditResult struct {
 	SchemaDrift       []AuditSchemaDriftRow `json:"schema_drift,omitempty"`
 	Refusals          []AuditRefusalRow     `json:"refusals,omitempty"`
 	ToolErrorFamilies []QwenToolErrorFamily `json:"tool_error_families,omitempty"`
+	Integrity         *IntegritySummary     `json:"integrity,omitempty"`
 	Partial           bool                  `json:"partial,omitempty"`
 }
 
@@ -478,6 +481,7 @@ func RunAudit(opts AuditOptions) (AuditResult, error) {
 	})
 	addAuditCanonicalRefusalDenominators(result.Denominators, canonicalRefusals)
 	result.Summary = summarizeAudit(result.Denominators, canonical, allHookDurations)
+	result.Integrity = result.Summary.Integrity
 	result.Summary.RefusedRecords = len(result.Refusals)
 	if opts.MinRecordCoveragePct > 0 {
 		result.Summary.RecordCoverage = auditRecordCoverage(result.Summary.Records, result.Refusals, opts.MinRecordCoveragePct, cancelErr != nil)
@@ -1227,6 +1231,7 @@ func summarizeAudit(denominators []AuditDenominatorRow, transcripts []AuditTrans
 		summary.PromptWriteFraction = &v
 	}
 	summary.HookP95MS = auditPercentile(hookDurations, 95)
+	summary.Integrity = summarizeAuditIntegrity(transcripts, IsAuditIntegrityEnabled())
 	return summary
 }
 

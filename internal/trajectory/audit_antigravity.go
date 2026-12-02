@@ -23,7 +23,7 @@ func parseAntigravityAuditRecord(record map[string]any, line int, rel string, st
 		}
 		observeAuditAssistantTurn(thinking, content, state)
 		parseAntigravityAuditUsage(record, line, rel, state, refusals)
-		parseAntigravityToolCalls(record["tool_calls"], state)
+		parseAntigravityToolCalls(record["tool_calls"], line, state)
 	case "CHECKPOINT":
 		state.repeatedFailuresAccumulated += auditRepeatedFailureCount(state.failureCounts)
 		state.failureCounts = map[string]int{}
@@ -59,6 +59,9 @@ func parseAntigravityAuditRecord(record map[string]any, line int, rel string, st
 		isErr := strings.TrimSpace(errText) != "" ||
 			strings.EqualFold(status, "ERROR") ||
 			auditPiNonzeroExit.MatchString(content)
+		if state.integrityEnabled {
+			state.integrity.observeToolResult(call, isErr && !auditAntigravityBenignNegative(call, content), content, line)
+		}
 		if isErr {
 			if auditAntigravityBenignNegative(call, content) {
 				state.row.ToolErrorsBenignNegative++
@@ -106,7 +109,7 @@ func parseAntigravityAuditUsage(record map[string]any, line int, rel string, sta
 	state.row.UsageRecords++
 }
 
-func parseAntigravityToolCalls(rawCalls any, state *auditParseState) {
+func parseAntigravityToolCalls(rawCalls any, line int, state *auditParseState) {
 	calls, _ := rawCalls.([]any)
 	for _, raw := range calls {
 		tc, _ := raw.(map[string]any)
@@ -119,6 +122,9 @@ func parseAntigravityToolCalls(rawCalls any, state *auditParseState) {
 		call := auditToolCall{name: name, args: args, target: target}
 		state.antigravityPendingCalls = append(state.antigravityPendingCalls, call)
 		state.row.ToolCalls++
+		if state.integrityEnabled {
+			state.integrity.observeToolCall(call.name, call.args, call.target, line)
+		}
 		observeAntigravityToolCallOverhead(name, tc["args"], &state.row)
 		if target != "" {
 			state.mutationCounts[target]++

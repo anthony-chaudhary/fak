@@ -42,6 +42,9 @@ func WriteAuditMarkdown(w io.Writer, result AuditResult) error {
 	if summary.DegenerateCycles > 0 {
 		fmt.Fprintf(&out, "- Degenerate repetition cycles: %d.\n", summary.DegenerateCycles)
 	}
+	if line := formatIntegritySummaryLine(summary.Integrity); line != "" {
+		out.WriteString(line)
+	}
 	fmt.Fprintf(&out, "- Repeated-failure semantics: `%s`; normalization: `%s`.\n", summary.RepeatedFailureSemantics, summary.RepeatedFailureNormalization)
 	fmt.Fprintf(&out, "- Distinct transcripts: %d; duplicate fragments: %d; empty-usage files: %d.\n", summary.DistinctTranscripts, summary.DuplicateFragments, summary.EmptyUsageFiles)
 	fmt.Fprintf(&out, "- Tool errors: %d/%d (%s); top-10 token concentration: %s.\n", summary.ToolErrors, summary.ToolCalls, auditPercent(summary.ToolErrorFraction), auditPercent(summary.TopTenTokenFraction))

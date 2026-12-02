@@ -412,6 +412,9 @@ func parseDSHAuditFile(path, rel string, denominator *AuditDenominatorRow) (Audi
 	models := map[string]struct{}{}
 	failureCounts := map[string]int{}
 	seenCalls := map[string]string{}
+	seenCallObjs := map[string]auditToolCall{}
+	integrityEnabled := IsAuditIntegrityEnabled()
+	integrity := newAuditIntegrityTracker()
 	hasher := sha256.New()
 
 	scanner := bufio.NewScanner(file)
@@ -466,12 +469,36 @@ func parseDSHAuditFile(path, rel string, denominator *AuditDenominatorRow) (Audi
 		}
 		if evType == "tool/call" || evType == "subagent/call" || evType == "trajectory/subcall" {
 			row.ToolCalls++
+			tName := parsed.resolveToolName()
 			if parsed.CallID != "" {
-				seenCalls[parsed.CallID] = parsed.resolveToolName()
+				seenCalls[parsed.CallID] = tName
+			}
+			if integrityEnabled {
+				rawArgs := parsed.Args
+				if rawArgs == nil {
+					rawArgs = parsed.Input
+				}
+				callObj := auditToolCall{name: tName, args: auditCanonicalArgs(rawArgs), target: auditMutationTarget(tName, rawArgs)}
+				if parsed.CallID != "" {
+					seenCallObjs[parsed.CallID] = callObj
+				}
+				integrity.observeToolCall(callObj.name, callObj.args, callObj.target, lineNum)
 			}
 		}
 		if evType == "tool/result" || evType == "subagent/result" {
-			if parsed.IsError || strings.EqualFold(parsed.Status, "error") || strings.TrimSpace(parsed.Error) != "" {
+			isErr := parsed.IsError || strings.EqualFold(parsed.Status, "error") || strings.TrimSpace(parsed.Error) != ""
+			if integrityEnabled {
+				callObj := seenCallObjs[parsed.CallID]
+				if callObj.name == "" {
+					callObj.name = parsed.resolveToolName()
+				}
+				outText := auditText(parsed.Content)
+				if strings.TrimSpace(outText) == "" {
+					outText = parsed.Error
+				}
+				integrity.observeToolResult(callObj, isErr, outText, lineNum)
+			}
+			if isErr {
 				row.ToolErrors++
 				toolName := parsed.resolveToolName()
 				if toolName == "" && parsed.CallID != "" {
@@ -496,6 +523,9 @@ func parseDSHAuditFile(path, rel string, denominator *AuditDenominatorRow) (Audi
 		if c >= 2 {
 			row.RepeatedFailures += c - 1
 		}
+	}
+	if integrityEnabled {
+		row.integrityFindings = integrity.finalize(AuditSourceDSH, row.TranscriptID)
 	}
 	row.fragmentDigest = hex.EncodeToString(hasher.Sum(nil))
 	return row, refusals, nil, nil, nil

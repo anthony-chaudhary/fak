@@ -71,6 +71,8 @@ type auditParseState struct {
 	seenCycleKeys                map[string]struct{}
 	degenerateCyclesCount        int
 	degenerateCycles             []AuditDegenerateCycle
+	integrityEnabled             bool
+	integrity                    auditIntegrityTracker
 }
 
 type auditCodexRawTokens struct {
@@ -101,15 +103,17 @@ func parseAuditFile(source, path, rel string, denominator *AuditDenominatorRow) 
 			Schema: AuditSchema, Kind: "session", Source: source,
 			TranscriptID: transcriptID, SourcePath: rel,
 		},
-		models:          map[string]struct{}{},
-		calls:           map[string]auditToolCall{},
-		seenCalls:       map[string]struct{}{},
-		failureCounts:   map[string]int{},
-		mutationCounts:  map[string]int{},
-		claudeUsageByID: map[string]AuditTokens{},
-		buildIdentity:   AuditBuildIdentity{Harness: source},
-		buildIdentities: map[AuditBuildIdentity]struct{}{},
-		schemaShapes:    map[string]auditShapeSet{},
+		models:           map[string]struct{}{},
+		calls:            map[string]auditToolCall{},
+		seenCalls:        map[string]struct{}{},
+		failureCounts:    map[string]int{},
+		mutationCounts:   map[string]int{},
+		claudeUsageByID:  map[string]AuditTokens{},
+		buildIdentity:    AuditBuildIdentity{Harness: source},
+		buildIdentities:  map[AuditBuildIdentity]struct{}{},
+		schemaShapes:     map[string]auditShapeSet{},
+		integrityEnabled: IsAuditIntegrityEnabled(),
+		integrity:        newAuditIntegrityTracker(),
 	}
 	var refusals []AuditRefusalRow
 	fragmentHasher := sha256.New()
@@ -228,6 +232,9 @@ func parseAuditFile(source, path, rel string, denominator *AuditDenominatorRow) 
 	state.row.TerminalFailureClasses = state.terminalFailureClasses
 	state.row.TerminalStallSeconds = state.terminalStallSeconds
 	state.row.TerminalStallDurationBuckets = state.terminalStallDurationBuckets
+	if state.integrityEnabled {
+		state.row.integrityFindings = state.integrity.finalize(source, state.row.TranscriptID)
+	}
 	return state.row, refusals, append([]int64(nil), state.hookDurations...), append([]QwenToolErrorEvent(nil), state.toolErrorEvents...), nil
 }
 
@@ -330,6 +337,9 @@ func parseClaudeToolCalls(content any, line int, state *auditParseState) {
 		call := auditToolCall{name: name, args: auditCanonicalJSON(args), target: auditMutationTarget(name, args)}
 		state.calls[id] = call
 		state.row.ToolCalls++
+		if state.integrityEnabled {
+			state.integrity.observeToolCall(call.name, call.args, call.target, line)
+		}
 		if call.target != "" {
 			state.mutationCounts[call.target]++
 			auditAppendMutationEvent(state, call.target, QwenMutationWrite)
@@ -350,6 +360,9 @@ func parseClaudeToolResults(content any, line int, state *auditParseState) {
 		if auditExpectedWaitTimeout(call, block["content"]) {
 			state.row.ExpectedWaitTimeouts++
 			continue
+		}
+		if state.integrityEnabled {
+			state.integrity.observeToolResult(call, isError, auditText(block["content"]), line)
 		}
 		if !isError {
 			if call.target == "" {
@@ -645,6 +658,9 @@ func parseCodexResponseItem(payload map[string]any, line int, rel string, state 
 		call := auditToolCall{name: name, args: auditCanonicalArgs(args), target: auditMutationTarget(name, args)}
 		state.calls[id] = call
 		state.row.ToolCalls++
+		if state.integrityEnabled {
+			state.integrity.observeToolCall(call.name, call.args, call.target, line)
+		}
 		if call.target != "" {
 			state.mutationCounts[call.target]++
 			auditAppendMutationEvent(state, call.target, QwenMutationWrite)
@@ -656,7 +672,11 @@ func parseCodexResponseItem(payload map[string]any, line int, rel string, state 
 			state.row.ExpectedWaitTimeouts++
 			return
 		}
-		if !auditOutputIsError(payload["output"]) {
+		isErr := auditOutputIsError(payload["output"])
+		if state.integrityEnabled {
+			state.integrity.observeToolResult(call, isErr, auditText(payload["output"]), line)
+		}
+		if !isErr {
 			if call.target == "" {
 				auditAppendMutationEvent(state, "", QwenMutationWitness)
 			}
@@ -1115,6 +1135,9 @@ func parsePiToolCalls(content any, envelopeID any, line int, state *auditParseSt
 		call := auditToolCall{name: name, args: auditCanonicalArgs(block["arguments"]), target: auditMutationTarget(name, block["arguments"])}
 		state.calls[id] = call
 		state.row.ToolCalls++
+		if state.integrityEnabled {
+			state.integrity.observeToolCall(call.name, call.args, call.target, line)
+		}
 		if call.target != "" {
 			state.mutationCounts[call.target]++
 			auditAppendMutationEvent(state, call.target, QwenMutationWrite)
@@ -1130,6 +1153,9 @@ func parsePiToolResult(message map[string]any, line int, state *auditParseState)
 	call := state.calls[callID]
 	if call.name == "" && toolName != "" {
 		call.name = toolName
+	}
+	if state.integrityEnabled {
+		state.integrity.observeToolResult(call, isError && !auditPiBenignNegative(call, content), content, line)
 	}
 	if isError {
 		if auditPiBenignNegative(call, content) {
