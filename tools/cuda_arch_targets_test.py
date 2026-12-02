@@ -15,11 +15,14 @@ def test_blackwell_arches_are_first_class_single_arch_targets():
     assert "\nCUDA_BUILD ?= $(GO) run ./cmd/fak-dev build-cuda\n" in makefile
     # Native dispatch must bind each explicit architecture to its own target;
     # matching an option elsewhere in the Makefile would hide a wrong-arch build.
-    for arch in ("sm_100", "sm_103", "sm_120"):
+    # sm_120 dispatches its family-suffixed image: plain sm_120 compiles the FP4 kernels
+    # empty. sm_100/sm_103 stay plain (sm_100f needs the CUDA 13.0 floor; the 12.9 images lack it).
+    dispatch = {"sm_100": "sm_100", "sm_103": "sm_103", "sm_120": "sm_120f"}
+    for arch, built in dispatch.items():
         assert arch in arches, f"{arch} missing from declared CUDA architectures"
         target = f"cuda-build-{arch.replace('_', '')}"
-        recipe = f"\n{target}:\n\t$(CUDA_BUILD) build --arch={arch} $(CUDA_BUILD_FLAGS)\n"
-        assert recipe in makefile, f"{target} must dispatch --arch={arch} through CUDA_BUILD"
+        recipe = f"\n{target}:\n\t$(CUDA_BUILD) build --arch={built} $(CUDA_BUILD_FLAGS)\n"
+        assert recipe in makefile, f"{target} must dispatch --arch={built} through CUDA_BUILD"
 
 
 def test_build_entry_points_validate_the_declared_arch_set():

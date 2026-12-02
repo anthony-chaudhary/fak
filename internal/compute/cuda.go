@@ -13,7 +13,9 @@
 // seam that carries data, never trust.
 //
 // Build (WSL, no sudo; see fak-dev build-cuda legacy):
-//   nvcc -O3 -arch=sm_89 -c cuda_kernels.cu -o cuda_kernels.o
+//   nvcc -O3 -gencode arch=compute_120f,code=sm_120f -c cuda_kernels.cu -o cuda_kernels.o
+//   (Blackwell consumer; use -gencode arch=compute_89,code=sm_89 on Ada. Plain
+//   -arch=sm_120 compiles the FP4/NVFP4 kernels empty. sm_120f needs CUDA 12.9+.)
 //   ar rcs libfakcuda.a cuda_kernels.o
 //   CGO_CFLAGS="-I$CUDA_HOME/include" \
 //   CGO_LDFLAGS="-L$PWD -L$CUDA_HOME/lib64 -Wl,-rpath,$CUDA_HOME/lib64 -Wl,-rpath,/usr/lib/wsl/lib" \

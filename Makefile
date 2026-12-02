@@ -702,12 +702,14 @@ cuda-build-sm100:
 cuda-build-sm103:
 	$(CUDA_BUILD) build --arch=sm_103 $(CUDA_BUILD_FLAGS)
 
+# Blackwell consumer / SM12x (RTX 50-series, DGX Spark). cuda-build-sm120 is the
+# production Blackwell recipe and MUST carry the family suffix: a plain -arch=sm_120
+# compiles the sm_120a/sm_120f-only NVFP4 and FP4 MMA kernels as EMPTY bodies (the
+# V41_FP4_NATIVE guard), so it silently ships without native FP4 tensor-core code.
+# sm_120f needs CUDA 12.9+; use cuda-build-sm120a on CUDA 12.8.
 cuda-build-sm120:
-	$(CUDA_BUILD) build --arch=sm_120 $(CUDA_BUILD_FLAGS)
+	$(CUDA_BUILD) build --arch=sm_120f $(CUDA_BUILD_FLAGS)
 
-# Blackwell consumer / SM12x (RTX 50-series, DGX Spark) family-specific build:
-# enables native NVFP4 W4A4 prefill kernels (CUDA 12.9+); plain sm_120 silently
-# falls back to int8 prefill. Use cuda-build-sm120a on CUDA 12.8.
 cuda-build-sm120f:
 	$(CUDA_BUILD) build --arch=sm_120f $(CUDA_BUILD_FLAGS)
 
