@@ -54,6 +54,23 @@ type InstallIdentity struct {
 	Artifacts                []ArtifactRecord `json:"slots"`
 }
 
+const installIdentityRecoverySchema = "fak.selfinstall.identity-recovery/v1"
+
+// IdentityRecoveryReceipt records the exact local bytes quarantined by an
+// explicit recovery. It deliberately carries no source revision or version
+// claim: malformed identity metadata is not trusted for either.
+type IdentityRecoveryReceipt struct {
+	Schema         string `json:"schema"`
+	Target         string `json:"target"`
+	Sidecar        string `json:"sidecar"`
+	QuarantinePath string `json:"quarantine_path"`
+	TargetSHA256   string `json:"target_sha256"`
+	SidecarSHA256  string `json:"sidecar_sha256"`
+	Outcome        string `json:"outcome"`
+}
+
+var moveIdentityQuarantine = moveIdentityQuarantineNoReplace
+
 // IdentityStatePath is owned by selfinstall and stays beside the binary whose identity it
 // describes. This keeps independently installed copies from sharing ambiguous activation state.
 func IdentityStatePath(target string) string {
@@ -91,6 +108,65 @@ func ReadInstallIdentity(path string) (InstallIdentity, error) {
 		return InstallIdentity{}, err
 	}
 	return state, nil
+}
+
+// RecoverInstallIdentity quarantines only a malformed identity sidecar. The
+// caller must hold the normal self-update lock. A private, uniquely created
+// directory beside the sidecar keeps the move on one volume. The platform
+// primitive performs one atomic rename with replacement disabled. The
+// installed target is read only.
+func RecoverInstallIdentity(target string) (IdentityRecoveryReceipt, error) {
+	target = filepath.Clean(strings.TrimSpace(target))
+	if target == "." || target == "" {
+		return IdentityRecoveryReceipt{}, fmt.Errorf("identity recovery target is required")
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		return IdentityRecoveryReceipt{}, fmt.Errorf("identity recovery target: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return IdentityRecoveryReceipt{}, fmt.Errorf("identity recovery target is not a regular file")
+	}
+	targetDigest, _, err := fileSHA256(target)
+	if err != nil {
+		return IdentityRecoveryReceipt{}, fmt.Errorf("identity recovery target hash: %w", err)
+	}
+
+	sidecar := IdentityStatePath(target)
+	body, err := os.ReadFile(sidecar)
+	if err != nil {
+		return IdentityRecoveryReceipt{}, fmt.Errorf("identity recovery sidecar: %w", err)
+	}
+	var state InstallIdentity
+	decodeErr := json.Unmarshal(body, &state)
+	if decodeErr == nil {
+		decodeErr = validateInstallIdentity(state)
+	}
+	if decodeErr == nil {
+		return IdentityRecoveryReceipt{}, fmt.Errorf("identity recovery refused: install identity is healthy")
+	}
+
+	quarantineDir, err := os.MkdirTemp(filepath.Dir(sidecar), "."+filepath.Base(sidecar)+".quarantine-")
+	if err != nil {
+		return IdentityRecoveryReceipt{}, fmt.Errorf("identity recovery create quarantine: %w", err)
+	}
+	quarantinePath := filepath.Join(quarantineDir, filepath.Base(sidecar))
+	if err := moveIdentityQuarantine(sidecar, quarantinePath); err != nil {
+		_ = os.Remove(quarantineDir)
+		if errors.Is(err, os.ErrExist) {
+			return IdentityRecoveryReceipt{}, fmt.Errorf("identity recovery quarantine collision: %w", err)
+		}
+		return IdentityRecoveryReceipt{}, fmt.Errorf("identity recovery publish quarantine: %w", err)
+	}
+	return IdentityRecoveryReceipt{
+		Schema:         installIdentityRecoverySchema,
+		Target:         target,
+		Sidecar:        sidecar,
+		QuarantinePath: quarantinePath,
+		TargetSHA256:   targetDigest,
+		SidecarSHA256:  digestBytes(body),
+		Outcome:        "quarantined",
+	}, nil
 }
 
 // AdvanceInstallIdentity persists one verified selection. MetadataGeneration advances on

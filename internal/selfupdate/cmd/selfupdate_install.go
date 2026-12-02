@@ -42,6 +42,14 @@ func performSelfUpdate(repoRoot, headRev string, target *string, companionPaths 
 		fmt.Fprintln(os.Stderr, "self-update: lock error:", lerr)
 		os.Exit(1)
 	}
+	identityPath := selfinstall.IdentityStatePath(installTarget)
+	priorIdentity, identityErr := selfinstall.ReadInstallIdentity(identityPath)
+	if identityErr != nil {
+		detail := "identity: " + identityErr.Error()
+		emitSelfUpdateOutcome(outcomeGateFailed, installTarget, detail)
+		release()
+		os.Exit(1)
+	}
 	defer release()
 
 	// Build from a PRISTINE detached selected-commit checkout, never the live (peer-dirty)
@@ -233,14 +241,6 @@ func performSelfUpdate(repoRoot, headRev string, target *string, companionPaths 
 		if candidateEphemeral {
 			_ = os.Remove(candidate)
 		}
-	}
-	identityPath := selfinstall.IdentityStatePath(installTarget)
-	priorIdentity, identityErr := selfinstall.ReadInstallIdentity(identityPath)
-	if identityErr != nil {
-		detail := "identity: " + identityErr.Error()
-		emitSelfUpdateOutcome(outcomeGateFailed, installTarget, detail)
-		cleanupAttempt()
-		os.Exit(1)
 	}
 	primaryEqual, identityErr := selfinstall.ArtifactsEqual(candidate, installTarget)
 	if identityErr != nil {

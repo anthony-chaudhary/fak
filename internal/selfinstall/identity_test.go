@@ -1,11 +1,124 @@
 package selfinstall
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestIdentityRecoveryQuarantinesMalformedStateAndPreservesTarget(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "fak")
+	targetBody := []byte("installed target bytes")
+	if err := os.WriteFile(target, targetBody, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sidecar := IdentityStatePath(target)
+	malformed := InstallIdentity{
+		Schema: installIdentitySchema, MetadataGeneration: 1,
+		SelectedSourceCommit: "abc123", BuildInputDigest: buildInputDigest([]byte("inputs")),
+		ArtifactDigest: digestBytes(targetBody), AppVersion: "1.0.0", CurrentDigest: digestBytes(targetBody),
+		Artifacts: []ArtifactRecord{{ID: digestBytes([]byte("different slot id")), Path: target,
+			ArtifactSourceCommit: cacheTestCommitA, ArtifactDigest: digestBytes(targetBody),
+			ArtifactSize: int64(len(targetBody)), AppVersion: "1.0.0"}},
+	}
+	raw, err := json.Marshal(malformed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sidecar, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	receipt, err := RecoverInstallIdentity(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if receipt.Schema != installIdentityRecoverySchema || receipt.Outcome != "quarantined" ||
+		receipt.Target != target || receipt.Sidecar != sidecar || receipt.TargetSHA256 != digestBytes(targetBody) ||
+		receipt.SidecarSHA256 != digestBytes(raw) || filepath.Dir(receipt.QuarantinePath) == filepath.Dir(sidecar) {
+		t.Fatalf("recovery receipt = %+v", receipt)
+	}
+	if _, err := os.Stat(sidecar); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("sidecar remains after recovery: %v", err)
+	}
+	if got, err := os.ReadFile(receipt.QuarantinePath); err != nil || !bytes.Equal(got, raw) {
+		t.Fatalf("quarantine bytes = %q, %v", got, err)
+	}
+	if got, err := os.ReadFile(target); err != nil || !bytes.Equal(got, targetBody) {
+		t.Fatalf("target changed = %q, %v", got, err)
+	}
+	if state, err := ReadInstallIdentity(sidecar); err != nil || state.Schema != "" {
+		t.Fatalf("recovered identity should read as absent: %+v, %v", state, err)
+	}
+	next, err := AdvanceInstallIdentity(sidecar, InstallIdentity{}, StateUpdate{
+		SelectedSourceCommit: cacheTestCommitA, ArtifactSourceCommit: cacheTestCommitA,
+		BuildInputDigest: buildInputDigest([]byte("next inputs")), ArtifactDigest: digestBytes(targetBody),
+		ArtifactSize: int64(len(targetBody)), AppVersion: "2.0.0",
+	}, target, filepath.Join(dir, "prior"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	regenerated, err := ReadInstallIdentity(sidecar)
+	if err != nil || regenerated.Schema != installIdentitySchema || regenerated.CurrentDigest != next.CurrentDigest {
+		t.Fatalf("regenerated identity = %+v, %v", regenerated, err)
+	}
+}
+
+func TestIdentityRecoveryQuarantineCollisionPreservesState(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "fak")
+	if err := os.WriteFile(target, []byte("target"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sidecar := IdentityStatePath(target)
+	malformed := []byte("{malformed")
+	if err := os.WriteFile(sidecar, malformed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prior := moveIdentityQuarantine
+	moveIdentityQuarantine = func(_, _ string) error { return os.ErrExist }
+	t.Cleanup(func() { moveIdentityQuarantine = prior })
+	if _, err := RecoverInstallIdentity(target); err == nil || !strings.Contains(err.Error(), "collision") {
+		t.Fatalf("collision error = %v", err)
+	}
+	got, err := os.ReadFile(sidecar)
+	if err != nil || !bytes.Equal(got, malformed) {
+		t.Fatalf("collision changed sidecar = %q, %v", got, err)
+	}
+}
+
+func TestIdentityRecoveryRefusesHealthyAndMissingState(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "fak")
+	body := []byte("installed target bytes")
+	if err := os.WriteFile(target, body, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RecoverInstallIdentity(target); err == nil || !strings.Contains(err.Error(), "sidecar") {
+		t.Fatalf("missing sidecar error = %v", err)
+	}
+	statePath := IdentityStatePath(target)
+	if _, err := AdvanceInstallIdentity(statePath, InstallIdentity{}, StateUpdate{
+		SelectedSourceCommit: cacheTestCommitA, ArtifactSourceCommit: cacheTestCommitA,
+		BuildInputDigest: buildInputDigest([]byte("inputs")), ArtifactDigest: digestBytes(body),
+		ArtifactSize: int64(len(body)), AppVersion: "1.0.0",
+	}, target, filepath.Join(dir, "prior"), true); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(statePath)
+	if _, err := RecoverInstallIdentity(target); err == nil || !strings.Contains(err.Error(), "healthy") {
+		t.Fatalf("healthy identity error = %v", err)
+	}
+	after, err := os.ReadFile(statePath)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("healthy identity changed: %v", err)
+	}
+}
 
 func TestAdvanceInstallIdentityPersistsCanonicalBuildInputDigest(t *testing.T) {
 	dir := t.TempDir()

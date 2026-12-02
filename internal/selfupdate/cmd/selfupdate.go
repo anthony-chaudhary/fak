@@ -77,6 +77,7 @@ func Run(argv []string) {
 	sourceRef := fs.String("ref", "origin/main", "origin branch or tag to build (mutually exclusive with --revision)")
 	sourceRevision := fs.String("revision", "", "full 40-hex source commit to build (mutually exclusive with --ref)")
 	buildGC := fs.Bool("build-gc", false, "plan stale self-update build-worktree GC and exit (JSON; dry-run by default)")
+	recoverIdentity := fs.Bool("recover-identity", false, "quarantine malformed install identity under the normal self-update lock and exit (JSON)")
 	applyBuildGC := fs.Bool("apply", false, "apply --build-gc removals after conservative revalidation")
 	manifestURL := fs.String("manifest-url", "", "opt in to signed conditional update selection from this HTTPS endpoint")
 	manifestID := fs.String("manifest-id", "fak-stable", "expected signed manifest identity")
@@ -120,6 +121,37 @@ func Run(argv []string) {
 	setSelfUpdateVerbose(isVerbose)
 	beginSelfUpdateOutput(*jsonMode)
 	defer clearSelfUpdateProgressBar()
+	if *recoverIdentity {
+		conflicting := false
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "recover-identity", "target", "json", "verbose", "v":
+			default:
+				conflicting = true
+			}
+		})
+		if conflicting || fs.NArg() != 0 {
+			fmt.Fprintln(os.Stderr, "self-update: --recover-identity is an exclusive operation")
+			os.Exit(2)
+		}
+		installTarget := installTargetOr(*target)
+		release, err := selfinstall.TrySingleFlight("")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "self-update: identity recovery lock:", err)
+			os.Exit(1)
+		}
+		defer release()
+		receipt, err := selfinstall.RecoverInstallIdentity(installTarget)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "self-update:", err)
+			os.Exit(1)
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(receipt); err != nil {
+			fmt.Fprintln(os.Stderr, "self-update: encode identity recovery receipt:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	sourceOptions, sourceErr := selfUpdateSourceFlags(fs, *sourceRef, *sourceRevision, *installer, os.Getenv("FAK_SELF_UPDATE_INSTALLER"))
 	if sourceErr != nil {
 		fmt.Fprintln(os.Stderr, "self-update:", sourceErr)
@@ -155,6 +187,17 @@ func Run(argv []string) {
 			fmt.Fprintln(os.Stderr, "self-update: PIN_SKEW —", why)
 			emitSelfUpdateOutcome(outcomePinSkew, *pinnedBin, why)
 			os.Exit(2)
+		}
+	}
+
+	// Reject malformed local identity after scheduled-task provenance is proved,
+	// but before fetching or materializing any source. The locked preflight in
+	// performSelfUpdate repeats this read so a later change still fails closed.
+	if !*check {
+		if _, err := selfinstall.ReadInstallIdentity(selfinstall.IdentityStatePath(installTargetOr(*target))); err != nil {
+			detail := "identity: " + err.Error()
+			emitSelfUpdateOutcome(outcomeGateFailed, installTargetOr(*target), detail)
+			os.Exit(1)
 		}
 	}
 
