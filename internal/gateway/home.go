@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"html/template"
 	"net/http"
-	"path/filepath"
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/gatewayusageledger"
+	"github.com/anthony-chaudhary/fak/internal/runtimestate"
 )
 
 // homePageTemplate is self-contained so the gateway origin stays useful without
@@ -54,14 +54,24 @@ type homePageData struct {
 	RichDashboards          []richDashboardLink
 }
 
-var dashboardUsageLedgerPath = filepath.Join(".fak", "nightrun", "gateway-usage.jsonl")
+// dashboardUsageLedgerPath overrides the resolved gateway usage ledger. Empty
+// means resolve through internal/runtimestate; it is never a cwd-relative path.
+var dashboardUsageLedgerPath = ""
 
 func recordDashboardAdoption(event string) {
 	row, err := gatewayusageledger.DashboardEventRow(event, time.Now())
 	if err != nil {
 		return
 	}
-	_ = gatewayusageledger.Append(dashboardUsageLedgerPath, row)
+	path := dashboardUsageLedgerPath
+	if path == "" {
+		resolved, err := runtimestate.Join(gatewayusageledger.DefaultLedgerRel)
+		if err != nil {
+			return // runtime-state root unresolved: refuse the write rather than fall back to cwd
+		}
+		path = resolved
+	}
+	_ = gatewayusageledger.Append(path, row)
 }
 
 func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {

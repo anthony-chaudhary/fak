@@ -247,6 +247,27 @@ func TestDashboardRoutesAppendPrivacySafeUsageRows(t *testing.T) {
 	}
 }
 
+// TestRecordDashboardAdoptionNeverWritesUnderCwd pins the no-cwd-writes rule for
+// the gateway usage ledger: with no test override and no runtime-state root, the
+// writer must refuse rather than create .fak under the working directory.
+// fak-test:runtime fast est=20ms
+func TestRecordDashboardAdoptionNeverWritesUnderCwd(t *testing.T) {
+	prior := dashboardUsageLedgerPath
+	dashboardUsageLedgerPath = ""
+	t.Cleanup(func() { dashboardUsageLedgerPath = prior })
+	t.Setenv("FAK_LEDGER_ROOT", "")
+	t.Setenv("FAK_WORKSPACE_ROOT", "")
+
+	cwd := t.TempDir() // no go.mod ancestor: the resolver must refuse
+	t.Chdir(cwd)
+
+	recordDashboardAdoption("dashboard_lightweight_open")
+
+	if _, err := os.Stat(filepath.Join(cwd, ".fak")); !os.IsNotExist(err) {
+		t.Fatalf("gateway usage ledger wrote under cwd %s: stat err=%v", cwd, err)
+	}
+}
+
 // fak-test:runtime fast est=20ms
 func TestGatewayHomepageRouterPanelSurfacesTemplateRejections(t *testing.T) {
 	s, err := New(Config{EngineID: "mock", Model: "demo-model", Provider: "openai", VDSO: true})

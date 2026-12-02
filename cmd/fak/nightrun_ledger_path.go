@@ -4,9 +4,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/anthony-chaudhary/fak/internal/runtimestate"
 )
 
-const ledgerRootEnv = "FAK_LEDGER_ROOT"
+const ledgerRootEnv = runtimestate.LedgerRootEnv
 
 // nightrunLedgerPath anchors a repo-relative live-ledger constant to the primary
 // checkout, even when fak is running from a linked worker worktree. Linked
@@ -14,55 +16,29 @@ const ledgerRootEnv = "FAK_LEDGER_ROOT"
 // directory prevents each worker from forking an append-only ledger that would
 // later collide at the land seam (#3208).
 //
-// FAK_LEDGER_ROOT is the explicit control-plane override. Without it, the linked
-// worktree's .git/commondir metadata identifies the primary checkout without a
-// subprocess on this hot append path. If neither is available we retain the
-// historical repoRoot() behavior, including hermetic executions outside Git.
+// Resolution lives in internal/runtimestate and has no cwd fallback. When the
+// runtime-state root cannot be resolved this returns "" so the writer fails
+// closed: os.OpenFile("") errors instead of appending to a cwd-relative file.
+// Writers that need a typed refusal call runtimestate.Join directly.
 func nightrunLedgerPath(rel string) string {
-	p := filepath.Join(nightrunLedgerRoot(repoRoot()), filepath.FromSlash(rel))
-	if dir := filepath.Dir(p); dir != "" && dir != "." {
-		_ = os.MkdirAll(dir, 0o755)
+	p, err := runtimestate.Join(rel)
+	if err != nil {
+		return ""
 	}
 	return p
 }
 
+// nightrunLedgerRoot resolves the ledger root for an explicit local checkout.
+// It honours FAK_LEDGER_ROOT and FAK_WORKSPACE_ROOT first, then maps a linked
+// worktree to its primary checkout.
 func nightrunLedgerRoot(localRoot string) string {
 	if explicit := strings.TrimSpace(os.Getenv(ledgerRootEnv)); explicit != "" && filepath.IsAbs(explicit) {
 		return filepath.Clean(explicit)
 	}
-	if ws := strings.TrimSpace(os.Getenv("FAK_WORKSPACE_ROOT")); ws != "" && filepath.IsAbs(ws) {
+	if ws := strings.TrimSpace(os.Getenv(runtimestate.WorkspaceRootEnv)); ws != "" && filepath.IsAbs(ws) {
 		if _, err := os.Stat(filepath.Join(ws, "go.mod")); err == nil {
 			return filepath.Clean(ws)
 		}
 	}
-	localRoot = filepath.Clean(localRoot)
-	gitMarker := filepath.Join(localRoot, ".git")
-	if info, err := os.Stat(gitMarker); err == nil && info.IsDir() {
-		return localRoot // the primary checkout already owns the common directory
-	}
-	marker, err := os.ReadFile(gitMarker)
-	if err != nil {
-		return localRoot
-	}
-	gitDirText := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(marker)), "gitdir:"))
-	if gitDirText == "" {
-		return localRoot
-	}
-	gitDir := gitDirText
-	if !filepath.IsAbs(gitDir) {
-		gitDir = filepath.Join(localRoot, gitDir)
-	}
-	commonText, err := os.ReadFile(filepath.Join(filepath.Clean(gitDir), "commondir"))
-	if err != nil {
-		return localRoot
-	}
-	common := strings.TrimSpace(string(commonText))
-	if !filepath.IsAbs(common) {
-		common = filepath.Join(gitDir, common)
-	}
-	common = filepath.Clean(common)
-	if filepath.Base(common) != ".git" {
-		return localRoot
-	}
-	return filepath.Dir(common)
+	return runtimestate.PrimaryCheckout(localRoot)
 }

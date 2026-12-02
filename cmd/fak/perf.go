@@ -22,6 +22,7 @@ import (
 
 	"github.com/anthony-chaudhary/fak/internal/gateway"
 	"github.com/anthony-chaudhary/fak/internal/perfledger"
+	"github.com/anthony-chaudhary/fak/internal/runtimestate"
 )
 
 type perfLedgerSkipReason string
@@ -175,20 +176,12 @@ func perfLedgerDefaultPath() string {
 // state/workspace root is authoritative. Unlike repoRoot, it never treats an
 // arbitrary process cwd as a repository when discovery fails.
 func resolveServePerfLedgerDefaultPath() (string, error) {
-	root := ""
-	if explicit := strings.TrimSpace(os.Getenv(ledgerRootEnv)); filepath.IsAbs(explicit) {
-		root = filepath.Clean(explicit)
-	} else if workspace := strings.TrimSpace(os.Getenv("FAK_WORKSPACE_ROOT")); filepath.IsAbs(workspace) {
-		if _, err := os.Stat(filepath.Join(workspace, "go.mod")); err == nil {
-			root = filepath.Clean(workspace)
-		}
-	}
-	if root == "" {
-		workspace := resolveRoot("")
-		if workspace == "" {
-			return "", &perfLedgerSkipDiagnostic{Reason: perfLedgerSkipStateRootUnavailable}
-		}
-		root = nightrunLedgerRoot(workspace)
+	// runtimestate.WriterRoot owns the resolution order (FAK_LEDGER_ROOT, then
+	// FAK_WORKSPACE_ROOT, then the go.mod ancestor mapped to the primary checkout)
+	// and never returns a bare cwd or a git-probe fallback.
+	root, err := runtimestate.WriterRoot()
+	if err != nil {
+		return "", &perfLedgerSkipDiagnostic{Reason: perfLedgerSkipStateRootUnavailable, Err: err}
 	}
 	path := filepath.Join(root, filepath.FromSlash(perfledger.DefaultLedgerRel))
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -210,6 +203,8 @@ func installServePerfLedger(srv *gateway.Server, flagPath string, stderr io.Writ
 		var err error
 		path, err = resolveServePerfLedgerDefaultPath()
 		if err != nil {
+			// Runtime-state root unresolved: keep the ring memory-only rather than
+			// open a writer on a cwd-relative or empty path.
 			fmt.Fprintf(stderr, "fak: %v (non-fatal)\n", err)
 			return func() {}
 		}
