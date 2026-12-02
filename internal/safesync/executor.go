@@ -74,6 +74,13 @@ type ExecuteOptions struct {
 	// ConceptUnion, when set, is planned read-only before any write and refuses
 	// the execution with its typed concept refusal code.
 	ConceptUnion *ConceptUnionInput `json:"-"`
+	// ConceptApply is the explicit operator opt-in to write a clean concept union plan
+	// into the worktree. ConceptReceiptDir holds the interrupted-state receipt and
+	// defaults to <repo>/.git/fak-concept-union.
+	ConceptApply      bool   `json:"-"`
+	ConceptReceiptDir string `json:"-"`
+
+	conceptApplyFault func(path string) error
 }
 
 // PacketExecutor executes leased reconciliation packets with independent graph readback.
@@ -126,7 +133,11 @@ func (e *PacketExecutor) Execute(ctx context.Context, packet *ReconciliationPack
 		targetRef = e.opts.Remote + "/" + branch
 	}
 
-	if receipt, err := guardConceptUnion(e.opts.ConceptUnion, packet.TargetSHA); receipt != nil || err != nil {
+	apply, err := e.conceptApplyOptions()
+	if err != nil {
+		return conceptRefusedReceipt(packet.TargetSHA, RefuseUnresolved, "concept apply receipt dir: "+err.Error())
+	}
+	if receipt, err := guardConceptUnion(e.opts.ConceptUnion, packet.TargetSHA, apply); receipt != nil || err != nil {
 		return receipt, err
 	}
 

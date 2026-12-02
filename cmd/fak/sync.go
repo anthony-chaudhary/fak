@@ -127,11 +127,18 @@ func runSync(stdout, stderr io.Writer, argv []string) int {
 	fs.StringVar(&conceptFlags.observedTheirs, "concept-observed-theirs", "", "execute --concept-union: theirs tree the packet was read against")
 	fs.StringVar(&conceptFlags.observedIndex, "concept-observed-index", "", "execute --concept-union: index tree the packet was read against")
 	fs.StringVar(&conceptFlags.generatorPath, "concept-generator-path", "", "execute --concept-union: generator source path, must match on ours and theirs")
+	fs.BoolVar(&conceptFlags.apply, "concept-apply", false, "execute --concept-union: write a clean union plan into the worktree with an interrupted-state receipt (no commit or publish)")
 	fs.Var(&conceptFlags.paths, "concept-path", "execute --concept-union: kind:path registration, kind = generated|append-only|source (repeatable)")
 	var recheckPaths pathList
 	fs.Var(&recheckPaths, "recheck-path", "check: recheck PUBLIC_LEAK only for this repo-relative repair path (repeatable)")
 	if err := fs.Parse(argv); err != nil {
 		return syncExitUsage
+	}
+	if !conceptFlags.enabled {
+		if stray := conceptStrayFlags(fs); len(stray) > 0 {
+			fmt.Fprintf(stderr, "--%s requires --concept-union\n", stray[0])
+			return syncExitUsage
+		}
 	}
 	sourceSpecified := false
 	fs.Visit(func(f *flag.Flag) { sourceSpecified = sourceSpecified || f.Name == "source-commit" })
@@ -417,6 +424,7 @@ func runSync(stdout, stderr io.Writer, argv []string) int {
 			PushVelocityBudget: *budget,
 			SuspendPaths:       suspendPaths,
 			ConceptUnion:       conceptFlags.input(repoPath),
+			ConceptApply:       conceptFlags.enabled && conceptFlags.apply,
 		}
 		receipt, err := syncExecutePacket(context.Background(), pkt, execOpts)
 		if *asJSON {

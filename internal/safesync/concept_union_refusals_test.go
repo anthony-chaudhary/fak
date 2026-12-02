@@ -61,3 +61,15 @@ func TestConceptUnionRefusesGlossaryTailThatIsNotWholeSections(t *testing.T) {
 		requireRefusal(t, err, RefuseMarkdownSyntax)
 	})
 }
+
+// Regression (#14090 slice 6): a backslash-separated escape is an ordinary byte on
+// Linux but a path separator on Windows, so the planner refuses it on every platform.
+func TestConceptUnionRefusesBackslashEscapingPath(t *testing.T) {
+	for _, p := range []string{`..\escape.md`, `docs\..\..\escape.md`} {
+		_, err := PlanConceptUnion(conceptInput(conceptFixture{
+			Path: p, Kind: ConceptSource,
+			Base: conceptBlob("x\n"), Ours: conceptBlob("x\n"), Theirs: conceptBlob("x\n"),
+		}))
+		requireRefusal(t, err, RefuseInvalidPath)
+	}
+}

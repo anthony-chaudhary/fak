@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"path"
+	"path/filepath"
 	"strings"
 )
 
@@ -126,6 +127,9 @@ type ConceptResolution struct {
 // ConceptUnionPlan is the read-only result of PlanConceptUnion.
 type ConceptUnionPlan struct {
 	Resolutions []ConceptResolution
+	// Trees are the derived tree ids the plan was computed from. The apply receipt
+	// pins them so a resume refuses when any input moved.
+	Trees ConceptTreeIDs
 }
 
 // conceptTrees holds the trees derived from refs and the index.
@@ -161,6 +165,7 @@ func PlanConceptUnion(in ConceptUnionInput) (ConceptUnionPlan, error) {
 	}
 
 	var plan ConceptUnionPlan
+	plan.Trees = ConceptTreeIDs{Base: trees.base, Ours: trees.ours, Theirs: trees.theirs, Index: trees.index}
 	hasGenerated := false
 	for _, s := range states {
 		if s.Kind == ConceptGenerated {
@@ -233,7 +238,7 @@ func resolveConceptRef(git ConceptGitReader, ref string) (string, error) {
 func checkConceptShape(paths []ConceptPathSpec) error {
 	seen := make(map[string]bool, len(paths))
 	for _, p := range paths {
-		if p.Path == "" || path.Clean(p.Path) != p.Path || path.IsAbs(p.Path) || strings.HasPrefix(p.Path, "../") {
+		if p.Path == "" || path.Clean(p.Path) != p.Path || path.IsAbs(p.Path) || strings.HasPrefix(p.Path, "../") || strings.Contains(p.Path, `\`) || !filepath.IsLocal(filepath.FromSlash(p.Path)) {
 			return &ConceptRefusal{Code: RefuseInvalidPath, Path: p.Path, Detail: "path must be clean and repo-relative"}
 		}
 		if seen[p.Path] {

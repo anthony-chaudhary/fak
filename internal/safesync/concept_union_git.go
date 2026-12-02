@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -56,6 +57,23 @@ func (g gitConceptReader) IndexTree() (string, error) {
 		return "", err
 	}
 	return strings.TrimSpace(string(out)), nil
+}
+
+// GitDir returns the absolute git directory of the repository. In a linked worktree
+// .git is a file, not a directory, so the directory must come from Git itself.
+func (g gitConceptReader) GitDir() (string, error) {
+	out, err := g.run("rev-parse", "--git-dir")
+	if err != nil {
+		return "", err
+	}
+	dir := strings.TrimSpace(string(out))
+	if dir == "" {
+		return "", fmt.Errorf("git rev-parse --git-dir: empty output")
+	}
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(g.dir, dir)
+	}
+	return filepath.Clean(dir), nil
 }
 
 // Blob reads path from tree. A directory at path is a file/directory collision.
