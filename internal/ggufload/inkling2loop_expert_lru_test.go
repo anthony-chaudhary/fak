@@ -1,6 +1,7 @@
 package ggufload
 
 import (
+	"os"
 	"testing"
 	"unsafe"
 
@@ -59,8 +60,8 @@ func TestInkling2ExpertLRUModeParsing(t *testing.T) {
 		want    inkling2ExpertLRUMode
 		enabled bool
 	}{
-		{name: "unset", env: map[string]string{}, want: inkling2ExpertLRUOff, enabled: false},
-		{name: "empty", env: map[string]string{inkling2ExpertLRUEnv: ""}, want: inkling2ExpertLRUOff, enabled: false},
+		{name: "unset", env: map[string]string{}, want: inkling2ExpertLRUAuto, enabled: true},
+		{name: "empty", env: map[string]string{inkling2ExpertLRUEnv: ""}, want: inkling2ExpertLRUAuto, enabled: true},
 		{name: "zero", env: map[string]string{inkling2ExpertLRUEnv: "0"}, want: inkling2ExpertLRUOff, enabled: false},
 		{name: "false", env: map[string]string{inkling2ExpertLRUEnv: "false"}, want: inkling2ExpertLRUOff, enabled: false},
 		{name: "off", env: map[string]string{inkling2ExpertLRUEnv: "off"}, want: inkling2ExpertLRUOff, enabled: false},
@@ -350,6 +351,52 @@ func TestInkling2ExpertLRUBindAutoMode(t *testing.T) {
 		used, err := s.bindExpertLRUPool(m, 515<<10)
 		if err != nil || used {
 			t.Fatalf("expected (false, nil) when HostRAM insufficient, got (%v, %v)", used, err)
+		}
+	})
+
+	t.Run("unset_with_offload_enables_lru", func(t *testing.T) {
+		t.Setenv(inkling2ExpertLRUEnv, "")
+		_ = os.Unsetenv(inkling2ExpertLRUEnv)
+		inkling2HostMemoryProbe = func() (int64, int64, bool) {
+			return 64 << 30, 48 << 30, true
+		}
+		be := &inkling2LRUTestBackend{Backend: compute.Default(), totalVRAM: 1 << 20, freeVRAM: 1 << 20}
+		s := &inkling2DeviceSet{be: be, placement: Inkling2DevicePlacement{ColdLayers: 2}}
+		m := newInkling2LRUTestModel(4, 8)
+		used, err := s.bindExpertLRUPool(m, 515<<10)
+		if err != nil {
+			t.Fatalf("bindExpertLRUPool(unset) failed: %v", err)
+		}
+		if !used {
+			t.Fatal("expected bindExpertLRUPool(unset) to activate with mapped-host offload")
+		}
+		if len(s.lruPools) == 0 || s.placement.MappedHostBytes <= 0 {
+			t.Fatalf("expected non-empty lruPools and MappedHostBytes, got pools=%d mappedBytes=%d", len(s.lruPools), s.placement.MappedHostBytes)
+		}
+		s.Close()
+	})
+
+	t.Run("unset_all_resident_noop", func(t *testing.T) {
+		t.Setenv(inkling2ExpertLRUEnv, "")
+		_ = os.Unsetenv(inkling2ExpertLRUEnv)
+		be := &inkling2LRUTestBackend{Backend: compute.Default(), totalVRAM: 16 << 30, freeVRAM: 16 << 30}
+		s := &inkling2DeviceSet{be: be, placement: Inkling2DevicePlacement{ColdLayers: 0}}
+		used, err := s.bindExpertLRUPool(newInkling2LRUTestModel(4, 8), 16<<30)
+		if err != nil || used {
+			t.Fatalf("expected (false, nil) when all layers fit in VRAM, got (%v, %v)", used, err)
+		}
+	})
+
+	t.Run("explicit_zero_disables_with_offload", func(t *testing.T) {
+		t.Setenv(inkling2ExpertLRUEnv, "0")
+		inkling2HostMemoryProbe = func() (int64, int64, bool) {
+			return 64 << 30, 48 << 30, true
+		}
+		be := &inkling2LRUTestBackend{Backend: compute.Default(), totalVRAM: 1 << 20, freeVRAM: 1 << 20}
+		s := &inkling2DeviceSet{be: be, placement: Inkling2DevicePlacement{ColdLayers: 2}}
+		used, err := s.bindExpertLRUPool(newInkling2LRUTestModel(4, 8), 515<<10)
+		if err != nil || used {
+			t.Fatalf("expected (false, nil) when %s=0, got (%v, %v)", inkling2ExpertLRUEnv, used, err)
 		}
 	})
 }

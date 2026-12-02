@@ -33,17 +33,17 @@ const (
 
 func inkling2ExpertLRUModeFor(lookup func(string) (string, bool)) inkling2ExpertLRUMode {
 	if lookup == nil {
-		return inkling2ExpertLRUOff
+		return inkling2ExpertLRUAuto
 	}
 	v, ok := lookup(inkling2ExpertLRUEnv)
 	if !ok {
-		return inkling2ExpertLRUOff
+		return inkling2ExpertLRUAuto
 	}
 	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", "auto":
+		return inkling2ExpertLRUAuto
 	case "1", "true", "on":
 		return inkling2ExpertLRUOn
-	case "auto":
-		return inkling2ExpertLRUAuto
 	default:
 		return inkling2ExpertLRUOff
 	}
@@ -375,8 +375,8 @@ func inkling2HostUsableRAM() int64 {
 }
 
 // bindExpertLRUPool sets up a per-layer VRAM LRU expert slot pool across
-// all MoE layers when FAK_INKLING2_EXPERT_LRU is 1/true/on, or auto when
-// mapped-host experts are needed and the backend supports
+// all MoE layers when FAK_INKLING2_EXPERT_LRU is 1/true/on, or auto (default
+// when unset/empty) when mapped-host experts are needed and the backend supports
 // MappedHostWeightUploader + Inkling2ExpertPtrDevice.
 func (s *inkling2DeviceSet) bindExpertLRUPool(m *Inkling2LoopModel, budget int64) (bool, error) {
 	mode := inkling2ExpertLRUModeFor(os.LookupEnv)
