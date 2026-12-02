@@ -1227,32 +1227,7 @@ func cmdManageCommand(commandName string, argv []string) {
 	// PreCompact hook wrote (preCompactInstall.SettingsPath; "" when PreCompact is off, in which
 	// case the Stop hook writes + injects its own). This is the harness half of the deny-all
 	// false-stop fix: it resumes the agent past a turn the floor refused entirely. See guard_stophook.go.
-	// The task-handoff gate (ENFORCE by default) demands a fak.task-handoff.v1 JSON on every clean
-	// Stop and blocks the stop until one is written — right for an unattended `-p` fleet worker,
-	// but on an ATTENDED interactive `fak guard -- claude` it spams the TUI and refuses to hand
-	// control back every turn. So auto-OFF it for an interactive child the operator did not gate
-	// explicitly, while keeping enforce for headless/fleet runs. See guard_handoff_mode.go.
-	handoffMode, err := normalizeGuardTaskHandoffMode(
-		guardTaskHandoffEffectiveMode(*taskHandoffMode, guardSetFlags["task-handoff"], launchPlan.interactive(), *probeMode),
-	)
-	if err != nil {
-		abortChildWiring(cancel, "task handoff setup", err, 2)
-	}
-	handoffFile := strings.TrimSpace(*taskHandoffFile)
-	if handoffMode != guardPreCompactModeOff && handoffFile == "" {
-		// Allocate through the shared creation seam so the dir carries this guard's PID
-		// (#5527). "handoff" was already listed in guardTempDirHooks, but this call site
-		// used a raw os.MkdirTemp whose name had no <pid> segment, so guardTempDirOwner
-		// refused to claim it and the reaper buried none of them. Lifetime is unchanged:
-		// the child reads this file for its whole run, so there is no setup-time defer to
-		// remove it — a LATER guard's dead-owner sweep is what reclaims it.
-		dir, err := guardSessionTempDir("handoff")
-		if err != nil {
-			abortChildWiring(cancel, "task handoff setup", err, 1)
-		}
-		handoffFile = filepath.Join(dir, "task-handoff.json")
-	}
-	handoffCfg := guardTaskHandoffConfig{Mode: handoffMode, File: handoffFile, Repo: *taskHandoffRepo, Live: *taskHandoffLive}
+	handoffCfg := cmdManageTaskHandoffConfig(cancel, launchPlan, guardSetFlags, *taskHandoffMode, *taskHandoffFile, *taskHandoffRepo, *taskHandoffLive, *probeMode)
 	// Resolve the operator-directed gate mode with the operator-absent cap: an attended interactive
 	// child is capped so a human's genuine question can always end the turn; a headless child — or an
 	// interactive child an orchestrator marked unattended (guardOperatorUnattended, #4951) — reaches

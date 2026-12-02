@@ -1,5 +1,11 @@
 package main
 
+import (
+	"context"
+	"path/filepath"
+	"strings"
+)
+
 // guard_handoff_mode.go — the attended-interactive default for the Stop-hook task-handoff gate.
 //
 // The task-handoff gate (--task-handoff, ENFORCE by default) demands a valid fak.task-handoff.v1
@@ -36,4 +42,34 @@ func guardTaskHandoffEffectiveMode(configured string, explicitlySet, childIntera
 		return guardPreCompactModeOff
 	}
 	return configured
+}
+
+// cmdManageTaskHandoffConfig resolves the effective task-handoff gate config for one guard launch.
+func cmdManageTaskHandoffConfig(cancel context.CancelFunc, launchPlan guardLaunchPlan, setFlags map[string]bool, taskHandoffMode, taskHandoffFile, taskHandoffRepo string, taskHandoffLive, probeMode bool) guardTaskHandoffConfig {
+	// The task-handoff gate (ENFORCE by default) demands a fak.task-handoff.v1 JSON on every clean
+	// Stop and blocks the stop until one is written — right for an unattended `-p` fleet worker,
+	// but on an ATTENDED interactive `fak guard -- claude` it spams the TUI and refuses to hand
+	// control back every turn. So auto-OFF it for an interactive child the operator did not gate
+	// explicitly, while keeping enforce for headless/fleet runs. See guard_handoff_mode.go.
+	handoffMode, err := normalizeGuardTaskHandoffMode(
+		guardTaskHandoffEffectiveMode(taskHandoffMode, setFlags["task-handoff"], launchPlan.interactive(), probeMode),
+	)
+	if err != nil {
+		abortChildWiring(cancel, "task handoff setup", err, 2)
+	}
+	handoffFile := strings.TrimSpace(taskHandoffFile)
+	if handoffMode != guardPreCompactModeOff && handoffFile == "" {
+		// Allocate through the shared creation seam so the dir carries this guard's PID
+		// (#5527). "handoff" was already listed in guardTempDirHooks, but this call site
+		// used a raw os.MkdirTemp whose name had no <pid> segment, so guardTempDirOwner
+		// refused to claim it and the reaper buried none of them. Lifetime is unchanged:
+		// the child reads this file for its whole run, so there is no setup-time defer to
+		// remove it — a LATER guard's dead-owner sweep is what reclaims it.
+		dir, err := guardSessionTempDir("handoff")
+		if err != nil {
+			abortChildWiring(cancel, "task handoff setup", err, 1)
+		}
+		handoffFile = filepath.Join(dir, "task-handoff.json")
+	}
+	return guardTaskHandoffConfig{Mode: handoffMode, File: handoffFile, Repo: taskHandoffRepo, Live: taskHandoffLive}
 }
