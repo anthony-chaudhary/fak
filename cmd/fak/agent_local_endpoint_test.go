@@ -84,7 +84,7 @@ func TestNativeAgentReceiptStatus(t *testing.T) {
 		{"identical retry", agent.ArmMetrics{EndedBy: agent.EndedByIdenticalRetry}, runErr, "identical_retry", "identical_retry"},
 		{"context overflow", agent.ArmMetrics{EndedBy: agent.EndedByContextOverflow}, runErr, "context_overflow", "context_overflow"},
 		{"tool call truncated", agent.ArmMetrics{EndedBy: agent.EndedByToolCallTruncated}, runErr, "tool_call_truncated", "tool_call_truncated"},
-		{"turn cap", agent.ArmMetrics{HitTurnCap: true}, nil, "", "turn_cap_exceeded"},
+		{"turn cap", agent.ArmMetrics{HitTurnCap: true}, nil, "turn_cap_exceeded", "turn_cap_exceeded"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

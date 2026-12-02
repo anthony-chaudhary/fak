@@ -19,6 +19,7 @@ func TestAgentCLISessionAndResume(t *testing.T) {
 		"--session", sessionID,
 		"--session-dir", dir,
 		"--max-turns", "1",
+		"--graceful-drain=false", // keep this test on checkpoint turn accounting, not the drain synthesis turn
 		"--out", outPath1,
 		"--code-tools=false",
 		"--sys-tools=false",
@@ -77,6 +78,7 @@ func TestAgentCLISubcommandResume(t *testing.T) {
 		"--session", sessionID,
 		"--session-dir", dir,
 		"--max-turns", "1",
+		"--graceful-drain=false", // keep this test on checkpoint turn accounting, not the drain synthesis turn
 		"--out", outPath1,
 		"--code-tools=false",
 		"--sys-tools=false",
@@ -126,6 +128,7 @@ func TestAgentCLIResumeDirectPath(t *testing.T) {
 		"--session", sessionID,
 		"--session-dir", dir,
 		"--max-turns", "1",
+		"--graceful-drain=false", // keep this test on checkpoint turn accounting, not the drain synthesis turn
 		"--out", outPath1,
 		"--code-tools=false",
 		"--sys-tools=false",

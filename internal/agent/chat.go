@@ -370,7 +370,10 @@ type Completion struct {
 	// no required properties, so the runtime could not synthesize arguments
 	// (#2088). Set alongside ToolCallsDropped.
 	ToolCallsDroppedReason abi.ReasonCode
-	ServiceTier            modelroute.ServiceMode
+	// ToolCallsDroppedNames lists the unoffered tool names refused when the reason is
+	// ReasonUnknownTool, so the loop can tell the model which call was refused.
+	ToolCallsDroppedNames []string
+	ServiceTier           modelroute.ServiceMode
 	// NativeInference is populated only when the caller explicitly requested a
 	// receipt and this planner executed the model math in-kernel. It is captured at
 	// the logits/decode seam, never reconstructed from text or gateway timing.

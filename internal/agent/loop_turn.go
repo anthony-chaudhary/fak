@@ -124,6 +124,10 @@ type armRunner struct {
 	// calls, non-empty reasoning). Up to maxReasoningOnlyRetries of them are nudged back
 	// into the loop; the next one is terminal (ErrNoFinalAnswer). Reset by any other turn.
 	reasoningOnlyStreak int
+	// finish is the native code-agent finish protocol state (finish_protocol.go). nil => off.
+	finish *finishState
+	// maxTurns is the turn budget of the current run, set by run().
+	maxTurns int
 }
 
 // maxReasoningOnlyRetries bounds consecutive reasoning-only turns that are nudged rather
@@ -206,7 +210,11 @@ func (r *armRunner) hardStop(err error, terminalWrap func(error) error) (armTurn
 }
 
 func (r *armRunner) run(ctx context.Context, maxTurns int) error {
+	r.maxTurns = maxTurns
 	for turn := 0; turn < maxTurns; turn++ {
+		if note, ok := r.finish.budgetNote(turn, maxTurns); ok {
+			r.messages = append(r.messages, Message{Role: RoleUser, Content: note})
+		}
 		stop, err := r.runTurn(ctx, turn)
 		// A recoverable infrastructure failure with budget left re-prompts instead of
 		// hard-stopping the arm: decrement the bound, publish the typed event, splice a
@@ -241,7 +249,7 @@ func (r *armRunner) run(ctx context.Context, maxTurns int) error {
 	// The loop hit the turn cap with a speculation still pending: squash it (it was never
 	// confirmed by an authoritative call), so no provisional effect leaks past the run.
 	r.speculation.resolve(ctx, nil, r.metrics)
-	if r.cfg != nil && r.cfg.gracefulDrain && r.metrics.FinalAnswer == "" {
+	if r.cfg != nil && (r.cfg.gracefulDrain || r.finish != nil) && r.metrics.FinalAnswer == "" {
 		if err := r.runSynthesisTurn(ctx, maxTurns); err != nil {
 			return err
 		}
@@ -252,6 +260,14 @@ func (r *armRunner) run(ctx context.Context, maxTurns int) error {
 
 func (r *armRunner) runSynthesisTurn(ctx context.Context, turn int) error {
 	r.metrics.GracefulDrained = true
+	return r.synthesizeFinal(ctx, turn)
+}
+
+// synthesizeFinal runs one no-tools turn that asks for the final answer. With the finish
+// protocol on, a turn that still yields no text becomes the deterministic run summary
+// (finish_protocol.go) and the metrics say so, so stdout is never empty and the receipt stays
+// truthful. Transport errors remain errors.
+func (r *armRunner) synthesizeFinal(ctx context.Context, turn int) error {
 	turnSink := r.sink
 	if r.stream {
 		turnSink = func(chunk string) error {
@@ -270,6 +286,9 @@ func (r *armRunner) runSynthesisTurn(ctx context.Context, turn int) error {
 			return nil
 		}
 	}
+	if r.finish != nil {
+		r.messages = append(r.messages, Message{Role: RoleUser, Content: finishSynthesisNudge})
+	}
 	comp, err := r.complete(ctx, r.messages, nil, turnSink)
 	if err != nil {
 		return err
@@ -285,13 +304,19 @@ func (r *armRunner) runSynthesisTurn(ctx context.Context, turn int) error {
 	asst := comp.Message
 	asst.Role = RoleAssistant
 	r.messages = append(r.messages, asst)
-	if err := r.reasoningOnlyFinal(ctx, asst); err != nil {
+	fallback := false
+	if r.finish != nil && strings.TrimSpace(asst.Content) == "" {
+		asst.Content = r.finish.fallbackSummary()
+		r.messages[len(r.messages)-1].Content = asst.Content
+		fallback = true
+	} else if err := r.reasoningOnlyFinal(ctx, asst); err != nil {
 		return err
 	}
 	r.metrics.FinalAnswer = asst.Content
 	r.metrics.FinalFinishReason = comp.FinishReason
 	r.metrics.FinalAnswerTruncated = comp.FinishReason == "length"
-	r.metrics.SynthesizedFinalTurn = true
+	r.metrics.SynthesizedFinalTurn = !fallback
+	r.metrics.FallbackFinalAnswer = fallback
 	if r.cfg != nil {
 		r.cfg.emitProgress(ProgressEvent{Kind: ProgressTurnDone, Turn: turn + 1})
 	}
@@ -551,6 +576,13 @@ func (r *armRunner) requestModel(ctx context.Context, turn, perTurnCap int) (Mes
 	asst := comp.Message
 	asst.Role = RoleAssistant
 	if comp.ToolCallsDropped && len(asst.ToolCalls) == 0 {
+		if r.finish != nil && comp.ToolCallsDroppedReason == abi.ReasonUnknownTool && len(comp.ToolCallsDroppedNames) > 0 {
+			// The model named a tool outside the catalog. Nothing ran: tell it which name was
+			// refused and what exists, and let the turn budget bound the retries.
+			r.messages = append(r.messages, Message{Role: RoleUser, Content: unknownToolFeedback(comp.ToolCallsDroppedNames, r.tools)})
+			r.cfg.emitProgress(ProgressEvent{Kind: ProgressTurnDone, Turn: turn + 1, Reason: "UNKNOWN_TOOL"})
+			return Message{}, armTurnContinue, nil
+		}
 		err := fmt.Errorf("%s arm turn %d: upstream announced tool_calls but none parsed; refusing to skip adjudication", r.metrics.Arm, turn+1)
 		if comp.ToolCallsDroppedReason != abi.ReasonNone {
 			err = fmt.Errorf("%s (%s)", err, abi.ReasonName(comp.ToolCallsDroppedReason))
@@ -646,6 +678,24 @@ func (r *armRunner) requestModel(ctx context.Context, turn, perTurnCap int) (Mes
 		r.cfg.emitProgress(ProgressEvent{Kind: ProgressTurnDone, Turn: turn + 1, Reason: "REASONING_ONLY_TURN"})
 		return Message{}, armTurnContinue, nil
 	}
+	if note, ok := r.finish.verifyNote(r.maxTurns - (turn + 1)); ok {
+		// The model tried to finish after an edit with no verification: one bounded
+		// continuation asks it to verify first. It is never repeated in this run.
+		r.messages = append(r.messages, Message{Role: RoleUser, Content: note})
+		r.cfg.emitProgress(ProgressEvent{Kind: ProgressTurnDone, Turn: turn + 1, Reason: "VERIFY_BEFORE_FINISH"})
+		return Message{}, armTurnContinue, nil
+	}
+	if r.finish != nil && strings.TrimSpace(asst.Content) == "" {
+		// No tool call and no text (reasoning already retried): one no-tools turn asks for
+		// the final answer. The run then finishes with it, or with the deterministic summary.
+		r.speculation.resolve(ctx, nil, r.metrics)
+		if err := r.synthesizeFinal(ctx, turn); err != nil {
+			return Message{}, armTurnStop, err
+		}
+		r.cfg.emitProgress(ProgressEvent{Kind: ProgressTurnDone, Turn: turn + 1})
+		r.finalizeFak()
+		return Message{}, armTurnStop, nil
+	}
 	if err := r.reasoningOnlyFinal(ctx, asst); err != nil {
 		return Message{}, armTurnStop, err
 	}
@@ -662,6 +712,23 @@ func (r *armRunner) requestModel(ctx context.Context, turn, perTurnCap int) (Mes
 	r.cfg.emitProgress(ProgressEvent{Kind: ProgressTurnDone, Turn: turn + 1})
 	r.finalizeFak()
 	return Message{}, armTurnStop, nil
+}
+
+// unknownToolFeedback is the user-role correction for calls to tools outside the catalog.
+func unknownToolFeedback(refused []string, tools []ToolDef) string {
+	quoted := make([]string, 0, len(refused))
+	for _, name := range refused {
+		quoted = append(quoted, fmt.Sprintf("%q", name))
+	}
+	available := make([]string, 0, len(tools))
+	for _, t := range tools {
+		available = append(available, t.Function.Name)
+	}
+	list := strings.Join(available, ", ")
+	if list == "" {
+		list = "(none)"
+	}
+	return fmt.Sprintf("Tool %s does not exist in this run; no tool was executed. Available tools: %s. Call only these tools, or reply in plain text.", strings.Join(quoted, ", "), list)
 }
 
 func (r *armRunner) hasTool(name string) bool {
@@ -922,6 +989,24 @@ func (r *armRunner) dispatchToolCalls(ctx context.Context, turn int, asst Messag
 					}
 				}
 			}
+		case r.finish != nil && !r.hasTool(tool) && !isBuiltinToolName(tool):
+			// A name that is no known tool is refused with the catalog listed, so the model can
+			// correct itself on the next turn. A built-in tool outside this run's request-scoped
+			// catalog keeps the historical dispatch.
+			content = unknownToolReceipt(tool, r.tools)
+			ev.Verdict = "DENY"
+			ev.By = "tool-catalog"
+			ev.Note = "UNKNOWN_TOOL: " + tool + " is not in this run's catalog"
+			abiCall = &abi.ToolCall{Tool: tool, TraceID: r.cfg.trace, Args: putBytes(ctx, []byte(rawArgs))}
+			v := abi.Verdict{Kind: abi.VerdictDeny, By: "tool-catalog", Reason: abi.ReasonMalformed}
+			verdict = &v
+		case r.finish.answerDuplicate(tool, rawArgs, &content):
+			ev.Verdict = "ALLOW"
+			ev.By = "fak-dedupe"
+			ev.Note = "identical read-only call answered earlier in this run; not re-executed"
+			abiCall = &abi.ToolCall{Tool: tool, TraceID: r.cfg.trace, Args: putBytes(ctx, []byte(rawArgs))}
+			v := abi.Verdict{Kind: abi.VerdictAllow, By: "fak-dedupe", Reason: abi.ReasonNone}
+			verdict = &v
 		case r.fak:
 			engine, routeErr := r.cfg.resolveCallEngine(tool, rawArgs, metaFor(tool))
 			if routeErr != nil {
@@ -1124,7 +1209,10 @@ func (r *armRunner) dispatchToolCalls(ctx context.Context, turn int, asst Messag
 				r.metrics.GoalAnchorRecoveryTurns = r.cfg.goalAnchor.RecoveryTurnCount
 			}
 		}
-		if recordRepeatedFailure(&r.repeatedFailures, tool, rawArgs, content) {
+		// A refusal for a tool outside the catalog is bounded by the turn budget, not the
+		// identical-failure guard: the refusal lists the catalog so the model can correct.
+		catalogRefusal := res.verdict != nil && res.verdict.By == "tool-catalog"
+		if !catalogRefusal && recordRepeatedFailure(&r.repeatedFailures, tool, rawArgs, content) {
 			return fmt.Errorf("REPEATED_IDENTICAL_TOOL_FAILURE: tool %s failed three consecutive times", tool)
 		}
 		r.messages = append(r.messages, Message{Role: RoleTool, ToolCallID: tc.ID, Name: tool, Content: r.settleToolResultContent(content)})
@@ -1240,6 +1328,7 @@ func (r *armRunner) dispatchToolCalls(ctx context.Context, turn int, asst Messag
 					}
 				}
 				allResults = append(allResults, res)
+				r.finish.observe(res.tc.Function.Name, res.tc.Function.Arguments, res.content, finishSucceeded(res.isErr, res.verdict, res.ev.Verdict, res.content), r.hasTool(codetools.ToolBash))
 				return commitOne(res)
 			},
 		})

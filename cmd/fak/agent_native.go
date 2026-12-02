@@ -75,13 +75,16 @@ func newNativeAgentReceiptWithError(task, model string, metrics agent.ArmMetrics
 		status = metrics.EndedBy
 	} else if runErr != nil {
 		status = "failed"
+	} else if metrics.HitTurnCap {
+		status = "turn_cap_exceeded"
 	}
 	return nativeAgentReceipt{
-		Schema:  nativeAgentReceiptSchema,
-		Task:    task,
-		Model:   model,
-		Status:  status,
-		Metrics: metrics,
+		Schema:      nativeAgentReceiptSchema,
+		Task:        task,
+		Model:       model,
+		Status:      status,
+		FinalAnswer: metrics.FinalAnswer,
+		Metrics:     metrics,
 	}
 }
 

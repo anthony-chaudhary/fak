@@ -46,6 +46,7 @@ type agentFlags struct {
 	mode                  *string
 	stream                *string
 	maxTurns              *int
+	gracefulDrain         *bool
 	out                   *string
 	logOut                *string
 	policyPath            *string
@@ -96,6 +97,7 @@ func newAgentFlagSet() (*flag.FlagSet, *agentFlags) {
 	af.mode = fs.String("mode", "", "one-shot execution mode: dual (default with an explicit task), native, or raw")
 	af.stream = fs.String("stream", "auto", "(--native) transport for the arm: auto streams when the planner supports it (self-healing a stream-only upstream), on forces the streaming arm, off forces the buffered arm (byte-identical to pre-stream behavior)")
 	af.maxTurns = fs.Int("max-turns", 10, "max model turns per arm")
+	af.gracefulDrain = fs.Bool("graceful-drain", true, "(--native) when the turn cap is reached without a final answer, run one no-tools synthesis turn; with --code-tools the finish protocol also guarantees a non-empty final answer")
 	af.out = fs.String("out", "agent-report.json", "report output path")
 	af.logOut = fs.String("log", "", "optional path to write the per-call trace log")
 	af.policyPath = fs.String("policy", "", "load the capability floor from a manifest (default: the built-in floor plus bounded repository code tools when enabled; see `fak policy --dump`)")
@@ -728,6 +730,15 @@ func runAgentWithPlanner(argv []string, plannerOverride agent.Planner) {
 		return
 	}
 
+	if isNative {
+		// --graceful-drain applies to every native run: at the turn cap, one no-tools synthesis turn.
+		runOpts = append(runOpts, agent.WithGracefulDrain(*af.gracefulDrain))
+	}
+	if isNative && *af.codeTools {
+		// The native code-agent finish protocol (finish_protocol.go): empty-final synthesis with a
+		// deterministic fallback, budget note, verify-before-finish.
+		runOpts = append(runOpts, agent.WithFinishProtocol(true))
+	}
 	if isNative {
 		streamMode, err := resolveStreamMode(*af.stream)
 		must(err)

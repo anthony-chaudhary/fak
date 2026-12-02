@@ -78,8 +78,11 @@ type ArmMetrics struct {
 	FinalFinishReason    string `json:"final_finish_reason,omitempty"`
 	FinalAnswerTruncated bool   `json:"final_answer_truncated,omitempty"`
 
-	GracefulDrained         bool `json:"graceful_drained,omitempty"`
-	SynthesizedFinalTurn    bool `json:"synthesized_final_turn,omitempty"`
+	GracefulDrained      bool `json:"graceful_drained,omitempty"`
+	SynthesizedFinalTurn bool `json:"synthesized_final_turn,omitempty"`
+	// FallbackFinalAnswer is true when the final answer is the deterministic run summary
+	// (finish_protocol.go) because the model produced no final text, even after synthesis.
+	FallbackFinalAnswer     bool `json:"fallback_final_answer,omitempty"`
 	GoalAnchorRecoveryTurns int  `json:"goal_anchor_recovery_turns,omitempty"`
 	// ReasoningOnlyRetries counts reasoning-only turns that were nudged back into the loop.
 	// No omitempty: key presence tells new reports from old ones.
@@ -705,6 +708,7 @@ func runArm(ctx context.Context, task string, fak bool, maxTurns int, log *[]tra
 		log:          log,
 		task:         task,
 		envelopeSink: cfg.envelopeSink,
+		finish:       newFinishState(cfg.finishProtocol),
 	}
 	// Resolve the recoverable-infrastructure re-prompt budget: negative disables the arm
 	// (0 — the historical loop), zero means unset (DefaultInfraRepromptBudget), positive is

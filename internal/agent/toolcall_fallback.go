@@ -199,6 +199,29 @@ func recognizedMarkupStripped(m Message) string {
 	return LiftTextToolCalls(m, permissive).Content
 }
 
+// rejectedToolNames returns the distinct tool names of the text-dialect calls in m that
+// the offered catalog refuses. It parses without consuming or mutating anything.
+func rejectedToolNames(m Message, offered OfferedTools) []string {
+	content := normalizeQwenFunctionToolCalls(m.Content, offered)
+	var blocks []liftedBlock
+	for _, d := range toolCallDialects {
+		if blocks = d.extract(content); len(blocks) > 0 {
+			break
+		}
+	}
+	var names []string
+	seen := map[string]bool{}
+	for _, block := range blocks {
+		name := block.call.Function.Name
+		if name == "" || seen[name] || offered.allows(name) {
+			continue
+		}
+		seen[name] = true
+		names = append(names, name)
+	}
+	return names
+}
+
 func liftTextToolCallsWithDialect(m Message, offered OfferedTools) (Message, bool, string) {
 	if len(m.ToolCalls) > 0 || m.Content == "" {
 		return m, false, ""
@@ -700,6 +723,7 @@ func normalizeCompletionToolCalls(comp *Completion, offered OfferedTools) *Compl
 		comp.ToolCallsDropped = true
 		if rejected {
 			comp.ToolCallsDroppedReason = abi.ReasonUnknownTool
+			comp.ToolCallsDroppedNames = rejectedToolNames(comp.Message, offered)
 			if len(offered.names) > 0 {
 				comp.Message.Content = recognizedMarkupStripped(comp.Message)
 			}

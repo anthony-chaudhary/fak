@@ -216,6 +216,9 @@ type runConfig struct {
 	witnessGate           *stopgate.WitnessGateConfig
 	responseProfileSource string
 	gracefulDrain         bool
+	// finishProtocol enables the native code-agent finish protocol (finish_protocol.go).
+	// false => the historical loop, byte-for-byte.
+	finishProtocol bool
 	// observer is the typed loop-progress sink (#5148, WithProgressObserver in
 	// loop_observe.go). nil => every emitProgress is a no-op and the loop is
 	// byte-for-byte the historical loop.

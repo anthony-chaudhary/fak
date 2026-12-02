@@ -465,3 +465,23 @@ func TestPlannerSupportsStreaming(t *testing.T) {
 		t.Error("the mock planner (no StreamingPlanner) must NOT be streaming-capable")
 	}
 }
+
+func TestNativeAgentReceiptReportsTurnCapWithFinalAnswer(t *testing.T) {
+	metrics := agent.ArmMetrics{
+		Arm:         "fak",
+		Turns:       3,
+		HitTurnCap:  true,
+		FinalAnswer: "synthesized summary",
+	}
+	receipt := newNativeAgentReceiptWithError("fix it", "fixture", metrics, nil)
+	if receipt.Status != "turn_cap_exceeded" {
+		t.Fatalf("turn-cap receipt status = %q, want turn_cap_exceeded", receipt.Status)
+	}
+	if receipt.FinalAnswer != "synthesized summary" {
+		t.Fatalf("turn-cap receipt final answer = %q, want the metrics final answer", receipt.FinalAnswer)
+	}
+	clean := newNativeAgentReceiptWithError("fix it", "fixture", agent.ArmMetrics{Arm: "fak", FinalAnswer: "done"}, nil)
+	if clean.Status != "" || clean.FinalAnswer != "done" {
+		t.Fatalf("clean receipt = status %q final %q, want blank status and final answer", clean.Status, clean.FinalAnswer)
+	}
+}

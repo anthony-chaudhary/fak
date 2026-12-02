@@ -58,6 +58,20 @@ func (c runConfig) explicitEmptyCatalog() bool {
 // CodeAgentSystemPrompt is the default standing instruction when repository coding tools are armed.
 const CodeAgentSystemPrompt = "You are a software engineering agent working in this repository. Use the provided tools (Read, Write, Edit, Grep, Glob, Bash) to inspect, analyze, and modify code to complete the user's request. Always verify changes and report accurate, concise outcomes."
 
+// codeAgentFinishSystemPrompt replaces CodeAgentSystemPrompt when the finish protocol is on
+// (WithFinishProtocol, finish_protocol.go). Unset, the standing prompt stays CodeAgentSystemPrompt.
+const codeAgentFinishSystemPrompt = `You are a software engineering agent working in this repository. Use the provided tools (Read, Write, Edit, Grep, Glob, Bash) to complete the user's request.
+Work protocol:
+1. Survey first: in ONE turn, batch every independent Read, Grep, and Glob call you need.
+2. Do not re-read a file you have not changed; reuse the result you already have.
+3. Read a file before you edit it. Edit existing files; Write only new files.
+4. For a move or relocation, delete the original in the same step that adds the copy.
+5. Make the smallest change that satisfies the request. Do not add unrequested features.
+6. Verify before finishing: build or test the changed packages, and grep for duplicate declarations or leftover copies of moved code.
+7. If a verification fails, fix it and verify again.
+8. After a denied or failed tool call, do not repeat the identical call; use a different tool or approach, or report the blocker in the final answer.
+9. Finish with a plain-text answer and no tool calls: the files changed, what you verified and its result, and anything left undone.`
+
 // WithSystemPrompt overrides the loop's standing system prompt for this run.
 func WithSystemPrompt(prompt string) RunOption {
 	return func(c *runConfig) { c.systemPrompt = prompt }
@@ -95,6 +109,9 @@ func (c runConfig) seedSystemPrompt() string {
 		base = NoToolsAgentSystemPrompt
 	} else if c.hasCodingTools() {
 		base = CodeAgentSystemPrompt
+		if c.finishProtocol {
+			base = codeAgentFinishSystemPrompt
+		}
 	}
 	block := BuildOwnedSystemBlock([][]byte{[]byte(base)}, func(syspromptmmu.BaseEdit) bool { return true })
 	if len(block.Value) == 0 {

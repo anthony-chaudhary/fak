@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -16,7 +17,7 @@ func TestSeedSystemPromptCodingToolsFallback(t *testing.T) {
 		if !strings.Contains(got, SystemPrompt) {
 			t.Fatalf("expected SystemPrompt in %q", got)
 		}
-		if strings.Contains(got, CodeAgentSystemPrompt) {
+		if strings.Contains(got, jsonBody(CodeAgentSystemPrompt)) {
 			t.Fatalf("did not expect CodeAgentSystemPrompt in %q", got)
 		}
 		if !strings.Contains(ownedAgentSystemPrompt(), SystemPrompt) {
@@ -33,13 +34,13 @@ func TestSeedSystemPromptCodingToolsFallback(t *testing.T) {
 
 		cfg := resolveRunConfig(nil)
 		got := cfg.seedSystemPrompt()
-		if !strings.Contains(got, CodeAgentSystemPrompt) {
+		if !strings.Contains(got, jsonBody(CodeAgentSystemPrompt)) {
 			t.Fatalf("expected CodeAgentSystemPrompt in %q", got)
 		}
 		if strings.Contains(got, SystemPrompt) {
 			t.Fatalf("did not expect SystemPrompt in %q", got)
 		}
-		if !strings.Contains(ownedAgentSystemPrompt(), CodeAgentSystemPrompt) {
+		if !strings.Contains(ownedAgentSystemPrompt(), jsonBody(CodeAgentSystemPrompt)) {
 			t.Fatalf("expected ownedAgentSystemPrompt to contain CodeAgentSystemPrompt")
 		}
 	})
@@ -51,7 +52,7 @@ func TestSeedSystemPromptCodingToolsFallback(t *testing.T) {
 		}
 		cfg := resolveRunConfig([]RunOption{WithToolCatalog(tools)})
 		got := cfg.seedSystemPrompt()
-		if !strings.Contains(got, CodeAgentSystemPrompt) {
+		if !strings.Contains(got, jsonBody(CodeAgentSystemPrompt)) {
 			t.Fatalf("expected CodeAgentSystemPrompt in %q", got)
 		}
 		if strings.Contains(got, SystemPrompt) {
@@ -72,11 +73,21 @@ func TestSeedSystemPromptCodingToolsFallback(t *testing.T) {
 		if !strings.Contains(got, custom) {
 			t.Fatalf("expected custom prompt in %q", got)
 		}
-		if strings.Contains(got, CodeAgentSystemPrompt) {
+		if strings.Contains(got, jsonBody(CodeAgentSystemPrompt)) {
 			t.Fatalf("did not expect CodeAgentSystemPrompt in %q", got)
 		}
 		if strings.Contains(got, SystemPrompt) {
 			t.Fatalf("did not expect SystemPrompt in %q", got)
 		}
 	})
+}
+
+// jsonBody is s as it appears inside the JSON text blocks of the seeded system prompt,
+// so newlines in the constant match their escaped form.
+func jsonBody(s string) string {
+	b, err := json.Marshal(s)
+	if err != nil {
+		panic(err)
+	}
+	return string(b[1 : len(b)-1])
 }
