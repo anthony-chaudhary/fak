@@ -19,6 +19,12 @@ const V41PrefillFP16Bound = 60000
 // of that layer must not be used; the caller runs the per-projection f32 GEMV arm for the layer.
 var ErrV41PrefillFP16Fallback = errors.New("compute: v41 prefill routed layer fp16 range guard tripped; run the per-projection f32 arm")
 
+// ErrV41PrefillCapacity reports that the fused routed path cannot serve a layer for capacity reasons: the
+// staging ring is full or unreserved, the blob does not fit a slot, or the window exceeds the prepared
+// tokens. It is not a fault in the layer. The model driver counts it as a fallback and runs the
+// historical contraction for that layer. Backends wrap it with %w so callers can test errors.Is.
+var ErrV41PrefillCapacity = errors.New("compute: v41 prefill routed capacity refused; run the historical contraction")
+
 // V41RoutedGeometry is the device-side shape of one routed layer call. XLen, RowsLen and WeightsLen are
 // the element counts of the device tensors x, rowsF and weightsF; BlobBytes is the staged blob size and
 // ExpertStride the bytes per used expert (2*gate + down).

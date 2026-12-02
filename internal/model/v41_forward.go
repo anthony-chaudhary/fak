@@ -229,6 +229,9 @@ type v41ForwardState struct {
 	// fused path with a counted reason; prefillRouted counts its activity.
 	prefillRoutedSource *v41PrefillRoutedSource
 	prefillRouted       *v41PrefillRoutedStats
+	// prefillPipe is the fused prefill's staging pipeline for one forward call. It persists across layers so
+	// a whole-layer prefetch can cross them; drainPrefillRouted releases it when the forward returns.
+	prefillPipe *v41PrefillRoutedPipeline
 }
 
 // v41ColdIndexerRoute reports the only route that owns the source-to-reader
@@ -494,6 +497,12 @@ func (m *Model) forwardV41WithHeadModeCoreYield(ids []int, st *v41ForwardState, 
 	// forward is byte-for-byte unchanged and adds no allocations.
 	trace := m.v41ActivationTracer(seq)
 	executedLayers := 0
+	// Release any whole-layer prefetch still staged when this forward returns, on success and on error.
+	defer func() {
+		if derr := runState.drainPrefillRouted(); derr != nil && err == nil {
+			act, err = nil, derr
+		}
+	}()
 	for l := 0; l < cfg.NumLayers; l++ {
 		if err := m.v41Layer(l, seq, x, streams, full, hd, nH, H, eps, hcIters, hcEps, routeCfg, runState, scratch, trace); err != nil {
 			return nil, err
@@ -1001,6 +1010,7 @@ func (s *Session) v41State() *v41ForwardState {
 		s.v41Forward.routedExpert = s.v41RoutedExpertFunc()
 		s.v41Forward.routedLayer = s.v41RoutedLayerFunc()
 		s.v41Forward.routedPrefill = nil
+		s.v41InstallPrefillRouted(s.v41Forward)
 		s.v41Forward.bindCanonicalDense(s.v41BindDenseProjection())
 		s.v41Forward.groupedOutput = s.v41BindGroupedOutput()
 		s.v41Forward.engramProjection = s.v41EngramProjectionFunc()

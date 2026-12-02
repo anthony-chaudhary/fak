@@ -8,18 +8,21 @@ package model
 //
 // Inputs the fused call needs beyond the backend: a raw quantized expert blob per layer. The model keeps
 // dequantized f32 expert weights, not raw GGUF bytes, so the blob comes from a V41PrefillRoutedSource
-// installed on the forward state. No production installer exists yet; a layer with no source is counted
+// installed on the forward state by v41InstallPrefillRouted (v41_prefill_routed_wire.go). A session whose
+// installer refuses (not resident as raw bytes, prepare refused) has no source; each layer is then counted
 // under v41PrefillReasonNoBlobSource and runs the historical path.
 
 import (
-	"fmt"
-
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
 // v41PrefillReasonNoBlobSource counts a layer declined because no raw expert blob source is installed
-// (or the source returned no bytes).
-const v41PrefillReasonNoBlobSource = "no_raw_blob"
+// (or the source returned no bytes). v41PrefillReasonBlobError counts a source that returned an error; that
+// is a counted fallback too, so the layer still runs the historical contraction.
+const (
+	v41PrefillReasonNoBlobSource = "no_raw_blob"
+	v41PrefillReasonBlobError    = "blob_source_error"
+)
 
 // v41PrefillRoutedSource supplies the raw quantized expert blob one layer's fused call stages. Dtype is
 // the quantized dtype of every routed projection. Blob returns the layer's experts packed as gate [I,H],
@@ -61,15 +64,29 @@ func (m *Model) v41PrefillRoutedFused(in v41LayerMoEInput, st *v41ForwardState, 
 		stats.fallback(v41PrefillReasonBadRoutes)
 		return nil, false, nil
 	}
+	// Whole-layer staging: the blob is every expert in id order, so the handle is the same one the
+	// previous layer may have prefetched (v41_prefill_routed_wire.go).
+	groups = v41PrefillExpandGroups(groups, cfg.NumExperts)
 	blob, err := src.Blob(in.l, groups.Experts)
 	if err != nil {
-		return nil, false, fmt.Errorf("v41 prefill routed blob layer %d: %w", in.l, err)
+		stats.fallback(v41PrefillReasonBlobError)
+		return nil, false, nil
 	}
 	if len(blob) == 0 {
 		stats.fallback(v41PrefillReasonNoBlobSource)
 		return nil, false, nil
 	}
-	pipe := newV41PrefillRoutedPipeline(ops, stats, v41PrefillUbatch())
+	// The pipeline persists across the layers of one forward and is drained when that forward returns, so
+	// the next layer's prefetch survives this call.
+	pipe := st.prefillRoutedPipeline(ops, stats, v41PrefillUbatch())
+	all := v41PrefillAllExperts(cfg.NumExperts)
+	var next func() ([]byte, error)
+	if in.l+1 < cfg.NumLayers {
+		next = func() ([]byte, error) { return src.Blob(in.l+1, all) }
+	}
+	if err := pipe.advance(in.l, len(ffnInputs), next); err != nil {
+		return nil, false, err
+	}
 	return pipe.compute(v41PrefillRoutedLayerPlan{
 		Layer:  in.l,
 		Dtype:  src.Dtype,

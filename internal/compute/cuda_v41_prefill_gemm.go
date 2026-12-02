@@ -47,6 +47,10 @@ func cudaV41PrefillGemmPanelLocked(dt Dtype, wb *cudaBuf, x, y *C.float, out, in
 	if out <= 0 || in <= 0 || rows <= 0 || in%rawIQSuper != 0 {
 		return fmt.Errorf("cudaV41PrefillGemm: refused geometry out=%d in=%d rows=%d", out, in, rows)
 	}
+	// The weight buffer must hold the raw [out, in] matrix, as cudaV41PrefillDequantFP16 checks.
+	if wantW := out * (in / rawIQSuper) * cudaV41PrefillDequantBytesPerSuper(dt); wb.n < wantW {
+		return fmt.Errorf("cudaV41PrefillGemm: weight buffer too small (%d<%d)", wb.n, wantW)
+	}
 	if rc := C.fcuda_v41_prefill_gemm_panel(C.int(fmtCode), (*C.uint8_t)(wb.ptr), x, y, C.int(out), C.int(in), C.int(rows)); rc != 0 {
 		return fmt.Errorf("cudaV41PrefillGemm: launch failed (code %d)", int(rc))
 	}

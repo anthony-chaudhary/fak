@@ -39,8 +39,9 @@ const (
 
 var _ V41PrefillRoutedBackend = (*cudaBackend)(nil)
 
-// cudaV41RoutedPrepared records the reservation made by V41PrefillRoutedPrepare. Guarded by cudaMu.
-var cudaV41RoutedPrepared struct {
+// cudaV41RoutedPrepared records the reservation made by V41PrefillRoutedPrepare on one backend. It lives
+// on the cudaBackend (field v41Routed), so two backends never share geometry. Guarded by cudaMu.
+type cudaV41RoutedPrepared struct {
 	tokens, E, H, I int
 	grouped         bool
 }
@@ -55,9 +56,22 @@ func (c *cudaBackend) V41PrefillRoutedQualified() bool {
 // scratch covers up to maxTokens rows of an H x I layer over E experts. When slabBytes > 0 the grouped
 // scratch is reserved as well and Run may take the grouped arm. Every reservation is all-or-nothing and
 // idempotent for the same geometry, as in the callee seams.
+//
+// A second call on the same backend with a different geometry (tokens, E, H, I, or the grouped flag) is
+// refused before any reservation changes, because Run derives its checks from the first one. The same
+// geometry is an idempotent no-op.
 func (c *cudaBackend) V41PrefillRoutedPrepare(maxTokens, E, H, I, maxBlobBytes, slabBytes int) error {
 	if maxTokens <= 0 || E <= 0 || H <= 0 || I <= 0 || maxBlobBytes <= 0 {
 		return fmt.Errorf("compute: cuda V4.1 prefill routed prepare refused tokens=%d E=%d H=%d I=%d blob=%d", maxTokens, E, H, I, maxBlobBytes)
+	}
+	grouped := slabBytes > 0
+	want := cudaV41RoutedPrepared{tokens: maxTokens, E: E, H: H, I: I, grouped: grouped}
+	cudaMu.Lock()
+	prev := c.v41Routed
+	cudaMu.Unlock()
+	if prev.tokens > 0 && prev != want {
+		return fmt.Errorf("compute: cuda V4.1 prefill routed prepare refused geometry change: prepared tokens=%d E=%d H=%d I=%d grouped=%v, got tokens=%d E=%d H=%d I=%d grouped=%v",
+			prev.tokens, prev.E, prev.H, prev.I, prev.grouped, maxTokens, E, H, I, grouped)
 	}
 	if err := c.V41PrefillStageReserve(maxBlobBytes, H*I*2); err != nil {
 		return err
@@ -65,7 +79,6 @@ func (c *cudaBackend) V41PrefillRoutedPrepare(maxTokens, E, H, I, maxBlobBytes, 
 	if err := c.V41PrefillRoutedReserve(maxTokens, H, I); err != nil {
 		return err
 	}
-	grouped := slabBytes > 0
 	if grouped {
 		if err := c.V41PrefillRoutedGroupedReserve(maxTokens, E, H, I, slabBytes); err != nil {
 			return err
@@ -73,11 +86,7 @@ func (c *cudaBackend) V41PrefillRoutedPrepare(maxTokens, E, H, I, maxBlobBytes, 
 	}
 	cudaMu.Lock()
 	defer cudaMu.Unlock()
-	cudaV41RoutedPrepared.tokens = maxTokens
-	cudaV41RoutedPrepared.E = E
-	cudaV41RoutedPrepared.H = H
-	cudaV41RoutedPrepared.I = I
-	cudaV41RoutedPrepared.grouped = grouped
+	c.v41Routed = want
 	return nil
 }
 
@@ -119,14 +128,17 @@ func (c *cudaBackend) V41PrefillRoutedRun(handle any, dt Dtype, H, I, T, E int, 
 		return nil, fmt.Errorf("compute: cuda V4.1 prefill routed run refused geometry T=%d H=%d I=%d E=%d x=%d", T, H, I, E, len(x))
 	}
 	cudaMu.Lock()
-	prep := cudaV41RoutedPrepared
+	prep := c.v41Routed
 	cudaMu.Unlock()
 	if prep.tokens <= 0 {
 		return nil, fmt.Errorf("compute: cuda V4.1 prefill routed run refused: V41PrefillRoutedPrepare not called")
 	}
-	if T > prep.tokens || H != prep.H || I != prep.I || E != prep.E {
-		return nil, fmt.Errorf("compute: cuda V4.1 prefill routed run refused: geometry T=%d H=%d I=%d E=%d exceeds prepared tokens=%d H=%d I=%d E=%d",
-			T, H, I, E, prep.tokens, prep.H, prep.I, prep.E)
+	if H != prep.H || I != prep.I || E != prep.E {
+		return nil, fmt.Errorf("compute: cuda V4.1 prefill routed run refused: geometry H=%d I=%d E=%d differs from prepared H=%d I=%d E=%d",
+			H, I, E, prep.H, prep.I, prep.E)
+	}
+	if T > prep.tokens {
+		return nil, fmt.Errorf("%w: compute: cuda V4.1 prefill routed run window T=%d exceeds prepared tokens=%d", ErrV41PrefillCapacity, T, prep.tokens)
 	}
 	if len(groups.Rows) == 0 || len(groups.Experts) == 0 {
 		return make([]float32, T*H), nil

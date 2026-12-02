@@ -106,8 +106,12 @@ func (c *cudaBackend) V41PrefillStageUpload(blob []byte) (V41PrefillStageTicket,
 	start := time.Now()
 	rc := C.fcuda_v41_stage_upload(unsafe.Pointer(&blob[0]), C.size_t(len(blob)), &slot, &gen)
 	cudaV41StageStats.UploadIssueNs += uint64(time.Since(start))
+	if rc == 1 {
+		// Return code 1 is the ring's refusal (not reserved, blob over the slot, both slots held, capture open).
+		return V41PrefillStageTicket{}, fmt.Errorf("%w: compute: cuda V4.1 prefill stage upload refused (code %d, %d bytes)", ErrV41PrefillCapacity, int(rc), len(blob))
+	}
 	if rc != 0 {
-		return V41PrefillStageTicket{}, fmt.Errorf("compute: cuda V4.1 prefill stage upload refused (code %d, %d bytes)", int(rc), len(blob))
+		return V41PrefillStageTicket{}, fmt.Errorf("compute: cuda V4.1 prefill stage upload failed (code %d, %d bytes)", int(rc), len(blob))
 	}
 	cudaV41StageStats.Uploads++
 	cudaV41StageStats.UploadBytes += uint64(len(blob))
@@ -153,12 +157,19 @@ func (c *cudaBackend) V41PrefillExpertPanelStaged(t V41PrefillStageTicket, off i
 // so the copy stream may overwrite the slot on a later upload. Call it after the layer's last panel
 // has been enqueued, not after it has completed. On success the ticket's live flag is cleared, so the
 // caller's copy is dead; the device also refuses a stale generation, so a copy taken earlier is safe.
+//
+// A ticket that was never waited on (ISSUED: refused before any panel ran) is waited on here first, so
+// the release is legal and the slot returns to FREE. The wait orders g_stream after the upload's ready
+// event, which is the only ordering the slot reuse needs. The wait on an IN_USE ticket is a no-op.
 func (c *cudaBackend) V41PrefillStageRelease(t *V41PrefillStageTicket) error {
 	if t == nil || !t.live {
 		return fmt.Errorf("compute: cuda V4.1 prefill stage release refused dead ticket")
 	}
 	cudaMu.Lock()
 	defer cudaMu.Unlock()
+	if rc := C.fcuda_v41_stage_compute_wait(C.int(t.slot), C.ulonglong(t.gen)); rc != 0 {
+		return fmt.Errorf("compute: cuda V4.1 prefill stage release refused (wait code %d)", int(rc))
+	}
 	if rc := C.fcuda_v41_stage_release(C.int(t.slot), C.ulonglong(t.gen)); rc != 0 {
 		return fmt.Errorf("compute: cuda V4.1 prefill stage release refused (code %d)", int(rc))
 	}

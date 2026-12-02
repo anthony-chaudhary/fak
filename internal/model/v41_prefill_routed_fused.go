@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"strconv"
 
 	"github.com/anthony-chaudhary/fak/internal/compute"
@@ -45,6 +46,9 @@ const (
 	v41PrefillReasonBadRoutes      = "bad_routes"
 	v41PrefillReasonFP16Guard      = "fp16_fallback"
 	v41PrefillReasonNoExperts      = "no_routed_experts"
+	// v41PrefillReasonCapacity counts a layer the backend refused for capacity (ring full or unreserved,
+	// blob larger than a slot, window beyond the prepared tokens). The layer runs the historical path.
+	v41PrefillReasonCapacity = "capacity"
 )
 
 // v41PrefillRoutedOptedIn reports whether the operator opted into the batched prefill path.
@@ -195,16 +199,41 @@ func newV41PrefillRoutedPipeline(ops compute.V41PrefillRoutedBackend, stats *v41
 
 // prefetch issues the staging of layer's blob ahead of its compute. Callers use it only when the layer's
 // expert union is already known (see the file comment). A nil blob is resident and stages nothing. A layer
-// already staged is a no-op and is not counted.
+// already staged is a no-op and is not counted. A capacity refusal is a counted fallback, not an error:
+// the later compute of that layer stages nothing and runs the historical path.
 func (p *v41PrefillRoutedPipeline) prefetch(layer int, blob []byte) error {
 	if _, ok := p.inFlight[layer]; ok || blob == nil {
 		return nil
 	}
 	if err := p.ensure(layer, blob); err != nil {
+		if errors.Is(err, compute.ErrV41PrefillCapacity) {
+			p.stats.fallback(v41PrefillReasonCapacity)
+			return nil
+		}
 		return err
 	}
 	p.stats.Prefetches++
 	return nil
+}
+
+// drain releases every staged handle still in flight. compute releases its own layer, so this only reclaims
+// prefetches whose layer never computed (for example after a decline or an error). It runs at pipeline end.
+// It releases every handle even after a failure, and returns the first error.
+func (p *v41PrefillRoutedPipeline) drain() error {
+	layers := make([]int, 0, len(p.inFlight))
+	for layer := range p.inFlight {
+		layers = append(layers, layer)
+	}
+	sort.Ints(layers)
+	var first error
+	for _, layer := range layers {
+		handle := p.inFlight[layer]
+		delete(p.inFlight, layer)
+		if err := p.ops.V41PrefillRoutedRelease(handle); err != nil && first == nil {
+			first = fmt.Errorf("v41 prefill routed drain layer %d: %w", layer, err)
+		}
+	}
+	return first
 }
 
 // ensure stages layer's blob unless it is already in flight. It is the shared staging step of prefetch
@@ -232,6 +261,10 @@ func (p *v41PrefillRoutedPipeline) compute(plan v41PrefillRoutedLayerPlan) (out 
 		return nil, false, nil
 	}
 	if err := p.ensure(plan.Layer, plan.Blob); err != nil {
+		if errors.Is(err, compute.ErrV41PrefillCapacity) {
+			p.stats.fallback(v41PrefillReasonCapacity)
+			return nil, false, nil
+		}
 		return nil, false, err
 	}
 	handle := p.inFlight[plan.Layer]
@@ -262,6 +295,10 @@ func (p *v41PrefillRoutedPipeline) compute(plan v41PrefillRoutedLayerPlan) (out 
 		y, rerr := p.ops.V41PrefillRoutedRun(handle, plan.Dtype, H, plan.I, last-first, plan.E, flat, groups, plan.Limit)
 		if errors.Is(rerr, compute.ErrV41PrefillFP16Fallback) {
 			p.stats.fallback(v41PrefillReasonFP16Guard)
+			return nil, false, nil
+		}
+		if errors.Is(rerr, compute.ErrV41PrefillCapacity) {
+			p.stats.fallback(v41PrefillReasonCapacity)
 			return nil, false, nil
 		}
 		if rerr != nil {
