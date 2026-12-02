@@ -1,6 +1,6 @@
 ---
 name: refresh-readme
-description: One repeatable pass over README.md — the front door — that keeps ONLY the first-run path and most important points current and honestly framed. Runs the freshness auditor (tools/readme_freshness_audit.py), turns each FAIL into a required edit and each WARN into a judgment call, keeps evidence inventories in linked detail pages, re-stamps the readme-verified marker, and commits only the owned README lane by explicit path.
+description: One event-driven pass over README.md — the front door — keeping ONLY the first-run path and key points current, honest, and accurate on a clean clone. Triggered by release, doc, or install-surface events (not a 14-day calendar re-stamp): runs tools/readme_freshness_audit.py, fixes FAILs, verifies clean-clone command accuracy, keeps evidence in linked pages, and commits only the README lane.
 metadata:
   generated-by: fak project-assets sync
   canonical: ../../../.claude/skills/refresh-readme/SKILL.md
@@ -122,7 +122,9 @@ It checks, and exits non-zero on any **FAIL**:
 
 **FAIL = a required edit. WARN = a judgment call. ADVISORY = a nudge.** Voice
 (jargon) is never a hard gate — plain-language is writing judgment, not a
-mechanical rule.
+mechanical rule. Treat `freshness_stamp` (14d age) as advisory only: never run
+calendar-driven re-stamping passes when nothing changed; trigger `/refresh-readme`
+on concrete events and verify clean-clone command accuracy.
 
 ## Step 2 — Fix every FAIL
 
@@ -158,18 +160,21 @@ Enter this step only after all binding FAIL rows are green.
   the `fak up` startup family, platform envelope, and benchmark-index link. Never restore
   `fak agent --offline` or `agentdemo` as an adopter route.
 
-## Step 4 — Re-stamp the freshness marker
+## Step 4 — Verify clean-clone command accuracy and update the marker
 
-After the page is correct, update the stamp near the top of `README.md` to
-**today's date and the current `VERSION`**:
+Before committing an event-driven refresh, verify that every copy-pasteable
+install and first-run command in `README.md` (`fak up`, install links, model
+selectors) is accurate on a **clean clone** with no local state assumptions.
+
+Then update the stamp near the top of `README.md` to **today's date and the
+current `VERSION`** (only as part of a real event-driven refresh — never as a
+standalone calendar re-stamp):
 
 ```
 <!-- readme-verified: YYYY-MM-DD vs VERSION X.Y.Z + BENCHMARK-AUTHORITY · process: tools/readme_freshness_audit.py + /refresh-readme -->
 ```
 
-This is the freshness contract: it's how the next reader (and the next audit)
-knows the page was checked against reality, and when. Re-run the auditor — it
-should now be **green (exit 0)**.
+Re-run the auditor — it should now be **green (exit 0)**.
 
 ## Step 5 — Commit ONLY the README lane, by explicit path
 
@@ -250,14 +255,17 @@ and links to deeper pages. Everything below goes to those pages, never the READM
 Receipts carry no lab hostnames, IP addresses, private paths, or lease ids, and a
 front-page line never links outside this repository.
 
-## When to run this
+## When to run this (event-driven, not calendar-driven)
+
+Run `/refresh-readme` on **concrete events** — never on a 14-day calendar timer
+just to bump `readme-verified`:
 
 - After a `/release` or any `VERSION` bump (the stamp + any pin go stale at once).
+- When the clean-clone install or `fak up` first-run command surface changes.
 - When a benchmark route or claim boundary changes.
 - When a doc the README links to moves or is renamed.
 - When a new public receipt or a notable public change lands (see Where a change goes).
-- When the daily `readme-freshness` loop (above) returns `ACTION`, or on a manual
-  `/loop` cadence to garden the front page ahead of the daily tick.
+- When the `readme-freshness` auditor returns `ACTION` (`ok:false` — a FAIL) on a real link, pin, or command-accuracy failure.
 
 The auditor is read-only; this skill's only writes are `README.md`, the two change
 sinks above (`docs/README-legacy.md`, `docs/supported/models.md`) and the hardware

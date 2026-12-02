@@ -218,12 +218,14 @@ build-break from being mistaken for one.
 
 ---
 
+## Freeze and consolidation rule
+
+- **No new standalone top-level scorecard verbs.** Do not add new `fak <name>-scorecard` or top-level scorecard CLI verbs; consolidate new checks into an existing scorecard or under `fak score <name>` only when an existing surface cannot host them.
+- **Prove regression-catch value before propagating.** Before adding or propagating a new scorecard or KPI, demonstrate it catches a real, non-trivial regression on the repository rather than multiplying speculative meters.
+
 ## Building a NEW scorecard (the recipe)
 
-When a surface isn't measured yet, add one. The fastest path is to copy the closest
-existing instance and re-point it: **`product_scorecard.py` / `persona_readiness_scorecard.py`**
-for a *catalog* (data-dir rows cross-checked against the tree), **`internal/agentreadinessscore`**
-for a *tree-reading* scorecard (no data dir).
+Only after satisfying the freeze and consolidation rule above: if an unmeasured surface genuinely needs a dedicated card, copy the closest existing instance and re-point it: **`product_scorecard.py` / `persona_readiness_scorecard.py`** for a *catalog* (data-dir rows cross-checked against the tree), **`internal/agentreadinessscore`** for a *tree-reading* scorecard (no data dir).
 
 1. **Pick the shape.** Catalog (a roster of rows that evolves — concepts, personas,
    competitors) → data dir + coverage. Tree-reading (a fixed set of affordances the

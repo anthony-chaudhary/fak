@@ -1,6 +1,6 @@
 ---
 name: spine-fanout
-description: Apply the two new-work defaults — ship the minimal WORKING end-to-end spine first (or file the spine as its own issue), then fan out the 3..50+ follow-on QA/dogfood/productization backlog at creation time via `fak issue fanout`. Use when starting any new feature/leaf/verb/demo, when a spine just shipped, when asked to "fan out", "file follow-ons", "create the e2e spin", or at the end of a super-loop turn that landed new work.
+description: Apply the two new-work defaults — ship the minimal WORKING end-to-end spine first (or file the spine as its own issue), then file 0–2 critical follow-ons (E2E witness + doc), gating broader `fak issue fanout` on observed usage. Use when starting any new feature/leaf/verb/demo, when a spine just shipped, when asked to "fan out", "file follow-ons", "create the e2e spin", or at the end of a super-loop turn that landed new work.
 allowed-tools: Read, Bash, Write
 ---
 
@@ -53,7 +53,11 @@ platform/concurrency/soak evidence, then end-to-end optimization against the rea
 baseline. If new evidence breaks the spine, restore the applied path before
 continuing the matrix.
 
-## Step 4 — generate the fan-out (3..50+)
+## Step 4 — file 0–2 critical follow-ons (gate broader fan-out on observed usage)
+
+Default after a spine ships is **0–2 critical follow-ons** only: an **E2E witness** issue (if the spine lacks end-to-end proof) and a **doc** issue (if user-facing behavior changed). Do **not** speculatively generate a 3..50+ backlog at creation time.
+
+Gate broader fan-out (`fak issue fanout`) on **observed usage** (real callers, reported friction, or an explicit request for full matrix coverage):
 
 ```bash
 fak issue fanout --title "<feature>" --leaf <leaf> \
@@ -63,7 +67,7 @@ fak issue cohort --from-plan /tmp/fanout.json   # optional: leased, concurrency-
 
 The verb refuses to run without `--spine` — that refusal is Step 2 talking.
 Areas: qa, dogfood, product, observability, integration, docs, release
-(`--areas` filters; `--max` caps, floor 3).
+(`--areas` filters; `--max` caps, floor 3 when running the bulk generator).
 
 ## Step 5 — file the issues
 
