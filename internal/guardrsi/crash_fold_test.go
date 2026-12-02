@@ -117,4 +117,18 @@ func TestRateLimitedChildExitReasonIsTyped(t *testing.T) {
 	if fold.ChildCrash != 0 || fold.RateLimitExit != 1 || fold.ByRateLimitClass["rate_limited"] != 1 {
 		t.Fatalf("fold = %+v, want typed RATE_LIMIT_EXIT outside child_crash", fold)
 	}
+	if got := VerdictQuality(fold); got != 0 {
+		t.Fatalf("rate-limit-only journal has 0 verdict rows, got quality %v, want 0", got)
+	}
+}
+
+func TestRateLimitedChildExitDoesNotDiluteVerdictPenalty(t *testing.T) {
+	p := writeJournal(t, []map[string]any{
+		{"verdict": "DENY", "reason": ""},
+		{"kind": "CHILD_CRASH", "reason": "RATE_LIMIT_EXIT", "tool": "claude", "trace_id": "guard", "exit_code": 1},
+	})
+	fold := FoldRows([]string{p})
+	if got := VerdictQuality(fold); got != 0 {
+		t.Fatalf("1 blank-reason DENY + 1 rate-limit exit should yield quality 0 (not diluted to 50), got %v", got)
+	}
 }

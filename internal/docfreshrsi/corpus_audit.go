@@ -234,7 +234,10 @@ func resolvesWithDisk(c Corpus, root, fromKey, target string) bool {
 	if resolves(c, fromKey, target) {
 		return true
 	}
-	if target == "" || isExternal(target) {
+	if target == "" {
+		return false
+	}
+	if isExternal(target) {
 		return true
 	}
 	filePart := target

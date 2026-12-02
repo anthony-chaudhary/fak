@@ -294,7 +294,7 @@ func childRateLimitExitClass(row map[string]any) (string, bool) {
 }
 
 func VerdictQuality(f Fold) float64 {
-	verdictRows := f.TotalRows - f.OperationalRows - f.ProviderOutcomeRows
+	verdictRows := f.TotalRows - f.OperationalRows - f.ProviderOutcomeRows - f.RateLimitExit
 	if verdictRows <= 0 {
 		return 0
 	}

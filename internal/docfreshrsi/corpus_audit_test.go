@@ -200,3 +200,10 @@ Pinned to v0.10.0 release.
 		t.Errorf("guide2.md still contains v0.10.0:\n%s", string(bAfter))
 	}
 }
+
+func TestResolvesWithDiskRejectsEmptyTarget(t *testing.T) {
+	c := Corpus{"docs/a.md": "# A\n"}
+	if resolvesWithDisk(c, t.TempDir(), "docs/a.md", "") {
+		t.Fatal("resolvesWithDisk must return false for empty link target")
+	}
+}
