@@ -670,6 +670,10 @@ type HTTPPlanner struct {
 	// OpenAI-compatible providers that reject Claude Code's large default max_tokens even
 	// when the account has no token-rate quota.
 	MaxTokensCap int
+	// ContextWindow is the upstream model's total-token window. Zero means unknown: the
+	// output ceiling is then passed through and recorded with clamp_source window_unknown.
+	// Set by whoever builds the planner, the same way MaxTokensCap is passed in.
+	ContextWindow int
 	// StreamProgressTimeout is the streaming CONTENT-progress deadline (#5486): how long a
 	// stream may stay WARM — keepalives arriving, so the inter-byte deadline never fires —
 	// without one frame that advances the turn. It is the CONFIG-SURFACE home for that knob,

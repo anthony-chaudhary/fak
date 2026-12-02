@@ -587,6 +587,16 @@ func (p *HTTPPlanner) prepareUpstreamContext(ctx context.Context, messages []Mes
 	if p.MaxTokensCap > 0 && maxTokens > p.MaxTokensCap {
 		maxTokens = p.MaxTokensCap
 	}
+	// Window choke point (max_tokens_clamp.go): every outbound output ceiling is bounded
+	// by window - prompt here, so no adapter or builder clamps on its own.
+	promptTokens := EstimateMessagesTokens(safeMessages)
+	requestedMaxTokens := maxTokens
+	clampedMaxTokens, clampSource, clampErr := clampOutputTokensToWindow(maxTokens, p.ContextWindow, promptTokens)
+	if clampErr != nil {
+		return nil, clampErr
+	}
+	maxTokens = clampedMaxTokens
+	logMaxTokensClamp(clampSource, requestedMaxTokens, maxTokens, p.ContextWindow, promptTokens)
 	temperature := p.Temperature
 	if sp.Temperature != nil {
 		temperature = *sp.Temperature

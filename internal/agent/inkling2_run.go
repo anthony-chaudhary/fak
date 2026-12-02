@@ -161,6 +161,14 @@ func (p *inkling2RunPlanner) Complete(ctx context.Context, messages []Message, t
 	if maxTokens < 1 || maxTokens > math.MaxInt-len(ids) {
 		return nil, fmt.Errorf("Inkling 2: invalid token limit %d", maxTokens)
 	}
+	// The run planner carries no window yet (window 0 = unknown): route through the same
+	// choke point so the ceiling is recorded as window_unknown rather than assumed to fit.
+	clampedMax, clampSource, err := clampOutputTokensToWindow(maxTokens, 0, len(ids))
+	if err != nil {
+		return nil, err
+	}
+	logMaxTokensClamp(clampSource, maxTokens, clampedMax, 0, len(ids))
+	maxTokens = clampedMax
 	temp, topP, _ := inkling2ResolveSampleParams(sp)
 	topK := inkling2Param(sp.TopK, 0)
 	freq, pres := inkling2Param(sp.FrequencyPenalty, 0), inkling2Param(sp.PresencePenalty, 0)
