@@ -586,6 +586,11 @@ int fcuda_q5k_matmul_checked_f32(const uint8_t *w, const float *x, float *y, int
 int fcuda_q6k_matmul_checked_f32(const uint8_t *w, const float *x, float *y, int out, int in, int p);
 void fcuda_q5k_matmul_f32(const uint8_t *dQ5K, const float *dX, float *dY, int out, int in, int P);
 void fcuda_q6k_matmul_f32(const uint8_t *dQ6K, const float *dX, float *dY, int out, int in, int P);
+/* Exact DS4.1 Q5_K vocabulary head cohort. P=1 preserves the ordinary scalar
+ * specialization; P=2..4 runs one four-row tile over the same resident weight. */
+int fcuda_v41_q5k_shared_head_f32(const uint8_t *dQ5K, const float *dX, float *dY,
+                                  int out, int in, int P);
+unsigned long long fcuda_v41_q5k_shared_head_launch_count(void);
 
 /* fcuda_q2k_matmul_f32: Y[P,out] = X[P,in] @ W[out,in]^T where W is resident Q2_K — the raw
  * llama.cpp k-quant super-block bytes dQ2K, 256 elements per 84-byte super-block (16 scale bytes,

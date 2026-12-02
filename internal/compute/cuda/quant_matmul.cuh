@@ -1038,6 +1038,27 @@ extern "C" void fcuda_q6k_matmul_f32(const uint8_t *w, const float *x, float *y,
   FCUDA_TS("k_q6k_gemm", dim3((o + 7) / 8, p), k_q6k_gemm<1><<<dim3((o + 7) / 8, p), 256, 0, g_stream>>>(w, x, y, o, i, p));
 }
 
+// Host access is serialized by cudaMu, including the test-only count read.
+static unsigned long long g_v41_q5k_shared_head_launches = 0;
+extern "C" unsigned long long fcuda_v41_q5k_shared_head_launch_count(void) {
+  return g_v41_q5k_shared_head_launches;
+}
+extern "C" int fcuda_v41_q5k_shared_head_f32(const uint8_t *w, const float *x, float *y,
+                                               int o, int i, int p) {
+  if (!w || !x || !y || o != 129280 || i != 5120 || p < 1 || p > 4)
+    return (int)cudaErrorInvalidValue;
+  if (p == 1) {
+    FCUDA_TS("k_q5k_gemm", dim3((o + 7) / 8, 1),
+             k_q5k_gemm<1><<<dim3((o + 7) / 8, 1), 256, 0, g_stream>>>(w, x, y, o, i, p));
+  } else {
+    FCUDA_TS("k_q5k_gemm_panel", dim3((o + 7) / 8, 1),
+             k_q5k_gemm<4><<<dim3((o + 7) / 8, 1), 256, 0, g_stream>>>(w, x, y, o, i, p));
+  }
+  int rc = (int)cudaGetLastError();
+  if (rc == 0) ++g_v41_q5k_shared_head_launches;
+  return rc;
+}
+
 
 // Checked Q5/Q6 qualification adapter. The old void functions above remain the
 // exact default/P>=4 ABI. One shared owner serves both new formats and never

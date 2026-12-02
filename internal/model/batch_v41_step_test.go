@@ -22,7 +22,12 @@ type v41BatchFixture struct {
 
 func newV41BatchFixture(t *testing.T) v41BatchFixture {
 	t.Helper()
-	f := v41BatchFixture{m: v41CompressorTestFixtureIndex(t, 128), owner: &sync.Mutex{}}
+	return newV41BatchFixtureModel(t, v41CompressorTestFixtureIndex(t, 128))
+}
+
+func newV41BatchFixtureModel(t *testing.T, m *Model) v41BatchFixture {
+	t.Helper()
+	f := v41BatchFixture{m: m, owner: &sync.Mutex{}}
 	f.m.Cfg.LogitScale = 0.5
 	f.b = newExecutionOwnerTestBackend(f.owner)
 	for i, prefix := range [][]int{{1, 2, 3}, {1, 2, 3, 4}} {

@@ -56,7 +56,7 @@ func (m *Model) v41SharedHeadAdmit(lanes []v41StepCohortLane) error {
 	}
 	s := lanes[0].session
 	dtype, supported := s.v41HeadProjectionDtype(m.headName(), m.Cfg.VocabSize, m.Cfg.HiddenSize)
-	if !supported || (dtype != compute.F32 && dtype != compute.Q2_K && dtype != compute.Q6_K) {
+	if !supported || (dtype != compute.F32 && dtype != compute.Q2_K && dtype != compute.Q5_K && dtype != compute.Q6_K) {
 		return decline()
 	}
 	backend, ok := s.Backend.(v41SharedHeadBackend)

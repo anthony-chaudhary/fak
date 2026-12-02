@@ -65,13 +65,13 @@ func newV41SharedHeadCardinalityFixture(t *testing.T, m *Model) v41SharedHeadFix
 }
 
 // Every row uses cpu-ref's real MatMul/BatchedMatMul with identical F32/Q2_K/
-// Q6_K reduction order. The fixture and four scalar oracles are reused within
+// Q5_K/Q6_K reduction order. The fixture and four scalar oracles are reused within
 // each dtype; each case restores independently owned full continuation state.
 // This qualifies software semantics only, not physical Vulkan or throughput.
 // fak-test:runtime medium est=8s lane=default
 func TestV41StepCohortSharedHeadCardinality(t *testing.T) {
 	t.Setenv(v41StepBatchEnv, "1")
-	for _, dtype := range []compute.Dtype{compute.F32, compute.Q2_K, compute.Q6_K} {
+	for _, dtype := range []compute.Dtype{compute.F32, compute.Q2_K, compute.Q5_K, compute.Q6_K} {
 		t.Run(dtype.String(), func(t *testing.T) {
 			var m *Model
 			if dtype == compute.F32 {
@@ -84,7 +84,9 @@ func TestV41StepCohortSharedHeadCardinality(t *testing.T) {
 				})
 			} else {
 				m = v41HeadProjFixture(t)
-				if dtype == compute.Q6_K {
+				if dtype == compute.Q5_K {
+					m.kqw[m.headName()] = q5kTestTensor(m.Cfg.VocabSize, m.Cfg.HiddenSize, 0x51355)
+				} else if dtype == compute.Q6_K {
 					m.kqw[m.headName()] = q6kTestTensor(m.Cfg.VocabSize, m.Cfg.HiddenSize, 0x61366)
 				}
 			}

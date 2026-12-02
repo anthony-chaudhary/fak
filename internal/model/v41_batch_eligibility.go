@@ -95,7 +95,7 @@ func (m *Model) AcquireV41BatchEligibility(ctx context.Context, be compute.Backe
 	if owner == nil {
 		return nil, fmt.Errorf("model: backend advertises a nil execution owner")
 	}
-	if !valid || (layout.dtype != compute.F32 && layout.dtype != compute.Q2_K && layout.dtype != compute.Q6_K) {
+	if !valid || (layout.dtype != compute.F32 && layout.dtype != compute.Q2_K && layout.dtype != compute.Q5_K && layout.dtype != compute.Q6_K) {
 		return e, nil
 	}
 	capability, ok := be.(v41SharedHeadBackend)
