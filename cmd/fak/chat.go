@@ -217,12 +217,18 @@ func cmdChat(argv []string) {
 		effectivePosture = adjudicator.Default.PolicySnapshot().Posture
 	}
 
+	if reason := explicitEmptyBaseURLRefusal(baseURLExplicit, *cf.baseURL); reason != "" {
+		writeExplicitEmptyBaseURLRefusal(os.Stderr, "fak chat", reason)
+		chatExit(2)
+		return
+	}
 	effectiveBaseURL := *cf.baseURL
 	autoRouter := false
 	autoRouterKey := ""
 	if effectiveBaseURL == "" {
 		if env := strings.TrimSpace(os.Getenv(dropin.EnvVar(*cf.provider, ""))); env != "" {
 			effectiveBaseURL = env
+			fmt.Fprintf(os.Stderr, "fak chat: base URL from %s\n", dropin.EnvVar(*cf.provider, ""))
 		} else if providerExplicit {
 			effectiveBaseURL = dropin.DefaultBaseURL(*cf.provider)
 		}

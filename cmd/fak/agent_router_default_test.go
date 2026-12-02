@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -578,5 +579,96 @@ func TestAgentPairedNodeRejectsRedirectedProof(t *testing.T) {
 	}
 	if origin, _, ok := probeLocalRouterOrigin(); ok {
 		t.Fatalf("redirected origin was accepted as live: %q", origin)
+	}
+}
+
+// TestAgentEndpointResolverExplicitEmptyBaseURLNeverFallsThrough pins the
+// explicit-but-empty --base-url refusal: presence, not value, marks the flag
+// explicit, so `--provider openai --base-url ""` must not fall through to the
+// OPENAI_BASE_URL env var or the hosted provider default, and must not probe.
+func TestAgentEndpointResolverExplicitEmptyBaseURLNeverFallsThrough(t *testing.T) {
+	t.Run("env_set_is_not_dialed", func(t *testing.T) {
+		hit := false
+		stubAgentRouterProbe(t, "should-not-matter", true, &hit)
+		t.Setenv(dropin.EnvVar("openai", ""), "http://127.0.0.1:1/v1")
+		fs, af := newAgentFlagSet()
+		if err := fs.Parse([]string{"--provider", "openai", "--base-url", ""}); err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+		var stderr strings.Builder
+		ep := agentEndpointResolver(af, true, true, false, &stderr)
+		if ep.baseURL != "" {
+			t.Fatalf("explicit empty --base-url resolved to %q, want no endpoint", ep.baseURL)
+		}
+		if hit {
+			t.Fatal("the router probe ran despite an explicit empty --base-url")
+		}
+		if !strings.Contains(stderr.String(), "missing_explicit_base_url") {
+			t.Fatalf("refusal lacks the typed reason; stderr=%q", stderr.String())
+		}
+	})
+	t.Run("no_env_no_hosted_default", func(t *testing.T) {
+		hit := false
+		stubAgentRouterProbe(t, "should-not-matter", true, &hit)
+		fs, af := newAgentFlagSet()
+		if err := fs.Parse([]string{"--provider", "openai", "--base-url", ""}); err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+		ep := agentEndpointResolver(af, true, true, false, io.Discard)
+		if ep.baseURL != "" || strings.Contains(ep.baseURL, "api.openai.com") {
+			t.Fatalf("explicit empty --base-url resolved to hosted default %q", ep.baseURL)
+		}
+		if hit {
+			t.Fatal("the router probe ran despite an explicit empty --base-url")
+		}
+	})
+}
+
+// TestAgentEndpointResolverLogsEnvSourceWhenEnvWins pins that a base URL taken
+// from the provider env var names its source on stderr.
+func TestAgentEndpointResolverLogsEnvSourceWhenEnvWins(t *testing.T) {
+	stubAgentRouterProbe(t, "should-not-matter", true, nil)
+	t.Setenv(dropin.EnvVar("openai", ""), "http://127.0.0.1:1/v1")
+	fs, af := newAgentFlagSet()
+	if err := fs.Parse([]string{"--provider", "openai"}); err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	var stderr strings.Builder
+	ep := agentEndpointResolver(af, false, true, false, &stderr)
+	if ep.baseURL != "http://127.0.0.1:1/v1" {
+		t.Fatalf("baseURL = %q, want the env value", ep.baseURL)
+	}
+	if !strings.Contains(stderr.String(), dropin.EnvVar("openai", "")) {
+		t.Fatalf("env-sourced base URL not attributed on stderr; stderr=%q", stderr.String())
+	}
+}
+
+// TestAgentEmptyBaseURLHelper is the subprocess body for
+// TestAgentExplicitEmptyBaseURLExitsTyped; it runs only under that test's env.
+func TestAgentEmptyBaseURLHelper(t *testing.T) {
+	if os.Getenv("FAK_TEST_AGENT_EMPTY_BASE") != "1" {
+		return
+	}
+	cmdAgent([]string{"--task", "say hello", "--provider", "openai", "--base-url", ""})
+}
+
+// TestAgentExplicitEmptyBaseURLExitsTyped runs `fak agent --provider openai
+// --base-url ""` in a child with a refused-port env base URL: the run must exit
+// non-zero with the typed reason and never dial the env or a hosted host.
+func TestAgentExplicitEmptyBaseURLExitsTyped(t *testing.T) {
+	isolateAgentEndpointEnv(t)
+	t.Setenv(dropin.EnvVar("openai", ""), "http://127.0.0.1:1/v1")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestAgentEmptyBaseURLHelper$")
+	cmd.Env = append(os.Environ(), "FAK_TEST_AGENT_EMPTY_BASE=1")
+	out, err := cmd.CombinedOutput()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 2 {
+		t.Fatalf("explicit empty --base-url exit = %v, want code 2:\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "missing_explicit_base_url") {
+		t.Fatalf("missing typed refusal reason:\n%s", out)
+	}
+	if strings.Contains(string(out), "127.0.0.1:1") {
+		t.Fatalf("explicit empty --base-url dialed the env base URL:\n%s", out)
 	}
 }

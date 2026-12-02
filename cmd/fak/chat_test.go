@@ -971,3 +971,33 @@ func TestServeModelDefaultFromGGUFAlias(t *testing.T) {
 		t.Fatalf("sf.ggufPath = %q, want the registry target %q", *sf.ggufPath, local)
 	}
 }
+
+// TestChatEmptyBaseURLHelper is the subprocess body for
+// TestChatExplicitEmptyBaseURLExitsTyped; it runs only under that test's env.
+func TestChatEmptyBaseURLHelper(t *testing.T) {
+	if os.Getenv("FAK_TEST_CHAT_EMPTY_BASE") != "1" {
+		return
+	}
+	cmdChat([]string{"--task", "say hello", "--tools=none", "--memory=false", "--max-turns=1", "--provider", "openai", "--base-url", ""})
+}
+
+// TestChatExplicitEmptyBaseURLExitsTyped runs `fak chat --provider openai
+// --base-url ""` in a child: it must exit non-zero with the typed reason and
+// never dial the env base URL.
+func TestChatExplicitEmptyBaseURLExitsTyped(t *testing.T) {
+	t.Setenv("OPENAI_BASE_URL", "http://127.0.0.1:1/v1")
+	t.Setenv("FAK_AGENT_ROUTER_ORIGIN", "")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestChatEmptyBaseURLHelper$")
+	cmd.Env = append(os.Environ(), "FAK_TEST_CHAT_EMPTY_BASE=1")
+	out, err := cmd.CombinedOutput()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 2 {
+		t.Fatalf("explicit empty --base-url exit = %v, want code 2:\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "missing_explicit_base_url") {
+		t.Fatalf("missing typed refusal reason:\n%s", out)
+	}
+	if strings.Contains(string(out), "127.0.0.1:1") {
+		t.Fatalf("explicit empty --base-url dialed the env base URL:\n%s", out)
+	}
+}

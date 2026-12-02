@@ -217,6 +217,9 @@ type agentEndpoint struct {
 	// no-flag path. baseURL=="" + routerProbed means the router was probed
 	// and is not live, not that no endpoint question was asked.
 	routerProbed bool
+	// refusal is the typed reason the endpoint was refused outright (an
+	// explicit empty --base-url); set means runAgent exits before any dial.
+	refusal string
 }
 
 // agentEndpointResolver is the injectable seam for runAgent; tests stub it via
@@ -236,10 +239,15 @@ func resolveAgentEndpoint(af *agentFlags, baseURLExplicit, providerExplicit, mod
 	if stderr == nil {
 		stderr = os.Stderr
 	}
+	if reason := explicitEmptyBaseURLRefusal(baseURLExplicit, *af.baseURL); reason != "" {
+		writeExplicitEmptyBaseURLRefusal(stderr, "fak agent", reason)
+		return agentEndpoint{refusal: reason}
+	}
 	effective := *af.baseURL
 	if effective == "" {
 		if env := os.Getenv(dropin.EnvVar(*af.provider, "")); env != "" {
 			effective = env
+			fmt.Fprintf(stderr, "fak agent: base URL from %s\n", dropin.EnvVar(*af.provider, ""))
 		} else if providerExplicit {
 			effective = dropin.DefaultBaseURL(*af.provider)
 		}
@@ -601,6 +609,9 @@ func runAgentWithPlanner(argv []string, plannerOverride agent.Planner) {
 	endpoint := agentEndpoint{}
 	if plannerOverride == nil {
 		endpoint = agentEndpointResolver(af, baseURLExplicit, providerExplicit, modelExplicit, os.Stderr)
+		if endpoint.refusal != "" {
+			os.Exit(2)
+		}
 	}
 	effectiveBaseURL := endpoint.baseURL
 	if plannerOverride == nil {
