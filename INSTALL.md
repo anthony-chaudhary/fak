@@ -196,17 +196,34 @@ $got  = (Get-FileHash $Archive -Algorithm SHA256).Hash.ToLower()
 if ($want -ne $got) { throw "checksum mismatch for $Archive" }
 
 Expand-Archive $Archive -DestinationPath fak-dist
-# Verify the extracted binary before adding its folder to PATH.
-.\fak-dist\fak.exe version
+$InstallDir = Join-Path $env:LOCALAPPDATA 'Programs\fak\bin'
+New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+Copy-Item .\fak-dist\fak.exe (Join-Path $InstallDir 'fak.exe') -Force
+
+# Persist the install for future terminals and make it available now.
+$UserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+$PathParts = @($UserPath -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+if ($InstallDir -notin $PathParts) {
+  [Environment]::SetEnvironmentVariable('Path', ((@($InstallDir) + $PathParts) -join ';'), 'User')
+}
+$env:Path = "$InstallDir;$env:Path"
+
+# Verify the installed binary reports the exact published release.
+$Actual = (fak version | Select-Object -First 1).Trim()
+if ($Actual -ne $Version) { throw "fak version returned '$Actual', want '$Version'" }
 ```
 
-Keep the extracted folder somewhere permanent. In the Start menu, search for
-**Edit environment variables for your account**. Under **User variables**, edit
-**Path**, choose **New**, and add the full path to the folder containing `fak.exe`.
-Open a new terminal and run `fak version`.
+Open a new terminal and run `fak version`, then `fak up`. The install directory is
+`%LOCALAPPDATA%\Programs\fak\bin`; remove that directory and its user-Path entry to
+uninstall this archive install.
 
 The downloaded binary carries its version stamped at build time, so it reports the right
 version even with no `VERSION` file alongside it.
+
+The manually dispatched/reusable
+[`release-first-response.yml`](.github/workflows/release-first-response.yml) workflow
+repeats this public-ZIP install on a clean GitHub-hosted Windows runner, opens a fresh
+shell, requires the exact version, and records one bounded real CPU `fak up` response.
 
 ---
 

@@ -1,0 +1,254 @@
+name: release-first-response
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing stable release tag to qualify (vX.Y.Z)
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      tag:
+        description: Existing stable release tag to qualify (vX.Y.Z)
+        required: true
+        type: string
+  workflow_run:
+    workflows: [release-artifacts]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: release-first-response-${{ inputs.tag || github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+jobs:
+  windows-first-response:
+    name: Windows published ZIP install and real first response
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      GH_REPO: ${{ github.repository }}
+      REQUESTED_TAG: ${{ inputs.tag || github.event.workflow_run.head_branch }}
+      TRIGGER_EVENT: ${{ github.event_name }}
+      TRIGGER_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+      TRIGGER_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - name: Validate stable tag and successful release-artifacts run
+        id: release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = ([string]$env:REQUESTED_TAG).Trim()
+          if ($env:TRIGGER_EVENT -eq 'workflow_run' -and $env:TRIGGER_CONCLUSION -ne 'success') {
+            throw "release-artifacts trigger concluded '$env:TRIGGER_CONCLUSION', want success"
+          }
+          if ($env:TRIGGER_EVENT -eq 'workflow_run' -and $tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') {
+            $matchingTags = @()
+            $stableReleases = gh release list --repo $env:GH_REPO --limit 100 --json tagName,isDraft,isPrerelease,publishedAt | ConvertFrom-Json
+            foreach ($candidate in @($stableReleases | Where-Object { -not $_.isDraft -and -not $_.isPrerelease -and $_.publishedAt })) {
+              $candidateCommit = (gh api "repos/$env:GH_REPO/commits/$($candidate.tagName)" --jq .sha).Trim()
+              if ($candidateCommit -eq $env:TRIGGER_HEAD_SHA) { $matchingTags += $candidate.tagName }
+            }
+            if ($matchingTags.Count -ne 1) {
+              throw "successful release-artifacts run at $env:TRIGGER_HEAD_SHA maps to $($matchingTags.Count) stable releases, want exactly one"
+            }
+            $tag = $matchingTags[0]
+          }
+          if ($tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') {
+            throw "tag must be an exact stable release tag (vX.Y.Z), got '$tag'"
+          }
+          $version = $tag.Substring(1)
+          $release = gh release view $tag --repo $env:GH_REPO --json tagName,isDraft,isPrerelease,assets,publishedAt | ConvertFrom-Json
+          if ($release.tagName -ne $tag -or $release.isDraft -or $release.isPrerelease -or -not $release.publishedAt) {
+            throw "release '$tag' is absent, draft, prerelease, or unpublished"
+          }
+
+          $commit = (gh api "repos/$env:GH_REPO/commits/$tag" --jq .sha).Trim()
+          if ($commit -notmatch '^[0-9a-f]{40}$') {
+            throw "could not resolve '$tag' to a commit"
+          }
+          if ($env:TRIGGER_EVENT -eq 'workflow_run' -and $commit -ne $env:TRIGGER_HEAD_SHA) {
+            throw "release tag '$tag' resolves to $commit, not triggering release-artifacts commit $env:TRIGGER_HEAD_SHA"
+          }
+          $runs = gh api "repos/$env:GH_REPO/actions/workflows/release-artifacts.yml/runs?head_sha=$commit&status=completed&per_page=20" | ConvertFrom-Json
+          $green = @($runs.workflow_runs | Where-Object { $_.conclusion -eq 'success' })
+          if ($green.Count -eq 0) {
+            throw "no successful release-artifacts.yml run exists for $tag ($commit)"
+          }
+
+          $archive = "fak_${version}_windows_amd64.zip"
+          $assetNames = @($release.assets | ForEach-Object { $_.name })
+          foreach ($required in @($archive, 'SHA256SUMS')) {
+            if ($required -notin $assetNames) {
+              throw "published release '$tag' is missing required asset '$required'"
+            }
+          }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "archive=$archive" >> $env:GITHUB_OUTPUT
+          "commit=$commit" >> $env:GITHUB_OUTPUT
+
+      - name: Download, checksum, and install the published Windows ZIP
+        id: install
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+          RELEASE_ARCHIVE: ${{ steps.release.outputs.archive }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $download = Join-Path $env:RUNNER_TEMP 'fak-release-download'
+          $unpack = Join-Path $env:RUNNER_TEMP 'fak-release-unpack'
+          $install = Join-Path $env:LOCALAPPDATA 'Programs\fak\bin'
+          New-Item -ItemType Directory -Force -Path $download, $unpack, $install | Out-Null
+
+          gh release download $env:RELEASE_TAG --repo $env:GH_REPO --dir $download --clobber --pattern $env:RELEASE_ARCHIVE --pattern SHA256SUMS
+          $archivePath = Join-Path $download $env:RELEASE_ARCHIVE
+          $sumPath = Join-Path $download 'SHA256SUMS'
+          $escapedArchive = [regex]::Escape($env:RELEASE_ARCHIVE)
+          $sumLine = Get-Content -LiteralPath $sumPath | Where-Object { $_ -match "^([0-9a-fA-F]{64})\s+\*?$escapedArchive$" }
+          if (@($sumLine).Count -ne 1) {
+            throw "SHA256SUMS must contain exactly one checksum for $env:RELEASE_ARCHIVE"
+          }
+          $want = ([regex]::Match([string]$sumLine, '^([0-9a-fA-F]{64})')).Groups[1].Value.ToLowerInvariant()
+          $got = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($got -ne $want) {
+            throw "checksum mismatch for $env:RELEASE_ARCHIVE: got $got, want $want"
+          }
+
+          Expand-Archive -LiteralPath $archivePath -DestinationPath $unpack -Force
+          $sourceExe = Join-Path $unpack 'fak.exe'
+          if (-not (Test-Path -LiteralPath $sourceExe -PathType Leaf)) {
+            throw "$env:RELEASE_ARCHIVE does not contain fak.exe at its root"
+          }
+          Copy-Item -LiteralPath $sourceExe -Destination (Join-Path $install 'fak.exe') -Force
+
+          $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+          $pathParts = @($userPath -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+          if ($install -notin $pathParts) {
+            $newUserPath = (@($install) + $pathParts) -join ';'
+            [Environment]::SetEnvironmentVariable('Path', $newUserPath, 'User')
+          }
+          $install >> $env:GITHUB_PATH
+          "install_dir=$install" >> $env:GITHUB_OUTPUT
+          "archive_sha256=$got" >> $env:GITHUB_OUTPUT
+
+      - name: Fresh shell resolves PATH and exact released version
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+          INSTALL_DIR: ${{ steps.install.outputs.install_dir }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $resolved = (Get-Command fak -CommandType Application -ErrorAction Stop).Source
+          $expected = Join-Path $env:INSTALL_DIR 'fak.exe'
+          if ([IO.Path]::GetFullPath($resolved) -ne [IO.Path]::GetFullPath($expected)) {
+            throw "fresh shell resolved '$resolved', want '$expected'"
+          }
+          $persisted = @([Environment]::GetEnvironmentVariable('Path', 'User') -split ';')
+          if ($env:INSTALL_DIR -notin $persisted) {
+            throw "user PATH does not contain '$env:INSTALL_DIR'"
+          }
+          $actual = (& fak version | Select-Object -First 1).Trim()
+          if ($actual -ne $env:RELEASE_VERSION) {
+            throw "fak version returned '$actual', want '$env:RELEASE_VERSION'"
+          }
+
+      - name: Real bounded CPU fak up response
+        id: first_response
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+          RELEASE_COMMIT: ${{ steps.release.outputs.commit }}
+          ARCHIVE_SHA256: ${{ steps.install.outputs.archive_sha256 }}
+          FAK_BACKEND: cpu
+          NO_COLOR: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:FAK_MODELS_DIR = Join-Path $env:RUNNER_TEMP 'fak-models'
+          $stdout = Join-Path $env:RUNNER_TEMP 'fak-up.stdout.log'
+          $stderr = Join-Path $env:RUNNER_TEMP 'fak-up.stderr.log'
+          $receiptPath = Join-Path $env:RUNNER_TEMP 'release-first-response-receipt.json'
+          $baseURL = 'http://127.0.0.1:18080'
+          $process = $null
+          try {
+            $process = Start-Process -FilePath (Get-Command fak).Source -ArgumentList @(
+              'up', '--headless', '--model', 'smollm2', '--context', '256',
+              '--addr', '127.0.0.1:18080', '--gpu-idle-exit', '0'
+            ) -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+
+            $deadline = [DateTimeOffset]::UtcNow.AddMinutes(15)
+            $ready = $false
+            while ([DateTimeOffset]::UtcNow -lt $deadline) {
+              if ($process.HasExited) {
+                throw "fak up exited before readiness with code $($process.ExitCode)"
+              }
+              try {
+                $health = Invoke-WebRequest -Uri "$baseURL/healthz" -TimeoutSec 5
+                if ($health.StatusCode -eq 200) { $ready = $true; break }
+              } catch {
+                # Model download/load is expected to occupy most of this bounded wait.
+              }
+              Start-Sleep -Seconds 5
+            }
+            if (-not $ready) { throw 'fak up did not reach /healthz 200 within 15 minutes' }
+
+            $body = @{
+              model = 'smollm2'
+              messages = @(@{ role = 'user'; content = 'Reply with OK.' })
+              max_tokens = 4
+              temperature = 0
+            } | ConvertTo-Json -Depth 5
+            $response = Invoke-RestMethod -Method Post -Uri "$baseURL/v1/chat/completions" -ContentType 'application/json' -Body $body -TimeoutSec 300
+            $content = [string]$response.choices[0].message.content
+            if ([string]::IsNullOrWhiteSpace($content)) {
+              throw 'real fak up returned an empty first response'
+            }
+
+            [ordered]@{
+              schema = 'fak.release-first-response/1'
+              tag = $env:RELEASE_TAG
+              version = $env:RELEASE_VERSION
+              commit = $env:RELEASE_COMMIT
+              archive_sha256 = $env:ARCHIVE_SHA256
+              runner_os = $env:RUNNER_OS
+              runner_arch = $env:RUNNER_ARCH
+              backend = 'cpu'
+              model = 'smollm2'
+              context_tokens = 256
+              health_status = 200
+              response_nonempty = $true
+            } | ConvertTo-Json | Set-Content -LiteralPath $receiptPath -Encoding utf8NoBOM
+          } finally {
+            if ($null -ne $process -and -not $process.HasExited) {
+              try {
+                & taskkill.exe /PID $process.Id /T /F 2>$null | Out-Null
+              } catch {
+                Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+              }
+              if (-not $process.WaitForExit(10000)) {
+                Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+              }
+            }
+          }
+
+      - name: Upload Windows first-response receipt and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release-first-response-${{ steps.release.outputs.version }}
+          path: |
+            ${{ runner.temp }}/release-first-response-receipt.json
+            ${{ runner.temp }}/fak-up.stdout.log
+            ${{ runner.temp }}/fak-up.stderr.log
+          if-no-files-found: warn
+          retention-days: 30
