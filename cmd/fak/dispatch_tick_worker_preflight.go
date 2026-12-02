@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/dispatchtick"
+	"github.com/anthony-chaudhary/fak/internal/fleetaccounts"
 	"github.com/anthony-chaudhary/fak/internal/projectassets"
 )
 
@@ -273,7 +274,14 @@ func dispatchWorkerPreflight(ctx context.Context, req dispatchWorkerPreflightReq
 	case dispatchWorkerPreflightGatewayRejected:
 		result.Reason = "Codex gateway rejected the selected seat credential"
 	case dispatchWorkerPreflightModelUnsupported:
-		result.Reason = fmt.Sprintf("model %q is unavailable to credential class %q", result.Model, firstString(result.AccountType, "unknown"))
+		served := append([]string(nil), obs.Models...)
+		sort.Strings(served)
+		servedText := strings.Join(served, ", ")
+		if servedText == "" {
+			servedText = "none reported"
+		}
+		result.Reason = fmt.Sprintf("model %q is unavailable to credential class %q; credential serves [%s]; pin a served model (account_profiles.codex.model or --worker-model) to clear", result.Model, firstString(result.AccountType, "unknown"), servedText)
+		result.Reason += dispatchWorkerPreflightStaleCacheNote(result.accountDir, result.Model, now)
 	case dispatchWorkerPreflightQuotaExhausted:
 		result.Reason = "Codex account quota is exhausted"
 		result.CooldownUntil = obs.RetryAt.UTC()
@@ -369,6 +377,27 @@ func dispatchWorkerPreflightErrorVerdict(text string) string {
 	default:
 		return dispatchWorkerPreflightTransientUpstream
 	}
+}
+
+// dispatchWorkerPreflightStaleCacheNote surfaces the served-model cache file that still lists
+// the refused model after the live probe stopped serving it (#14506). The cache age is named so
+// an operator can see the cache, not the live probe, is the stale side. Absent or unreadable
+// caches add nothing.
+func dispatchWorkerPreflightStaleCacheNote(accountDir, model string, now time.Time) string {
+	if accountDir == "" || strings.TrimSpace(model) == "" {
+		return ""
+	}
+	path := filepath.Join(accountDir, fleetaccounts.CodexServedModelsFile)
+	info, err := os.Stat(path)
+	if err != nil {
+		return ""
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || !bytes.Contains(data, []byte(model)) {
+		return ""
+	}
+	age := now.Sub(info.ModTime()).Round(time.Hour)
+	return fmt.Sprintf("; %s (modified %s ago) still lists %q but the live probe does not, so the cache is stale and masks the drift", fleetaccounts.CodexServedModelsFile, age, model)
 }
 
 func dispatchPreflightModelAvailable(model string, available []string) bool {

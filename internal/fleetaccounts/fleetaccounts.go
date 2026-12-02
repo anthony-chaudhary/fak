@@ -23,6 +23,7 @@ package fleetaccounts
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -339,6 +340,59 @@ func safeOpencodeModels(acctDir string) map[string]string {
 	return map[string]string{}
 }
 
+// CodexModelServedList, when set by the host (cmd/fak wires the app-server model/list probe),
+// returns the credential's live served slugs in server order. Nil or an error means "no live
+// answer"; the offer then falls back to models_cache.json (#14506).
+var CodexModelServedList func(acctDir string) ([]string, error)
+
+func codexModelServedList(acctDir string) []string {
+	if CodexModelServedList == nil || acctDir == "" {
+		return nil
+	}
+	models, err := CodexModelServedList(acctDir)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, m := range models {
+		if s := strings.TrimSpace(m); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// CodexServedModelsFile is the per-account served-model cache file name, shared by the
+// offer-time reader and the worker-preflight stale-cache note.
+const CodexServedModelsFile = "models_cache.json"
+
+// safeCodexServedModels reads the served model slugs from a codex account's served-model cache.
+// A missing or unreadable cache is an empty list, which is unverifiable rather than drifted.
+func safeCodexServedModels(acctDir string) []string {
+	if acctDir == "" {
+		return nil
+	}
+	data, err := os.ReadFile(filepath.Join(acctDir, CodexServedModelsFile))
+	if err != nil {
+		return nil
+	}
+	var doc struct {
+		Models []struct {
+			Slug string `json:"slug"`
+		} `json:"models"`
+	}
+	if json.Unmarshal(data, &doc) != nil {
+		return nil
+	}
+	var out []string
+	for _, m := range doc.Models {
+		if s := strings.TrimSpace(m.Slug); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // accountProfile returns the model-routing profile for an account row, honoring policy
 // overrides by exact account, product:tag, short tag, or product.
 func accountProfile(row Account, pol Policy) Profile {
@@ -359,12 +413,30 @@ func accountProfile(row Account, pol Policy) Profile {
 			"default:claude-opus")
 	}
 	if product == "codex" {
+		// #14506: verify the compiled-in default against the credential's served list
+		// (models_cache.json). On drift, offer the first served model instead of the stale default.
+		model := configaccounts.CodexDefaultModel
+		served := safeCodexServedModels(row.Dir)
+		if live := codexModelServedList(row.Dir); len(live) > 0 {
+			// The live app-server model/list probe is the source of truth; the cache is only a fallback.
+			served = live
+		}
+		if configaccounts.VerifyCodexDefaultModel(served) != nil {
+			// Degrade to the served list's first entry (server order, default-first), not alphabetical.
+			model = served[0]
+			return cleanProfile(ProfileOverride{
+				ModelTier: TierFrontier,
+				Model:     model,
+				Effort:    configaccounts.CodexDefaultReasoningEffort,
+				Agent:     "codex",
+			}, "default:codex-served-fallback-"+model+"-"+configaccounts.CodexDefaultReasoningEffort)
+		}
 		return cleanProfile(ProfileOverride{
 			ModelTier: TierFrontier,
-			Model:     configaccounts.CodexDefaultModel,
+			Model:     model,
 			Effort:    configaccounts.CodexDefaultReasoningEffort,
 			Agent:     "codex",
-		}, "default:codex-"+configaccounts.CodexDefaultModel+"-"+configaccounts.CodexDefaultReasoningEffort)
+		}, "default:codex-"+model+"-"+configaccounts.CodexDefaultReasoningEffort)
 	}
 	if product == "opencode" {
 		models := safeOpencodeModels(row.Dir)

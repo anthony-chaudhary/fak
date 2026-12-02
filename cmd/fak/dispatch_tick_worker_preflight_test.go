@@ -836,3 +836,72 @@ func TestDispatchTickWorkerPreflightRequiresOpenAIAuthTriState(t *testing.T) {
 		})
 	}
 }
+
+// TestDispatchWorkerPreflightModelUnsupportedNamesServedList pins the #14506 seam: a
+// MODEL_UNSUPPORTED refusal must name the credential's live served model list and the
+// pin remediation, so an operator can fix the lane without a separate probe session.
+func TestDispatchWorkerPreflightModelUnsupportedNamesServedList(t *testing.T) {
+	now := time.Date(2026, 11, 23, 3, 30, 0, 0, time.UTC)
+	req := dispatchWorkerPreflightRequest{
+		Backend:         "codex",
+		Account:         dispatchtick.Account{Tag: "seat-a", Dir: filepath.Join("C:", "codex-a")},
+		Model:           "gpt-6-astra",
+		Workspace:       filepath.Join("C:", "repo"),
+		WorkKind:        "implementation",
+		DeadlineSeconds: 3600,
+		Guarded:         true,
+		RouteDigest:     "sha256:route",
+	}
+	setDispatchWorkerPreflightProbe(t, func(context.Context, dispatchWorkerPreflightRequest) (dispatchCodexPreflightObservation, error) {
+		return dispatchCodexPreflightObservation{
+			Authenticated: true,
+			AccountType:   "chatgpt",
+			Models:        []string{"gpt-6.1-sol"},
+		}, nil
+	})
+	got := dispatchWorkerPreflight(context.Background(), req, now)
+	if got.Verdict != dispatchWorkerPreflightModelUnsupported {
+		t.Fatalf("verdict = %q, want %q", got.Verdict, dispatchWorkerPreflightModelUnsupported)
+	}
+	if !strings.Contains(got.Reason, "gpt-6.1-sol") {
+		t.Fatalf("reason %q does not name the served model list", got.Reason)
+	}
+	if !strings.Contains(got.Reason, "gpt-6-astra") {
+		t.Fatalf("reason %q does not name the refused pin", got.Reason)
+	}
+}
+
+// TestDispatchWorkerPreflightModelUnsupportedFlagsStaleModelsFile pins the #14506 masking
+// fix: when models_cache.json still lists the refused pin but the live probe does not, the
+// MODEL_UNSUPPORTED reason names the file age and calls the file stale.
+func TestDispatchWorkerPreflightModelUnsupportedFlagsStaleModelsFile(t *testing.T) {
+	seatDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(seatDir, "models_cache.json"), []byte(`{"models":[{"slug":"gpt-6-astra"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	req := dispatchWorkerPreflightRequest{
+		Backend:         "codex",
+		Account:         dispatchtick.Account{Tag: "seat-a", Dir: seatDir},
+		Model:           "gpt-6-astra",
+		Workspace:       filepath.Join("C:", "repo"),
+		WorkKind:        "implementation",
+		DeadlineSeconds: 3600,
+		Guarded:         true,
+		RouteDigest:     "sha256:route",
+	}
+	setDispatchWorkerPreflightProbe(t, func(context.Context, dispatchWorkerPreflightRequest) (dispatchCodexPreflightObservation, error) {
+		return dispatchCodexPreflightObservation{
+			Authenticated: true,
+			AccountType:   "chatgpt",
+			Models:        []string{"gpt-6.1-sol"},
+		}, nil
+	})
+	got := dispatchWorkerPreflight(context.Background(), req, now)
+	if got.Verdict != dispatchWorkerPreflightModelUnsupported {
+		t.Fatalf("verdict = %q, want %q", got.Verdict, dispatchWorkerPreflightModelUnsupported)
+	}
+	if !strings.Contains(got.Reason, "models_cache.json") || !strings.Contains(got.Reason, "stale") {
+		t.Fatalf("reason %q does not flag the stale models_cache.json", got.Reason)
+	}
+}
