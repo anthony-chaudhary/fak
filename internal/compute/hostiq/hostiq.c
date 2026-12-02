@@ -605,18 +605,59 @@ __attribute__((target("avx2,avx512f,avx512bw,avx512vl,avx512vnni"))) static floa
 	return acc;
 }
 
-/* IQ1_M, whole sub-blocks: per 512-bit step, two sub-blocks. isum1 uses the signed
- * grid weights (|w| times the sign-applied activations); isum2 uses the activation
- * sums with the group weight and dsign. Both are exact int32 sums. */
+/* IQ1_M, AVX-512 VNNI, whole block. The 32 group indices, grid words, scale weights
+ * and sign masks are built with vector ops instead of per-group scalar code, so a
+ * block costs four gathers and a few dozen vector ops. Lanes: a 512-bit vector holds
+ * 8 groups of 8 weights (qword j = group 8k+j) and 16 int32 dot lanes (lane 2j+h =
+ * weights 4h..4h+3 of group j). The integer group sums are the same as the scalar
+ * path (exact int32), so the float update below gives the same bits. */
+static const int32_t IQ1M_WSEL_PICK[4][16] __attribute__((aligned(64))) = {
+	{0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3},
+	{4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7},
+	{8, 8, 8, 8, 9, 9, 9, 9, 10, 10, 10, 10, 11, 11, 11, 11},
+	{12, 12, 12, 12, 13, 13, 13, 13, 14, 14, 14, 14, 15, 15, 15, 15},
+};
+/* Per 8-group chunk k: byte j of the shuffle selects qh[4k + j/2] (the group's high
+ * bits byte); bytes 8..15 are zeroed. */
+static const uint8_t IQ1M_QH_SHUF[4][16] __attribute__((aligned(16))) = {
+	{0, 0, 1, 1, 2, 2, 3, 3, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80},
+	{4, 4, 5, 5, 6, 6, 7, 7, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80},
+	{8, 8, 9, 9, 10, 10, 11, 11, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80},
+	{12, 12, 13, 13, 14, 14, 15, 15, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80},
+};
+/* Group nibble shift: odd groups use the high nibble of their qh byte. */
+static const int32_t IQ1M_NIB_SHIFT[8] __attribute__((aligned(32))) = {0, 4, 0, 4, 0, 4, 0, 4};
+/* Scale field shift: 3-bit scale fields at bit 0, 3, 6, 9 of each 16-bit scale word. */
+static const int32_t IQ1M_FIELD_SHIFT[16] __attribute__((aligned(64))) = {0, 3, 6, 9, 0, 3, 6, 9, 0, 3, 6, 9, 0, 3, 6, 9};
+/* Scale word of field lane i: word i/4. */
+static const int32_t IQ1M_WORD_PICK[16] __attribute__((aligned(64))) = {0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3};
+/* Dot lane to group: lane L belongs to group L/2 of the 8-group chunk. */
+static const int32_t IQ1M_GROUP_PICK[16] __attribute__((aligned(64))) = {0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7};
+
 HOSTIQ_VNNI static float q8k_row_iq1m_vnni(const uint8_t *row, int64_t nblk, const hostiq_q8k *q) {
 	const __m512i zero = _mm512_setzero_si512();
 	const __m512i ones = _mm512_set1_epi8(1);
+	const __m512i seven = _mm512_set1_epi32(7);
+	const __m512i one32 = _mm512_set1_epi32(1);
+	const __m256i nib_mask = _mm256_set1_epi32(0xf);
+	const __m256i seven8 = _mm256_set1_epi32(7);
+	const __m256i shift_nib = _mm256_load_si256((const __m256i *)IQ1M_NIB_SHIFT);
+	const __m512i field_shift = _mm512_load_si512((const void *)IQ1M_FIELD_SHIFT);
+	const __m512i word_pick = _mm512_load_si512((const void *)IQ1M_WORD_PICK);
+	const __m512i group_pick = _mm512_load_si512((const void *)IQ1M_GROUP_PICK);
+	const __m512i wsel_pick[4] = {
+		_mm512_load_si512((const void *)IQ1M_WSEL_PICK[0]), _mm512_load_si512((const void *)IQ1M_WSEL_PICK[1]),
+		_mm512_load_si512((const void *)IQ1M_WSEL_PICK[2]), _mm512_load_si512((const void *)IQ1M_WSEL_PICK[3]),
+	};
+	const __m128i qh_shuf[4] = {
+		_mm_loadu_si128((const __m128i *)IQ1M_QH_SHUF[0]), _mm_loadu_si128((const __m128i *)IQ1M_QH_SHUF[1]),
+		_mm_loadu_si128((const __m128i *)IQ1M_QH_SHUF[2]), _mm_loadu_si128((const __m128i *)IQ1M_QH_SHUF[3]),
+	};
 	float acc = 0.0f;
 	for (int64_t blk = 0; blk < nblk; blk++) {
 		prefetch_block(row, blk, nblk, 56);
 		const uint8_t *b = row + blk * 56;
 		const hostiq_q8k *a = q + blk;
-		const uint8_t *qh = b + 32;
 		const uint8_t *scales = b + 48;
 		uint16_t sc[4];
 		for (int k = 0; k < 4; k++) {
@@ -624,43 +665,37 @@ HOSTIQ_VNNI static float q8k_row_iq1m_vnni(const uint8_t *row, int64_t nblk, con
 		}
 		const uint16_t scaleBits = (uint16_t)((sc[0] >> 12) | ((sc[1] >> 8) & 0x00f0u) | ((sc[2] >> 4) & 0x0f00u) | (sc[3] & 0xf000u));
 		const float dw = f16_to_f32(scaleBits);
+
+		/* Scale fields for the 16 (sub-block, pair) slots: slot 2*ib+pair reads field
+		 * pair of sub-block ib, at bit 6*(ib%2) + 3*pair of word sc[ib/2]. */
+		const __m128i scv = _mm_setr_epi32(sc[0], sc[1], sc[2], sc[3]);
+		const __m512i words = _mm512_permutexvar_epi32(word_pick, _mm512_castsi128_si512(scv));
+		const __m512i fields = _mm512_and_si512(_mm512_srlv_epi32(words, field_shift), seven);
+		const __m512i slot_w = _mm512_add_epi32(_mm512_slli_epi32(fields, 1), one32);
+
 		__m512i v1 = zero, v2 = zero;
-		for (int ib32 = 0; ib32 < 8; ib32 += 2) {
-			int64_t g[8] __attribute__((aligned(64)));
-			int32_t wl[16] __attribute__((aligned(64)));
-			int32_t w2[16] __attribute__((aligned(64)));
-			for (int s = 0; s < 2; s++) {
-				const int ib = ib32 + s;
-				const uint16_t scaleWord = sc[ib / 2];
-				const int shift = 6 * (ib % 2);
-				const int32_t wsel[2] = {2 * (int32_t)((scaleWord >> (shift + 0)) & 7) + 1, 2 * (int32_t)((scaleWord >> (shift + 3)) & 7) + 1};
-				const uint8_t high0 = qh[2 * ib];
-				const uint8_t high1 = qh[2 * ib + 1];
-				uint16_t index[4];
-				index[0] = (uint16_t)(b[4 * ib + 0] | ((high0 << 8) & 0x700));
-				index[1] = (uint16_t)(b[4 * ib + 1] | ((high0 << 4) & 0x700));
-				index[2] = (uint16_t)(b[4 * ib + 2] | ((high1 << 8) & 0x700));
-				index[3] = (uint16_t)(b[4 * ib + 3] | ((high1 << 4) & 0x700));
-				const int32_t dsign[4] = {
-					(high0 & 0x08) ? -1 : 1, (high0 & 0x80) ? -1 : 1, (high1 & 0x08) ? -1 : 1, (high1 & 0x80) ? -1 : 1};
-				for (int l = 0; l < 4; l++) {
-					g[4 * s + l] = (int64_t)G1S[index[l]];
-					const int32_t wgt = wsel[l / 2];
-					wl[8 * s + 2 * l] = wgt;
-					wl[8 * s + 2 * l + 1] = wgt;
-					w2[8 * s + 2 * l] = wgt * dsign[l];
-					w2[8 * s + 2 * l + 1] = wgt * dsign[l];
-				}
-			}
-			const __m512i wv8 = _mm512_loadu_si512((const void *)g);
-			const __mmask64 negm = _mm512_movepi8_mask(wv8);
-			const __m512i absw = _mm512_abs_epi8(wv8);
-			const __m512i qv = _mm512_loadu_si512((const void *)(a->qs + ib32 * 32));
+		for (int k = 0; k < 4; k++) {
+			/* Group indices of groups 8k..8k+7: qs byte | (3 high bits of the nibble) << 8. */
+			const __m256i qsv = _mm256_cvtepu8_epi32(_mm_loadl_epi64((const __m128i *)(b + 8 * k)));
+			const __m256i qhv = _mm256_cvtepu8_epi32(_mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(b + 32)), qh_shuf[k]));
+			const __m256i nib = _mm256_and_si256(_mm256_srlv_epi32(qhv, shift_nib), nib_mask);
+			const __m256i idx = _mm256_or_si256(qsv, _mm256_slli_epi32(_mm256_and_si256(nib, seven8), 8));
+			const __m512i wv = _mm512_i32gather_epi64(idx, (const void *)G1S, 8);
+
+			/* Sign of each group (bit 3 of its nibble): -1 or 0 per group, then per lane. */
+			const __m256i sgn8 = _mm256_srai_epi32(_mm256_slli_epi32(nib, 28), 31);
+			const __m512i sgn = _mm512_permutexvar_epi32(group_pick, _mm512_castsi256_si512(sgn8));
+			const __m512i wsel = _mm512_permutexvar_epi32(wsel_pick[k], slot_w);
+			const __m512i w2 = _mm512_sub_epi32(_mm512_xor_si512(wsel, sgn), sgn);
+
+			const __m512i absw = _mm512_abs_epi8(wv);
+			const __mmask64 negm = _mm512_movepi8_mask(wv);
+			const __m512i qv = _mm512_loadu_si512((const void *)(a->qs + 64 * k));
 			const __m512i qsg = _mm512_mask_sub_epi8(qv, negm, zero, qv);
 			const __m512i gsum = _mm512_dpbusd_epi32(zero, absw, qsg);
 			const __m512i qsum = _mm512_dpbusd_epi32(zero, ones, qv);
-			v1 = _mm512_add_epi32(v1, _mm512_mullo_epi32(gsum, _mm512_load_si512((const void *)wl)));
-			v2 = _mm512_add_epi32(v2, _mm512_mullo_epi32(qsum, _mm512_load_si512((const void *)w2)));
+			v1 = _mm512_add_epi32(v1, _mm512_mullo_epi32(gsum, wsel));
+			v2 = _mm512_add_epi32(v2, _mm512_mullo_epi32(qsum, w2));
 		}
 		const int32_t isum1 = hsum512_epi32(v1);
 		const int32_t isum2 = hsum512_epi32(v2);

@@ -4,6 +4,7 @@ import (
 	"expvar"
 	"fmt"
 	"io"
+	"sync"
 
 	"github.com/anthony-chaudhary/fak/internal/compute/hostiq"
 )
@@ -89,11 +90,21 @@ func v41HybridLoadPlacement(layers []V41StaticLayerBytes, nonRouted, freeVRAM, r
 // v41HybridQ8Blocks reinterprets one v41Q8Row as hostiq Q8K blocks. The row already holds
 // the contract's per-block scale and int8 quants, so the blocks are copied, not requantized.
 func v41HybridQ8Blocks(x v41Q8Row) ([]hostiq.Q8KBlock, error) {
+	return v41HybridQ8BlocksInto(nil, x)
+}
+
+// v41HybridQ8BlocksInto is v41HybridQ8Blocks writing into dst's capacity, so the decode
+// path keeps one buffer per kernel and allocates nothing once warm.
+func v41HybridQ8BlocksInto(dst []hostiq.Q8KBlock, x v41Q8Row) ([]hostiq.Q8KBlock, error) {
 	nb := len(x.Scales)
 	if nb == 0 || len(x.Quants) != nb*v41Q8BlockSize {
 		return nil, fmt.Errorf("%w: q8 row blocks=%d quants=%d", ErrV41HybridRouting, nb, len(x.Quants))
 	}
-	out := make([]hostiq.Q8KBlock, nb)
+	out := dst
+	if cap(out) < nb {
+		out = make([]hostiq.Q8KBlock, nb)
+	}
+	out = out[:nb]
 	for b := range out {
 		out[b].D = x.Scales[b]
 		copy(out[b].Qs[:], x.Quants[b*v41Q8BlockSize:(b+1)*v41Q8BlockSize])
@@ -105,12 +116,19 @@ func v41HybridQ8Blocks(x v41Q8Row) ([]hostiq.Q8KBlock, error) {
 type v41HostExpertMatsFunc func(layer, expert int) (gate, up, down hostiq.Matrix, err error)
 
 // hostiqExpertQ8Kernel is the hostiq implementation of v41HostQ8ExpertKernel. It keeps its
-// own f32 scratch, so one instance serves one decode session and must not be shared across
-// goroutines.
+// own f32 and q8 scratch, which is reused across calls. mu serializes ExpertForwardQ8 so the
+// one kernel installed per model can be reached from more than one decode session: without it
+// a concurrent call could overwrite k.m1[0] between the assignment and the MulMatIDQ8 read and
+// silently run the wrong expert matrix.
 type hostiqExpertQ8Kernel struct {
 	mats        v41HostExpertMatsFunc
 	swigluLimit float32
+	mu          sync.Mutex
 	h1, h2      []float32
+	// Reused per call: the q8 activation blocks, the one-matrix lists, and the routing id.
+	qx, qa []hostiq.Q8KBlock
+	m1     [1]hostiq.Matrix
+	ids    [1]int32
 }
 
 // ExpertForwardQ8 evaluates one routed expert on a q8 activation row and returns its
@@ -119,6 +137,8 @@ func (k *hostiqExpertQ8Kernel) ExpertForwardQ8(layer, expert int, x v41Q8Row) ([
 	if k == nil || k.mats == nil {
 		return nil, fmt.Errorf("%w: no host expert matrices", ErrV41HybridRouting)
 	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
 	gate, up, down, err := k.mats(layer, expert)
 	if err != nil {
 		return nil, err
@@ -133,7 +153,7 @@ func (k *hostiqExpertQ8Kernel) ExpertForwardQ8(layer, expert int, x v41Q8Row) ([
 		return nil, fmt.Errorf("%w: expert shape gate=%dx%d up=%dx%d down=%dx%d hidden=%d",
 			ErrV41HybridRouting, gate.Rows, gate.Cols, up.Rows, up.Cols, down.Rows, down.Cols, cols)
 	}
-	qx, err := v41HybridQ8Blocks(x)
+	k.qx, err = v41HybridQ8BlocksInto(k.qx, x)
 	if err != nil {
 		return nil, err
 	}
@@ -141,23 +161,26 @@ func (k *hostiqExpertQ8Kernel) ExpertForwardQ8(layer, expert int, x v41Q8Row) ([
 	k.h1 = grownF32(k.h1, ffn)
 	k.h2 = grownF32(k.h2, ffn)
 	h1, h2 := k.h1, k.h2
-	ids := []int32{0}
+	ids := k.ids[:]
 	p := hostiq.SharedCrew()
-	if err := hostiq.MulMatIDQ8(p, []hostiq.Matrix{gate}, ids, qx, 1, 1, h1); err != nil {
+	k.m1[0] = gate
+	if err := hostiq.MulMatIDQ8(p, k.m1[:], ids, k.qx, 1, 1, h1); err != nil {
 		return nil, err
 	}
-	if err := hostiq.MulMatIDQ8(p, []hostiq.Matrix{up}, ids, qx, 1, 1, h2); err != nil {
+	k.m1[0] = up
+	if err := hostiq.MulMatIDQ8(p, k.m1[:], ids, k.qx, 1, 1, h2); err != nil {
 		return nil, err
 	}
 	for i := range h1 {
 		h1[i] = hostiq.SwiGLUClamped(h1[i], h2[i], k.swigluLimit)
 	}
-	qa, err := hostiq.QuantizeTokens(h1, 1, ffn)
+	k.qa, err = hostiq.QuantizeTokensInto(k.qa, h1, 1, ffn)
 	if err != nil {
 		return nil, err
 	}
 	y := make([]float32, cols)
-	if err := hostiq.MulMatIDQ8(p, []hostiq.Matrix{down}, ids, qa, 1, 1, y); err != nil {
+	k.m1[0] = down
+	if err := hostiq.MulMatIDQ8(p, k.m1[:], ids, k.qa, 1, 1, y); err != nil {
 		return nil, err
 	}
 	return y, nil

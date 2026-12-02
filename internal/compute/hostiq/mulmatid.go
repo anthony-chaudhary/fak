@@ -93,13 +93,21 @@ func quantizeInto(q []Q8KBlock, x []float32, tokens, cols int) error {
 // products on the same activations (gate and up of one MoE layer) should quantize
 // once and call MulMatIDQ8 for each product.
 func QuantizeTokens(x []float32, tokens, cols int) ([]Q8KBlock, error) {
+	return QuantizeTokensInto(nil, x, tokens, cols)
+}
+
+// QuantizeTokensInto is QuantizeTokens writing into dst. The result reuses dst's
+// capacity when it has room and allocates only when it must grow, so a caller that
+// keeps dst across calls (one per layer and decode step) allocates nothing once warm.
+// Pass the returned slice back as dst on the next call.
+func QuantizeTokensInto(dst []Q8KBlock, x []float32, tokens, cols int) ([]Q8KBlock, error) {
 	if tokens < 0 || cols <= 0 || cols%BlockWeights != 0 {
 		return nil, fmt.Errorf("hostiq: QuantizeTokens tokens=%d cols=%d", tokens, cols)
 	}
 	if len(x) != tokens*cols {
 		return nil, fmt.Errorf("hostiq: QuantizeTokens x=%d want %d", len(x), tokens*cols)
 	}
-	q := make([]Q8KBlock, tokens*(cols/BlockWeights))
+	q := growQ8(dst, tokens*(cols/BlockWeights))
 	if err := quantizeInto(q, x, tokens, cols); err != nil {
 		return nil, err
 	}

@@ -144,7 +144,7 @@ func hostiqLayerForwardLimitScratch(s *hostiqLayerScratch, swigluLimit float32, 
 	h1, h2, r := s.h1, s.h2, s.r
 	if mode == hostiq.ModeQ8K {
 		var err error
-		if s.qx, err = hostiq.QuantizeTokens(x, tokens, dModel); err != nil {
+		if s.qx, err = hostiq.QuantizeTokensInto(s.qx, x, tokens, dModel); err != nil {
 			return err
 		}
 		if err := hostiq.MulMatIDQ8(p, gate, ids, s.qx, tokens, k, h1); err != nil {
@@ -158,7 +158,7 @@ func hostiqLayerForwardLimitScratch(s *hostiqLayerScratch, swigluLimit float32, 
 			h1[i] = hostiq.SwiGLUClamped(h1[i], h2[i], swigluLimit)
 		}
 		// Each (t, j) pair owns its activation row, so the down pass is one token per pair with k=1.
-		if s.qa, err = hostiq.QuantizeTokens(h1, pairs, ffn); err != nil {
+		if s.qa, err = hostiq.QuantizeTokensInto(s.qa, h1, pairs, ffn); err != nil {
 			return err
 		}
 		if err := hostiq.MulMatIDQ8(p, down, ids, s.qa, pairs, 1, r); err != nil {
