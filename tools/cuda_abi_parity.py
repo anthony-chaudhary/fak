@@ -304,6 +304,10 @@ HEADERS_LABEL = ", ".join(HEADERS)
 BINDINGS += ("internal/compute/cuda_inkling2.go", "internal/compute/cuda_inkling2_prefill.go",
              "internal/compute/cuda_inkling2_batch.go")
 BINDINGS_LABEL = ", ".join(BINDINGS)
+# The DS4.1 q8-contract routed-expert seam (cuda/v41_q8c_mmid.cuh) declares its exports in its
+# own CGo preamble; enroll it so those prototypes count instead of exempting the exports.
+BINDINGS += ("internal/compute/cuda_v41_q8c.go",)
+BINDINGS_LABEL = ", ".join(BINDINGS)
 
 
 def header_decls(text: str) -> set[str]:

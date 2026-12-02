@@ -19,6 +19,11 @@ extern int fcuda_v41q8c_mmid(int fmt, const uint8_t *dWg, const uint8_t *dWu, co
 	const float *dX, const int *dIds, const float *dPW, float swiglu_limit,
 	float *dScratchQD, signed char *dScratchQQ, float *dH, float *dHQD,
 	signed char *dHQQ, float *dOut);
+// The quantize and rowdot stages are separate exports so a device witness can drive one stage;
+// their prototypes live here so the ABI parity check sees one seam for every q8c export.
+extern int fcuda_v41q8c_quantize(const float *dX, int nblk, float *dQD, signed char *dQQ);
+extern int fcuda_v41q8c_rowdot(int fmt, const uint8_t *dW, int nb, int rows, int T, const float *dQD,
+	const signed char *dQQ, float *dOut);
 */
 import "C"
 
