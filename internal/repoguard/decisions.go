@@ -119,14 +119,19 @@ func DecisionJournalPath(workspaceRoot string) string {
 
 // DecisionSummary is the accumulated-value view read back from the journal.
 type DecisionSummary struct {
-	Total      int              `json:"total"`
-	Denies     int              `json:"denies"`
-	Advisories int              `json:"advisories"`
-	Recorded   int              `json:"recorded"`
-	ByReason   map[string]int   `json:"by_reason"`
-	FirstTs    string           `json:"first_ts,omitempty"`
-	LastTs     string           `json:"last_ts,omitempty"`
-	Recent     []DecisionRecord `json:"recent,omitempty"`
+	Total      int `json:"total"`
+	Denies     int `json:"denies"`
+	Advisories int `json:"advisories"`
+	Recorded   int `json:"recorded"`
+	// WarnMode counts findings logged while the master switch FAK_REPO_GUARD=warn
+	// capped enforcement. They never block, so a low Denies count alongside a high
+	// WarnMode is volume the guard saw but did not enforce; it is reported as an
+	// ops vital so "0 blocks" is never mistaken for "0 violations".
+	WarnMode int              `json:"warn_mode"`
+	ByReason map[string]int   `json:"by_reason"`
+	FirstTs  string           `json:"first_ts,omitempty"`
+	LastTs   string           `json:"last_ts,omitempty"`
+	Recent   []DecisionRecord `json:"recent,omitempty"`
 }
 
 // SummarizeDecisions folds a journal reader into counts by reason plus the most
@@ -147,6 +152,9 @@ func SummarizeDecisions(r io.Reader, recentN int) (DecisionSummary, error) {
 			continue // tolerate a torn/foreign line
 		}
 		sum.Total++
+		if rec.Mode == "warn" {
+			sum.WarnMode++
+		}
 		switch rec.Decision {
 		case "advisory":
 			sum.Advisories++
@@ -208,6 +216,7 @@ func RenderSummary(sum DecisionSummary) string {
 		fmt.Fprintf(&b, " (%s .. %s)", sum.FirstTs, sum.LastTs)
 	}
 	b.WriteString("\n")
+	fmt.Fprintf(&b, "  warn-mode volume: %d (FAK_REPO_GUARD=warn, never blocks); denies: %d\n", sum.WarnMode, sum.Denies)
 	reasons := make([]string, 0, len(sum.ByReason))
 	for k := range sum.ByReason {
 		reasons = append(reasons, k)

@@ -110,13 +110,43 @@ func DefaultSeverity(reason string) Severity {
 // globalMode is the raw FAK_REPO_GUARD value already lower-cased/trimmed by the
 // caller ("" or "enforce" both mean the normal per-reason path).
 func ResolveSeverity(reason string, overrides map[string]Severity, globalMode string) Severity {
+	return applyGlobalMode(resolvePerReason(reason, overrides), globalMode)
+}
+
+// ResolveSeverityFor is ResolveSeverity with origin awareness. An OUT_OF_TREE_WRITE
+// finding whose workspace is a fleet ticket worktree (`.worktrees/ticket-*`) is
+// enforce-mode (deny) by default: a lane write that escapes its worktree is the
+// failure lane isolation exists to stop, so "0 blocks" there must mean "nothing
+// escaped", not "the guard was silent". An explicit per-reason override still
+// wins, and the global master switch still caps (off/warn) as usual.
+func ResolveSeverityFor(reason, workspaceRoot string, overrides map[string]Severity, globalMode string) Severity {
+	if reason != guardReason || !InTicketWorktree(workspaceRoot) {
+		return ResolveSeverity(reason, overrides, globalMode)
+	}
+	if _, explicit := overrides[reason]; explicit {
+		return ResolveSeverity(reason, overrides, globalMode)
+	}
+	return applyGlobalMode(SeverityDeny, globalMode)
+}
+
+// InTicketWorktree reports whether a workspace root is a fleet ticket worktree
+// (`<repo>/.worktrees/ticket-<id>`), accepting either slash style because the hook
+// sees git-bash and Windows paths. It is a pure string test.
+func InTicketWorktree(workspaceRoot string) bool {
+	p := strings.ToLower(strings.ReplaceAll(workspaceRoot, "\\", "/"))
+	const marker = "/.worktrees/ticket-"
+	i := strings.LastIndex(p, marker)
+	return i >= 0 && len(p) > i+len(marker)
+}
+
+func applyGlobalMode(s Severity, globalMode string) Severity {
 	switch globalMode {
 	case "off":
 		return SeverityOff
 	case "warn":
-		return capSeverity(resolvePerReason(reason, overrides), SeverityWarn)
+		return capSeverity(s, SeverityWarn)
 	default:
-		return resolvePerReason(reason, overrides)
+		return s
 	}
 }
 

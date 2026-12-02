@@ -146,7 +146,7 @@ func runHookMode(stdin io.Reader, stdout, stderr io.Writer, flagMode string, sle
 	// findings by resolved severity — the decision is per reason, not per rung.
 	overrides := severityOverridesFromEnv()
 	severityOf := func(reason string) repoguard.Severity {
-		return repoguard.ResolveSeverity(reason, overrides, mode)
+		return repoguard.ResolveSeverityFor(reason, workspaceRoot, overrides, mode)
 	}
 	var denying, advisory, recorded, acted []repoguard.Violation
 	for _, v := range violations {
@@ -350,7 +350,7 @@ func runCheck(command, workspace string, asJSON bool, stdout io.Writer, sleepThr
 	overrides := severityOverridesFromEnv()
 	denying := 0
 	for _, v := range violations {
-		if repoguard.ResolveSeverity(v.Reason, overrides, mode) == repoguard.SeverityDeny {
+		if repoguard.ResolveSeverityFor(v.Reason, ws, overrides, mode) == repoguard.SeverityDeny {
 			denying++
 		}
 	}
