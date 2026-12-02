@@ -33,10 +33,19 @@ const (
 )
 
 type ScorerConfig struct {
-	Basis               string  `json:"basis"`
-	Metric              string  `json:"metric"`
-	EmbeddingDimensions uint64  `json:"embedding_dimensions"`
-	AbsoluteTolerance   float64 `json:"absolute_tolerance"`
+	Basis               string           `json:"basis"`
+	Metric              string           `json:"metric"`
+	EmbeddingDimensions uint64           `json:"embedding_dimensions"`
+	AbsoluteTolerance   float64          `json:"absolute_tolerance"`
+	Reference           *ReferenceConfig `json:"reference,omitempty"`
+}
+
+// ReferenceConfig optionally pins the execution identity that produced the
+// expected vectors. The v1 reference profile is deliberately narrow.
+type ReferenceConfig struct {
+	Precision  string `json:"precision"`
+	Engine     string `json:"engine"`
+	Provenance string `json:"provenance"`
 }
 
 type Receipt struct {
@@ -46,6 +55,13 @@ type Receipt struct {
 	Reason       string       `json:"reason"`
 	Match        bool         `json:"match"`
 	ScorerConfig ScorerConfig `json:"scorer_config"`
+}
+
+// VerifiedBundle is the validated receipt together with independently owned
+// expected vectors decoded from the exact bytes covered by the receipt.
+type VerifiedBundle struct {
+	Receipt    Receipt              `json:"receipt"`
+	Embeddings map[string][]float64 `json:"embeddings"`
 }
 
 type imagePin struct {
@@ -86,6 +102,24 @@ type embeddingsWire struct {
 // Verify reads a strict v1 manifest, verifies every declared byte digest inside
 // the manifest directory, and compares the self-excluding pin derivation.
 func Verify(manifestPath string) (Receipt, error) {
+	return verify(manifestPath, nil)
+}
+
+// VerifyBundle verifies the pin and returns the expected vectors decoded from
+// the same bounded read whose digest was checked. Failed verification exposes
+// neither a receipt nor vectors.
+func VerifyBundle(manifestPath string) (VerifiedBundle, error) {
+	var embeddings map[string][]float64
+	receipt, err := verify(manifestPath, func(verified map[string][]float64) {
+		embeddings = verified
+	})
+	if err != nil || !receipt.Match {
+		return VerifiedBundle{}, err
+	}
+	return VerifiedBundle{Receipt: receipt, Embeddings: embeddings}, nil
+}
+
+func verify(manifestPath string, acceptEmbeddings func(map[string][]float64)) (Receipt, error) {
 	receipt := Receipt{Schema: ReceiptSchema}
 	raw, err := os.ReadFile(manifestPath)
 	if err != nil {
@@ -165,7 +199,8 @@ func Verify(manifestPath string) (Receipt, error) {
 	if err != nil {
 		return fail(receipt, "embeddings_digest_mismatch", err)
 	}
-	if reason, err := validateEmbeddings(embeddingBytes, declared.Images, declared.ScorerConfig); err != nil {
+	embeddings, reason, err := validateEmbeddings(embeddingBytes, declared.Images, declared.ScorerConfig)
+	if err != nil {
 		return fail(receipt, reason, err)
 	}
 
@@ -179,6 +214,9 @@ func Verify(manifestPath string) (Receipt, error) {
 	}
 	receipt.Match = true
 	receipt.Reason = "matched"
+	if acceptEmbeddings != nil {
+		acceptEmbeddings(embeddings)
+	}
 	return receipt, nil
 }
 
@@ -216,6 +254,17 @@ func validateScorer(config ScorerConfig) error {
 	}
 	if math.IsNaN(config.AbsoluteTolerance) || math.IsInf(config.AbsoluteTolerance, 0) || config.AbsoluteTolerance < 0 || config.AbsoluteTolerance > 1 {
 		return errors.New("absolute_tolerance must be finite and between zero and one")
+	}
+	if config.Reference != nil {
+		if config.Reference.Precision != "fp32" {
+			return errors.New("reference.precision must be exactly fp32")
+		}
+		if config.Reference.Engine != "cpu" {
+			return errors.New("reference.engine must be exactly cpu")
+		}
+		if config.Reference.Provenance != "synthetic" && config.Reference.Provenance != "captured" {
+			return errors.New("reference.provenance must be exactly synthetic or captured")
+		}
 	}
 	return nil
 }
@@ -277,19 +326,19 @@ func validatePNG(raw []byte) error {
 	return nil
 }
 
-func validateEmbeddings(raw []byte, images []imagePin, scorer ScorerConfig) (string, error) {
+func validateEmbeddings(raw []byte, images []imagePin, scorer ScorerConfig) (map[string][]float64, string, error) {
 	var embedded embeddingsWire
 	if err := decodeEmbeddingsStrict(raw, &embedded); err != nil {
-		return "invalid_embeddings_content", err
+		return nil, "invalid_embeddings_content", err
 	}
 	if embedded.Schema != ExpectedEmbeddingsSchema {
-		return "invalid_embeddings_schema", fmt.Errorf("schema %q; want %q", embedded.Schema, ExpectedEmbeddingsSchema)
+		return nil, "invalid_embeddings_schema", fmt.Errorf("schema %q; want %q", embedded.Schema, ExpectedEmbeddingsSchema)
 	}
 	if strings.TrimSpace(embedded.Provenance) == "" {
-		return "invalid_embeddings_provenance", errors.New("provenance is required")
+		return nil, "invalid_embeddings_provenance", errors.New("provenance is required")
 	}
 	if len(embedded.ImageIDs) != len(images) || len(embedded.Vectors) != len(images) {
-		return "embeddings_coverage_mismatch", errors.New("image_ids and vectors must cover every manifest image exactly once")
+		return nil, "embeddings_coverage_mismatch", errors.New("image_ids and vectors must cover every manifest image exactly once")
 	}
 	wantIDs := make(map[string]struct{}, len(images))
 	for _, image := range images {
@@ -298,25 +347,29 @@ func validateEmbeddings(raw []byte, images []imagePin, scorer ScorerConfig) (str
 	seen := make(map[string]struct{}, len(embedded.ImageIDs))
 	for i, id := range embedded.ImageIDs {
 		if _, wanted := wantIDs[id]; !wanted {
-			return "embeddings_coverage_mismatch", fmt.Errorf("image_ids[%d] %q is not a manifest image", i, id)
+			return nil, "embeddings_coverage_mismatch", fmt.Errorf("image_ids[%d] %q is not a manifest image", i, id)
 		}
 		if _, duplicate := seen[id]; duplicate {
-			return "embeddings_coverage_mismatch", fmt.Errorf("image_ids[%d] %q is duplicated", i, id)
+			return nil, "embeddings_coverage_mismatch", fmt.Errorf("image_ids[%d] %q is duplicated", i, id)
 		}
 		seen[id] = struct{}{}
 	}
+	verified := make(map[string][]float64, len(embedded.Vectors))
 	for i, vector := range embedded.Vectors {
 		if uint64(len(vector)) != scorer.EmbeddingDimensions {
-			return "embeddings_dimension_mismatch", fmt.Errorf("vectors[%d] has %d values; want %d", i, len(vector), scorer.EmbeddingDimensions)
+			return nil, "embeddings_dimension_mismatch", fmt.Errorf("vectors[%d] has %d values; want %d", i, len(vector), scorer.EmbeddingDimensions)
 		}
+		values := make([]float64, len(vector))
 		for j, number := range vector {
 			value, err := strconv.ParseFloat(number.String(), 64)
 			if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
-				return "nonfinite_embedding_value", fmt.Errorf("vectors[%d][%d] is not a finite float", i, j)
+				return nil, "nonfinite_embedding_value", fmt.Errorf("vectors[%d][%d] is not a finite float", i, j)
 			}
+			values[j] = value
 		}
+		verified[embedded.ImageIDs[i]] = values
 	}
-	return "", nil
+	return verified, "", nil
 }
 
 func decodeEmbeddingsStrict(raw []byte, dst any) error {

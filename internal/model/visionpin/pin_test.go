@@ -15,6 +15,7 @@ import (
 )
 
 const frozenSyntheticPin = "c7f2b4feb76751d5b57588304e6e3057db3340d612b4c2bbef3d98a053fa3bcb"
+const frozenFP32CPUPin = "0c6043ba9aaa318c6faaebc38a0c6e0a8dcdf5a424f7824609a4da9cd20423b7"
 
 // fak-test:runtime fast est=100ms lane=default
 func TestVerifyVisionPinBitExact(t *testing.T) {
@@ -60,6 +61,88 @@ func TestVerifyVisionPinBitExact(t *testing.T) {
 		if !bytes.Contains(raw, []byte(field)) {
 			t.Fatalf("receipt missing snake_case field %s: %s", field, raw)
 		}
+	}
+}
+
+// fak-test:runtime fast est=100ms lane=default
+func TestVerifyBundleSharesVerifiedReceiptAndOwnsVectors(t *testing.T) {
+	const manifestPath = "testdata/vision-pin-v1/manifest.json"
+	bundle, err := VerifyBundle(manifestPath)
+	if err != nil {
+		t.Fatalf("VerifyBundle: %v", err)
+	}
+	receipt, err := Verify(manifestPath)
+	if err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	gotReceipt, _ := json.Marshal(bundle.Receipt)
+	wantReceipt, _ := json.Marshal(receipt)
+	if !bytes.Equal(gotReceipt, wantReceipt) {
+		t.Fatalf("bundle receipt %s; want %s", gotReceipt, wantReceipt)
+	}
+	const imageID = "synthetic-checker-2x2"
+	vector := bundle.Embeddings[imageID]
+	if len(vector) != 4 || vector[0] != 1 || vector[1] != 0 || vector[2] != -1 || vector[3] != 0.5 {
+		t.Fatalf("vector=%v; want [1 0 -1 0.5]", vector)
+	}
+	vector[0] = 99
+	delete(bundle.Embeddings, imageID)
+
+	again, err := VerifyBundle(manifestPath)
+	if err != nil {
+		t.Fatalf("second VerifyBundle: %v", err)
+	}
+	if got := again.Embeddings[imageID][0]; got != 1 {
+		t.Fatalf("second bundle vector[0]=%v; want independently owned value 1", got)
+	}
+}
+
+// fak-test:runtime fast est=100ms lane=default
+func TestVerifyBundleExposesNothingOnFailure(t *testing.T) {
+	bundle, err := VerifyBundle("testdata/vision-pin-v1/missing.json")
+	if err == nil {
+		t.Fatal("VerifyBundle succeeded for absent manifest")
+	}
+	if bundle.Receipt != (Receipt{}) || bundle.Embeddings != nil {
+		t.Fatalf("failed bundle=%+v; want zero value", bundle)
+	}
+}
+
+// fak-test:runtime fast est=100ms lane=default
+func TestVerifyBundleFP32CPUReference(t *testing.T) {
+	bundle, err := VerifyBundle("testdata/vision-pin-v1/fp32-cpu-manifest.json")
+	if err != nil {
+		t.Fatalf("VerifyBundle reference pin: %v", err)
+	}
+	if !bundle.Receipt.Match || bundle.Receipt.PinSHA256 != frozenFP32CPUPin {
+		t.Fatalf("reference receipt=%+v", bundle.Receipt)
+	}
+	want := &ReferenceConfig{Precision: "fp32", Engine: "cpu", Provenance: "synthetic"}
+	if got := bundle.Receipt.ScorerConfig.Reference; got == nil || *got != *want {
+		t.Fatalf("reference=%+v; want %+v", got, want)
+	}
+}
+
+// fak-test:runtime fast est=100ms lane=default
+func TestVerifyBundleRejectsUnpinnedReferenceIdentity(t *testing.T) {
+	tests := []ReferenceConfig{
+		{Precision: "", Engine: "cpu", Provenance: "synthetic"},
+		{Precision: "fp16", Engine: "cpu", Provenance: "synthetic"},
+		{Precision: "fp32", Engine: "", Provenance: "synthetic"},
+		{Precision: "fp32", Engine: "gpu", Provenance: "synthetic"},
+		{Precision: "fp32", Engine: "cpu", Provenance: ""},
+		{Precision: "fp32", Engine: "cpu", Provenance: "unknown"},
+	}
+	for _, reference := range tests {
+		t.Run(reference.Precision+"/"+reference.Engine+"/"+reference.Provenance, func(t *testing.T) {
+			dir, declared := copyVisionPinFixture(t)
+			declared.ScorerConfig.Reference = &reference
+			writeVisionManifest(t, dir, declared)
+			bundle, err := VerifyBundle(filepath.Join(dir, "manifest.json"))
+			if err == nil || bundle.Receipt != (Receipt{}) || bundle.Embeddings != nil || !strings.Contains(err.Error(), "unpinned_scorer_config") {
+				t.Fatalf("bundle=%+v err=%v; want zero bundle and unpinned_scorer_config", bundle, err)
+			}
+		})
 	}
 }
 

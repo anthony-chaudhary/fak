@@ -1,0 +1,27 @@
+{
+  "schema": "fak.vision-pin.v1",
+  "eval_set_id": "synthetic-checker-2x2-fp32-cpu-v1",
+  "images": [
+    {
+      "id": "synthetic-checker-2x2",
+      "path": "image.png",
+      "sha256": "6f863ec1eb288c11bf96170422afe2d695a5b28a80a7a76830eb7fe9316b5987"
+    }
+  ],
+  "expected_embeddings": {
+    "path": "embeddings.json",
+    "sha256": "01fa19de8b2be586a98fc7f269be0da85b28f81434fe7f7fe484caed10032ba2"
+  },
+  "scorer_config": {
+    "basis": "expected_embeddings",
+    "metric": "cosine_similarity",
+    "embedding_dimensions": 4,
+    "absolute_tolerance": 0,
+    "reference": {
+      "precision": "fp32",
+      "engine": "cpu",
+      "provenance": "synthetic"
+    }
+  },
+  "pin_sha256": "0c6043ba9aaa318c6faaebc38a0c6e0a8dcdf5a424f7824609a4da9cd20423b7"
+}

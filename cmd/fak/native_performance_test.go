@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/anthony-chaudhary/fak/internal/model/visionpin"
 	"github.com/anthony-chaudhary/fak/internal/nativeperf"
 	"github.com/anthony-chaudhary/fak/internal/systembaseline"
 )
@@ -726,4 +727,141 @@ func gateRequestFixture(t *testing.T) nativeperf.GateRequest {
 	fill(&baseline, nativeperf.RoleBaseline, "good")
 	fill(&candidate, nativeperf.RoleCandidate, "bad")
 	return nativeperf.GateRequest{Schema: nativeperf.GateRequestSchema, Policy: nativeperf.GatePolicy{Schema: "fak-native-performance-gate-policy/v1", EnvelopeID: baseline.EnvelopeID, ChangedLeverID: baseline.ChangedLeverID, AcceptedRevision: baseline.Revision, MinimumRepetitions: 3, MaximumNoisePercent: 2, InvestigateDropPercent: 2, RegressionDropPercent: 5, MinimumThroughput: 90, MaximumPeakBytes: 1200, QualityMetric: "exact_match", MinimumQualityScore: 1, QualityHigherIsBetter: true, RequiredEngine: "fak-native", RequiredForwardPath: baseline.Execution.ForwardPath}, LastAccepted: baseline, Candidate: candidate}
+}
+
+// fak-test:runtime fast est=100ms lane=default
+func TestNativePerformanceVisionGateConformingSuppliedEvidence(t *testing.T) {
+	dir, manifest := copyNativePerformanceVisionFixture(t)
+	l2Path := filepath.Join(dir, "l2.json")
+	writeNativePerformanceJSONFixture(t, l2Path, nativeperf.VisionL2Metrics{Name: "synthetic_contract_score", Value: 1, Samples: 1})
+	requestPath := writeNativePerformanceVisionGateRequest(t, dir, nativePerformanceVisionGateRequest{
+		Schema: nativePerformanceVisionGateRequestSchema,
+		Vision: nativeperf.VisionQualityRequest{
+			ManifestPath: manifest, ExpectedPinSHA256: verifiedNativePerformanceVisionPin(t, dir, manifest), Precision: nativeperf.VisionPrecisionFP16,
+			QuantizedEmbeddings: map[string][]float64{"synthetic-checker-2x2": {1, 0, -1, .5}},
+		},
+		L2Evidence: "l2.json",
+	})
+	var stdout, stderr bytes.Buffer
+	if code := runNativePerformanceGate(&stdout, &stderr, requestPath); code != 0 {
+		t.Fatalf("code=%d stderr=%s", code, stderr.String())
+	}
+	var result nativePerformanceVisionGateResult
+	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+		t.Fatalf("decode receipt: %v\n%s", err, stdout.String())
+	}
+	if result.Schema != "fak-native-performance-vision-gate-result/v1" || result.EvidenceScope != "supplied-files" || result.ModelExecuted || !result.Vision.Accepted || !result.Vision.L1Passed || result.Vision.Reference == nil || result.Vision.Reference.Precision != "fp32" || result.Vision.Reference.Engine != "cpu" || result.Vision.Reference.Provenance != "synthetic" || result.Vision.L2 == nil || result.Vision.L2.Name != "synthetic_contract_score" {
+		t.Fatalf("result = %+v", result)
+	}
+}
+
+// fak-test:runtime fast est=100ms lane=default
+func TestNativePerformanceVisionGateL1FailureDoesNotReadL2(t *testing.T) {
+	dir, manifest := copyNativePerformanceVisionFixture(t)
+	requestPath := writeNativePerformanceVisionGateRequest(t, dir, nativePerformanceVisionGateRequest{
+		Schema: nativePerformanceVisionGateRequestSchema,
+		Vision: nativeperf.VisionQualityRequest{
+			ManifestPath: manifest, ExpectedPinSHA256: verifiedNativePerformanceVisionPin(t, dir, manifest), Precision: nativeperf.VisionPrecisionINT4,
+			QuantizedEmbeddings: map[string][]float64{"synthetic-checker-2x2": {-1, 0, 1, -.5}},
+		},
+		L2Evidence: "intentionally-missing-l2.json",
+	})
+	var stdout, stderr bytes.Buffer
+	if code := runNativePerformanceGate(&stdout, &stderr, requestPath); code != 3 {
+		t.Fatalf("code=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+	}
+	var result nativePerformanceVisionGateResult
+	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+		t.Fatalf("decode refusal: %v\n%s", err, stdout.String())
+	}
+	if result.ModelExecuted || result.Vision.Accepted || result.Vision.Refusal == nil || result.Vision.Refusal.Code != "l1_below_threshold" || result.Vision.L2 != nil {
+		t.Fatalf("result = %+v", result)
+	}
+}
+
+// fak-test:runtime fast est=100ms lane=default
+func TestNativePerformanceVisionGateRejectsStrictJSONAndUnsafePaths(t *testing.T) {
+	dir := t.TempDir()
+	tests := []struct {
+		name string
+		raw  []byte
+	}{
+		{name: "unknown field", raw: []byte(`{"schema":"fak-native-performance-vision-gate-request/v1","vision":{},"l2_evidence":"l2.json","invented":true}`)},
+		{name: "trailing value", raw: []byte(`{"schema":"fak-native-performance-vision-gate-request/v1","vision":{},"l2_evidence":"l2.json"} {}`)},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(dir, strings.ReplaceAll(test.name, " ", "-")+".json")
+			if err := os.WriteFile(path, test.raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			if code := runNativePerformanceGate(&stdout, &stderr, path); code != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "decode vision gate request") {
+				t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+			}
+		})
+	}
+
+	requestPath := writeNativePerformanceVisionGateRequest(t, dir, nativePerformanceVisionGateRequest{
+		Schema:     nativePerformanceVisionGateRequestSchema,
+		Vision:     nativeperf.VisionQualityRequest{ManifestPath: "../manifest.json", ExpectedPinSHA256: strings.Repeat("a", 64), Precision: nativeperf.VisionPrecisionFP16},
+		L2Evidence: "l2.json",
+	})
+	var stdout, stderr bytes.Buffer
+	if code := runNativePerformanceGate(&stdout, &stderr, requestPath); code != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "path escapes") {
+		t.Fatalf("unsafe path code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+}
+
+// fak-test:runtime fast est=100ms lane=default
+func TestNativePerformanceVisionGateMalformedL2EmitsTypedReceipt(t *testing.T) {
+	dir, manifest := copyNativePerformanceVisionFixture(t)
+	if err := os.WriteFile(filepath.Join(dir, "l2.json"), []byte(`{"name":"score","value":1,"samples":1,"invented":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	requestPath := writeNativePerformanceVisionGateRequest(t, dir, nativePerformanceVisionGateRequest{
+		Schema:     nativePerformanceVisionGateRequestSchema,
+		Vision:     nativeperf.VisionQualityRequest{ManifestPath: manifest, ExpectedPinSHA256: verifiedNativePerformanceVisionPin(t, dir, manifest), Precision: nativeperf.VisionPrecisionINT8, QuantizedEmbeddings: map[string][]float64{"synthetic-checker-2x2": {1, 0, -1, .5}}},
+		L2Evidence: "l2.json",
+	})
+	var stdout, stderr bytes.Buffer
+	if code := runNativePerformanceGate(&stdout, &stderr, requestPath); code != 1 {
+		t.Fatalf("code=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+	}
+	var result nativePerformanceVisionGateResult
+	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil || result.Vision.Refusal == nil || result.Vision.Refusal.Code != "l2_failed" {
+		t.Fatalf("result=%+v decode=%v", result, err)
+	}
+}
+
+func copyNativePerformanceVisionFixture(t *testing.T) (string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	source := filepath.Join("..", "..", "internal", "model", "visionpin", "testdata", "vision-pin-v1")
+	for _, name := range []string{"fp32-cpu-manifest.json", "image.png", "embeddings.json"} {
+		raw, err := os.ReadFile(filepath.Join(source, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir, "fp32-cpu-manifest.json"
+}
+
+func verifiedNativePerformanceVisionPin(t *testing.T, dir, manifest string) string {
+	t.Helper()
+	bundle, err := visionpin.VerifyBundle(filepath.Join(dir, manifest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bundle.Receipt.PinSHA256
+}
+
+func writeNativePerformanceVisionGateRequest(t *testing.T, dir string, request nativePerformanceVisionGateRequest) string {
+	t.Helper()
+	path := filepath.Join(dir, "gate-request.json")
+	writeNativePerformanceJSONFixture(t, path, request)
+	return path
 }
