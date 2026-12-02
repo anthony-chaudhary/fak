@@ -1,13 +1,12 @@
 package main
 
 import (
-	"os"
 	"strings"
 	"testing"
 )
 
 func TestGuardDefaultsToolcallControlToShadow(t *testing.T) {
-	data, err := os.ReadFile("guard.go")
+	data, err := readGuardSourceFiles()
 	if err != nil {
 		t.Fatal(err)
 	}

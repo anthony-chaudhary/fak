@@ -182,7 +182,7 @@ func TestGuardAllowSessionScopeChildEnvResolvesTheGuardsOwnLayer(t *testing.T) {
 // ticket found the scope in. Order is checked too: keying after the arm arms the wrong file,
 // and keying after the floor load protects a different file than it reads.
 func TestGuardAllowSessionScopeKeyingIsWiredIntoTheGuardBoot(t *testing.T) {
-	boot, err := os.ReadFile("guard.go")
+	boot, err := readGuardSourceFiles()
 	if err != nil {
 		t.Fatal(err)
 	}

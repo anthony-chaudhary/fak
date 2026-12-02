@@ -40,7 +40,7 @@ func TestDeferColdToolsFlagDeclaredOnBothDoors(t *testing.T) {
 	if gateway.DefaultServeDeferColdTools {
 		t.Errorf("gateway.DefaultServeDeferColdTools must be false (the raw serving-router posture, 2026-11-10 hosting-simplification flip)")
 	}
-	if !strings.Contains(readEntrypoint(t, "guard.go"), `fs.Bool("defer-cold-tools", gateway.DefaultDeferColdTools`) {
+	if !strings.Contains(readEntrypoint(t, "guard.go")+readEntrypoint(t, "manage_flags.go"), `fs.Bool("defer-cold-tools", gateway.DefaultDeferColdTools`) {
 		t.Errorf("guard.go must declare --defer-cold-tools as fs.Bool(..., gateway.DefaultDeferColdTools, ...) (the #3537 default-on flip of the 10x floor lever)")
 	}
 	if !strings.Contains(readEntrypoint(t, "serve.go"), `fs.Bool("defer-cold-tools", gateway.DefaultServeDeferColdTools`) {
@@ -56,10 +56,13 @@ func TestDeferColdToolsWiredIntoGatewayConfig(t *testing.T) {
 		file     string
 		receiver string
 	}{
-		{file: "guard.go"},
+		{file: "guard.go", receiver: "gf"},
 		{file: "serve.go", receiver: "sf"},
 	} {
 		sources := []string{readEntrypoint(t, door.file)}
+		if door.file == "guard.go" {
+			sources = append(sources, readEntrypoint(t, "manage_flags.go"))
+		}
 		if door.file == "serve.go" {
 			sources = serveEntrypointFiles(t)
 		}

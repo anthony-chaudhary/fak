@@ -122,7 +122,7 @@ func TestGuardLaunchPlanIdentityComposition(t *testing.T) {
 }
 
 func TestManagedGuardResolvesWindowsShimOnlyAtExecBoundary(t *testing.T) {
-	guardSource, err := os.ReadFile("guard.go")
+	guardSource, err := readGuardSourceFiles()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +313,7 @@ func TestGuardCodexLoopGateDefaultOffAndEnvironmentOptIn(t *testing.T) {
 }
 
 func TestGuardCodexLoopGateHelpSaysOptInDefaultOff(t *testing.T) {
-	source, err := os.ReadFile("guard.go")
+	source, err := readGuardSourceFiles()
 	if err != nil {
 		t.Fatal(err)
 	}

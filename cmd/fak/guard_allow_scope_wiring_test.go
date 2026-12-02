@@ -132,7 +132,7 @@ func TestGuardAllowScopeSessionEndDropReportsFailureWithoutPanicking(t *testing.
 // Without this check the drop could be silently unwired again — which is exactly the state
 // this ticket found it in — and every behavioural test above would still pass.
 func TestGuardAllowScopeTeardownIsWiredIntoTheGuardBootAndExitPaths(t *testing.T) {
-	boot, err := os.ReadFile("guard.go")
+	boot, err := readGuardSourceFiles()
 	if err != nil {
 		t.Fatal(err)
 	}

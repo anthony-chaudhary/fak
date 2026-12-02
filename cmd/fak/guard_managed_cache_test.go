@@ -100,7 +100,7 @@ func TestManagedCacheWiredIntoGuard(t *testing.T) {
 	// The posture resolve moved into guard_manage_stages.go (admitGuardManagePosture); the
 	// flag registration and gateway wiring stay in guard.go. The bound variable is now
 	// `stance` (it was `mcache`); the wiring assertion follows the rename, same strength.
-	src := readEntrypoint(t, "guard.go") + readEntrypoint(t, "guard_manage_stages.go")
+	src := readEntrypoint(t, "guard.go") + readEntrypoint(t, "manage_flags.go") + readEntrypoint(t, "guard_manage_stages.go")
 	if !strings.Contains(src, `fs.String("managed-cache", guardManagedCacheAuto`) {
 		t.Errorf("guard.go must register --managed-cache defaulted to guardManagedCacheAuto")
 	}

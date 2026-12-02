@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -129,7 +128,7 @@ func TestGuardLaunchCoreLockAllPeelsOnlyGuardSideArgv(t *testing.T) {
 // abort with "flag provided but not defined" — the posture has to be peeled
 // before the FlagSet is even constructed.
 func TestGuardCoreLockAllIsPeeledBeforeTheFlagSetParse(t *testing.T) {
-	src, err := os.ReadFile("guard.go")
+	src, err := readGuardSourceFiles()
 	if err != nil {
 		t.Fatal(err)
 	}

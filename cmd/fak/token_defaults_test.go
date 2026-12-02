@@ -45,6 +45,21 @@ func readEntrypoint(t *testing.T, name string) string {
 	return string(b)
 }
 
+// readGuardSourceFiles returns the guard entrypoint source: guard.go plus manage_flags.go,
+// which holds the cmdManageCommand flag declarations moved out of guard.go. A wiring assertion on
+// a guard flag or gateway literal must bind both files.
+func readGuardSourceFiles() ([]byte, error) {
+	a, err := os.ReadFile("guard.go")
+	if err != nil {
+		return nil, err
+	}
+	b, err := os.ReadFile("manage_flags.go")
+	if err != nil {
+		return nil, err
+	}
+	return append(a, b...), nil
+}
+
 // readServeSources returns the serve entrypoint's non-test sources, concatenated in name
 // order. The serve wiring is split across serve*.go siblings (serve.go holds the flags and
 // the runtime, serve_gateway.go the gateway.Config literal), so a wiring assertion must bind
@@ -129,7 +144,7 @@ func TestTokenDefault_CompactHistoryDefaultsOn(t *testing.T) {
 	if gateway.DefaultCompactHistoryBudget <= 0 {
 		t.Fatalf("DefaultCompactHistoryBudget must be default-on (>0) for the guard door, got %d", gateway.DefaultCompactHistoryBudget)
 	}
-	if !strings.Contains(readEntrypoint(t, "guard.go"), `fs.Int("compact-history-budget", gateway.DefaultCompactHistoryBudget`) {
+	if !strings.Contains(readEntrypoint(t, "guard.go")+readEntrypoint(t, "manage_flags.go"), `fs.Int("compact-history-budget", gateway.DefaultCompactHistoryBudget`) {
 		t.Errorf("guard.go must wire --compact-history-budget to gateway.DefaultCompactHistoryBudget (the armed harness posture)")
 	}
 	if !strings.Contains(readEntrypoint(t, "serve.go"), `fs.Int("compact-history-budget", gateway.DefaultServeCompactHistoryBudget`) {
@@ -143,7 +158,7 @@ func TestTokenDefault_VdsoDefaultsOn(t *testing.T) {
 	if !strings.Contains(readEntrypoint(t, "serve.go"), `fs.Bool("vdso", true`) {
 		t.Errorf("serve.go must default --vdso to true (lossless dedup on by default)")
 	}
-	if !regexp.MustCompile(`VDSO:\s+true`).MatchString(readEntrypoint(t, "guard.go")) {
+	if !regexp.MustCompile(`VDSO:\s+true`).MatchString(readEntrypoint(t, "guard.go") + readEntrypoint(t, "manage_flags.go")) {
 		t.Errorf("guard.go must set gateway Config VDSO: true (dedup on by default)")
 	}
 }
@@ -154,6 +169,9 @@ func TestTokenDefault_VdsoDefaultsOn(t *testing.T) {
 func TestTokenDefault_ToolFloorDefaultsOn(t *testing.T) {
 	for _, f := range []string{"serve.go", "guard.go"} {
 		source := readEntrypoint(t, f)
+		if f == "guard.go" {
+			source += readEntrypoint(t, "manage_flags.go")
+		}
 		if f == "serve.go" {
 			source = readServeSources(t)
 		}
@@ -173,7 +191,7 @@ func TestTokenDefault_ElideDefaultsOn(t *testing.T) {
 	if gateway.DefaultElideResultBytes <= 0 {
 		t.Fatalf("DefaultElideResultBytes must be default-on (>0) for the guard door, got %d", gateway.DefaultElideResultBytes)
 	}
-	if !strings.Contains(readEntrypoint(t, "guard.go"), `fs.Int("elide-result-bytes", gateway.DefaultElideResultBytes`) {
+	if !strings.Contains(readEntrypoint(t, "guard.go")+readEntrypoint(t, "manage_flags.go"), `fs.Int("elide-result-bytes", gateway.DefaultElideResultBytes`) {
 		t.Errorf("guard.go must wire --elide-result-bytes to gateway.DefaultElideResultBytes (the armed harness posture)")
 	}
 	if !strings.Contains(readEntrypoint(t, "serve.go"), `fs.Int("elide-result-bytes", gateway.DefaultServeElideResultBytes`) {
@@ -191,7 +209,7 @@ func TestTokenDefault_CtxViewDefaultsOn(t *testing.T) {
 	if agent.DefaultCtxViewBudget <= 0 {
 		t.Fatalf("agent.DefaultCtxViewBudget must be default-on (>0) for the guard door, got %d", agent.DefaultCtxViewBudget)
 	}
-	if !strings.Contains(readEntrypoint(t, "guard.go"), `fs.Int("ctx-view-budget", agent.DefaultCtxViewBudget`) {
+	if !strings.Contains(readEntrypoint(t, "guard.go")+readEntrypoint(t, "manage_flags.go"), `fs.Int("ctx-view-budget", agent.DefaultCtxViewBudget`) {
 		t.Errorf("guard.go must wire --ctx-view-budget to agent.DefaultCtxViewBudget (the witnessed 8000-resident-token budget)")
 	}
 	if !strings.Contains(readEntrypoint(t, "serve.go"), `fs.Int("ctx-view-budget", gateway.DefaultServeCtxViewBudget`) {

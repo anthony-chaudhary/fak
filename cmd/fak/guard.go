@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/accountobs"
-	"github.com/anthony-chaudhary/fak/internal/agent"
 	"github.com/anthony-chaudhary/fak/internal/appversion"
 	"github.com/anthony-chaudhary/fak/internal/compute"
 	"github.com/anthony-chaudhary/fak/internal/fleetspine"
@@ -56,118 +55,7 @@ func cmdManageCommand(commandName string, argv []string) {
 	guardCoreLock, argv = guardLaunchCoreLockAll(argv)
 	setGuardCoreLockAll(guardCoreLock)
 	fs := flag.NewFlagSet(commandName, flag.ExitOnError)
-	hostRecovery := fs.Bool("host-recovery", false, "opt this interactive session into automatic terminal-host recovery")
-	rotateMode := fs.String("rotate", "", "account rotation: auto|off|<seat> (default auto headless, off interactive)")
-	sandboxMode := fs.String("sandbox", "auto", "execution sandbox tier for tool dispatches: auto|runsc|l1|wasi|off (default: auto; sets FAK_SANDBOX_TIER)")
-	verbFlagUsage(fs, "guard")
-	addr := fs.String("addr", "", "gateway listen address (default: a private 127.0.0.1 port the OS picks)")
-	provider := fs.String("provider", "", "upstream wire the gateway proxies to: anthropic|openai|gemini|xai (default: auto-detected from the agent name — claude->anthropic, codex/opencode->openai — else anthropic)")
-	outputProfile := fs.String("output-profile", agentDefaultOutputStyle, "response profile for the witnessed Claude instruction seam; defaults to caveman:medium, full disables")
-	workProfile := fs.String("work-profile", agentDefaultWorkProfile, "work policy for the witnessed Claude instruction seam; defaults to ponytail:medium, standard disables")
-	baseURL := fs.String("base-url", "", "upstream provider base URL (default: the provider's public API, e.g. anthropic -> https://api.anthropic.com)")
-	remoteServe := fs.String("remote-serve", "", "point the guarded turn's INFERENCE at a remote `fak serve` running on a lab box you chose (HOST or HOST:PORT, default port 8080), or at a public-safe local alias like @lab/glm-5.2 resolved from the user's lab target config. Forces the OpenAI-compatible wire and upstream base http://HOST:PORT/v1 (the /v1 fak serve serves its chat route under), so the dev turn runs on the lab GPU while the kernel still adjudicates locally. Mutually exclusive with --base-url; preflights GET /healthz AND /v1/models and fails loud if the box is not serving the /v1 surface.")
-	useRouter := fs.Bool("router", false, "OPT-IN: use the fak router (the local `fak serve` routing gateway; default http://127.0.0.1:8080, or FAK_AGENT_ROUTER_ORIGIN, or --base-url) as the model provider instead of api.anthropic.com. Anthropic wire (claude) only; the router key comes from --api-key-env or FAK_GATEWAY_KEY and is sent as Authorization: Bearer; the Claude subscription token is never sent. Preflights GET /healthz. Off by default — without it the upstream is unchanged.")
-	model := fs.String("model", "", "upstream model id override (default: forward the client's own model id)")
-	apiKeyEnv := fs.String("api-key-env", "", "env var holding the UPSTREAM API key. For --provider anthropic this is the explicit opt-IN to API billing (e.g. --api-key-env ANTHROPIC_API_KEY); the default is your Claude Pro/Max subscription via OAuth, even when ANTHROPIC_API_KEY is exported. For other providers the default forwards the client's own key (passthrough).")
-	anthropicOAuth := fs.Bool("anthropic-oauth", false, "force the Claude Pro/Max SUBSCRIPTION OAuth token upstream (sourced, in precedence order, from CLAUDE_CODE_OAUTH_TOKEN, then <claude-config>/.credentials.json, then <claude-config>/.oauth-token) sent as Authorization: Bearer + the oauth beta. This is ALREADY the default for --provider anthropic (even when ANTHROPIC_API_KEY is set); the flag forces it and fails loud if no token is found.")
-	oauthTokenEnv := fs.String("oauth-token-env", "CLAUDE_CODE_OAUTH_TOKEN", "env var to read the subscription OAuth token from first")
-	workspaceAdmission := fs.String("workspace-admission", os.Getenv("FAK_WORKSPACE_ADMISSION"), "gateway lease-admission posture: open|permissive|strict (default: open — the gateway's own floor admits refused writes with would_deny forensic records after a kernel allow; permissive is the legacy lever (DEFAULT_DENY-class only, LEASE_HELD enforced); strict is the legacy shipped default where every lease-admission refusal stands. Kernel policy denials are never affected. env: FAK_WORKSPACE_ADMISSION)")
-	workspaceAdmissionPermissive := fs.Bool("workspace-admission-permissive", rwEnvBool("FAK_WORKSPACE_ADMISSION_PERMISSIVE"), "legacy compat lever superseded by --workspace-admission (default open); true resolves the mode to permissive when no explicit mode is set (env: FAK_WORKSPACE_ADMISSION_PERMISSIVE)")
-	policyPath := fs.String("policy", "", "capability-floor manifest to enforce (default: the built-in guard floor; see --dump-policy)")
-	postureFlag := fs.String("posture", "", "adjudication posture: default_open|fail_closed|admit_and_log (default: default_open; overrides policy manifest posture; env: FAK_GUARD_POSTURE)")
-	selfModifyFlag := fs.String("self-modify", "", "self-modification mode: permissive|strict (default: permissive; overrides policy manifest self_modify_mode; env: FAK_GUARD_SELF_MODIFY)")
-	profileFlag := fs.String("profile", "", "permission profile: dev|prod|audit (env: FAK_PROFILE)")
-	var allowTools launchToolFlag
-	fs.Var(&allowTools, "allow-tool", "grant one exact tool name for THIS guard process only (repeatable). The grant re-admits DEFAULT_DENY tools but cannot bypass explicit denies, dangerous-argument rules, self-modification, or later tightening.")
-	envName := fs.String("env", "", "env var to inject the gateway URL into the child (default: chosen by --provider)")
-	requireKeyEnv := fs.String("require-key-env", "", "require this env var's bearer token on the gateway (loopback rarely needs it)")
-	logPath := fs.String("log", "", "write the gateway's per-request + per-verdict structured logs to this file (or '-' for stderr); default off to keep the agent's terminal clean")
-	auditPath := fs.String("audit", "", "write the durable, hash-chained DECISION JOURNAL to this file (default: .dispatch-runs/guard-audit/interactive-<pid>-<hash>.jsonl; pass 'off' to disable). Every kernel verdict this session is appended as a tamper-evident JSONL row you can later replay with `fak audit verify`.")
-	// --no-audit was a pure alias for `--audit off` (both landed on the same branch in
-	// guardAuditPlan), so it cost the front door a flag and bought nothing a caller could
-	// not already spell. Folded into --audit, which documents 'off' in its own help text.
-	// The internal noAudit seam stays — guardAuditPlan/runGuardReplay are still exercised
-	// with it directly — but nothing on the CLI sets it any more.
-	dumpPolicy := fs.Bool("dump-policy", false, "print the built-in guard capability floor (an editable manifest) and exit")
-	dumpStrictPolicy := fs.Bool("dump-strict-policy", false, "print the strict fail-closed policy manifest to stdout and exit")
-	probeMode := fs.Bool("probe", false, "local one-shot smoke mode: keep the normal guarded gateway but default the task-handoff Stop gate OFF, so `fak guard --probe -- claude -p \"say pong\"` proves the wire without demanding a fleet handoff. Explicit --task-handoff still wins.")
-	quiet := fs.Bool("quiet", false, "suppress the startup banner and the exit audit summary")
-	bannerFlag := fs.String("banner", guardBannerAuto, "startup surface before handing the terminal to the agent: auto|full|compact|animate|off. AUTO (default) emits only delayed loading progress for healthy interactive and noninteractive launches: no guard report, profiles, identity/configuration, animation, or persistent settle lines. Explicit full, compact, and animate retain those displays; off suppresses the startup surface. The full report is always recorded on the in-process gateway regardless — read it any time during the session with `fak info --startup` (it is the startup_report field of /debug/vars), and it is spilled to the terminal in full when the launch itself fails. --quiet still silences everything.")
-	resourceStats := fs.Bool("resource-stats", true, "ON by default — track the HARNESS's own hardware-resource use this session (CPU, memory/RSS, disk-I/O) for BOTH halves: the kernel (this guard process + the in-process gateway, sampled continuously) and the agent (the wrapped child, folded from its exit state). Reported as one line in the exit summary and appended to .fak/nightrun/harness-resources.jsonl. Pass --resource-stats=false to disable (epic #2044).")
-	childMaxMemoryMB := fs.Uint64("child-max-memory-mb", 0, "maximum wrapped-child process-tree memory in MiB (0 uses the host-sized default, which on macOS is derived from physical memory: clamp(physical/4, 1GiB, 64GiB))")
-	childResourcePoll := fs.Duration("child-resource-poll", guardResourcePollDefault, "poll interval for child process-tree resource accounting")
-	childResourceJournal := fs.String("child-resource-journal", "", "optional JSONL path for child process-tree resource-containment receipts")
-	childHeadroomDebounce := fs.Duration("child-headroom-debounce", 0, "debounce window before terminating on system commit headroom exhaustion (default 15s; env FAK_GUARD_HEADROOM_DEBOUNCE)")
-	debugStats := fs.Bool("debug-stats", true, "ON by default — the observable debug layer: print ONE compact, payload-free line per served turn to stderr with the turn's cache + token-value economy (request_tokens/cache_read/cache_creation, cache_hit, cache_rebate_tokens, and session-to-date current/previous/average/median/high/low cache savings), the SAFETY half (blocked:/repaired:/quarantined: with the dominant reason whenever the kernel refused, rewrote, or paged out a call THIS turn — so a refused rm -rf or a quarantined secret is visible the moment it happens, not only in the exit summary), the compaction action, and the resetScore SHADOW health (healthy_cache|cache_decay|stale_prefix|cooldown|unknown_provider). These counts are the provider's own usage numbers, so it works natively over your Claude subscription OAuth. Independent of --log; pass --debug-stats=false or --quiet to silence it (#793).")
-	preCompactHook := fs.String("precompact-hook", guardPreCompactModeShadow, "Claude Code PreCompact hook actuator for auto-compaction: off|shadow|enforce. shadow logs would-block/would-allow while exiting 0; enforce returns the compactcohere posture exit code.")
-	arbitrateConfig := guardArbitrateConfig{Mode: guardArbitrateModeShadow}
-	fs.Var(guardArbitrateFlagValue{cfg: &arbitrateConfig}, "lease", "guard launch lease admission as comma-separated mode=off|shadow|enforce,lane=<lane>,tree=<glob>,force=true (tree repeatable within one value; defaults to **/*)")
-	laneFlag := fs.String("lane", "", "launch-time lane designation stamped as trusted Meta[\"lane\"] on every served tool call (default: FAK_LANE, then DISPATCH_LANE, else unset). Lane-aware floors (test immunity) resolve the acting lane from it: a designated test-author session launched with --lane test (or FAK_LANE=test) gets truthful test-lane adjudication on the serving path instead of the historical no-attribution default. The agent cannot set or spoof it — it is the coordinator's spawn-time choice, logged at startup. Empty keeps the historical behavior.")
-	denyAllSettings := newDenyAllRetrySettings()
-	fs.Var(&denyAllSettings, "deny-all-continue", "Claude Code Stop hook that auto-RESUMES the agent after a deny-all turn: off|shadow|enforce, optionally followed by warn=N,final=N,max=N,same-stop=N. ENFORCE by default; the limits form one bounded retry policy. Example: --deny-all-continue=enforce,warn=2,final=4,max=6,same-stop=6. Claude children only.")
-	toolprocHooks := fs.String("toolproc-hooks", guardToolprocModeObserve, "Claude Code tool-process observation hooks (off|observe, observe by default): PreToolUse/PostToolUse/SessionEnd append spawn/exit/session_end rows to the workspace toolproc journal (fail-open; `fak toolproc ps --events .fak/toolproc/journal.jsonl` reads the live table). Claude children only.")
-	toolcallControl := fs.String("toolcall-control", "shadow", "avoidable tool-call control: off|shadow|enforce (default shadow)")
-	taskHandoffMode := fs.String("task-handoff", guardPreCompactModeEnforce, "Claude Code Stop hook completion handoff gate: off|shadow|enforce. ENFORCE by default: on a clean stop, require a valid fak.task-handoff.v1 JSON with witnessed done + current state + 1-2 next steps or no-next-step reason. The path is exposed as FAK_TASK_HANDOFF_FILE.")
-	taskHandoffFile := fs.String("task-handoff-file", "", "path the wrapped agent must write with fak.task-handoff.v1 before a clean stop (default: a private temp file for this guard session)")
-	taskHandoffRepo := fs.String("task-handoff-repo", "", "owner/repo for optional live handoff issue sync (passed to fak task handoff --live)")
-	taskHandoffLive := fs.Bool("task-handoff-live", false, "after a valid handoff with next_steps, the Stop hook runs fak task handoff --live before allowing the clean stop")
-	operatorDirected := fs.String("operator-directed", guardOperatorDirectedModeWarn, "Claude Code Stop hook that catches a HEADLESS turn ending by asking a human (\"do you want me to push?\", \"waiting for your approval\") — a question no one is there to answer, so the work stalls: off|shadow|warn|enforce. WARN by default (soak: prints the choicetriage remediation, allows the stop); enforce BLOCKS a resolvable ask and feeds the remediation back so the agent acts, while routing a HUMAN_RESIDUAL wall as a typed escalation. Auto-OFF for an attended interactive child the operator did not gate explicitly (a human can always ask); never blocks an interactive session.")
-	splitMode := fs.String("split", "auto", "the default-launch UI: open a 20% `fak info` pane BESIDE the 80% interactive agent pane so the live cache/token economy + the kernel floor's safety counters stay on screen (a bare `fak guard -- claude` hands the whole terminal to Claude, hiding fak). auto|on|off. AUTO (default): enable ONLY for an attended interactive launch inside a splittable terminal context (tmux; Windows Terminal via $WT_SESSION; on macOS, iTerm2 gets an inline split and Apple Terminal — which has no split panes — a companion fak-info window, both via osascript); no-op for headless/piped/CI/plain-terminal launches (zero behavior change there). on forces it (prints a recipe if no host is found); off disables. The pane polls THIS guard's own loopback gateway (auth-exempt on loopback); the bearer is never placed on a pane command line.")
-	splitWhere := fs.String("split-where", "bottom", "with --split: place the 20% fak-info pane as a \"bottom\" strip or a \"right\" column")
-	splitInterval := fs.Duration("split-interval", 2*time.Second, "with --split: refresh interval for the fak-info pane")
-	splitDryRun := fs.Bool("split-dry-run", false, "preview the --split 80/20 plan (resolved multiplexer, geometry, and the exact `fak info` pane command) and EXIT, without bringing up the gateway, spawning a pane, or launching the agent. Use it to see what --split will do before handing the terminal to the agent.")
-	ctxViewBudget := fs.Int("ctx-view-budget", agent.DefaultCtxViewBudget, "wire the ctxplan context PLANNER into the live guard loop: each buffered turn, re-materialize the forwarded history as an O(1) planned VIEW under this resident-token budget (a planned view in place of appending the whole transcript, #555). DEFAULT-ON at a conservative 8000 resident tokens; pass 0 to disable (leaves the existing path byte-for-byte unchanged). The planner only ever SHORTENS and falls open to the full history on any doubt; on the Anthropic passthrough it keeps the cached prefix byte-identical (witness: docs/notes/CTXVIEW-DEFAULT-ON-WITNESS-2026-06-28.md).")
-	compactHistoryBudget := fs.Int("compact-history-budget", gateway.DefaultCompactHistoryBudget, "compact OLD conversation turns in the OUTBOUND Anthropic request body down to this resident-token budget while keeping the cache_control prefix BYTE-IDENTICAL, so the upstream prompt-cache hit survives. This reaches the flagship `fak guard -- claude` passthrough (where the body is forwarded verbatim, #555). DEFAULT-ON, but NOTE the resolved default for `fak guard` is NOT the value printed here: unless you pass this flag explicitly, every guard launch resolves gateway.HeadlessCompactHistoryBudget (96000) instead, because a guard always fronts Claude Code and its fixed system+tools floor (resolveGuardCompactBudget, #4888). The number compared against it is the COMPACTIBLE messages[] span — the system/tools head is a separate top-level block and is NOT counted — so read the live figure off /debug/vars metrics.compaction (budget, last_suffix_tokens, peak_suffix_tokens) rather than inferring it from this line. Once that span sprawls past the resolved budget the cut fires and sheds the un-cacheable middle the provider re-bills every turn; a typical short session stays untouched. Pass 0 to disable (body forwarded byte-for-byte). Anthropic passthrough only.")
-	compactAnchorHead := fs.Bool("compact-anchor-head", true, "re-anchor --compact-history-budget's protected prefix on the stable system/tools head instead of the first-breakpoint anchor, fixing the anchor-starved trap (#1407) where real Claude Code traffic's recent cache_control breakpoint protects almost the whole conversation so the budget can never shed anything (see the 'anchor-starved' diagnostic). DEFAULT-ON, and every fire stays gated on the burst economics (CacheBurstPaysBack, #1408): a WARM session with no bounded turns budget never bursts — it fires only when a wired session-turn horizon repays the one-time burst, or when the trace OBSERVABLY idled past the message-breakpoint cache TTL since its last served turn (the suffix re-bills cold that turn anyway, so the cut is penalty-free — the long-session firing path a plain `fak guard -- claude` actually hits). Pass =false to pin the old warm-only first-breakpoint anchor.")
-	compactSolvencyFloor := fs.Int("compact-solvency-floor", 0, "resident-token occupancy at or above which CONTEXT SOLVENCY overrides the head-anchored burst gate's cache economics: once this trace's OBSERVED peak resident window reaches it, --compact-history-budget fires even when the burst does not repay (CacheBurstPaysBack says no). It fixes the measured inversion where the pure-economics gate refuses HARDEST exactly where refusing is most expensive — over 3191 real served turns the fire rate ran 33% at 96-125k, 14% at 140-155k, 3% at 155-170k and 0% above 170k, and 100% of traces that ever fired never fired again, drifting a median +33.8k further into the window before the run ended. Above the floor the question stops being 'does this burst pay?' and becomes 'can we afford not to?': the burst penalty is one-time and bounded, hitting the context wall costs the whole session. Set it to a fraction (~0.85) of (model context window − output reserve); the gateway cannot derive it because it never sees a window size. 0 (the default) keeps the gate on pure economics, byte-for-byte. Forced fires are counted apart as 'solvency-forced' in the exit summary so they are never booked as cache wins. Consulted only when --compact-anchor-head is on and the head re-anchor engages; it can only ever turn a burst_unprofitable BAIL into a fire, never the reverse.")
-	assumeSessionTurns := fs.Int("assume-session-turns", gateway.DefaultAssumedSessionTurns, "the session length the head-anchored burst gate (--compact-anchor-head) ASSUMES when no bounded turn horizon is wired — the common `fak guard -- claude` case, where the wrapped harness owns the turn loop and hands the gateway no Budget.TurnsLeft. It lets a WARM continuously-active long session shed early instead of waiting to OBSERVABLY idle past the message-span cache TTL: the gate maps the trace's real served-turn depth to CurrentTurn and this value to TotalTurns, fires early (many repaying turns left) and refuses near the presumed end — the same one-time-burst break-even economics (CacheBurstPaysBack, #1408), just given a history-based length instead of refusing outright. DEFAULT-ON at gateway.DefaultAssumedSessionTurns; a genuine wired Budget.TurnsLeft horizon always WINS over this prior, and a large invalidated suffix still refuses regardless. Pass 0 to disable (byte-for-byte the conservative no-horizon behavior). Consulted only when --compact-anchor-head is on and the head re-anchor engages; inert on every other path.")
-	elideResultBytes := fs.Int("elide-result-bytes", gateway.DefaultElideResultBytes, "ON by default at gateway.DefaultElideResultBytes (the reviewed gateway.DocumentedElideResultBytes threshold): shrink oversized tool_result bodies outside the active working set to a bounded head+tail form once they exceed this byte threshold. 0 disables.")
-	elideStaleReads := fs.Bool("elide-stale-reads", gateway.DefaultElideStaleReads, "ON by default (gateway.DefaultElideStaleReads): replace a Read tool_result whose file was Edited/Written in a LATER in-session turn (a stale, superseded snapshot no longer reflecting disk) with a compact fak_context_restore marker, in the SAME cache-safe working-set band as --elide-result-bytes and stashing the pre-edit body behind a restore handle. The safer, restorable sibling of --elide-result-bytes: strictly more conservative predicate (superseded, not merely big), fail-safe identity on any ambiguity, protected cache prefix proven byte-identical. Size-independent; lossy but restorable. Pass =false to opt out. Anthropic passthrough only.")
-	vcacheAnchor := fs.Bool("vcache-anchor", gateway.DefaultVCacheAnchor, "M2 star-anchor pre-flight gate (#1493): on the Anthropic passthrough, APPLY cachemeta.RecommendLayout before send — hoist volatile system blocks behind a byte-stable cacheable anchor and splice a cache_control breakpoint onto the stable head a no-breakpoint caller did NOT send, so the first natural request warms provider prefix caching and later siblings read it. DEFAULT-ON, DECOUPLED from --compact-history-budget (that path only placed the anchor while its own budget was >0, so --compact-history-budget=0 silently took anchoring down with it). Fail-safe identity on any ambiguity — a hoist that would change the model-visible prefix is REFUSED, not applied — and idempotent with the compaction/TTL placements (a body already carrying a breakpoint bails already_set). Pass =false to opt out. Anthropic passthrough only.")
-	toolprocReuse := fs.String("toolproc-reuse", "reads", "content-digest tool-call reuse on loopback guard (off|reads|all, default reads; env: FAK_TOOLPROC_REUSE)")
-	deferColdTools := fs.Bool("defer-cold-tools", gateway.DefaultDeferColdTools, "the 10x floor lever (#3232, epic #3229): on the OUTBOUND Anthropic body, mark every allowed-but-COLD custom tool `defer_loading:true` and inject one 	ool_search_tool`, so the provider loads only the HOT core (the floor's built-ins Read/Edit/Write/Bash/Grep/Glob/Task/TodoWrite + web, plus the search tool) into context and faults a cold schema in on demand. The systemic tool-schema slice is ~35.8k of the ~41k fresh-session floor, and to fak's gateway it is all just req.Tools — this is the one seam that reaches it. Deterministic + cache-safe (byte-stable tools[] turn-over-turn, so the provider prompt-cache prefix survives) and fail-safe identity on any ambiguity (non-JSON, no tools, only hot tools); every deferred def stays byte-complete in tools[], so a first real use still resolves — nothing goes silently missing. DEFAULT ON (gateway.DefaultDeferColdTools, the #3537 flip; the A/B token-delta x held-accuracy x poison gates reported PASS, the #3200 pin/quarantine guards the fault-in). Pass =false to opt out; ablate an A/B arm with FAK_ABLATE_DEFER_TOOLS=1 (FAK_DEFER_COLD_TOOLS=1 still forces it on). Anthropic passthrough only.")
-	exposeProfile := fs.String("expose-profile", "", "in-kernel fak_* MCP tool-surface profile (#3607): \"\" (full registry, default) | \"headless\" — a curated allowlist for a single-issue dispatch worker (fak_capabilities, fak_admit, fak_adjudicate, fak_memory_run, fak_tools_search), pruning the ~9.9k-token full-registry schema floor every worker otherwise pays each turn; the rest page in on demand through the still-exposed fak_tools_search. `fak dispatch` launches workers with =headless. The FAK_GUARD_EXPOSE_PROFILE env OVERRIDES this flag (the fleet opt-out: set it to `full`/`off` to restore the whole registry). Any value other than \"headless\" keeps the full registry.")
-	sessionID := fs.String("session-id", "", "default trace/session id for wrapped agents that omit X-Trace-Id or MCP trace_id (default: a fresh launch id derived from host, cwd, and wrapped argv; pass this flag for a stable resumable id)")
-	sessionPressureGate := fs.String("session-pressure-gate", "", "before launching the wrapped agent, audit recent sessions for Opus-cost / long-context pressure and refuse when actions at or above this severity exist. Spec: THRESHOLD[,days=N][,max=N][,report=PATH][,justify=TEXT] — THRESHOLD is high|medium|none|off (off by default, so a bare `--session-pressure-gate high` is the common form); days (default 7) and max (default 40) size the audit window over this workspace's transcript namespace; report=PATH writes the fak.session_audit.actions.v1 launch-gate report before allowing or refusing; justify=TEXT, with an explicit Opus --model, is the justification that allows the launch while still recording that report. justify= takes the REST of the spec so prose may contain commas — put it last. e.g. --session-pressure-gate high,days=3,report=pressure.json")
-	contextBudgetTokens := fs.Int("context-budget-tokens", 0, "seed the guard session with this prompt/context-token budget; exhaustion returns a reset directive with continuation_id (0 = off)")
-	maxDuration := fs.Duration("max-duration", 0, "govern this guard session to at most this much REAL WALL-CLOCK time (issue #1584), tracked independently of --context-budget-tokens and surviving a --restart-on-budget hidden restart (the elapsed total carries forward, it does not reset to zero). 0 = unbounded (still tracked for `fak session status`, just never stops the run). Query/inspect anytime with `fak session status <id>`; the time budget drains the session to Draining/Stopped with reason TIME_BUDGET_EXHAUSTED exactly like a token-budget exhaustion.")
-	softDeadlineLead := fs.Duration("soft-deadline-lead", 2*time.Minute, "emit a soft deadline warning when this much wall-clock time remains under --max-duration (0 disables; default 2m)")
-	commitGracePeriod := fs.Duration("commit-grace-period", 30*time.Second, "maximum grace period to allow an in-flight commit to conclude cleanly when --max-duration expires (0 disables; default 30s)")
-	childStopGrace := fs.Duration("child-stop-grace", 3*time.Second, "grace window between graceful interrupt (SIGINT) and destructive tree-kill when stopping a child (default 3s)")
-	budgetEnvelopeSpec := fs.String("budget-envelope", "", "managed-context budget envelope (#1573): turns=20,tokens=200000,context=64000,wall=2h,spend=$25,throughput=40/s,max-tokens=1024,gap=250ms. Seeds this guard session's budget/pace/wall axes; explicit --context-budget-tokens and --max-duration override those envelope axes.")
-	resourceBudgetSpec := fs.String("resource-budget", "", "per-agent process-tree resource budget: peak-rss=8GiB,cpu-seconds=3600,processes=8,io-read-bps=1GiB,io-write-bps=512MiB. Disk rates are sampled and terminate an out-of-budget tree; unavailable counters remain observe-only.")
-	resetOnBudget := fs.Bool("reset-on-budget", false, "on context-budget exhaustion, re-arm the continuation trace with a carryover seed and continue transparently instead of returning 409 (requires --context-budget-tokens)")
-	restartOnBudget := fs.Bool("restart-on-budget", false, "on context-budget exhaustion, stop and relaunch the wrapped child under the continuation trace, writing a carryover seed JSON and exposing it via FAK_RESET_* env vars (requires --context-budget-tokens)")
-	restartLimit := fs.Int("restart-limit", 0, "maximum child relaunches for --restart-on-budget; 0 means unlimited")
-	restartSeedDir := fs.String("restart-seed-dir", "", "directory for --restart-on-budget carryover seed JSON files (default: OS temp dir, one private directory per reset)")
-	restartSeedHandback := fs.Bool("restart-seed-handback", false, "with --restart-on-budget: for a recognized headless/no-continue child (e.g. a deliberately fresh-session `claude -p`), inject the carryover seed_text as the relaunch's initial prompt via --append-system-prompt INSTEAD of reattaching the prior transcript with --continue. The seed is bounded to a documented token budget and any truncation is logged (no silent drop). An unrecognized agent stays a no-op with its seed left on disk (#3056).")
-	landlockHooks := fs.Bool("landlock-hooks", false, "LINUX-ONLY defense-in-depth: run the spawned agent under a Landlock profile that makes the git hook surface (.git/hooks + core.hooksPath) READ-ONLY while the rest of the tree stays writable, so a laundered write cannot drop an executable hook. OFF by default; fails OPEN (logs + spawns unrestricted) on a kernel without Landlock or on a non-Linux host. Also settable via "+guard.EnvOptIn+"=1.")
-	dojoMode := fs.Bool("dojo", false, "enable live dojo mode: write a start-marker for this guard session, then persist a scored vcache live row at shutdown when provider-cache telemetry exists.")
-	ggufPath := fs.String("gguf", "", "run a SMALL MODEL IN-KERNEL as the local upstream — no API key, no network, no second server. fak loads these GGUF weights into its OWN engine and serves them to the wrapped agent, so the whole `local model + your coding harness + kernel floor` stack is ONE command (`fak guard --gguf qwen2.5:7b -- claude`). Accepts a model alias (`fak ls`), an hf://owner/repo/file.gguf URI (downloaded on demand), or a local .gguf path. Every tool call the agent proposes is still adjudicated by the same capability floor and recorded in the same audit journal — only the inference moves onto YOUR box. Alone, the local model IS the upstream (mutually exclusive with --remote-serve); with --alongside or an explicit --base-url it serves ALONGSIDE the API upstream instead (see --alongside).")
-	speculativeMode := fs.String("speculative", "mtp", "structural speculative-decode selector for the in-kernel --gguf path (#1891): mtp (default) or ngram; empty disables; FAK_SPECULATIVE/SPECULATIVE env overrides")
-	alongside := fs.Bool("alongside", false, "with --gguf: serve the small local model ALONGSIDE the API upstream instead of REPLACING it (the dual planner). The wrapped agent's normal turns proxy to the provider exactly as a plain `fak guard` session (same OAuth/passthrough, same prompt-cache preservation), while any request addressed to the --gguf model's alias — or the literal model id \"local\" — decodes in-kernel on your box with no upstream call and no tokens billed (e.g. point a cheap subagent tier at it). Implied by --gguf + an explicit --base-url.")
-	localAuto := fs.Bool("local", false, "auto-detect a local OpenAI-compatible model server you are ALREADY running (Ollama, LM Studio, Qwen3.6 dogfood, or llama.cpp) and wire guard's upstream to it with zero flags — `fak guard --local -- codex` becomes a governed local coding loop with no base-URL hunting. Probes, fail-soft (~300ms each), Ollama (127.0.0.1:11434, honors OLLAMA_HOST), then LM Studio (127.0.0.1:1234), then Qwen3.6 dogfood (127.0.0.1:8131), then llama.cpp (127.0.0.1:8080); the first live one wins and a coding-tuned served model is preferred. If --gguf is ALSO passed it wins (that is the no-server in-kernel path); if nothing is detected and no --gguf, fak fails loud with how to start a server. Mutually exclusive with --base-url / --remote-serve.")
-	gpuBackend := fs.String("backend", "", "with --gguf: compute backend for in-kernel decode; --backend overrides FAK_BACKEND. Use 'auto', 'cpu', or a registered name. Omitted/auto selects CUDA on Linux/Windows when this build's cubins/PTX cover the detected device arch, else usable Vulkan, preserves registered Metal auto-selection on Darwin, and otherwise uses CPU. An unavailable named backend fails loud.")
-	metalFlag := fs.Bool("metal", false, "with --gguf: require the Apple-Silicon Metal GPU session forward (the same seam fak serve --metal uses, NOT a compute --backend). Mutually exclusive with --backend. Auto-selected on darwin/arm64+cgo when no --backend is given.")
-	gpudirectOverflow := fs.Bool("gpudirect-overflow", false, "reserved compatibility flag; GPU Direct overflow is not implemented on this command (default off)")
-	_ = gpudirectOverflow
-	guardNativeFlags := registerGuardNativeControlFlags(fs)
-	tokPath := fs.String("tokenizer", "", "with --gguf: OPTIONAL tokenizer override (a tokenizer.json or its directory); default uses the GGUF's EMBEDDED tokenizer. Pass this only for a checkpoint with no embedded BPE tokenizer or a custom vocab.")
-	nativeAdmissionTokenBudget := registerGuardAdmissionFlag(fs)
-	replayTrace := fs.String("replay-trace", "", "DON'T wrap a live agent — instead REPLAY a recorded trace fixture through the real guard end to end and watch the floor fire. Stands up the gateway against a built-in fake upstream that emits the fixture's tool_use + token-usage turns, posts each turn through the SAME adjudication path `fak guard -- claude` uses, and prints per-turn what was allowed vs denied (with the deny reason), the turn's token/cache economy, and the journal rows recorded — then the exit summary + the verify command. No API key, no GPU, no child process. Use it to understand exactly what the guard does to a trace that leads to token work, and to demo the floor. See internal/gateway/testdata/guard-trace-e2e.json for the fixture shape.")
-	replayWire := fs.String("replay-wire", "anthropic", "with --replay-trace: the provider wire to replay over (anthropic = the `fak guard -- claude` flagship /v1/messages path; openai = the codex/opencode /v1/chat/completions path).")
-	codexConfig := fs.Bool("codex-config", true, "when wrapping Codex, inject per-run -c model_provider/model_providers.fak overrides so Codex talks to the in-process gateway over the Responses wire. Codex-only; pass --codex-config=false if you already configured the fak provider yourself.")
-	codexHome := fs.String("codex-home", "", "Codex home directory for `codex login` auth.json when wrapping Codex (default: $CODEX_HOME or ~/.codex). Used only for ChatGPT-subscription OAuth; --api-key-env keeps API billing explicit.")
-	codexLoopGate := fs.String("codex-loop-gate", dispatchCodexLoopGateDefaultThreshold(), "Codex-only opt-in launch gate: audit recent Codex sessions before wrapping a Codex child and refuse at threshold loop|action, or use off (default: $FLEET_CODEX_LOOP_GATE, else off)")
-	codexLoopGateSinceHours := fs.Float64("codex-loop-gate-since-hours", 24, "with --codex-loop-gate, only scan Codex sessions modified within N hours (0 = all)")
-	codexLoopGateLimit := fs.Int("codex-loop-gate-limit", 20, "with --codex-loop-gate, maximum newest Codex sessions to scan")
-	approveForMe := fs.Bool("approve-for-me", false, "configure Codex automated approval reviewer (approvals_reviewer = \"auto_review\") for headless execution without sandbox bypass")
-	mcpRegister := fs.Bool("mcp-register", true, "register fak's own runtime MCP self-query surface (fak_capabilities, fak_feature_query, fak_memory_*, fak_tools_search) into the wrapped Claude Code child by default, via a session-scoped --mcp-config pointing at this gateway's /mcp endpoint. Claude-only; ADDS to any project/user MCP config the child already loads, never replaces it. Every call is still re-adjudicated by the guard floor — this widens discovery, not the danger floor. Pass --mcp-register=false if you already supply your own MCP config.")
-	piExtension := fs.Bool("pi-extension", true, "when wrapping Pi (earendil-works), prepend a session-scoped -e extension that repoints Pi's provider at the in-process gateway. Pi-only; Pi reads the endpoint from provider config, not ANTHROPIC_BASE_URL, so an env repoint alone cannot route it. The extension registers one of TWO arms, selected by the child's --provider: --provider anthropic registers pi.registerProvider(\"anthropic\", {baseUrl}) (Anthropic Messages wire, the default); --provider fak (the routed default, requires --model) registers the fak provider on the OpenAI-completions wire. Pass --pi-extension=false if you already registered that provider yourself.")
-	managedCacheMode := fs.String("managed-cache", guardManagedCacheAuto, "actively manage the provider prompt-cache on the outbound Anthropic wire: auto|on|off (epic #1844 C6). ACTIVE upgrades the stable-prefix cache_control breakpoint to Anthropic's 1h TTL tier, so a long session that idles past the default 5m cache window (a human stepping away, a slow tool, a rate-limit stall) re-enters on a 0.1x cache READ instead of re-writing the whole prefix; the upgrade is byte-safe (only an existing stable system/tools-head breakpoint is extended, volatile heads refused) and witnessed on /metrics as fak_gateway_cache_ttl_upgrade_total. AUTO (default) activates ONLY when this session provably bills an API key (--api-key-env resolved a key on the Anthropic wire) — there the 2x one-time 1h write premium vs repeated 1.25x prefix re-writes is the operator's own dollars; a subscription-OAuth or passthrough session stays passive. on requests activation; Anthropic requires API-key billing; off disables.")
-	compress := fs.Bool("compress", false, "activate the native context-compressor for this session: shrink benign tool results (ANSI/control strip, CR-redraw collapse, duplicate-line fold, JSON minify) before they enter model context, only when the saving clears the worth-it floor and never on poison, with the original preserved (reversible). Equivalent to FAK_COMPRESSOR=native for this process; an explicit FAK_COMPRESSOR wins. See `fak headroom bench` for the savings and `fak headroom status` for the live decision breakdown.")
-	fleetBus := newGuardFleetBusFlag()
-	fs.Var(&fleetBus, "fleet-bus", "JOIN THE FLEET CONTROL BUS (#5953, epic #5599), on by default. Use off for a total opt-out, or compose its bounded settings as on,dir=DIR,id=NAME,interval=DURATION. A guard can apply pause/resume/cancel/terminate/throttle and seat-refresh; steer remains unsupported because guard owns no session loop.")
+	gf := defineManageFlags(fs)
 	guardHelpAll := guardArgvHasAll(argv)
 	fs.Usage = func() { printGuardUsage(os.Stderr, fs, commandName, guardHelpAll) }
 	argv = rewriteLegacyDenyAllArgs(argv)
@@ -182,46 +70,46 @@ func cmdManageCommand(commandName string, argv []string) {
 	// gateway's own floor stands or admits-and-logs), so an unknown token fails
 	// loud at flag-parse time with the valid set rather than booting on a silent
 	// default. An empty value (no flag, no env) is the open default and parses clean.
-	if _, err := gateway.ParseWorkspaceAdmissionMode(*workspaceAdmission); err != nil {
+	if _, err := gateway.ParseWorkspaceAdmissionMode(*gf.workspaceAdmission); err != nil {
 		fmt.Fprintln(os.Stderr, "fak guard:", err)
 		os.Exit(2)
 	}
-	if err := validateNativeQwenQ4KPrefillChunk(*guardNativeFlags.prefillChunk); err != nil {
+	if err := validateNativeQwenQ4KPrefillChunk(*gf.guardNativeFlags.prefillChunk); err != nil {
 		fmt.Fprintln(os.Stderr, "fak guard:", err)
 		os.Exit(2)
 	}
-	guardNativeConfig := guardNativeFlags.config()
-	if *childResourcePoll < 100*time.Millisecond {
+	guardNativeConfig := gf.guardNativeFlags.config()
+	if *gf.childResourcePoll < 100*time.Millisecond {
 		fmt.Fprintln(os.Stderr, "fak guard: --child-resource-poll must be at least 100ms")
 		os.Exit(2)
 	}
-	headroomDebounce := resolveGuardHeadroomDebounce(*childHeadroomDebounce, os.Getenv("FAK_GUARD_HEADROOM_DEBOUNCE"))
+	headroomDebounce := gf.resolvedHeadroomDebounce()
 	var guardResourceBudget session.ResourceBudget
-	hasGuardResourceBudget := strings.TrimSpace(*resourceBudgetSpec) != ""
+	hasGuardResourceBudget := strings.TrimSpace(*gf.resourceBudgetSpec) != ""
 	if hasGuardResourceBudget {
 		var err error
-		guardResourceBudget, err = session.ParseResourceBudget(*resourceBudgetSpec)
+		guardResourceBudget, err = session.ParseResourceBudget(*gf.resourceBudgetSpec)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "fak guard: --resource-budget: %v\n", err)
 			os.Exit(2)
 		}
 	}
 	setGuardResourceConfig(guardResourceConfig{
-		MaxMemoryMB:      *childMaxMemoryMB,
-		PollInterval:     *childResourcePoll,
-		ReceiptPath:      *childResourceJournal,
+		MaxMemoryMB:      *gf.childMaxMemoryMB,
+		PollInterval:     *gf.childResourcePoll,
+		ReceiptPath:      *gf.childResourceJournal,
 		HeadroomDebounce: headroomDebounce,
 		ResourceBudget:   guardResourceBudget,
 	})
 	launchPlan := newGuardLaunchPlan(fs.Args())
-	setLaunchToolGrant(allowTools)
+	setLaunchToolGrant(gf.allowTools)
 	rotateSet := false
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "rotate" {
 			rotateSet = true
 		}
 	})
-	resolvedRotateMode, rotateErr := normalizeGuardRotateMode(*rotateMode, rotateSet, launchPlan.interactive())
+	resolvedRotateMode, rotateErr := normalizeGuardRotateMode(*gf.rotateMode, rotateSet, launchPlan.interactive())
 	if rotateErr != nil {
 		fmt.Fprintln(os.Stderr, rotateErr)
 		os.Exit(2)
@@ -253,48 +141,48 @@ func cmdManageCommand(commandName string, argv []string) {
 	// head-anchored interactive path the whole array is compactible, so it instead re-fires every
 	// turn for a trivial shed and emits a `[fak] compacted` stub each time (#4888). Sizing keys
 	// off the floor the launch carries, NOT the expose profile — an explicit operator budget wins.
-	*compactHistoryBudget = resolveGuardCompactBudget(
-		*compactHistoryBudget, guardSetFlags["compact-history-budget"])
-	guardTraceID := strings.TrimSpace(*sessionID)
+	*gf.compactHistoryBudget = resolveGuardCompactBudget(
+		*gf.compactHistoryBudget, guardSetFlags["compact-history-budget"])
+	guardTraceID := strings.TrimSpace(*gf.sessionID)
 	var guardBudgetEnvelope session.BudgetEnvelope
-	hasGuardBudgetEnvelope := strings.TrimSpace(*budgetEnvelopeSpec) != ""
+	hasGuardBudgetEnvelope := strings.TrimSpace(*gf.budgetEnvelopeSpec) != ""
 	if hasGuardBudgetEnvelope {
 		var err error
-		guardBudgetEnvelope, err = session.ParseBudgetEnvelope(*budgetEnvelopeSpec)
+		guardBudgetEnvelope, err = session.ParseBudgetEnvelope(*gf.budgetEnvelopeSpec)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "fak guard: --budget-envelope: %v\n", err)
 			os.Exit(2)
 		}
 	}
-	contextBudgetLimit := *contextBudgetTokens
+	contextBudgetLimit := *gf.contextBudgetTokens
 	if hasGuardBudgetEnvelope && !guardSetFlags["context-budget-tokens"] && guardBudgetEnvelope.Budget.ContextTokensLeft > 0 {
 		contextBudgetLimit = guardBudgetEnvelope.Budget.ContextTokensLeft
 	}
-	maxDurationLimit := *maxDuration
+	maxDurationLimit := *gf.maxDuration
 	if hasGuardBudgetEnvelope && !guardSetFlags["max-duration"] && guardBudgetEnvelope.WallClockLimit() > 0 {
 		maxDurationLimit = guardBudgetEnvelope.WallClockLimit()
 	}
-	applyGuardDeadlineEnvOverrides(softDeadlineLead, commitGracePeriod, childStopGrace)
-	deadlineCfg := normalizeGuardDeadlineSettings(maxDurationLimit, *softDeadlineLead, *commitGracePeriod, *childStopGrace)
+	applyGuardDeadlineEnvOverrides(gf.softDeadlineLead, gf.commitGracePeriod, gf.childStopGrace)
+	deadlineCfg := normalizeGuardDeadlineSettings(maxDurationLimit, *gf.softDeadlineLead, *gf.commitGracePeriod, *gf.childStopGrace)
 
 	// --split-dry-run is a pure PREVIEW: render the resolved 80/20 split plan and exit BEFORE
 	// any gateway bind, pane spawn, or agent launch. The live gateway URL is not known yet (the
 	// OS picks the port at bind time), so the preview shows a placeholder loopback URL — the
 	// resolved multiplexer, geometry, and `fak info` argv shape are what the operator is
 	// previewing, and those do not depend on the port.
-	if *splitDryRun {
-		out, code := renderGuardInfoPaneDryRun(os.Getenv, *splitWhere, "http://127.0.0.1:<gateway-port>", *splitInterval)
+	if *gf.splitDryRun {
+		out, code := renderGuardInfoPaneDryRun(os.Getenv, *gf.splitWhere, "http://127.0.0.1:<gateway-port>", *gf.splitInterval)
 		fmt.Fprint(os.Stdout, out)
 		os.Exit(code)
 	}
 
 	// The --landlock-hooks flag and FAK_GUARD_LANDLOCK env are equivalent; normalize the
 	// flag into the env so buildGuardChild (called from two paths) consults one source.
-	if *landlockHooks {
+	if *gf.landlockHooks {
 		_ = os.Setenv(guard.EnvOptIn, "1")
 	}
-	if *sandboxMode != "" {
-		_ = os.Setenv("FAK_SANDBOX_TIER", *sandboxMode)
+	if *gf.sandboxMode != "" {
+		_ = os.Setenv("FAK_SANDBOX_TIER", *gf.sandboxMode)
 	}
 
 	// --compress activates the native context-compressor for THIS guard process: the
@@ -304,7 +192,7 @@ func cmdManageCommand(commandName string, argv []string) {
 	// floor, original preserved in the CAS — so activation is safe and reversible. An
 	// explicit FAK_COMPRESSOR (incl. =noop to opt out) always wins; the flag only
 	// fills an unset default, mirroring the --landlock-hooks/env normalization above.
-	if compressActivates(*compress, os.Getenv("FAK_COMPRESSOR")) {
+	if compressActivates(*gf.compress, os.Getenv("FAK_COMPRESSOR")) {
 		headroom.Select(headroom.NativeName)
 	}
 
@@ -312,8 +200,8 @@ func cmdManageCommand(commandName string, argv []string) {
 	// quoting pass ~ through literally and Go never expands it), so `--gguf ~/models/x.gguf`
 	// opens. The alias/URI resolution + download is deferred until AFTER the flag-conflict
 	// check below, so a `--gguf foo --base-url bar` typo fails loud before any multi-GB pull.
-	*ggufPath = pathutil.ExpandTilde(*ggufPath)
-	*tokPath = pathutil.ExpandTilde(*tokPath)
+	*gf.ggufPath = pathutil.ExpandTilde(*gf.ggufPath)
+	*gf.tokPath = pathutil.ExpandTilde(*gf.tokPath)
 
 	// Raise the gateway's HTTP write/planner timeout floors for the wrapped session. A
 	// frontier Claude turn with extended thinking can run well past fak serve's 90 s
@@ -333,11 +221,11 @@ func cmdManageCommand(commandName string, argv []string) {
 	// two floors, and (like them) never clobbers an operator-set value.
 	guardEnsureTimeoutFloor("FAK_STREAM_STALL_TIMEOUT_S", guardStallFloorS)
 
-	if *dumpPolicy {
+	if *gf.dumpPolicy {
 		os.Stdout.Write(guardDefaultPolicyJSON)
 		return
 	}
-	if *dumpStrictPolicy {
+	if *gf.dumpStrictPolicy {
 		os.Stdout.Write(guardStrictPolicyJSON)
 		return
 	}
@@ -347,25 +235,25 @@ func cmdManageCommand(commandName string, argv []string) {
 	// fire on a trace that leads to token work. It shares the SAME floor + gateway +
 	// journal + summary as the live path (see guard_replay.go), so what it shows is what
 	// a real session would do.
-	if *replayTrace != "" {
-		os.Exit(runGuardReplay(*replayTrace, *replayWire, *policyPath, *auditPath, false, os.Stdout))
+	if *gf.replayTrace != "" {
+		os.Exit(runGuardReplay(*gf.replayTrace, *gf.replayWire, *gf.policyPath, *gf.auditPath, false, os.Stdout))
 		return
 	}
 
 	preparedCommand := prepareGuardManagedCommand(fs, launchPlan, guardManagedCommandInputs{
-		OutputProfile:           outputProfile,
-		WorkProfile:             workProfile,
-		CodexLoopGate:           codexLoopGate,
-		CodexHome:               codexHome,
-		CodexLoopGateSinceHours: codexLoopGateSinceHours,
-		CodexLoopGateLimit:      codexLoopGateLimit,
-		SessionPressureGate:     sessionPressureGate,
-		Provider:                provider,
-		APIKeyEnv:               apiKeyEnv,
-		Model:                   model,
-		Banner:                  bannerFlag,
-		DebugStats:              debugStats,
-		Quiet:                   quiet,
+		OutputProfile:           gf.outputProfile,
+		WorkProfile:             gf.workProfile,
+		CodexLoopGate:           gf.codexLoopGate,
+		CodexHome:               gf.codexHome,
+		CodexLoopGateSinceHours: gf.codexLoopGateSinceHours,
+		CodexLoopGateLimit:      gf.codexLoopGateLimit,
+		SessionPressureGate:     gf.sessionAudit,
+		Provider:                gf.provider,
+		APIKeyEnv:               gf.apiKeyEnv,
+		Model:                   gf.model,
+		Banner:                  gf.bannerFlag,
+		DebugStats:              gf.debugStats,
+		Quiet:                   gf.quiet,
 		SetFlags:                guardSetFlags,
 	})
 	command := preparedCommand.Command
@@ -380,7 +268,7 @@ func cmdManageCommand(commandName string, argv []string) {
 	// Default OFF (a no-op) so the wrapped agent's terminal stays clean; --log FILE (or
 	// '-' for stderr) turns the full stream back on. /metrics, /debug/vars, and the
 	// FAK_AUDIT_JOURNAL durable audit trail are independent of this — see the banner.
-	gwLogf, logCloser, logLabel := guardLogSink(*logPath, os.Stderr)
+	gwLogf, logCloser, logLabel := guardLogSink(*gf.logPath, os.Stderr)
 	if logCloser != nil {
 		defer func() { _ = logCloser.Close() }()
 	}
@@ -408,7 +296,7 @@ func cmdManageCommand(commandName string, argv []string) {
 		effectiveWorkProfile = responseProfileCapture.WorkProfile
 	}
 
-	rt, floorSource, policyDigest, policyDur := loadGuardCapabilityFloor(*policyPath, *postureFlag, *profileFlag, *selfModifyFlag)
+	rt, floorSource, policyDigest, policyDur := loadGuardCapabilityFloor(*gf.policyPath, *gf.postureFlag, *gf.profileFlag, *gf.selfModifyFlag)
 	configureGuardPromotionLedger(rt.Adjudicator.Complain, guardPromotionDefaultThreshold)
 	var err error
 
@@ -422,7 +310,7 @@ func cmdManageCommand(commandName string, argv []string) {
 	//     FAK_AUDIT_JOURNAL honored at boot wins; --audit off disables;
 	//     --audit PATH or a repo-local per-session path otherwise. Enable BEFORE serving so
 	//     the emitter is registered before the first decision crosses the floor.
-	auditLabel, auditJournal := guardEnableAudit(*auditPath, false)
+	auditLabel, auditJournal := guardEnableAudit(*gf.auditPath, false)
 	var auditSeq0 uint64
 	var refusalCarryForward []guardRefusalCarry
 	if auditJournal != nil {
@@ -436,7 +324,7 @@ func cmdManageCommand(commandName string, argv []string) {
 	//    forces the OpenAI-compatible wire and sets the base URL to the box, so the kernel
 	//    still adjudicates locally while the model runs on the lab GPU. Resolve + validate
 	//    it BEFORE binding anything so a typo or a down box fails loud, not mid-session.
-	remoteBase, remoteErr := resolveGuardRemoteServe(*remoteServe)
+	remoteBase, remoteErr := resolveGuardRemoteServe(*gf.remoteServe)
 	if remoteErr != nil {
 		fmt.Fprintf(os.Stderr, "fak guard: --remote-serve: %v\n", remoteErr)
 		os.Exit(2)
@@ -447,11 +335,11 @@ func cmdManageCommand(commandName string, argv []string) {
 	// the posture below then skips the subscription-OAuth resolution entirely. nil unless
 	// --router was passed, so the default upstream path is unchanged.
 	var routerUp *guardRouterUpstream
-	if *useRouter {
-		routerProvider, _ := launchPlan.resolveProvider(*provider)
+	if *gf.useRouter {
+		routerProvider, _ := launchPlan.resolveProvider(*gf.provider)
 		ru, err := resolveGuardRouterUpstream(guardRouterInputs{
-			provider: routerProvider, baseURL: *baseURL, remoteServe: *remoteServe, apiKeyEnv: *apiKeyEnv,
-			anthropicOAuth: *anthropicOAuth, localAuto: *localAuto, ggufPath: *ggufPath,
+			provider: routerProvider, baseURL: *gf.baseURL, remoteServe: *gf.remoteServe, apiKeyEnv: *gf.apiKeyEnv,
+			anthropicOAuth: *gf.anthropicOAuth, localAuto: *gf.localAuto, ggufPath: *gf.ggufPath,
 		}, os.Getenv)
 		if err != nil {
 			guardRouterFail(err)
@@ -460,7 +348,7 @@ func cmdManageCommand(commandName string, argv []string) {
 			guardRouterFail(fmt.Errorf("--router: the fak router at %s is not reachable: %v\n  start it with `fak serve`, or point FAK_AGENT_ROUTER_ORIGIN or --base-url at it", ru.origin, err))
 		}
 		routerUp = &ru
-		if !*quiet {
+		if !*gf.quiet {
 			fmt.Fprintln(os.Stderr, guardRouterBanner(ru))
 		}
 	}
@@ -470,18 +358,18 @@ func cmdManageCommand(commandName string, argv []string) {
 	// explicit --base-url) it serves ALONGSIDE the API upstream instead — the gateway's
 	// dual planner routes requests addressed to the local model id in-kernel and proxies
 	// everything else. Decide + validate up front, before binding or pulling weights.
-	localModel, localAlongside, localConflict := guardLocalModelDecision(*ggufPath, *baseURL, remoteBase, *alongside)
+	localModel, localAlongside, localConflict := guardLocalModelDecision(*gf.ggufPath, *gf.baseURL, remoteBase, *gf.alongside)
 	if localConflict != "" {
 		fmt.Fprintln(os.Stderr, "fak guard:", localConflict)
 		os.Exit(2)
 	}
 	// The alias the operator typed (before resolution rewrites *ggufPath to a file path)
 	// is the model id a client asks for to reach the local side in alongside mode.
-	localAlias := strings.TrimSpace(*ggufPath)
+	localAlias := strings.TrimSpace(*gf.ggufPath)
 
-	localDetectDur = guardResolveLocalAuto(*localAuto, localModel, *quiet, remoteBase, provider, baseURL, model)
+	localDetectDur = guardResolveLocalAuto(*gf.localAuto, localModel, *gf.quiet, remoteBase, gf.provider, gf.baseURL, gf.model)
 
-	remotePreflightDur = guardCheckRemoteServe(remoteBase, *baseURL, *provider)
+	remotePreflightDur = guardCheckRemoteServe(remoteBase, *gf.baseURL, *gf.provider)
 
 	// 3. Resolve the upstream wire + credential posture: LOCAL-ONLY (--gguf without
 	//    --alongside, where fak IS the upstream and there is no credential at all) vs the
@@ -492,24 +380,24 @@ func cmdManageCommand(commandName string, argv []string) {
 	//    the wrapped agent could never repair still fails the launch there, before any
 	//    spawn, exactly as it did inline.
 	tUpstream := time.Now()
-	launchProvider, launchProviderAutodetected := launchPlan.resolveProvider(*provider)
+	launchProvider, launchProviderAutodetected := launchPlan.resolveProvider(*gf.provider)
 	if remoteBase != "" {
 		launchProviderAutodetected = false
-	} else if strings.TrimSpace(*baseURL) == "" && !localModel {
-		launchProvider, *model, launchProviderAutodetected = launchPlan.applyOpenCodeModelRoute(*provider, launchProvider, *model, launchProviderAutodetected)
+	} else if strings.TrimSpace(*gf.baseURL) == "" && !localModel {
+		launchProvider, *gf.model, launchProviderAutodetected = launchPlan.applyOpenCodeModelRoute(*gf.provider, launchProvider, *gf.model, launchProviderAutodetected)
 	}
 	posture := resolveGuardUpstreamPosture(guardUpstreamPostureInputs{
 		command:        command,
 		profile:        launchPlan.harnessProfile(),
 		provider:       launchProvider,
-		baseURL:        *baseURL,
+		baseURL:        *gf.baseURL,
 		remoteBase:     remoteBase,
-		apiKeyEnv:      *apiKeyEnv,
-		anthropicOAuth: *anthropicOAuth,
-		oauthTokenEnv:  *oauthTokenEnv,
-		model:          *model,
-		codexHome:      *codexHome,
-		quiet:          *quiet,
+		apiKeyEnv:      *gf.apiKeyEnv,
+		anthropicOAuth: *gf.anthropicOAuth,
+		oauthTokenEnv:  *gf.oauthTokenEnv,
+		model:          *gf.model,
+		codexHome:      *gf.codexHome,
+		quiet:          *gf.quiet,
 		localModel:     localModel,
 		localAlongside: localAlongside,
 		router:         routerUp,
@@ -524,14 +412,14 @@ func cmdManageCommand(commandName string, argv []string) {
 	guardActiveAccountDir, guardWalledAccounts := posture.activeAccountDir, posture.walledAccounts
 	guardAccountRehome := posture.accountRehome
 
-	stance, pathLookupDur := admitGuardManagePosture(guardSetFlags, up, resolvedBase, ggufPath, compactHistoryBudget, elideStaleReads, deferColdTools, managedCacheMode, localModel, localAlongside, apiKey, oauthSource, keychainAPIKey, command)
+	stance, pathLookupDur := admitGuardManagePosture(guardSetFlags, up, resolvedBase, gf.ggufPath, gf.compactHistoryBudget, gf.elideStaleReads, gf.deferColdTools, gf.managedCache, localModel, localAlongside, apiKey, oauthSource, keychainAPIKey, command)
 
-	requireKey, ok := resolveRequiredKey(*requireKeyEnv, os.Getenv)
+	requireKey, ok := resolveRequiredKey(*gf.requireKeyEnv, os.Getenv)
 	if !ok {
-		fmt.Fprintf(os.Stderr, "fak guard: --require-key-env %s is set but empty — refusing to start a gateway with NO authentication (set it or drop the flag)\n", *requireKeyEnv)
+		fmt.Fprintf(os.Stderr, "fak guard: --require-key-env %s is set but empty — refusing to start a gateway with NO authentication (set it or drop the flag)\n", *gf.requireKeyEnv)
 		os.Exit(2)
 	}
-	validateGuardBudgetFlags(*contextBudgetTokens, contextBudgetLimit, *resetOnBudget, *restartOnBudget, *restartLimit, *nativeAdmissionTokenBudget, maxDurationLimit)
+	validateGuardBudgetFlags(*gf.contextBudgetTokens, contextBudgetLimit, *gf.resetOnBudget, *gf.restartOnBudget, *gf.restartLimit, *gf.nativeAdmissionTokenBudget, maxDurationLimit)
 	// Session durability (the file-backed registry restore + the git-backed leaseref
 	// publish) is only useful for RESUME/DISPATCH of THIS session later — a plain
 	// attended `fak guard -- claude` never reads it back. So GATE the whole block on an
@@ -550,14 +438,14 @@ func cmdManageCommand(commandName string, argv []string) {
 		CacheKey: sessionCacheKey(sessionDurabilityHost(), sessionWorkingDir(), "", command),
 	}, newGuardLaunchNonce())
 	guardMCPSessionBearer := ""
-	if *mcpRegister && guardSupportsMCPRegistration(command) {
+	if *gf.mcpRegister && guardSupportsMCPRegistration(command) {
 		guardMCPSessionBearer, err = newGuardMCPSessionBearer()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "fak guard:", err)
 			os.Exit(1)
 		}
 	}
-	if err := installGuardDevAttestation(guardTraceID, *policyPath); err != nil {
+	if err := installGuardDevAttestation(guardTraceID, *gf.policyPath); err != nil {
 		fmt.Fprintln(os.Stderr, "fak guard: development lease attestation refused:", err)
 		os.Exit(2)
 	}
@@ -567,8 +455,8 @@ func cmdManageCommand(commandName string, argv []string) {
 	// actuator-ready crash row independent of the terminal host.
 	if guardOwnsInteractiveTerminal() {
 		cwd, _ := os.Getwd()
-		row := guardsessions.NewInteractiveRow(guardTraceID, agentName, os.Getpid(), cwd, auditJournal.Path(), "", time.Now(), command, *hostRecovery)
-		if err := recordInteractiveSessionRows(row); err != nil && !*quiet {
+		row := guardsessions.NewInteractiveRow(guardTraceID, agentName, os.Getpid(), cwd, auditJournal.Path(), "", time.Now(), command, *gf.hostRecovery)
+		if err := recordInteractiveSessionRows(row); err != nil && !*gf.quiet {
 			fmt.Fprintf(os.Stderr, "fak guard: interactive session registry start: %v\n", err)
 		}
 		// #5400: this row is recorded BEFORE the listener binds, so it cannot carry the
@@ -577,7 +465,7 @@ func cmdManageCommand(commandName string, argv []string) {
 		// updates `row` in place so the deferred tombstone keeps the same fields.
 		trackGuardSessionGatewayPublish(&row, recordInteractiveSessionRows)
 		defer func() {
-			if err := recordInteractiveSessionRows(row.Ended(time.Now())); err != nil && !*quiet {
+			if err := recordInteractiveSessionRows(row.Ended(time.Now())); err != nil && !*gf.quiet {
 				fmt.Fprintf(os.Stderr, "fak guard: interactive session registry exit: %v\n", err)
 			}
 		}()
@@ -592,7 +480,7 @@ func cmdManageCommand(commandName string, argv []string) {
 	// rather than resetting it to zero — see internal/session/timebudget.go.
 	var contextOverride *int
 	if guardSetFlags["context-budget-tokens"] {
-		contextOverride = contextBudgetTokens
+		contextOverride = gf.contextBudgetTokens
 	}
 	applyGuardSessionBudgetEnvelope(serveSessions, guardTraceID, guardBudgetEnvelope, hasGuardBudgetEnvelope, contextOverride, contextBudgetLimit, maxDurationLimit, time.Now())
 	if hasGuardResourceBudget && serveSessions != nil {
@@ -606,8 +494,8 @@ func cmdManageCommand(commandName string, argv []string) {
 	// continues on failure), so running it a few hundred ms late is safe; guardTraceID
 	// above is fixed synchronously so the deferred registration publishes under the exact
 	// id the gateway is already using as DefaultTraceID.
-	restarter := newGuardBudgetRestarter(*restartOnBudget, contextBudgetLimit, *restartLimit, *restartSeedDir, os.Stderr)
-	restarter.seedHandback = *restartSeedHandback
+	restarter := newGuardBudgetRestarter(*gf.restartOnBudget, contextBudgetLimit, *gf.restartLimit, *gf.restartSeedDir, os.Stderr)
+	restarter.seedHandback = *gf.restartSeedHandback
 
 	// 3b. LOCAL in-kernel model (--gguf): resolve the alias/URI (downloading on demand),
 	//     pick the decode backend, and load the weights + tokenizer through the SAME serve
@@ -615,7 +503,7 @@ func cmdManageCommand(commandName string, argv []string) {
 	//     Done BEFORE binding so a load failure (or a download) is a clean fail-loud, not a
 	//     bound-but-broken gateway. nil/false in the proxy path leaves gateway.New
 	//     byte-for-byte the pre-existing behavior.
-	lk := loadGuardManageInKernel(localModel, localAlongside, localAlias, contextBudgetLimit, guardNativeConfig, ggufPath, tokPath, gpuBackend, metalFlag, quiet, speculativeMode, bannerFlag)
+	lk := loadGuardManageInKernel(localModel, localAlongside, localAlias, contextBudgetLimit, guardNativeConfig, gf.ggufPath, gf.tokPath, gf.gpuBackend, gf.metalFlag, gf.quiet, gf.speculativeMode, gf.bannerFlag)
 	if lk.release != nil {
 		defer lk.release()
 	}
@@ -627,7 +515,7 @@ func cmdManageCommand(commandName string, argv []string) {
 	// 4. Bind the listener up front so the real port is known BEFORE we wire the child,
 	//    and so there is no bind race between serving and exec. Serve(ctx, ln) accepts
 	//    immediately on the goroutine below.
-	listenAddr := strings.TrimSpace(*addr)
+	listenAddr := strings.TrimSpace(*gf.addr)
 	if listenAddr == "" {
 		listenAddr = "127.0.0.1:0" // an OS-picked free loopback port.
 	}
@@ -640,7 +528,7 @@ func cmdManageCommand(commandName string, argv []string) {
 	// no privileged per-process socket accounting. Only when resource stats are on, so the
 	// default path keeps its listener byte-for-byte. Addr/Close delegate via embedding.
 	var netCounter *harnessres.CountingListener
-	if *resourceStats {
+	if *gf.resourceStats {
 		netCounter = harnessres.NewCountingListener(ln)
 		ln = netCounter
 	}
@@ -665,7 +553,7 @@ func cmdManageCommand(commandName string, argv []string) {
 	// zero-and-omitted when their flag wasn't used, so a plain `fak guard -- claude` launch
 	// reports a short, honest phase list rather than a wall of zero-duration rows.
 	startupPhases := guardBootStartupPhases(parseDur, policyDur, localDetectDur, remotePreflightDur, upstreamResolveDur, pathLookupDur, loadPhase, tokenizerLoadDur, listenDur)
-	gatewayModel := guardCodexGatewayModelForProfile(launchPlan.harnessProfile(), *model, up)
+	gatewayModel := guardCodexGatewayModelForProfile(launchPlan.harnessProfile(), *gf.model, up)
 
 	wireErrors := &guardWireErrorGauge{}
 	parkStore := goalpark.Store{Dir: filepath.Join(repoRoot(), ".fak", "goal-park")}
@@ -690,13 +578,13 @@ func cmdManageCommand(commandName string, argv []string) {
 	// compaction-health witness (#3152). Stamped here, next to the CompactAnchorHead the
 	// gateway is about to be built with, so the row can never disagree with the server; the
 	// exit funnel reads it when it writes the witness.
-	setGuardCompactionAnchorMode(*compactAnchorHead)
+	setGuardCompactionAnchorMode(*gf.compactAnchorHead)
 
 	// Launch-time lane designation (#3707/#3708/#3709): --lane wins, then the
 	// coordinator-controlled spawn env the dispatcher already sets for fleet
 	// workers. Resolved BEFORE the gateway binds so the served Meta and the
 	// startup log can never disagree about which lane this session runs under.
-	sessionLane := strings.TrimSpace(*laneFlag)
+	sessionLane := strings.TrimSpace(*gf.laneFlag)
 	if sessionLane == "" {
 		sessionLane = strings.TrimSpace(os.Getenv("FAK_LANE"))
 	}
@@ -711,7 +599,7 @@ func cmdManageCommand(commandName string, argv []string) {
 	// (flag or FAK_WORKSPACE_ADMISSION) wins; the legacy permissive bool resolves
 	// to permissive; otherwise the going-forward open default. An unknown token
 	// already failed loud at flag-parse time; New re-validates defensively.
-	wsAdmissionMode, err := resolveWorkspaceAdmission(*workspaceAdmission, *workspaceAdmissionPermissive)
+	wsAdmissionMode, err := resolveWorkspaceAdmission(*gf.workspaceAdmission, *gf.workspaceAdmissionPermissive)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "fak guard:", err)
 		os.Exit(2)
@@ -719,7 +607,7 @@ func cmdManageCommand(commandName string, argv []string) {
 
 	srv, err := gateway.New(gateway.Config{
 		WorkspaceAdmission:           wsAdmissionMode,
-		WorkspaceAdmissionPermissive: *workspaceAdmissionPermissive,
+		WorkspaceAdmissionPermissive: *gf.workspaceAdmissionPermissive,
 		// The guard product pins the interception floor ON regardless of FAK_GUARD: an operator env must not be able to silently disarm the harness guard.
 		ToolGuard:   "on",
 		SessionLane: sessionLane,
@@ -778,7 +666,7 @@ func cmdManageCommand(commandName string, argv []string) {
 		VDSO:                true,
 		Invalidation:        "global",
 		Version:             appversion.Current(),
-		ReloadPolicy:        guardPolicyReloader(*policyPath),
+		ReloadPolicy:        guardPolicyReloader(*gf.policyPath),
 		ResetTrace:          resetTrace,
 		ObserveTrace:        observeTrace,
 		ObserveSession:      observeSession,
@@ -787,7 +675,7 @@ func cmdManageCommand(commandName string, argv []string) {
 		ListSessions:        listSessions,
 		DecideSession:       decideSession,
 		DebitSession:        debitSession,
-		ResetOnBudget:       resetOnBudgetHook(*resetOnBudget, contextBudgetLimit),
+		ResetOnBudget:       resetOnBudgetHook(*gf.resetOnBudget, contextBudgetLimit),
 		OnBudgetExhausted:   restarter.OnBudgetExhausted,
 		DefaultTraceID:      guardTraceID,
 		MCPSessionBearer:    guardMCPSessionBearer,
@@ -801,16 +689,16 @@ func cmdManageCommand(commandName string, argv []string) {
 		// economy of every turn is visible without a flag; --debug-stats=false or --quiet
 		// silences it. The full JSON --log stream stays separate (and off by default).
 		DebugStatsf:          debugStatsSink(debugStatsStderr),
-		CtxViewBudget:        *ctxViewBudget,
-		CompactHistoryBudget: *compactHistoryBudget,
+		CtxViewBudget:        *gf.ctxViewBudget,
+		CompactHistoryBudget: *gf.compactHistoryBudget,
 		AutoCheckpoint: func(session, reason string) {
 			_ = runWipAutoCheckpoint(io.Discard, io.Discard, []string{"--session", session, "--reason", reason})
 		},
-		CompactAnchorHead:          *compactAnchorHead,
-		AssumeSessionTurns:         *assumeSessionTurns,
-		CompactSolvencyFloorTokens: *compactSolvencyFloor,
-		ElideResultBytes:           *elideResultBytes,
-		ElideStaleReads:            *elideStaleReads,
+		CompactAnchorHead:          *gf.compactAnchorHead,
+		AssumeSessionTurns:         *gf.assumeSessionTurns,
+		CompactSolvencyFloorTokens: *gf.compactSolvencyFloor,
+		ElideResultBytes:           *gf.elideResultBytes,
+		ElideStaleReads:            *gf.elideStaleReads,
 		// Managed-cache posture (--managed-cache, epic #1844 C6): when active, the gateway
 		// upgrades the stable-prefix cache_control breakpoint to the 1h TTL tier on the
 		// outbound Anthropic wire (maybeUpgradeAnthropicCacheTTL1H). Resolved above from
@@ -821,7 +709,7 @@ func cmdManageCommand(commandName string, argv []string) {
 		// system blocks behind a byte-stable anchor and splice a cache_control breakpoint the
 		// caller did NOT send — DECOUPLED from CompactHistoryBudget so --compact-history-budget=0
 		// no longer takes anchoring down with it. Fail-safe identity on any ambiguity.
-		VCacheAnchor:      *vcacheAnchor,
+		VCacheAnchor:      *gf.vcacheAnchor,
 		VCacheCalibration: loadVCacheRuntimeCalibration(up, gatewayModel),
 		// Inbound twin of #555: prune tool DEFINITIONS the floor can never admit from the
 		// Anthropic passthrough's tools[], cache-prefix-preserving. Default-ON because it is
@@ -836,18 +724,18 @@ func cmdManageCommand(commandName string, argv []string) {
 		// (gateway.DefaultDeferColdTools, the #3537 flip); --defer-cold-tools=false opts out,
 		// FAK_ABLATE_DEFER_TOOLS=1 ablates the live seam, and gateway.New still ORs in
 		// FAK_DEFER_COLD_TOOLS. Deterministic, cache-safe, fail-safe identity on any ambiguity.
-		DeferColdTools: *deferColdTools,
+		DeferColdTools: *gf.deferColdTools,
 		// Curated headless tool surface (#3607): a dispatch worker launches with --expose-profile
 		// headless, so the in-kernel fak_* registry is pruned to the allowlist it actually uses
 		// (the rest page in via fak_tools_search), trimming the ~9.9k-token full-registry floor.
 		// nil for an interactive launch or the FAK_GUARD_EXPOSE_PROFILE=full/off opt-out → full.
-		ExposeTools: resolveGuardExposeTools(*exposeProfile),
+		ExposeTools: resolveGuardExposeTools(*gf.exposeProfile),
 	})
 	must(err)
 	if wd, wdErr := os.Getwd(); wdErr == nil {
-		_, _ = armGuardToolprocReuse(srv, *toolprocReuse, guardLoopbackOnly(ln.Addr().String()), wd)
+		_, _ = armGuardToolprocReuse(srv, *gf.toolprocReuse, guardLoopbackOnly(ln.Addr().String()), wd)
 	} else {
-		_, _ = armGuardToolprocReuse(srv, *toolprocReuse, guardLoopbackOnly(ln.Addr().String()), "")
+		_, _ = armGuardToolprocReuse(srv, *gf.toolprocReuse, guardLoopbackOnly(ln.Addr().String()), "")
 	}
 	if loadProfile != nil {
 		srv.SetModelLoadProfile(loadProfile)
@@ -859,7 +747,7 @@ func cmdManageCommand(commandName string, argv []string) {
 	// mirrors gateway.New's auto-attach (in-kernel model + tokenizer, no proxy
 	// upstream): alongside/remote/base-url seats keep the prior behavior byte-for-byte.
 	if inKernelModel != nil && inKernelTok != nil && strings.TrimSpace(resolvedBase) == "" {
-		controller, admissionNote, err := newGuardNativeAdmissionController(commandName, *nativeAdmissionTokenBudget)
+		controller, admissionNote, err := newGuardNativeAdmissionController(commandName, *gf.nativeAdmissionTokenBudget)
 		must(err)
 		srv.SetAdmissionController(controller)
 		srv.AddStartupMessages(admissionNote)
@@ -874,7 +762,7 @@ func cmdManageCommand(commandName string, argv []string) {
 	//    process in the group, so the child receives and handles its own either way.
 	signal.Ignore(os.Interrupt)
 	ctx, cancel := context.WithCancel(context.Background())
-	stopAllowWatcher := startGuardAllowWatcher(ctx, guardPolicyReloader(*policyPath), *quiet)
+	stopAllowWatcher := startGuardAllowWatcher(ctx, guardPolicyReloader(*gf.policyPath), *gf.quiet)
 	// Cancel synchronously joins the watcher before finishGuardChildAndReport drops
 	// session scope (including quarantine). A defer alone misses its os.Exit paths.
 	cancelContext := cancel
@@ -887,7 +775,7 @@ func cmdManageCommand(commandName string, argv []string) {
 	// Compact/animated attended startup owns a hard pre-child output budget. Fleet
 	// discovery is best-effort operational detail and remains visible in the full
 	// startup report/logs; it must not independently scroll the child UI.
-	if !*quiet && bannerMode == guardBannerFull {
+	if !*gf.quiet && bannerMode == guardBannerFull {
 		fleetLogf = func(format string, args ...any) {
 			fmt.Fprintf(os.Stderr, "fak guard: "+format+"\n", args...)
 		}
@@ -905,7 +793,7 @@ func cmdManageCommand(commandName string, argv []string) {
 	// before ready ages out of the roster within one TTL, and until it does it folds as
 	// OUTSTANDING — "addressed, never answered" — never as an apply.
 	// --fleet-bus=false makes this a total no-op.
-	stopGuardFleetBus := startGuardFleetBus(ctx, fleetBus.enabled, fleetBus.dir, fleetBus.id, fleetBus.interval, bannerMode != guardBannerFull)
+	stopGuardFleetBus := startGuardFleetBus(ctx, gf.fleetBus.enabled, gf.fleetBus.dir, gf.fleetBus.id, gf.fleetBus.interval, bannerMode != guardBannerFull)
 	defer stopGuardFleetBus()
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ctx, ln) }()
@@ -927,7 +815,7 @@ func cmdManageCommand(commandName string, argv []string) {
 	// leave `fak session status` blind for the whole startup window. Best-effort by the same
 	// contract as the launch append — a failed republish leaves the launch row intact (the
 	// session simply stays unreachable cross-process) and never blocks the agent.
-	if _, perrs := publishGuardSessionGateway(gwURL, guardReadBearer); len(perrs) > 0 && !*quiet {
+	if _, perrs := publishGuardSessionGateway(gwURL, guardReadBearer); len(perrs) > 0 && !*gf.quiet {
 		for _, perr := range perrs {
 			fmt.Fprintf(os.Stderr, "fak guard: guard-session gateway publish: %v\n", perr)
 		}
@@ -962,7 +850,7 @@ func cmdManageCommand(commandName string, argv []string) {
 	// is ready and before the agent takes the terminal. The wrapped child (the agent half)
 	// is folded from its exit state in finishGuardChildAndReport. nil when disabled, which
 	// every downstream call tolerates.
-	resSampler := startGuardResourceSampler(*resourceStats, netCounter, chatBackend, srv)
+	resSampler := startGuardResourceSampler(*gf.resourceStats, netCounter, chatBackend, srv)
 
 	// Vault observability (#2455): expose the three fak_logvault_* gauges on the
 	// gateway's /metrics when a capture vault exists on this box, so an operator can
@@ -1004,17 +892,17 @@ func cmdManageCommand(commandName string, argv []string) {
 	// only failure here. The gateway is up (MarkReady), so gwURL is live for the pane to poll;
 	// the pane is opened BEFORE the agent takes the terminal. FAK_GUARD_SPLIT marks the spawned
 	// pane + child so a nested guard never re-splits.
-	if splitOn, splitErr := guardSplitEnabled(*splitMode, os.Getenv, cmdGuardStdinInteractive(), launchPlan.interactive()); splitErr != nil {
+	if splitOn, splitErr := guardSplitEnabled(*gf.splitMode, os.Getenv, cmdGuardStdinInteractive(), launchPlan.interactive()); splitErr != nil {
 		cancel()
 		fmt.Fprintf(os.Stderr, "fak guard: %v\n", splitErr)
 		os.Exit(2)
 	} else if splitOn {
 		os.Setenv("FAK_GUARD_SPLIT", "1")
-		openGuardInfoPane(os.Stderr, os.Getenv, *splitWhere, gwURL, *splitInterval)
+		openGuardInfoPane(os.Stderr, os.Getenv, *gf.splitWhere, gwURL, *gf.splitInterval)
 	}
 
 	// If --dojo is enabled, log the start of a live dojo episode.
-	if *dojoMode {
+	if *gf.dojoMode {
 		if err := logDojoEpisodeStart("guard"); err != nil {
 			fmt.Fprintf(os.Stderr, "fak guard: --dojo episode logging failed: %v (continuing without dojo)\n", err)
 		}
@@ -1023,7 +911,7 @@ func cmdManageCommand(commandName string, argv []string) {
 	// 5. Wire the child: inject ONLY the gateway URL into the child's environment —
 	//    never the parent shell, never settings.json. A `claude` in another terminal is
 	//    untouched.
-	injected := guardInjectedEnv(up, *envName, gwURL)
+	injected := guardInjectedEnv(up, *gf.envName, gwURL)
 	lifecycleIPC, lifecycleErr := startGuardLifecycleServer(srv)
 	if lifecycleErr == nil {
 		defer lifecycleIPC.Close()
@@ -1034,7 +922,7 @@ func cmdManageCommand(commandName string, argv []string) {
 	var preCompactInstall guardPreCompactInstall
 	var preCompactEnv [][2]string
 	installersStarted := time.Now()
-	command, preCompactEnv, preCompactInstall, err = installGuardPreCompactHook(command, *preCompactHook, gwURL)
+	command, preCompactEnv, preCompactInstall, err = installGuardPreCompactHook(command, *gf.preCompactHook, gwURL)
 	if err != nil {
 		abortChildWiring(cancel, "Claude PreCompact hook setup", err, 1)
 	}
@@ -1043,16 +931,16 @@ func cmdManageCommand(commandName string, argv []string) {
 	// PreCompact hook wrote (preCompactInstall.SettingsPath; "" when PreCompact is off, in which
 	// case the Stop hook writes + injects its own). This is the harness half of the deny-all
 	// false-stop fix: it resumes the agent past a turn the floor refused entirely. See guard_stophook.go.
-	handoffCfg := cmdManageTaskHandoffConfig(cancel, launchPlan, guardSetFlags, *taskHandoffMode, *taskHandoffFile, *taskHandoffRepo, *taskHandoffLive, *probeMode)
+	handoffCfg := cmdManageTaskHandoffConfig(cancel, launchPlan, guardSetFlags, *gf.taskHandoffMode, *gf.taskHandoffFile, *gf.taskHandoffRepo, *gf.taskHandoffLive, *gf.probeMode)
 	// Resolve the operator-directed gate mode with the operator-absent cap: an attended interactive
 	// child is capped so a human's genuine question can always end the turn; a headless child — or an
 	// interactive child an orchestrator marked unattended (guardOperatorUnattended, #4951) — reaches
 	// enforce. Same guardChildInteractive signal the task-handoff gate leans on above, plus the
 	// operator-presence axis that tells an operator-driven interactive session from an attended one.
-	operatorDirectedMode := guardOperatorDirectedEffectiveMode(*operatorDirected, guardSetFlags["operator-directed"], launchPlan.interactive(), guardOperatorUnattended())
+	operatorDirectedMode := guardOperatorDirectedEffectiveMode(*gf.operatorDirected, guardSetFlags["operator-directed"], launchPlan.interactive(), guardOperatorUnattended())
 	var stopHookInstall guardStopHookInstall
 	var stopHookEnv [][2]string
-	command, stopHookEnv, stopHookInstall, err = installGuardStopHook(command, denyAllSettings.Mode, gwURL, preCompactInstall.SettingsPath, denyAllSettings.Warn, denyAllSettings.Final, denyAllSettings.Max, denyAllSettings.SameStop, operatorDirectedMode, handoffCfg)
+	command, stopHookEnv, stopHookInstall, err = installGuardStopHook(command, gf.denyAllSettings.Mode, gwURL, preCompactInstall.SettingsPath, gf.denyAllSettings.Warn, gf.denyAllSettings.Final, gf.denyAllSettings.Max, gf.denyAllSettings.SameStop, operatorDirectedMode, handoffCfg)
 	if err != nil {
 		abortChildWiring(cancel, "Claude Stop hook setup", err, 1)
 	}
@@ -1067,12 +955,12 @@ func cmdManageCommand(commandName string, argv []string) {
 	}
 	var toolprocHookEnv [][2]string
 	var toolprocInstall guardToolprocInstall
-	command, toolprocHookEnv, toolprocInstall, err = installGuardToolprocHooks(command, *toolprocHooks, toolprocSettings)
+	command, toolprocHookEnv, toolprocInstall, err = installGuardToolprocHooks(command, *gf.toolprocHooks, toolprocSettings)
 	if err != nil {
 		abortChildWiring(cancel, "toolproc hook setup", err, 1)
 	}
 	injected = append(injected, toolprocHookEnv...)
-	if mode := toolcallcontrol.ParseMode(*toolcallControl); mode != toolcallcontrol.ModeOff {
+	if mode := toolcallcontrol.ParseMode(*gf.toolcallControl); mode != toolcallcontrol.ModeOff {
 		injected = append(injected, [2]string{"FAK_TOOLCALL_CONTROL_MODE", string(mode)})
 	}
 	// Discoverability affordance (#3092): a SessionStart hook that injects a one-line hint
@@ -1105,8 +993,8 @@ func cmdManageCommand(commandName string, argv []string) {
 	// First-class `fak guard -- codex`: Codex reads custom upstreams from `-c`
 	// provider overrides, not OPENAI_BASE_URL. Repoint only Codex children, after the
 	// Claude-specific hook installers have had a chance to no-op.
-	command, codexInstall := installGuardCodexConfigForProfile(command, launchPlan.harnessProfile(), *codexConfig, gwURL, *apiKeyEnv, *codexHome)
-	if *approveForMe && len(command) > 0 && launchPlan.isCodex() {
+	command, codexInstall := installGuardCodexConfigForProfile(command, launchPlan.harnessProfile(), *gf.codexConfig, gwURL, *gf.apiKeyEnv, *gf.codexHome)
+	if *gf.approveForMe && len(command) > 0 && launchPlan.isCodex() {
 		command = configureGuardCodexApproveForMe(command)
 	}
 	launchPlan = launchPlan.withExecutableCommand(command)
@@ -1125,7 +1013,7 @@ func cmdManageCommand(commandName string, argv []string) {
 	// client reads baseUrl from provider config, not ANTHROPIC_BASE_URL, so the env repoint
 	// cannot route it. Prepend a session-scoped `-e` extension that registers the anthropic
 	// provider at the gateway. Pi-only; no-ops for every other child. See guard_pi.go.
-	command, piInstall, err := installGuardPiExtension(command, *piExtension, gwURL)
+	command, piInstall, err := installGuardPiExtension(command, *gf.piExtension, gwURL)
 	if err != nil {
 		abortChildWiring(cancel, "Pi extension setup", err, 1)
 	}
@@ -1151,8 +1039,8 @@ func cmdManageCommand(commandName string, argv []string) {
 	var opencodeInstall openCodeConfigInstall
 	if guardIsOpencode(launchPlan.agentBaseName()) {
 		var opencodeEnv [][2]string
-		opencodeLimits := discoverGuardOpenCodeModelLimits(gwURL, *model)
-		opencodeModel := *model
+		opencodeLimits := discoverGuardOpenCodeModelLimits(gwURL, *gf.model)
+		opencodeModel := *gf.model
 		if strings.TrimSpace(opencodeModel) == "" {
 			opencodeModel = opencodeLimits.ID
 		}
@@ -1163,7 +1051,7 @@ func cmdManageCommand(commandName string, argv []string) {
 			launchPlan = launchPlan.withExecutableCommand(command)
 		}
 	}
-	injected = append(injected, guardClaudeAutoCompactWindowInjection(up, *model, command)...)
+	injected = append(injected, guardClaudeAutoCompactWindowInjection(up, *gf.model, command)...)
 	// Headless workers: make editor/pager-opening git forms (a `git commit` with no message
 	// source, incl. a `-m` after `--`; `git rebase -i`) fail fast instead of hanging on a
 	// TTY-less $EDITOR — the top recurring stall in the trajectory audit (#2365). No-op for an
@@ -1180,7 +1068,7 @@ func cmdManageCommand(commandName string, argv []string) {
 	// claude` session can reach them with no manual .mcp.json setup.
 	srv.RecordStartupPhase("guard-installers", time.Since(installersStarted), "measured")
 	mcpStarted := time.Now()
-	command, mcpInstall, err := installGuardMCPRegistrationWithAuth(command, *mcpRegister, gwURL, guardMCPSessionBearer, requireKey)
+	command, mcpInstall, err := installGuardMCPRegistrationWithAuth(command, *gf.mcpRegister, gwURL, guardMCPSessionBearer, requireKey)
 	srv.RecordStartupPhase("mcp-registration", time.Since(mcpStarted), "measured")
 	if err != nil {
 		cancel()
@@ -1228,7 +1116,7 @@ func cmdManageCommand(commandName string, argv []string) {
 		auditLabel:           auditLabel,
 		refusalCarryForward:  refusalCarryForward,
 		localModel:           localModel,
-		ggufPath:             *ggufPath,
+		ggufPath:             *gf.ggufPath,
 		preCompactInstall:    preCompactInstall,
 		stopHookInstall:      stopHookInstall,
 		handoffCfg:           handoffCfg,
@@ -1237,19 +1125,19 @@ func cmdManageCommand(commandName string, argv []string) {
 		opencodeInstall:      opencodeInstall,
 		mcpInstall:           mcpInstall,
 		debugStatsStderr:     debugStatsStderr,
-		debugStats:           *debugStats,
-		quiet:                *quiet,
+		debugStats:           *gf.debugStats,
+		quiet:                *gf.quiet,
 		pinUpstream:          pinUpstream,
 		router:               routerUp,
 		apiKey:               apiKey,
-		apiKeyEnv:            *apiKeyEnv,
+		apiKeyEnv:            *gf.apiKeyEnv,
 		keychainAPIKey:       keychainAPIKey,
 		oauthSource:          oauthSource,
 		mcache:               stance,
 		contextBudgetLimit:   contextBudgetLimit,
 		guardTraceID:         guardTraceID,
-		resetOnBudget:        *resetOnBudget,
-		restartOnBudget:      *restartOnBudget,
+		resetOnBudget:        *gf.resetOnBudget,
+		restartOnBudget:      *gf.restartOnBudget,
 		maxDurationLimit:     maxDurationLimit,
 		auditJournal:         auditJournal,
 		bannerMode:           bannerMode,
@@ -1259,12 +1147,12 @@ func cmdManageCommand(commandName string, argv []string) {
 	startupReport := renderGuardStartupReport(view)
 	srv.SetStartupReport(startupReport)
 	emitGuardStartupBanner(view, startupReport)
-	startupProgress := newGuardStartupProgress(os.Stderr, !*quiet && bannerMode != guardBannerOff, guardFdIsTerminal(int(os.Stderr.Fd())), guardStartupProgressDelay)
+	startupProgress := newGuardStartupProgress(os.Stderr, !*gf.quiet && bannerMode != guardBannerOff, guardFdIsTerminal(int(os.Stderr.Fd())), guardStartupProgressDelay)
 	defer startupProgress.Stop()
 
 	// Seed the guard child into the opt-in process task manager at origin, with the
 	// durable policy/budget/Stop-ledger paths that already exist before launch.
-	policyEvidence := guardPolicyOriginEvidencePath(guardTraceID, *policyPath)
+	policyEvidence := guardPolicyOriginEvidencePath(guardTraceID, *gf.policyPath)
 	budgetEvidence := writeGuardBudgetEnvelopeEvidence(guardTraceID, contextBudgetLimit, maxDurationLimit.String())
 	registerGuardChildOriginTask(guardTraceID, agentName, policyEvidence, resume.IdentityLedgerPath(resolveSweepRegDir("")), budgetEvidence, stopHookInstall.StopsLedger)
 	startupProgress.Phase("native-hook install")
@@ -1284,7 +1172,7 @@ func cmdManageCommand(commandName string, argv []string) {
 	// On a genuine launch FAILURE, spill the full startup report to stderr — except under
 	// --banner=full, which already streamed it at boot (avoid printing it twice).
 	dumpStartupOnLaunchFail := guardDumpStartupOnLaunchFail(bannerMode)
-	arbitrateLease, arbitrateErr := admitGuardLaunchLease(startupProgress, arbitrateConfig)
+	arbitrateLease, arbitrateErr := admitGuardLaunchLease(startupProgress, gf.arbitrateConfig)
 	if arbitrateErr != nil {
 		cancel()
 		os.Exit(1)
@@ -1299,10 +1187,10 @@ func cmdManageCommand(commandName string, argv []string) {
 	// must be ENFORCED (#2229). A --max-duration-only run routes here with a disabled
 	// restarter (its events channel never fires), gaining only the time-budget ticker.
 	if restarter.Enabled() || maxDurationLimit > 0 {
-		runGuardChildSupervisedAndReport(command, injected, pinUpstream, credPath, &rotationRuntime, spawnMeta, sessionStartInstall.StatePath, restarter, deadlineCfg, wireErrors, srv, cancel, serveErr, *quiet, auditJournal, auditSeq0, guardTraceID, agentName, up, *dojoMode, resSampler, dumpStartupOnLaunchFail, startupProgress)
+		runGuardChildSupervisedAndReport(command, injected, pinUpstream, credPath, &rotationRuntime, spawnMeta, sessionStartInstall.StatePath, restarter, deadlineCfg, wireErrors, srv, cancel, serveErr, *gf.quiet, auditJournal, auditSeq0, guardTraceID, agentName, up, *gf.dojoMode, resSampler, dumpStartupOnLaunchFail, startupProgress)
 		return
 	}
-	runGuardChildAndReport(command, injected, pinUpstream, credPath, &rotationRuntime, spawnMeta, sessionStartInstall.StatePath, wireErrors, srv, cancel, serveErr, *quiet, auditJournal, auditSeq0, guardTraceID, agentName, up, *dojoMode, resSampler, dumpStartupOnLaunchFail, startupProgress)
+	runGuardChildAndReport(command, injected, pinUpstream, credPath, &rotationRuntime, spawnMeta, sessionStartInstall.StatePath, wireErrors, srv, cancel, serveErr, *gf.quiet, auditJournal, auditSeq0, guardTraceID, agentName, up, *gf.dojoMode, resSampler, dumpStartupOnLaunchFail, startupProgress)
 }
 
 // configureGuardSpeculativeMTP resolves the --speculative selector for `fak guard --gguf`,

@@ -52,7 +52,7 @@ type tokenDefaultSources struct {
 func loadTokenDefaultSources(root string) tokenDefaultSources {
 	s := tokenDefaultSources{root: root}
 	s.serve = s.readServeSources()
-	s.guard = s.read("cmd/fak/guard.go")
+	s.guard = s.read("cmd/fak/guard.go") + s.read("cmd/fak/manage_flags.go")
 	// The gateway's configuration and server-state declarations live in cohesive
 	// package modules. Inspect the complete split source surface so moving a default
 	// out of gateway.go cannot make the scorecard mistake an enabled lever for OFF.

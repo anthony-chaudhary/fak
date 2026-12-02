@@ -104,7 +104,11 @@ func collectLoopIndex(root string) loopindex.Loop {
 		}
 		return false
 	}
-	bothDoors := func(needle string) bool { return serveDoorHas(needle) && has("cmd/fak/guard.go", needle) }
+	guardHas := func(needle string) bool {
+		// The guard door's cmdManageCommand flag declarations live in manage_flags.go.
+		return has("cmd/fak/guard.go", needle) || has("cmd/fak/manage_flags.go", needle)
+	}
+	bothDoors := func(needle string) bool { return serveDoorHas(needle) && guardHas(needle) }
 	mainCase := func(verb string) bool { return has("cmd/fak/main.go", `case "`+verb+`"`) }
 
 	// --- orient: recalled memory re-checked before trust; context ref-counted/GC'd ---
@@ -118,7 +122,7 @@ func collectLoopIndex(root string) loopindex.Loop {
 			liProbe("context_gc", "context is ref-counted / GC'd (internal/contextq + internal/ctxmmu)",
 				false, exists("internal/contextq") && exists("internal/ctxmmu")),
 			liProbe("ctxview_budget_default", "the ctxplan planned view is default-on in the guard door and posture-const-wired in the serve door (the 2026-11-10 hosting-simplification split: guard arms agent.DefaultCtxViewBudget, serve resolves gateway.DefaultServeCtxViewBudget)",
-				false, has("cmd/fak/guard.go", `fs.Int("ctx-view-budget", agent.DefaultCtxViewBudget`) && serveDoorHas(`fs.Int("ctx-view-budget", gateway.DefaultServeCtxViewBudget`)),
+				false, guardHas(`fs.Int("ctx-view-budget", agent.DefaultCtxViewBudget`) && serveDoorHas(`fs.Int("ctx-view-budget", gateway.DefaultServeCtxViewBudget`)),
 		},
 	}
 

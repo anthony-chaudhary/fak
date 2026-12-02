@@ -554,7 +554,7 @@ var tokenProofCatalog = map[string]tokenProofBinding{
 	"defercoldtools": {
 		Effect: tokenExecutableProof{Path: "internal/gateway/tooldefer_export_test.go", Function: "TestDeferColdToolsABFiresOverRegistry", Assertions: []tokenAssertionSpec{assertion("Changed"), assertion("len", "Armed", "Ablated")}},
 		Lock:   tokenExecutableProof{Path: "cmd/fak/defer_cold_tools_wiring_test.go", Function: "TestDeferColdToolsFlagDeclaredOnBothDoors", Assertions: []tokenAssertionSpec{assertion("DefaultDeferColdTools"), assertion("strings", "Contains", "defer-cold-tools")}},
-		Note:   tokenLiteralProof{Path: "cmd/fak/guard.go", Function: "cmdManageCommand", Callee: "fs.Bool", Literals: []string{"defer-cold-tools", "Pass =false to opt out", "nothing goes silently missing"}}, Gate: &deferColdToolsGate,
+		Note:   tokenLiteralProof{Path: "cmd/fak/manage_flags.go", Function: "defineManageFlags", Callee: "fs.Bool", Literals: []string{"defer-cold-tools", "Pass =false to opt out", "nothing goes silently missing"}}, Gate: &deferColdToolsGate,
 	},
 	"vdso": {
 		Effect: tokenExecutableProof{Path: "internal/bench/bench_test.go", Function: "TestRunArm_VDSOAblationChangesPath", Assertions: []tokenAssertionSpec{assertion("on", "VDSOHits"), assertion("off", "VDSOHits")}},
@@ -563,22 +563,22 @@ var tokenProofCatalog = map[string]tokenProofBinding{
 	"compacthistory": {
 		Effect: tokenExecutableProof{Path: "internal/gateway/messages_compact_test.go", Function: "TestFakCompactionShedNetSavingOnClaudeCodePath", Assertions: []tokenAssertionSpec{assertion("CompactionShedTokens"), assertion("baseSavingUSD")}},
 		Lock:   tokenExecutableProof{Path: "cmd/fak/token_defaults_test.go", Function: "TestTokenDefault_CompactHistoryDefaultsOn", Assertions: []tokenAssertionSpec{assertion("DefaultCompactHistoryBudget"), assertion("strings", "Contains", "compact-history-budget")}},
-		Note:   tokenLiteralProof{Path: "cmd/fak/guard.go", Function: "cmdManageCommand", Callee: "fs.Int", Literals: []string{"compact-history-budget", "Pass 0 to disable", "BYTE-IDENTICAL"}},
+		Note:   tokenLiteralProof{Path: "cmd/fak/manage_flags.go", Function: "defineManageFlags", Callee: "fs.Int", Literals: []string{"compact-history-budget", "Pass 0 to disable", "BYTE-IDENTICAL"}},
 	},
 	"elideresult": {
 		Effect: tokenExecutableProof{Path: "internal/gateway/messages_elide_test.go", Function: "TestMaybeElideOnShrinksKeepsPrefix", Assertions: []tokenAssertionSpec{assertion("len", "req", "Raw", "orig"), assertion("bytes", "Equal", "orig", "req")}},
 		Lock:   tokenExecutableProof{Path: "cmd/fak/token_defaults_test.go", Function: "TestTokenDefault_ElideDefaultsOn", Assertions: []tokenAssertionSpec{assertion("DefaultElideResultBytes"), assertion("strings", "Contains", "elide-result-bytes")}},
-		Note:   tokenLiteralProof{Path: "cmd/fak/guard.go", Function: "cmdManageCommand", Callee: "fs.Int", Literals: []string{"elide-result-bytes", "bounded head+tail", "0 disables"}},
+		Note:   tokenLiteralProof{Path: "cmd/fak/manage_flags.go", Function: "defineManageFlags", Callee: "fs.Int", Literals: []string{"elide-result-bytes", "bounded head+tail", "0 disables"}},
 	},
 	"elidestale": {
 		Effect: tokenExecutableProof{Path: "internal/gateway/messages_elide_stale_test.go", Function: "TestMaybeElideStaleReadsRoundTrip", Assertions: []tokenAssertionSpec{assertion("len", "req", "Raw", "orig"), assertion("got", "Bytes", "big")}},
 		Lock:   tokenExecutableProof{Path: "cmd/fak/elide_stale_default_test.go", Function: "TestElideStaleReadsPostureSplit", Assertions: []tokenAssertionSpec{assertion("DefaultElideStaleReads"), assertion("strings", "Contains", "elide-stale-reads")}},
-		Note:   tokenLiteralProof{Path: "cmd/fak/guard.go", Function: "cmdManageCommand", Callee: "fs.Bool", Literals: []string{"elide-stale-reads", "lossy but restorable", "Pass =false to opt out"}},
+		Note:   tokenLiteralProof{Path: "cmd/fak/manage_flags.go", Function: "defineManageFlags", Callee: "fs.Bool", Literals: []string{"elide-stale-reads", "lossy but restorable", "Pass =false to opt out"}},
 	},
 	"ctxview": {
 		Effect: tokenExecutableProof{Path: "internal/agent/ctxplan_seam_test.go", Function: "TestCtxSeamRenderTurnPlansViewAndKeepsExactRecall", Assertions: []tokenAssertionSpec{assertion("tokens", "budget"), assertion("recovered", "orig")}},
 		Lock:   tokenExecutableProof{Path: "cmd/fak/token_defaults_test.go", Function: "TestTokenDefault_CtxViewDefaultsOn", Assertions: []tokenAssertionSpec{assertion("DefaultCtxViewBudget"), assertion("strings", "Contains", "ctx-view-budget")}},
-		Note:   tokenLiteralProof{Path: "cmd/fak/guard.go", Function: "cmdManageCommand", Callee: "fs.Int", Literals: []string{"ctx-view-budget", "pass 0 to disable", "falls open"}},
+		Note:   tokenLiteralProof{Path: "cmd/fak/manage_flags.go", Function: "defineManageFlags", Callee: "fs.Int", Literals: []string{"ctx-view-budget", "pass 0 to disable", "falls open"}},
 	},
 	"headroomcompressor": {
 		Note: tokenLiteralProof{Path: "internal/headroom/status.go", Function: "Status", Literals: []string{"disabled"}},

@@ -137,7 +137,7 @@ func TestAppendObservedCacheSavingsUnresolvedSeatStaysBlank(t *testing.T) {
 func TestGuardRecordsBillingModeFromResolvedCredential(t *testing.T) {
 	// The managed-cache posture moved out of cmdGuard into guard_manage_stages.go
 	// (admitGuardManagePosture); the wire is the guard entrypoint plus that stage.
-	src := readEntrypoint(t, "guard.go") + readEntrypoint(t, "guard_manage_stages.go")
+	src := readEntrypoint(t, "guard.go") + readEntrypoint(t, "manage_flags.go") + readEntrypoint(t, "guard_manage_stages.go")
 	if !strings.Contains(src, "recordBillingMode(billingModeFrom(mcIn))") {
 		t.Fatal("guard.go must publish the resolved seat via recordBillingMode(billingModeFrom(mcIn))")
 	}

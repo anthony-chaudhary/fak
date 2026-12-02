@@ -596,7 +596,7 @@ func TestGuardBootWiresTheShrinkLeverAdmission(t *testing.T) {
 	// The admission literal moved out of cmdGuard into guard_manage_stages.go
 	// (admitGuardManagePosture). cmdGuard in guard.go must still boot that stage before the
 	// in-kernel load; the stage must still carry the admitGuardShrinkLevers literal.
-	guardSrc := readEntrypoint(t, "guard.go")
+	guardSrc := readEntrypoint(t, "guard.go") + readEntrypoint(t, "manage_flags.go")
 	stagesSrc := readEntrypoint(t, "guard_manage_stages.go")
 	inkSrc := readEntrypoint(t, "guard_manage_inkernel.go")
 	text := guardSrc + stagesSrc
@@ -609,7 +609,7 @@ func TestGuardBootWiresTheShrinkLeverAdmission(t *testing.T) {
 		t.Fatal("cmdGuard must boot admitGuardManagePosture, which runs admitGuardShrinkLevers before any weight load")
 	}
 	// The three fields the admission exists to police must still be the ones guard sets.
-	for _, field := range []string{"CompactHistoryBudget: *compactHistoryBudget", "ElideStaleReads:", "DeferColdTools: *deferColdTools"} {
+	for _, field := range []string{"CompactHistoryBudget: *compactHistoryBudget", "ElideStaleReads:", "DeferColdTools: *gf.deferColdTools"} {
 		if !strings.Contains(text, field) {
 			t.Errorf("guard.go no longer sets %q; the shrink-lever admission may be policing the wrong fields", field)
 		}

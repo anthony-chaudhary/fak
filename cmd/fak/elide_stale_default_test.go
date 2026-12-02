@@ -34,7 +34,7 @@ func TestElideStaleReadsPostureSplit(t *testing.T) {
 	if gateway.DefaultServeElideStaleReads {
 		t.Fatalf("gateway.DefaultServeElideStaleReads must be the raw serving-router posture (false): the 2026-11-10 hosting-simplification flip")
 	}
-	if !strings.Contains(readEntrypoint(t, "guard.go"), `fs.Bool("elide-stale-reads", gateway.DefaultElideStaleReads`) {
+	if !strings.Contains(readEntrypoint(t, "guard.go")+readEntrypoint(t, "manage_flags.go"), `fs.Bool("elide-stale-reads", gateway.DefaultElideStaleReads`) {
 		t.Errorf("guard.go must wire --elide-stale-reads to gateway.DefaultElideStaleReads (the armed harness posture)")
 	}
 	if !strings.Contains(readEntrypoint(t, "serve.go"), `fs.Bool("elide-stale-reads", gateway.DefaultServeElideStaleReads`) {
@@ -50,7 +50,7 @@ func TestElideStaleReadsWiredIntoGatewayConfig(t *testing.T) {
 	// Collapse gofmt's struct-field alignment padding so the assertion pins the wiring, not the
 	// column width (which shifts as sibling field names grow).
 	collapse := func(s string) string { return strings.Join(strings.Fields(s), " ") }
-	if !strings.Contains(collapse(readEntrypoint(t, "guard.go")), "ElideStaleReads: *elideStaleReads,") {
+	if !strings.Contains(collapse(readEntrypoint(t, "guard.go")+readEntrypoint(t, "manage_flags.go")), "ElideStaleReads: *gf.elideStaleReads,") {
 		t.Errorf("guard.go must set gateway Config ElideStaleReads from the parsed *elideStaleReads flag")
 	}
 	if !strings.Contains(collapse(readServeSources(t)), "ElideStaleReads: *sf.elideStaleReads,") {

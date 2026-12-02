@@ -338,7 +338,7 @@ func TestGuardAllowWatcherStopAfterParentCancellation(t *testing.T) {
 }
 
 func TestGuardAllowWatcherStopIsWiredIntoTerminalCancel(t *testing.T) {
-	boot, err := os.ReadFile("guard.go")
+	boot, err := readGuardSourceFiles()
 	if err != nil {
 		t.Fatal(err)
 	}

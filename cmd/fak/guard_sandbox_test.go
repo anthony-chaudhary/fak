@@ -53,11 +53,11 @@ func TestGuardSandboxFlag(t *testing.T) {
 }
 
 func TestGuardSandboxFlagDeclaredOnManageCommand(t *testing.T) {
-	guardSrc := readEntrypoint(t, "guard.go")
-	if !strings.Contains(guardSrc, `sandboxMode := fs.String("sandbox", "auto"`) {
+	guardSrc := readEntrypoint(t, "guard.go") + readEntrypoint(t, "manage_flags.go")
+	if !strings.Contains(guardSrc, `gf.sandboxMode = fs.String("sandbox", "auto"`) {
 		t.Errorf("guard.go must register --sandbox flag in cmdManageCommand")
 	}
-	if !strings.Contains(guardSrc, `os.Setenv("FAK_SANDBOX_TIER", *sandboxMode)`) {
+	if !strings.Contains(guardSrc, `os.Setenv("FAK_SANDBOX_TIER", *gf.sandboxMode)`) {
 		t.Errorf("guard.go must set FAK_SANDBOX_TIER from parsed sandbox flag")
 	}
 }
