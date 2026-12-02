@@ -3,8 +3,10 @@ package model
 // v41_prefill_routed_wire.go -- production wiring of the fused routed MoE prefill (v41_prefill_routed_fused.go,
 // v41_prefill_routed_hook.go). Default-off: nothing here runs unless FAK_V41_PREFILL_EXPERT_PANEL=1 and the
 // backend qualifies the fused operation set. The installer binds the raw expert blob source from the
-// resident kQuant store, reserves the device scratch once per session, and fails closed: any refusal leaves
-// prefillRoutedSource nil, so the hook counts no_raw_blob and the historical contraction runs.
+// resident kQuant store or, for tier-served routed experts, from the expert checkpoint tier
+// (v41_prefill_blob_source.go). It checks the staging budget against free device memory, reserves the device
+// scratch once per session, and fails closed: any refusal leaves prefillRoutedSource nil, so the hook counts
+// no_raw_blob and the historical contraction runs.
 //
 // Blob contract (compute.V41PrefillRoutedBackend): one layer's blob is its experts in ascending id order,
 // each as gate [I,H], up [I,H], down [H,I] raw bytes. The fused path always stages the WHOLE layer (all E
@@ -49,17 +51,20 @@ func v41PrefillDtypeOfKind(k kQuantKind) (compute.Dtype, bool) {
 	return 0, false
 }
 
-// v41PrefillRawProjection returns one projection's dtype and raw bytes from the resident kQuant store. A
-// projection that is not resident as raw bytes (checkpoint-served, lazily loaded, or another format) is not
-// available, so the installer refuses the whole model rather than packing a partial layer.
+// v41PrefillRawProjection returns one projection's dtype and raw bytes. The resident kQuant store is tried
+// first; a projection served by the expert checkpoint tier (v41_prefill_blob_source.go) is the second source.
+// A projection in neither (another format, or not loaded) is not available, so the installer refuses the whole
+// model rather than packing a partial layer.
 func (m *Model) v41PrefillRawProjection(name string) (compute.Dtype, []byte, bool) {
-	qt := m.kqw[name]
-	if qt == nil || len(qt.raw) == 0 {
-		return 0, nil, false
+	if qt := m.kqw[name]; qt != nil && len(qt.raw) > 0 {
+		dt, ok := v41PrefillDtypeOfKind(qt.kind)
+		return dt, qt.raw, ok
 	}
-	dt, ok := v41PrefillDtypeOfKind(qt.kind)
-	return dt, qt.raw, ok
+	return m.v41PrefillTierRaw(name)
 }
+
+// v41PrefillSizeLookup returns one projection's dtype and byte size without reading its payload.
+type v41PrefillSizeLookup func(name string) (compute.Dtype, int, bool)
 
 // v41PrefillExpertNames returns one expert's gate, up and down projection names in blob order.
 func v41PrefillExpertNames(layer, expert int) [3]string {
@@ -87,22 +92,30 @@ func v41PrefillExpertRaw(layer, expert int, lookup func(string) (compute.Dtype, 
 }
 
 // v41PrefillLayerBytes checks that every expert of layer has one dtype and the same per-projection sizes,
-// and returns that dtype and the layer's blob size. It reads lengths only, never copies bytes.
-func v41PrefillLayerBytes(layer, E int, lookup func(string) (compute.Dtype, []byte, bool)) (compute.Dtype, int, error) {
+// and returns that dtype and the layer's blob size. It asks only for sizes, so a tier-served layer is sized
+// from the tier index and no payload is read.
+func v41PrefillLayerBytes(layer, E int, size v41PrefillSizeLookup) (compute.Dtype, int, error) {
 	var dt compute.Dtype
 	var sizes [3]int
 	total := 0
 	for e := 0; e < E; e++ {
-		d, raws, err := v41PrefillExpertRaw(layer, e, lookup)
-		if err != nil {
-			return 0, 0, err
+		var edt compute.Dtype
+		var esz [3]int
+		for p, name := range v41PrefillExpertNames(layer, e) {
+			d, n, ok := size(name)
+			if !ok {
+				return 0, 0, fmt.Errorf("layer %d expert %d: %s is not resident or indexed as raw quantized bytes", layer, e, name)
+			}
+			if p == 0 {
+				edt = d
+			} else if d != edt {
+				return 0, 0, fmt.Errorf("layer %d expert %d: mixed projection dtypes", layer, e)
+			}
+			esz[p] = n
 		}
 		if e == 0 {
-			dt = d
-			for p := range raws {
-				sizes[p] = len(raws[p])
-			}
-		} else if d != dt || len(raws[0]) != sizes[0] || len(raws[1]) != sizes[1] || len(raws[2]) != sizes[2] {
+			dt, sizes = edt, esz
+		} else if edt != dt || esz != sizes {
 			return 0, 0, fmt.Errorf("layer %d expert %d: dtype or projection size differs from expert 0", layer, e)
 		}
 		total += sizes[0] + sizes[1] + sizes[2]
@@ -294,7 +307,7 @@ func (s *Session) v41InstallPrefillRouted(st *v41ForwardState) {
 	var dt compute.Dtype
 	maxBlob := 0
 	for l := 0; l < cfg.NumLayers; l++ {
-		d, n, err := v41PrefillLayerBytes(l, E, m.v41PrefillRawProjection)
+		d, n, err := v41PrefillLayerBytes(l, E, m.v41PrefillProjectionSize)
 		if err != nil {
 			log.Printf("v41 prefill routed: not installed, fallback to historical path: %v", err)
 			return
@@ -308,6 +321,10 @@ func (s *Session) v41InstallPrefillRouted(st *v41ForwardState) {
 		if n > maxBlob {
 			maxBlob = n
 		}
+	}
+	// Refuse before Prepare reserves the slots, so a too-large model never reaches the kernel stage.
+	if !v41PrefillCheckStagingBudget(st, s.Backend, m.expertCheckpoint.DeviceRingBudget(), int64(maxBlob), int64(H)*int64(I)*2) {
+		return
 	}
 	ubatch := v41PrefillUbatch()
 	if err := prep.V41PrefillRoutedPrepare(ubatch, E, H, I, maxBlob, 0); err != nil {
