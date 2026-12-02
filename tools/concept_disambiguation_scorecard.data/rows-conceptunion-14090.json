@@ -1,0 +1,22 @@
+{
+  "rows": [
+    {
+      "id": "x-safesync-planconceptunion",
+      "canonical": "PlanConceptUnion (safesync read-only concept union planner)",
+      "family": "plan",
+      "kind": "symbol",
+      "definition": "PlanConceptUnion in internal/safesync/concept_union.go derives the exact union of two concept-artifact sides over a shared base. It is read-only: it plans the union and returns a typed refusal instead of writing.",
+      "distinction": "The read-only union PLANNER for concept artifacts - NOT the executor write path that applies a plan, and NOT the guard wrapper guardConceptUnion that calls it before executor writes.",
+      "distinct_from": [
+        "candidate-planner"
+      ],
+      "aliases": [],
+      "grounding": "PlanConceptUnion",
+      "grounding_kind": "symbol",
+      "glossary_anchor": "docs/fak/concept-glossary.md",
+      "parent": "",
+      "verdict": "crystal",
+      "gaps": []
+    }
+  ]
+}

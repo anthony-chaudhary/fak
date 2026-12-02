@@ -71,6 +71,9 @@ type ExecuteOptions struct {
 	Now                func() time.Time                             `json:"-"`
 	BuildVerifier      func(ctx context.Context, repo string) error `json:"-"`
 	TestVerifier       func(ctx context.Context, repo string) error `json:"-"`
+	// ConceptUnion, when set, is planned read-only before any write and refuses
+	// the execution with its typed concept refusal code.
+	ConceptUnion *ConceptUnionInput `json:"-"`
 }
 
 // PacketExecutor executes leased reconciliation packets with independent graph readback.
@@ -121,6 +124,10 @@ func (e *PacketExecutor) Execute(ctx context.Context, packet *ReconciliationPack
 	targetRef := strings.TrimSpace(packet.TargetRef)
 	if targetRef == "" {
 		targetRef = e.opts.Remote + "/" + branch
+	}
+
+	if receipt, err := guardConceptUnion(e.opts.ConceptUnion, packet.TargetSHA); receipt != nil || err != nil {
+		return receipt, err
 	}
 
 	// 1. Verify packet integrity: current local HEAD == packet.LocalHead, target ref SHA == packet.TargetSHA, dirty paths match.
