@@ -23,9 +23,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <atomic>
 #include <unordered_map>
 #if defined(FAK_CUDA_FLASHMLA_DECODE) || defined(FAK_CUDA_V41_EMBED_GATHER) || defined(FAK_CUDA_V41_INDEX_SELECT) || defined(FAK_CUDA_Q2K_MMQ_PREFILL) || defined(FAK_CUDA_Q3K_MMQ_PREFILL) || defined(FAK_CUDA_Q8_MMQ_PREFILL)
-#include <atomic>
 #define FAK_CUDA_V41_CHECKED_STREAM 1
 static std::atomic<bool> g_v41_checked_stream_uncertain{false};
 #endif
@@ -202,8 +202,8 @@ extern "C" int fak_v41_checked_stream_terminal(void) {
 // Host-transfer witnesses (#482/#4738): cumulative bytes in each direction. Every successful
 // h2d/d2h copy adds to its own counter so a whole-operation test can prove zero traffic in both
 // directions after initial upload. Monotonic; tests reset them around each measured step.
-static size_t g_host_bytes = 0;
-static size_t g_h2d_bytes = 0;
+static std::atomic<size_t> g_host_bytes{0};
+static std::atomic<size_t> g_h2d_bytes{0};
 // Qwen3.8 PLE hash dispatch witness. This counts successful kernel enqueues,
 // not preparation copies or result reads; Go samples it around Dispatch.
 static size_t g_qwen4exp_ple_hash_launches = 0;
@@ -354,3 +354,4 @@ static int g_qwen35_gdn_test_fault_stage = 0;
 
 #include "cuda/inkling2_dflash_select.cuh"
 #include "cuda/v41_fp4_dense_gemm.cuh"
+#include "cuda/session.cuh"

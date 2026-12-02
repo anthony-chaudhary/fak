@@ -319,6 +319,15 @@ type Caps struct {
 	CapacityProbe     bool
 	HostCapacityProbe bool // implements HostCapacity for host-scoped offload/DDR demands; absent means fail open
 	BatchedPrefill    bool // implements BatchedPrefillBackend (PrefillBatch) for prompt panelization (#11036)
+	ConcurrentStreams bool // supports per-session non-blocking streams + isolated transient/fence state (#13986)
+}
+
+// ConcurrentStreamProvider is an OPTIONAL capability a backend implements when
+// Caps().ConcurrentStreams is true. NewStream returns a Backend whose device ops
+// execute on an independent session stream with isolated transient buffers and fence
+// state, plus a close function that releases the session's stream and library handles.
+type ConcurrentStreamProvider interface {
+	NewStream() (Backend, func(), error)
 }
 
 // ---- KV store -------------------------------------------------------------------

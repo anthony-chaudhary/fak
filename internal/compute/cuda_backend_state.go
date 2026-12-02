@@ -42,6 +42,7 @@ type cudaBuf struct {
 	hostDt          Dtype          // narrowed dtype this upload was cached under (so Free evicts the right key)
 	hostLo          Layout         // layout this upload was cached under (ditto — same host buffer, two layouts)
 	be              *cudaBackend   // non-nil => async op output; Ready() tracks be.fenceGen vs bornGen
+	sess            *cudaSession   // non-nil => per-session async op output; Ready() tracks sess.fenceGen vs bornGen
 	bornGen         uint64         // fence generation in which this async buffer was enqueued
 	managed         bool           // ptr came from cudaMallocManaged, not pooled cudaMalloc
 	mappedHost      unsafe.Pointer // cudaHostAllocMapped owner; ptr is its device alias
@@ -107,6 +108,9 @@ func (c *cudaBackend) cudaBufForSubmit(t Tensor) *cudaBuf {
 func (b *cudaBuf) Ready() bool {
 	if b == nil || b.invalidForSubmit() {
 		return false
+	}
+	if b.sess != nil {
+		return b.sess.fenceGen.Load() > b.bornGen
 	}
 	if b.be == nil {
 		return true
@@ -336,7 +340,7 @@ func (c *cudaBackend) Caps() Caps {
 	// succeeded over >1 device, recorded in cudaNCCLWorld). Until then it stays false so a host
 	// never picks the device collective path before it can actually all-reduce across GPUs — the
 	// honesty line (#971): no multi-GPU claim until a device tensor reduces across 2 GPUs.
-	return Caps{Async: true, DeviceMemory: true, GraphCompile: graphEnabled, UploadDtype: true, FusedAttn: true, CapacityProbe: true, HostCapacityProbe: hostKnown, Collective: atomic.LoadInt32(&cudaNCCLWorld) > 1, BatchedPrefill: true}
+	return Caps{Async: true, DeviceMemory: true, GraphCompile: graphEnabled && cudaStreamConcurrencyLimit() <= 1, UploadDtype: true, FusedAttn: true, CapacityProbe: true, HostCapacityProbe: hostKnown, Collective: atomic.LoadInt32(&cudaNCCLWorld) > 1, BatchedPrefill: true, ConcurrentStreams: true}
 }
 
 func (c *cudaBackend) HostMemory() (total, free int64, known bool) {

@@ -1210,6 +1210,33 @@ int fcuda_ink2_graph_end(void);
 int fcuda_ink2_graph_launch(void);
 void fcuda_ink2_graph_reset(void);
 
+/* Per-session non-blocking stream, cuBLAS handle, and stream-ordered pool (#13986).
+ * Each session is independent of g_stream/g_blas and never requires cudaMu across sync. */
+typedef struct fcuda_session fcuda_session_t;
+int fcuda_session_create(fcuda_session_t **out, int tf32);
+void fcuda_session_destroy(fcuda_session_t *s);
+void fcuda_session_set_tf32(fcuda_session_t *s, int on);
+int fcuda_session_sync(fcuda_session_t *s);
+void *fcuda_session_malloc(fcuda_session_t *s, size_t bytes);
+void fcuda_session_free(fcuda_session_t *s, void *d);
+size_t fcuda_session_live_allocations(fcuda_session_t *s);
+int fcuda_session_h2d_async(fcuda_session_t *s, void *d, const void *h, size_t bytes);
+int fcuda_session_d2h_async(fcuda_session_t *s, void *h, const void *d, size_t bytes);
+int fcuda_session_d2d_async(fcuda_session_t *s, void *dst, const void *src, size_t bytes);
+int fcuda_session_matmul_f32(fcuda_session_t *s, const float *dW, const float *dX, float *dY, int out, int in, int P);
+int fcuda_session_matmul_f16(fcuda_session_t *s, const void *dWhalf, const float *dX, float *dY, int out, int in, int P, int colMajor);
+int fcuda_session_q8_matmul_f32(fcuda_session_t *s, const int8_t *dW, const float *dScales, const float *dX, float *dY, int out, int in, int P, int block);
+int fcuda_session_q4k_matmul_f32(fcuda_session_t *s, const uint8_t *dW, const float *dX, float *dY, int out, int in, int P);
+void fcuda_session_rmsnorm_f32(fcuda_session_t *s, const float *dX, const float *dW, float *dY, int rows, int n, float eps);
+void fcuda_session_rope_f32(fcuda_session_t *s, float *dX, int pos, int nHeads, int headDim, double theta);
+void fcuda_session_swiglu_f32(fcuda_session_t *s, const float *dG, const float *dU, float *dY, int n);
+void fcuda_session_add_f32(fcuda_session_t *s, float *dDst, const float *dSrc, int n);
+void fcuda_session_add_bias_f32(fcuda_session_t *s, float *dDst, const float *dBias, int rows, int width);
+void fcuda_session_flash_attention_f32(fcuda_session_t *s, const float *dQ, const float *dK, const float *dV, float *dOut,
+                                       int nPos, int maxPos, int nH, int nKV, int hd, float scale);
+void fcuda_session_kv_write(fcuda_session_t *s, float *dstBase, const float *src, int offset, int n);
+int fcuda_session_argmax_f32(fcuda_session_t *s, const float *dLogits, int n);
+
 #ifdef __cplusplus
 }
 #endif

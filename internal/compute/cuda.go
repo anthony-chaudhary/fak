@@ -359,9 +359,10 @@ func (c *cudaBackend) TrimLarge(maxKeepBytes int) {
 // Preconditions the HAL guarantees: pool warm (no cudaMalloc during capture) + fixed-
 // capacity KV (no realloc during capture).
 func (c *cudaBackend) GraphBegin() bool {
-	if !graphEnabled || cudaKernelProfileOn {
-		// Per-token capture is off unless FAK_CUDA_GRAPH=1, and the kernel profile times
-		// the ungraphed launch stream (a capture would record its events as graph nodes).
+	if !graphEnabled || cudaKernelProfileOn || cudaStreamConcurrencyLimit() > 1 {
+		// Per-token capture is off unless FAK_CUDA_GRAPH=1, the kernel profile times
+		// the ungraphed launch stream (a capture would record its events as graph nodes),
+		// and global g_exec capture is mutually exclusive with concurrent sessions (#13986).
 		return false
 	}
 	cudaMu.Lock()
