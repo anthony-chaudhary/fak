@@ -1,0 +1,59 @@
+//go:build cgo
+
+package hostiq
+
+/*
+#cgo CFLAGS: -O3 -std=c11
+#include <stdint.h>
+#include "hostiq.h"
+*/
+import "C"
+
+import (
+	"os"
+	"unsafe"
+)
+
+// The cgo build binds the C kernels in hostiq.c. Without cgo, kernels_nocgo.go
+// provides pure-Go kernels with the same results.
+
+func init() {
+	C.hostiq_load_tables(
+		(*C.uint64_t)(unsafe.Pointer(&iq2xxsGrid[0])),
+		(*C.uint64_t)(unsafe.Pointer(&iq2xsGrid[0])),
+		(*C.uint64_t)(unsafe.Pointer(&iq1sGrid[0])),
+		(*C.uint8_t)(unsafe.Pointer(&ksignsIQ2XS[0])),
+	)
+	// FAK_HOSTIQ_SCALAR=1 forces the scalar C path.
+	haveAVX2 = C.hostiq_have_avx2() == 1 && os.Getenv("FAK_HOSTIQ_SCALAR") != "1"
+}
+
+// runExact writes out[o-lo] = dot(row o, x) for o in [lo, hi), with f32 activations.
+func runExact(m *Matrix, x []float32, lo, hi int, out []float32, avx bool) {
+	if hi <= lo {
+		return
+	}
+	C.hostiq_exact_rows(C.int(m.Format), boolInt(avx), (*C.uint8_t)(unsafe.Pointer(&m.Raw[0])),
+		C.int64_t(m.RowBytes()), C.int64_t(m.Cols/BlockWeights), (*C.float)(unsafe.Pointer(&x[0])),
+		C.int64_t(lo), C.int64_t(hi), (*C.float)(unsafe.Pointer(&out[0])))
+}
+
+// runQ8K writes out[o-lo] = dot(row o, q) for o in [lo, hi), with q8_K activations.
+func runQ8K(m *Matrix, q []Q8KBlock, lo, hi int, out []float32, avx bool) {
+	if hi <= lo {
+		return
+	}
+	raw := m.Raw
+	rb := m.RowBytes()
+	nb := m.Cols / BlockWeights
+	C.hostiq_q8k_rows(C.int(m.Format), boolInt(avx), (*C.uint8_t)(unsafe.Pointer(&raw[0])), C.int64_t(rb),
+		C.int64_t(nb), (*C.hostiq_q8k)(unsafe.Pointer(&q[0])), C.int64_t(lo), C.int64_t(hi),
+		(*C.float)(unsafe.Pointer(&out[0])))
+}
+
+func boolInt(b bool) C.int {
+	if b {
+		return 1
+	}
+	return 0
+}
