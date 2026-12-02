@@ -31,12 +31,19 @@ type routerTargetStatus struct {
 	Locality            string `json:"locality"`
 	State               string `json:"state"`
 	CooldownRemainingMs int64  `json:"cooldown_remaining_ms"`
+	// TemplateSkips counts chat-template refusals that did not cool this account.
+	// A healthy state with template_skips > 0 means the backend is up and the
+	// requests were deterministically rejected, not that it is failing.
+	TemplateSkips int64 `json:"template_skips"`
+	// LastReason is the typed code of the last failure or skip; empty after success.
+	LastReason string `json:"last_reason,omitempty"`
 }
 
 type routerTotalsStatus struct {
-	Attempts  int64 `json:"attempts"`
-	Successes int64 `json:"successes"`
-	Failovers int64 `json:"failovers"`
+	Attempts      int64 `json:"attempts"`
+	Successes     int64 `json:"successes"`
+	Failovers     int64 `json:"failovers"`
+	TemplateSkips int64 `json:"template_skips"`
 }
 
 func targetLocalityString(t modelroute.Target) string {
@@ -48,10 +55,15 @@ func targetLocalityString(t modelroute.Target) string {
 
 func buildRouterTargetStatus(t modelroute.Target, snap routeCircuitSnapshot) routerTargetStatus {
 	state := "healthy"
-	var remMs int64
-	if acct, ok := snap.accounts[t.Account]; ok && acct.cooldownRemaining > 0 {
-		state = "cooldown"
-		remMs = acct.cooldownRemaining.Milliseconds()
+	var remMs, skips int64
+	var lastReason string
+	if acct, ok := snap.accounts[t.Account]; ok {
+		if acct.cooldownRemaining > 0 {
+			state = "cooldown"
+			remMs = acct.cooldownRemaining.Milliseconds()
+		}
+		skips = acct.totalTemplateSkips
+		lastReason = acct.lastReason
 	}
 	return routerTargetStatus{
 		Account:             t.Account,
@@ -60,6 +72,8 @@ func buildRouterTargetStatus(t modelroute.Target, snap routeCircuitSnapshot) rou
 		Locality:            targetLocalityString(t),
 		State:               state,
 		CooldownRemainingMs: remMs,
+		TemplateSkips:       skips,
+		LastReason:          lastReason,
 	}
 }
 
@@ -75,9 +89,10 @@ func (s *Server) handleRouterStatus(w http.ResponseWriter, r *http.Request) {
 		DefaultModel:   s.model,
 		Routes:         make([]routerRouteStatus, 0),
 		Totals: routerTotalsStatus{
-			Attempts:  snap.totalAttempts,
-			Successes: snap.totalSuccesses,
-			Failovers: snap.totalFailovers,
+			Attempts:      snap.totalAttempts,
+			Successes:     snap.totalSuccesses,
+			Failovers:     snap.totalFailovers,
+			TemplateSkips: snap.totalTemplateSkips,
 		},
 	}
 	if s.roster != nil {

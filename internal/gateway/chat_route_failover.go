@@ -25,9 +25,13 @@ const defaultRouteCircuitCooldown = 30 * time.Second
 const CodeChatTemplateRequestRejected = "CHAT_TEMPLATE_REQUEST_REJECTED"
 
 type accountCircuitState struct {
-	failures       int
-	cooldownUntil  time.Time
-	lastErr        string
+	failures      int
+	cooldownUntil time.Time
+	lastErr       string
+	// lastReason is the typed UPPER_SNAKE code of the most recent failure or skip
+	// (for example UPSTREAM_STATUS_503 or CHAT_TEMPLATE_REQUEST_REJECTED). It is
+	// cleared on success so status shows why the account is not healthy.
+	lastReason     string
 	totalAttempts  int64
 	totalFailovers int64
 	totalSuccesses int64
@@ -129,6 +133,7 @@ func (t *routeCircuitTracker) recordSuccess(accountID string) {
 	st.failures = 0
 	st.cooldownUntil = time.Time{}
 	st.lastErr = ""
+	st.lastReason = ""
 }
 
 func (t *routeCircuitTracker) recordFailure(accountID string, err error) {
@@ -141,9 +146,30 @@ func (t *routeCircuitTracker) recordFailure(accountID string, err error) {
 	st.totalAttempts++
 	st.failures++
 	st.cooldownUntil = t.currentTime().Add(t.cooldown)
+	st.lastReason = routeFailureReasonCode(err)
 	if err != nil {
 		st.lastErr = err.Error()
 	}
+}
+
+// routeFailureReasonCode maps an upstream failure to a typed status code. The code
+// is operator-facing (router status and the home panel); the raw error stays in lastErr.
+func routeFailureReasonCode(err error) string {
+	if err == nil {
+		return "UPSTREAM_ERROR"
+	}
+	var se *agent.UpstreamStatusError
+	if errors.As(err, &se) {
+		return fmt.Sprintf("UPSTREAM_STATUS_%d", se.Status)
+	}
+	var ue *agent.UpstreamUnreachableError
+	if errors.As(err, &ue) {
+		return "UPSTREAM_UNREACHABLE"
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "UPSTREAM_TIMEOUT"
+	}
+	return "UPSTREAM_ERROR"
 }
 
 func (t *routeCircuitTracker) recordFailover(fromAccount, toAccount string) {
@@ -164,6 +190,7 @@ func (t *routeCircuitTracker) recordTemplateSkip(accountID string) {
 	defer t.mu.Unlock()
 	st := t.ensureAccountLocked(accountID)
 	st.totalTemplateSkips++
+	st.lastReason = CodeChatTemplateRequestRejected
 }
 
 func (t *routeCircuitTracker) snapshot() routeCircuitSnapshot {
@@ -266,8 +293,10 @@ type chatTemplateRejectedError struct {
 }
 
 func (e *chatTemplateRejectedError) Error() string {
-	return fmt.Sprintf("%s: account %q refused the rendered chat template; no failover: %v",
-		CodeChatTemplateRequestRejected, e.account, e.cause)
+	// The account is deliberately omitted: this text reaches callers. The skip log
+	// line and router status (template_skips, last_reason) carry the account.
+	return fmt.Sprintf("%s: upstream refused the rendered chat template; no failover: %v",
+		CodeChatTemplateRequestRejected, e.cause)
 }
 
 func (e *chatTemplateRejectedError) Unwrap() error { return e.cause }

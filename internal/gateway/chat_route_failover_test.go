@@ -998,3 +998,18 @@ func TestFailover503WithJinjaBodyStillFailsOver(t *testing.T) {
 		t.Fatalf("capacity 503 must still cool the primary")
 	}
 }
+
+// fak-test:runtime fast est=20ms
+func TestChatTemplateRejectedErrorDoesNotLeakAccount(t *testing.T) {
+	err := &chatTemplateRejectedError{
+		account: "tenant-secret-acct",
+		cause:   &agent.UpstreamStatusError{Status: http.StatusInternalServerError, Body: `{"error":{"message":"Jinja Exception"}}`},
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "tenant-secret-acct") {
+		t.Fatalf("client-visible error leaks internal account name: %q", msg)
+	}
+	if !strings.Contains(msg, CodeChatTemplateRequestRejected) {
+		t.Fatalf("err=%q, want typed code %s", msg, CodeChatTemplateRequestRejected)
+	}
+}

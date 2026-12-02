@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/anthony-chaudhary/fak/internal/agent"
 	"github.com/anthony-chaudhary/fak/internal/modelroute"
 )
 
@@ -251,5 +252,65 @@ func TestRouterStatusDashboardPanelRendered(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("dashboard HTML missing %q", want)
 		}
+	}
+}
+
+// fak-test:runtime fast est=20ms
+func TestRouterStatusSurfacesTemplateSkipsAndLastReason(t *testing.T) {
+	tracker := newRouteCircuitTracker(30*time.Second, nil)
+	tracker.recordTemplateSkip("local-gpu")
+	tracker.recordTemplateSkip("local-gpu")
+	tgt := modelroute.Target{Account: "local-gpu", Kind: modelroute.KindLocal, UpstreamModel: "qwen-local"}
+	raw, err := json.Marshal(buildRouterTargetStatus(tgt, tracker.snapshot()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	if m["state"] != "healthy" {
+		t.Fatalf("state=%v, want healthy: a template rejection must not read as a failing backend", m["state"])
+	}
+	if m["template_skips"] != float64(2) {
+		t.Fatalf("template_skips=%v, want 2 in %s", m["template_skips"], raw)
+	}
+	if m["last_reason"] != CodeChatTemplateRequestRejected {
+		t.Fatalf("last_reason=%v, want %s in %s", m["last_reason"], CodeChatTemplateRequestRejected, raw)
+	}
+}
+
+// fak-test:runtime fast est=20ms
+func TestRouterStatusLastReasonCarriesFailureCode(t *testing.T) {
+	tracker := newRouteCircuitTracker(30*time.Second, nil)
+	tracker.recordFailure("local-gpu", &agent.UpstreamStatusError{Status: http.StatusServiceUnavailable})
+	tgt := modelroute.Target{Account: "local-gpu", Kind: modelroute.KindLocal, UpstreamModel: "qwen-local"}
+	raw, _ := json.Marshal(buildRouterTargetStatus(tgt, tracker.snapshot()))
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	if m["state"] != "cooldown" || m["last_reason"] != "UPSTREAM_STATUS_503" {
+		t.Fatalf("state=%v last_reason=%v, want cooldown and UPSTREAM_STATUS_503 in %s", m["state"], m["last_reason"], raw)
+	}
+	if m["template_skips"] != float64(0) {
+		t.Fatalf("template_skips=%v, want 0 in %s", m["template_skips"], raw)
+	}
+}
+
+// fak-test:runtime fast est=20ms
+func TestRouterStatusTotalsCountTemplateSkips(t *testing.T) {
+	tracker := newRouteCircuitTracker(30*time.Second, nil)
+	tracker.recordTemplateSkip("local-gpu")
+	srv := newTestFailoverGateway(t, nil, tracker)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/router/status", nil))
+	var m map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
+		t.Fatal(err)
+	}
+	totals, _ := m["totals"].(map[string]any)
+	if totals["template_skips"] != float64(1) {
+		t.Fatalf("totals=%v, want template_skips=1 in %s", totals, rec.Body.String())
 	}
 }

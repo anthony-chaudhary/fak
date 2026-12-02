@@ -246,3 +246,19 @@ func TestDashboardRoutesAppendPrivacySafeUsageRows(t *testing.T) {
 		}
 	}
 }
+
+// fak-test:runtime fast est=20ms
+func TestGatewayHomepageRouterPanelSurfacesTemplateRejections(t *testing.T) {
+	s, err := New(Config{EngineID: "mock", Model: "demo-model", Provider: "openai", VDSO: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	body := rec.Body.String()
+	for _, want := range []string{"template_skips", "last_reason", "template rejection"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("homepage router panel lacks %q; an operator cannot see template rejections", want)
+		}
+	}
+}
