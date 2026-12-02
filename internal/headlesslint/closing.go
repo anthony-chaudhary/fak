@@ -31,7 +31,7 @@ import (
 // doctrine stay coupled — TestClosingDoctrineBindsAgentsMd asserts AGENTS.md still
 // carries this exact line, so a reworded rule reds the fold's binding instead of
 // silently drifting. It is the closing-shape twin of leftovers.go's Doctrine.
-const ClosingDoctrine = "Close operator-facing turns with verdict-first bullets, one claim and inline evidence per line;\nmake the final line the next checkable step."
+const ClosingDoctrine = "Ordinary operator replies use at most three lines. Give one verdict with evidence\nper line. End with the next check. Link requested artifacts, transcripts, or correctness-critical detail."
 
 // ClosingSchema is the versioned envelope tag for a ClosingReport.
 const ClosingSchema = "fak-closing-fold/1"

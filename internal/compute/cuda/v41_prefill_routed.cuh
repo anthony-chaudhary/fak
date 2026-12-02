@@ -155,10 +155,11 @@ __global__ void k_v41r_scatter(const float *__restrict__ D, const float *__restr
 // cublasGemmEx shape as fcuda_matmul_f16_status (colMajor == 0), without its per-call scratch.
 static int fcuda_v41r_gemm16(const __half *Wh, const __half *Xh, float *Y, int out, int in, int P) {
   const float alpha = 1.0f, beta = 0.0f;
-  const cublasStatus_t st = cublasGemmEx(g_blas, CUBLAS_OP_T, CUBLAS_OP_N, out, P, in,
+  cublasStatus_t st = CUBLAS_STATUS_SUCCESS;
+  FCUDA_TS("cublas_gemm_ex", dim3(out, P), st = cublasGemmEx(g_blas, CUBLAS_OP_T, CUBLAS_OP_N, out, P, in,
                                          &alpha, Wh, CUDA_R_16F, in, Xh, CUDA_R_16F, in,
                                          &beta, Y, CUDA_R_32F, out,
-                                         CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP);
+                                         CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP));
   return st == CUBLAS_STATUS_SUCCESS ? 0 : 100 + (int)st;
 }
 
@@ -188,17 +189,18 @@ extern "C" int fcuda_v41_prefill_routed_layer(int slot, unsigned long long gen, 
     if (hGroupOff[u] < 0 || hGroupOff[u] > P || hGroupOff[u + 1] < hGroupOff[u] ||
         hGroupOff[u + 1] - hGroupOff[u] > T) return 1;
   }
-  int st = fcuda_v41_stage_status(cudaMemsetAsync(dOut, 0, sizeof(float) * (size_t)T * H, g_stream),
-                                  "routed zero");
+  cudaError_t me = cudaSuccess;
+  FCUDA_TS("fill", dim3(0, 0), me = cudaMemsetAsync(dOut, 0, sizeof(float) * (size_t)T * H, g_stream));
+  int st = fcuda_v41_stage_status(me, "routed zero");
   if (st) return st;
-  st = fcuda_v41_stage_status(cudaMemsetAsync(g_v41r.ovf, 0, sizeof(unsigned int), g_stream),
-                              "routed guard clear");
+  FCUDA_TS("fill", dim3(0, 0), me = cudaMemsetAsync(g_v41r.ovf, 0, sizeof(unsigned int), g_stream));
+  st = fcuda_v41_stage_status(me, "routed guard clear");
   if (st) return st;
   {
     const long long xn = (long long)T * H;
     long long xb = (xn + 255) / 256;
     const int xblocks = (int)(xb > 4096 ? 4096 : xb);
-    k_v41r_ovf_input<<<xblocks, 256, 0, g_stream>>>(dX, xn, g_v41r.ovf);
+    FCUDA_TS("k_v41r_ovf_input", xblocks, k_v41r_ovf_input<<<xblocks, 256, 0, g_stream>>>(dX, xn, g_v41r.ovf));
     st = fcuda_v41_stage_status(cudaGetLastError(), "routed input guard");
     if (st) return st;
   }
@@ -209,7 +211,7 @@ extern "C" int fcuda_v41_prefill_routed_layer(int slot, unsigned long long gen, 
     const unsigned char *blob = s.dev + (size_t)u * stride;
     const float *rowF = dRowF + base;
     const float *wtF = dWtF + base;
-    k_v41r_gather16<<<n, 256, 0, g_stream>>>(dX, rowF, g_v41r.xg, H, T);
+    FCUDA_TS("k_v41r_gather16", n, k_v41r_gather16<<<n, 256, 0, g_stream>>>(dX, rowF, g_v41r.xg, H, T));
     st = fcuda_v41_stage_status(cudaGetLastError(), "routed gather");
     if (st) return st;
     // gate and up: dequant to fp16 [I,H], then HGEMM against the gathered rows.
@@ -223,7 +225,7 @@ extern "C" int fcuda_v41_prefill_routed_layer(int slot, unsigned long long gen, 
     if (rc) return rc;
     const long long elems = (long long)n * I;
     const int blocks = (int)((elems + 255) / 256);
-    k_v41r_swiglu16<<<blocks, 256, 0, g_stream>>>(g_v41r.g, g_v41r.u, g_v41r.a, elems, limit, g_v41r.ovf);
+    FCUDA_TS("k_v41r_swiglu16", blocks, k_v41r_swiglu16<<<blocks, 256, 0, g_stream>>>(g_v41r.g, g_v41r.u, g_v41r.a, elems, limit, g_v41r.ovf));
     st = fcuda_v41_stage_status(cudaGetLastError(), "routed swiglu");
     if (st) return st;
     // down: dequant to fp16 [H,I], HGEMM against the SwiGLU activations, then weighted scatter.
@@ -231,15 +233,16 @@ extern "C" int fcuda_v41_prefill_routed_layer(int slot, unsigned long long gen, 
     if (rc) return 3 + rc;
     rc = fcuda_v41r_gemm16(g_v41r.w, g_v41r.a, g_v41r.d, H, I, n);
     if (rc) return rc;
-    k_v41r_scatter<<<n, 256, 0, g_stream>>>(g_v41r.d, rowF, wtF, dOut, H, T);
+    FCUDA_TS("k_v41r_scatter", n, k_v41r_scatter<<<n, 256, 0, g_stream>>>(g_v41r.d, rowF, wtF, dOut, H, T));
     st = fcuda_v41_stage_status(cudaGetLastError(), "routed scatter");
     if (st) return st;
   }
   // One guard read per layer. The stream is synchronized before the flag is inspected.
   unsigned int tripped = 0;
-  st = fcuda_v41_stage_status(cudaMemcpyAsync(&tripped, g_v41r.ovf, sizeof(unsigned int),
-                                              cudaMemcpyDeviceToHost, g_stream),
-                              "routed guard read");
+  cudaError_t mc = cudaSuccess;
+  FCUDA_TS("readback", dim3(0, 0), mc = cudaMemcpyAsync(&tripped, g_v41r.ovf, sizeof(unsigned int),
+                                              cudaMemcpyDeviceToHost, g_stream));
+  st = fcuda_v41_stage_status(mc, "routed guard read");
   if (st) return st;
   st = fcuda_v41_stage_status(cudaStreamSynchronize(g_stream), "routed guard sync");
   if (st) return st;

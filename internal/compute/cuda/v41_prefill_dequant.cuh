@@ -98,9 +98,13 @@ extern "C" int fcuda_v41_prefill_dequant_fp16(int fmt, const unsigned char *dW, 
   const int threads = 256;  // 8 warps per block, one super-block per warp
   const long long blocks = (nsb_total * 32 + threads - 1) / threads;
   __half *hY = (__half *)dY;
-  if (fmt == 0) k_v41pd_dequant<0><<<(unsigned int)blocks, threads, 0, g_stream>>>(dW, hY, nsb_total);
-  else if (fmt == 1) k_v41pd_dequant<1><<<(unsigned int)blocks, threads, 0, g_stream>>>(dW, hY, nsb_total);
-  else k_v41pd_dequant<2><<<(unsigned int)blocks, threads, 0, g_stream>>>(dW, hY, nsb_total);
+  if (fmt == 0) {
+    FCUDA_TS("k_v41pd_dequant", (unsigned int)blocks, k_v41pd_dequant<0><<<(unsigned int)blocks, threads, 0, g_stream>>>(dW, hY, nsb_total));
+  } else if (fmt == 1) {
+    FCUDA_TS("k_v41pd_dequant", (unsigned int)blocks, k_v41pd_dequant<1><<<(unsigned int)blocks, threads, 0, g_stream>>>(dW, hY, nsb_total));
+  } else {
+    FCUDA_TS("k_v41pd_dequant", (unsigned int)blocks, k_v41pd_dequant<2><<<(unsigned int)blocks, threads, 0, g_stream>>>(dW, hY, nsb_total));
+  }
   return (int)cudaGetLastError();
 }
 

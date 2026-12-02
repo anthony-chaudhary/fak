@@ -143,9 +143,13 @@ static int fcuda_v41g_dequant(int fmt, const unsigned char *blob, const int *exp
   const long long total = (long long)k * out * (in / 256);
   const int threads = 256;
   const long long blocks = (total * 32 + threads - 1) / threads;
-  if (fmt == 0) k_v41g_dequant<0><<<(unsigned int)blocks, threads, 0, g_stream>>>(blob, expv, slab, k, out, in, stride, proj_off);
-  else if (fmt == 1) k_v41g_dequant<1><<<(unsigned int)blocks, threads, 0, g_stream>>>(blob, expv, slab, k, out, in, stride, proj_off);
-  else k_v41g_dequant<2><<<(unsigned int)blocks, threads, 0, g_stream>>>(blob, expv, slab, k, out, in, stride, proj_off);
+  if (fmt == 0) {
+    FCUDA_TS("k_v41g_dequant", (unsigned int)blocks, k_v41g_dequant<0><<<(unsigned int)blocks, threads, 0, g_stream>>>(blob, expv, slab, k, out, in, stride, proj_off));
+  } else if (fmt == 1) {
+    FCUDA_TS("k_v41g_dequant", (unsigned int)blocks, k_v41g_dequant<1><<<(unsigned int)blocks, threads, 0, g_stream>>>(blob, expv, slab, k, out, in, stride, proj_off));
+  } else {
+    FCUDA_TS("k_v41g_dequant", (unsigned int)blocks, k_v41g_dequant<2><<<(unsigned int)blocks, threads, 0, g_stream>>>(blob, expv, slab, k, out, in, stride, proj_off));
+  }
   return (int)cudaGetLastError();
 }
 
@@ -259,30 +263,33 @@ extern "C" int fcuda_v41_prefill_routed_layer_grouped(int slot, unsigned long lo
     }
   }
 
-  int st = fcuda_v41_stage_status(cudaMemsetAsync(dOut, 0, sizeof(float) * (size_t)T * H, g_stream),
-                                  "grouped zero");
+  cudaError_t me = cudaSuccess;
+  FCUDA_TS("fill", dim3(0, 0), me = cudaMemsetAsync(dOut, 0, sizeof(float) * (size_t)T * H, g_stream));
+  int st = fcuda_v41_stage_status(me, "grouped zero");
   if (st) return st;
-  st = fcuda_v41_stage_status(cudaMemsetAsync(g_v41g.ovf, 0, sizeof(unsigned int), g_stream),
-                              "grouped guard clear");
+  FCUDA_TS("fill", dim3(0, 0), me = cudaMemsetAsync(g_v41g.ovf, 0, sizeof(unsigned int), g_stream));
+  st = fcuda_v41_stage_status(me, "grouped guard clear");
   if (st) return st;
   {
     const long long xn = (long long)T * H;
     long long xb = (xn + 255) / 256;
     const int xblocks = (int)(xb > 4096 ? 4096 : xb);
-    k_v41r_ovf_input<<<xblocks, 256, 0, g_stream>>>(dX, xn, g_v41g.ovf);
+    FCUDA_TS("k_v41r_ovf_input", xblocks, k_v41r_ovf_input<<<xblocks, 256, 0, g_stream>>>(dX, xn, g_v41g.ovf));
     st = fcuda_v41_stage_status(cudaGetLastError(), "grouped input guard");
     if (st) return st;
   }
   if (nexp > 0) {
-    st = fcuda_v41_stage_status(cudaMemcpyAsync(g_v41g.dExp, hExp, sizeof(int) * (size_t)nexp,
-                                                cudaMemcpyHostToDevice, g_stream),
-                                "grouped expert table");
+    cudaError_t mc = cudaSuccess;
+    FCUDA_TS("h2d_upload", dim3(0, 0), mc = cudaMemcpyAsync(g_v41g.dExp, hExp, sizeof(int) * (size_t)nexp,
+                                                cudaMemcpyHostToDevice, g_stream));
+    st = fcuda_v41_stage_status(mc, "grouped expert table");
     if (st) return st;
   }
   if (npad > 0) {
-    st = fcuda_v41_stage_status(cudaMemcpyAsync(g_v41g.dSrc, hSrc, sizeof(int) * (size_t)npad,
-                                                cudaMemcpyHostToDevice, g_stream),
-                                "grouped source table");
+    cudaError_t mc = cudaSuccess;
+    FCUDA_TS("h2d_upload", dim3(0, 0), mc = cudaMemcpyAsync(g_v41g.dSrc, hSrc, sizeof(int) * (size_t)npad,
+                                                cudaMemcpyHostToDevice, g_stream));
+    st = fcuda_v41_stage_status(mc, "grouped source table");
     if (st) return st;
   }
   const unsigned char *blob = s.dev;
@@ -294,7 +301,7 @@ extern "C" int fcuda_v41_prefill_routed_layer_grouped(int slot, unsigned long lo
     const int slots = k * Cc;
     const int *expv = g_v41g.dExp + expBase;
     const int *srcv = g_v41g.dSrc + srcBase;
-    k_v41g_gather<<<slots, 256, 0, g_stream>>>(dX, dRowF, srcv, g_v41g.xg, H, T);
+    FCUDA_TS("k_v41g_gather", slots, k_v41g_gather<<<slots, 256, 0, g_stream>>>(dX, dRowF, srcv, g_v41g.xg, H, T));
     st = fcuda_v41_stage_status(cudaGetLastError(), "grouped gather");
     if (st) return st;
     // gate and up: one batched dequant launch per projection, then one strided-batched HGEMM.
@@ -308,7 +315,7 @@ extern "C" int fcuda_v41_prefill_routed_layer_grouped(int slot, unsigned long lo
     if (rc) return rc;
     const long long elems = (long long)slots * I;
     const int blocks = (int)((elems + 255) / 256);
-    k_v41r_swiglu16<<<blocks, 256, 0, g_stream>>>(g_v41g.g, g_v41g.u, g_v41g.a, elems, limit, g_v41g.ovf);
+    FCUDA_TS("k_v41r_swiglu16", blocks, k_v41r_swiglu16<<<blocks, 256, 0, g_stream>>>(g_v41g.g, g_v41g.u, g_v41g.a, elems, limit, g_v41g.ovf));
     st = fcuda_v41_stage_status(cudaGetLastError(), "grouped swiglu");
     if (st) return st;
     // down: one batched dequant launch, one strided-batched HGEMM, then the weighted scatter.
@@ -316,14 +323,15 @@ extern "C" int fcuda_v41_prefill_routed_layer_grouped(int slot, unsigned long lo
     if (rc) return 3 + rc;
     rc = fcuda_v41g_gemm_sb(g_v41g.slab, g_v41g.a, g_v41g.d, H, I, Cc, k);
     if (rc) return rc;
-    k_v41g_scatter<<<slots, 256, 0, g_stream>>>(g_v41g.d, dRowF, dWtF, srcv, dOut, H, T);
+    FCUDA_TS("k_v41g_scatter", slots, k_v41g_scatter<<<slots, 256, 0, g_stream>>>(g_v41g.d, dRowF, dWtF, srcv, dOut, H, T));
     st = fcuda_v41_stage_status(cudaGetLastError(), "grouped scatter");
     if (st) return st;
   }
   unsigned int tripped = 0;
-  st = fcuda_v41_stage_status(cudaMemcpyAsync(&tripped, g_v41g.ovf, sizeof(unsigned int),
-                                              cudaMemcpyDeviceToHost, g_stream),
-                              "grouped guard read");
+  cudaError_t mc = cudaSuccess;
+  FCUDA_TS("readback", dim3(0, 0), mc = cudaMemcpyAsync(&tripped, g_v41g.ovf, sizeof(unsigned int),
+                                              cudaMemcpyDeviceToHost, g_stream));
+  st = fcuda_v41_stage_status(mc, "grouped guard read");
   if (st) return st;
   st = fcuda_v41_stage_status(cudaStreamSynchronize(g_stream), "grouped guard sync");
   if (st) return st;

@@ -599,27 +599,27 @@ extern "C" int fcuda_v41q8c_mmid(int fmt, const uint8_t *dWg, const uint8_t *dWu
   if (rc) return rc;
   const dim3 gu_grid((ff + V41F_RPW * 8 - 1) / (V41F_RPW * 8), K, T);
   if (fmt == V41Q8C_IQ2XXS)
-    k_v41f_gate_up<V41Q8C_IQ2XXS><<<gu_grid, 256, 0, g_stream>>>(dWg, dWu, estride_gu, ff, nb, K, n_expert, dIds,
-                                                                 dScratchQD, dScratchQQ, swiglu_limit, dH);
+    FCUDA_TS("k_v41f_gate_up", gu_grid, k_v41f_gate_up<V41Q8C_IQ2XXS><<<gu_grid, 256, 0, g_stream>>>(dWg, dWu, estride_gu, ff, nb, K, n_expert, dIds,
+                                                                 dScratchQD, dScratchQQ, swiglu_limit, dH));
   else if (fmt == V41Q8C_IQ2XS)
-    k_v41f_gate_up<V41Q8C_IQ2XS><<<gu_grid, 256, 0, g_stream>>>(dWg, dWu, estride_gu, ff, nb, K, n_expert, dIds,
-                                                                dScratchQD, dScratchQQ, swiglu_limit, dH);
+    FCUDA_TS("k_v41f_gate_up", gu_grid, k_v41f_gate_up<V41Q8C_IQ2XS><<<gu_grid, 256, 0, g_stream>>>(dWg, dWu, estride_gu, ff, nb, K, n_expert, dIds,
+                                                                dScratchQD, dScratchQQ, swiglu_limit, dH));
   else
-    k_v41f_gate_up<V41Q8C_IQ1M><<<gu_grid, 256, 0, g_stream>>>(dWg, dWu, estride_gu, ff, nb, K, n_expert, dIds,
-                                                               dScratchQD, dScratchQQ, swiglu_limit, dH);
+    FCUDA_TS("k_v41f_gate_up", gu_grid, k_v41f_gate_up<V41Q8C_IQ1M><<<gu_grid, 256, 0, g_stream>>>(dWg, dWu, estride_gu, ff, nb, K, n_expert, dIds,
+                                                               dScratchQD, dScratchQQ, swiglu_limit, dH));
   rc = (int)cudaGetLastError();
   if (rc) return rc;
   rc = fcuda_v41q8c_quantize(dH, T * K * nbf, dHQD, dHQQ);
   if (rc) return rc;
   const dim3 d_grid((hidden + V41F_RPW * 8 - 1) / (V41F_RPW * 8), T);
   if (fmt == V41Q8C_IQ2XXS)
-    k_v41f_down<V41Q8C_IQ2XXS><<<d_grid, 256, 0, g_stream>>>(dWd, estride_d, hidden, nbf, K, n_expert, dIds, dPW,
-                                                             dHQD, dHQQ, dOut);
+    FCUDA_TS("k_v41f_down", d_grid, k_v41f_down<V41Q8C_IQ2XXS><<<d_grid, 256, 0, g_stream>>>(dWd, estride_d, hidden, nbf, K, n_expert, dIds, dPW,
+                                                             dHQD, dHQQ, dOut));
   else if (fmt == V41Q8C_IQ2XS)
-    k_v41f_down<V41Q8C_IQ2XS><<<d_grid, 256, 0, g_stream>>>(dWd, estride_d, hidden, nbf, K, n_expert, dIds, dPW,
-                                                            dHQD, dHQQ, dOut);
+    FCUDA_TS("k_v41f_down", d_grid, k_v41f_down<V41Q8C_IQ2XS><<<d_grid, 256, 0, g_stream>>>(dWd, estride_d, hidden, nbf, K, n_expert, dIds, dPW,
+                                                            dHQD, dHQQ, dOut));
   else
-    k_v41f_down<V41Q8C_IQ1M><<<d_grid, 256, 0, g_stream>>>(dWd, estride_d, hidden, nbf, K, n_expert, dIds, dPW,
-                                                           dHQD, dHQQ, dOut);
+    FCUDA_TS("k_v41f_down", d_grid, k_v41f_down<V41Q8C_IQ1M><<<d_grid, 256, 0, g_stream>>>(dWd, estride_d, hidden, nbf, K, n_expert, dIds, dPW,
+                                                           dHQD, dHQQ, dOut));
   return (int)cudaGetLastError();
 }

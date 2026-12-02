@@ -276,7 +276,7 @@ extern "C" int fcuda_v41_fp4_native_probe(void) {
   static int avail = -1;
   if (avail >= 0) return avail;
   int flag = 0;
-  v41_fp4::k_v41_fp4_probe<<<1, 32, 0, g_stream>>>();
+  FCUDA_TS("k_v41_fp4_probe", 1, v41_fp4::k_v41_fp4_probe<<<1, 32, 0, g_stream>>>());
   cudaError_t e = cudaGetLastError();
   if (e == cudaSuccess) e = cudaMemcpyFromSymbolAsync(&flag, v41_fp4::g_v41_fp4_native, sizeof(flag), 0,
                                                        cudaMemcpyDeviceToHost, g_stream);
@@ -304,11 +304,13 @@ extern "C" int fcuda_v41_fp4_gemm(const uint8_t *dW, const uint8_t *dWS, float w
   if (fcuda_v41_fp4_native_probe() != 1) return 1;
   if (!dW || !dWS || !dX || !dY || !dQ || !dQS || !dRS || M <= 0 || N <= 0 || K <= 0 || (K % 16) != 0) return 2;
   const int kPad = (K + v41_fp4::kBK - 1) / v41_fp4::kBK * v41_fp4::kBK;
-  v41_fp4::k_v41_fp4_quant<<<M, v41_fp4::kQuantThreads, 0, g_stream>>>(dX, dQ, dQS, dRS, M, K, kPad);
+  FCUDA_TS("k_v41_fp4_quant", M,
+           v41_fp4::k_v41_fp4_quant<<<M, v41_fp4::kQuantThreads, 0, g_stream>>>(dX, dQ, dQS, dRS, M, K, kPad));
   if (cudaGetLastError() != cudaSuccess) return 3;
   dim3 grid((N + v41_fp4::kBM - 1) / v41_fp4::kBM, (M + v41_fp4::kBN - 1) / v41_fp4::kBN);
-  v41_fp4::k_v41_fp4_gemm<<<grid, v41_fp4::kGemmThreads, 0, g_stream>>>(dW, dWS, wGlobal, dQ, dQS, dRS, dY, M, N,
-                                                                       kPad);
+  FCUDA_TS("k_v41_fp4_gemm", grid,
+           v41_fp4::k_v41_fp4_gemm<<<grid, v41_fp4::kGemmThreads, 0, g_stream>>>(dW, dWS, wGlobal, dQ, dQS, dRS, dY,
+                                                                                M, N, kPad));
   if (cudaGetLastError() != cudaSuccess) return 3;
   return 0;
 }

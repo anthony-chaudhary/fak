@@ -307,6 +307,9 @@ BINDINGS_LABEL = ", ".join(BINDINGS)
 # The DS4.1 q8-contract routed-expert seam (cuda/v41_q8c_mmid.cuh) declares its exports in its
 # own CGo preamble; enroll it so those prototypes count instead of exempting the exports.
 BINDINGS += ("internal/compute/cuda_v41_q8c.go",)
+# The DS4.1 NVFP4 dense GEMM seam (cuda/v41_fp4_dense_gemm.cuh) likewise declares its exports in
+# its own CGo preamble.
+BINDINGS += ("internal/compute/cuda_v41_fp4_dense.go",)
 BINDINGS_LABEL = ", ".join(BINDINGS)
 
 

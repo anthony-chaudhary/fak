@@ -268,7 +268,7 @@ func KernelOpClass(name string) string {
 		// The certified Q5 rescore is one dot product per shortlisted row.
 		name == "k_ink2_cert_q5_rescore",
 		// The V4.1 q8-contract routed experts: per-row int8 dot products and the down projection.
-		name == "k_v41q8c_rowdot", name == "k_v41q8c_down":
+		name == "k_v41q8c_rowdot", name == "k_v41q8c_down", name == "k_v41f_down":
 		return KernelOpMatvec
 	case strings.Contains(name, "matmul"), strings.Contains(name, "token_panel"), strings.Contains(name, "token_pair"),
 		strings.Contains(name, "gemm"), strings.Contains(name, "mul_mat"), strings.Contains(name, "q3k_panel"),

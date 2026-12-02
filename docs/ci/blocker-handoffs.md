@@ -96,3 +96,16 @@ Brittle pins (prune lane decides):
 - Brittle (prune lane decides): `cmd/fak`
   `TestGuardChildResourceHeadroomDebounceAndRecovery/child_tree_limit_does_not_debounce` had a fixed
   100ms wall-clock bound. It is now relative to the test's 500ms debounce, so a debounced trip still fails.
+
+## 2026-12-02 wave 5 (after 22e5094715)
+
+- CUDA profile contract: the V4.1 batched prefill files from 1dfc09ad3e (`v41_prefill_routed*.cuh`,
+  `v41_prefill_dequant.cuh`, `v41_prefill_stage.cuh`) had 28 untimed launches and copies; all are now
+  wrapped in `FCUDA_TS`. The ABI header `cuda_backend.h` now declares `fcuda_matmul_f16_status`.
+- `TestCUDAF16ContiguousConversionVector` now also extracts `fcuda_matmul_f16_status`, which holds
+  the dispatcher call since 1dfc09ad3e. The product is unchanged.
+- `headlesslint` `ClosingDoctrine` now matches the AGENTS.md guidance that 7ae2a4bad2 rewrote.
+  Stale copies of the old wording remain in comments in `cmd/fak/guard_output_style.go`,
+  `cmd/fak/headless.go` and `llms-full.txt`.
+- Brittle: `TestLiveDocFresh` reds on any workflow add or line shift (55 to 56 files this time).
+  Re-pinned from the test's own `DefaultAllowlist`, not the CLI output.

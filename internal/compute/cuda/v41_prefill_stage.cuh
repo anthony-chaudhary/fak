@@ -166,7 +166,9 @@ extern "C" int fcuda_v41_stage_upload(const void *h, size_t n, int *slot, unsign
   if (!st) {
     // An error from cudaMemcpyAsync does not prove that no DMA was queued, so drain on failure.
     copy_attempted = true;
-    st = fcuda_v41_stage_status(cudaMemcpyAsync(s.dev, s.host, n, cudaMemcpyHostToDevice, g_v41_stage_copy), "h2d");
+    cudaError_t mc = cudaSuccess;
+    FCUDA_TS("h2d_upload", dim3(0, 0), mc = cudaMemcpyAsync(s.dev, s.host, n, cudaMemcpyHostToDevice, g_v41_stage_copy));
+    st = fcuda_v41_stage_status(mc, "h2d");
   }
   if (!st) st = fcuda_v41_stage_status(cudaEventRecord(s.ready, g_v41_stage_copy), "ready record");
   if (st) {

@@ -58,6 +58,9 @@ func TestCUDAF16ContiguousConversionVector(t *testing.T) {
 		extract("__global__ void k_f32_to_f16_vec4("),
 		extract("static void launch_f32_to_f16("),
 		extract(`extern "C" void fcuda_f32_to_f16(`),
+		// fcuda_matmul_f16 delegates to the status variant, which holds the shared
+		// dispatcher call and the cuBLAS launch; extract both so the witness runs the real path.
+		extract(`extern "C" int fcuda_matmul_f16_status(`),
 		extract(`extern "C" void fcuda_matmul_f16(`),
 	}, "\n")
 	for _, replacement := range [][2]string{
@@ -132,7 +135,7 @@ static void *fcuda_malloc(size_t bytes) {
 }
 static void fcuda_free(void *p) { assert(p==scratch); ++frees; }
 using cublasStatus_t = int;
-enum { CUBLAS_STATUS_SUCCESS, CUBLAS_OP_N, CUBLAS_OP_T, CUDA_R_16F, CUDA_R_32F,
+enum { CUBLAS_STATUS_SUCCESS, CUBLAS_STATUS_ALLOC_FAILED, CUBLAS_OP_N, CUBLAS_OP_T, CUDA_R_16F, CUDA_R_32F,
        CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP };
 static cublasStatus_t cublasGemmEx(int handle, int opA, int opB, int m, int n, int k,
         const float *alpha, const void *A, int at, int lda, const void *B, int bt, int ldb,

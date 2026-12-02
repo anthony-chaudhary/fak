@@ -1225,6 +1225,9 @@ func TestCUDATimestampSourceCoversEveryLaunch(t *testing.T) {
 // dtype conversions, dequantization and activation quantization, elementwise
 // glue, gathers and status publication.
 var cudaKernelOtherAllowlist = map[string]bool{
+	// V4.1 prefill staging glue: fp16 dequantization, indexed row gather/scatter and the routed input guard scan.
+	"k_v41pd_dequant": true, "k_v41g_dequant": true, "k_v41r_gather16": true, "k_v41g_gather": true,
+	"k_v41r_scatter": true, "k_v41g_scatter": true, "k_v41r_ovf_input": true,
 	// Candidate selection is integer histogram/cutoff/publication, not argmax.
 	"k_sampling_candidates_histogram": true, "k_sampling_candidates_cutoff": true, "k_sampling_candidates_emit": true,
 	// Graph position publication and indexed row copies match existing glue rows.
@@ -1237,7 +1240,7 @@ var cudaKernelOtherAllowlist = map[string]bool{
 	"k_add": true, "k_add_bias": true, "k_copyrow": true, "k_f32_to_f16": true, "k_f32_to_f16_T": true,
 	"k_fp16_split": true, "k_nvfp4_lt_swizzle_scales": true, "k_q2k_dequant_split": true,
 	"k_q4k_coeffs": true, "k_q4k_dequant_split": true, "k_q8_dequant_split": true,
-	"k_q8_quant_act": true, "k_v41q8c_quantize": true, "k_qwen35_embedding_gather": true, "k_qwen35_split_qg_panel": true,
+	"k_q8_quant_act": true, "k_v41q8c_quantize": true, "k_v41_fp4_quant": true, "k_v41_fp4_probe": true, "k_qwen35_embedding_gather": true, "k_qwen35_split_qg_panel": true,
 	"k_qwen4exp_ple_hash_i64": true, "k_sigmoid_mul": true, "k_split_qwen35_qg": true,
 	"k_v41_bf16_publish": true, "k_v41_bf16_publish_status": true, "quantize_mmq_q8_1_ds4": true,
 	// V4.1 grouped routed-panel BF16 status init and publication, as k_v41_bf16_publish.

@@ -411,6 +411,11 @@ void fcuda_f32_to_f16_T(void *dDstHalf, const float *dSrc, int out, int in);
  * [out,in] at H2D by fcuda_f32_to_f16_T (op_N, lda=out). Both compute the same Y. */
 void fcuda_matmul_f16(const void *dWhalf, const float *dX, float *dY, int out, int in, int P, int colMajor);
 
+/* fcuda_matmul_f16_status: fcuda_matmul_f16 that returns 0 on success, else the cuBLAS status of the
+ * failing call (CUBLAS_STATUS_ALLOC_FAILED when the X scratch allocation fails). Used by the V4.1 prefill
+ * panel, which must not publish an unwritten Y. Native-only: no cgo binding calls it today. */
+int fcuda_matmul_f16_status(const void *dWhalf, const float *dX, float *dY, int out, int in, int P, int colMajor);
+
 /* native quantized device GEMM (#485): the weight stays narrow in VRAM (int8 codes / Q4_K
  * super-block bytes) and the GEMM consumes it directly — no dequant-to-f32 round trip, so the
  * VRAM/bandwidth win the quantized format buys is kept. Both are Approx peers of the cpuref

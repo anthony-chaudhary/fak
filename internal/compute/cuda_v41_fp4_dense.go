@@ -7,11 +7,11 @@ package compute
 #include <stdint.h>
 #include <stddef.h>
 #include "cuda_backend.h"
-int fcuda_v41_fp4_native_probe(void);
-int fcuda_v41_fp4_upload_weight(void *dW, const void *hW, size_t nW, void *dS, const void *hS, size_t nS);
-int fcuda_v41_fp4_gemm(const uint8_t *dW, const uint8_t *dWS, float wGlobal, const float *dX, float *dY, uint8_t *dQ, uint8_t *dQS, float *dRS, int M, int N, int K);
-int fcuda_v41_fp4_launch_count(unsigned long long *out);
-int fcuda_v41_fp4_reset_count(void);
+extern int fcuda_v41_fp4_native_probe(void);
+extern int fcuda_v41_fp4_upload_weight(void *dW, const void *hW, size_t nW, void *dS, const void *hS, size_t nS);
+extern int fcuda_v41_fp4_gemm(const uint8_t *dW, const uint8_t *dWS, float wGlobal, const float *dX, float *dY, uint8_t *dQ, uint8_t *dQS, float *dRS, int M, int N, int K);
+extern int fcuda_v41_fp4_launch_count(unsigned long long *out);
+extern int fcuda_v41_fp4_reset_count(void);
 */
 import "C"
 import (
