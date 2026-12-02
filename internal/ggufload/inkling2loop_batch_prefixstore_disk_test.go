@@ -317,3 +317,27 @@ func TestInkling2PrefixStoreDiskFailClosedCorruption(t *testing.T) {
 		}
 	})
 }
+
+// Misses counts lookups that found no entry, so Lookups == Hits + Misses holds across
+// RAM hits, disk reloads, and misses.
+func TestInkling2PrefixStoreMissesCompleteLookups(t *testing.T) {
+	st := &inkling2PrefixStore{capBytes: 1 << 30, minTokens: 4, loopSlots: 4}
+	if got := st.lookup([]int{1, 2, 3, 4, 5}); got != nil {
+		t.Fatal("empty store hit")
+	}
+	ck := richCkpt(4, 8, 4, false, 1.5)
+	st.put(seqTokens(4, 100), ck)
+	if got := st.lookup(append(seqTokens(4, 100), 9)); got == nil {
+		t.Fatal("stored prefix missed")
+	}
+	if got := st.lookup(seqTokens(4, 999)); got != nil {
+		t.Fatal("unrelated prompt hit")
+	}
+	s := st.snapshot()
+	if s.Lookups != 3 || s.Hits != 1 || s.Misses != 2 {
+		t.Fatalf("stats = %+v, want Lookups=3 Hits=1 Misses=2", s)
+	}
+	if s.Lookups != s.Hits+s.Misses {
+		t.Fatalf("Lookups %d != Hits %d + Misses %d", s.Lookups, s.Hits, s.Misses)
+	}
+}

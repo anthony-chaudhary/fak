@@ -43,7 +43,9 @@ type ink2PrefixEntry struct {
 
 // Inkling2PrefixStoreStats counts what the cross-request prefix store did.
 type Inkling2PrefixStoreStats struct {
-	Lookups, Hits    uint64
+	Lookups, Hits uint64
+	// Misses counts lookups that found no entry in RAM or on disk; Lookups == Hits + Misses.
+	Misses           uint64
 	HitTokens        uint64
 	Saves, Evictions uint64
 	Entries          int
@@ -213,6 +215,8 @@ func (st *inkling2PrefixStore) lookup(prompt []int) *ink2PrefixEntry {
 		best.used = st.tick
 		st.stats.Hits++
 		st.stats.HitTokens += uint64(len(best.tokens))
+	} else {
+		st.stats.Misses++
 	}
 	return best
 }

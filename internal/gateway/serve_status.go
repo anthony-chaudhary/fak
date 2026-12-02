@@ -25,6 +25,8 @@ type ServeStatusSnapshot struct {
 	C1LongCtxFallbacksTotal uint64 `json:"c1_long_ctx_fallbacks_total"`
 	LastCohortWidth         int64  `json:"last_cohort_width"`
 	LastChunkSize           int64  `json:"last_chunk_size"`
+	// CheckpointUnavailableTotal counts scalar-lane checkpoints swallowed as unavailable.
+	CheckpointUnavailableTotal uint64 `json:"checkpoint_unavailable_total,omitempty"`
 }
 
 // SetServeStatusProvider installs (or clears with nil) the live serve-status

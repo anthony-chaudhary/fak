@@ -648,3 +648,188 @@ func TestInkling2ServeBatchCloseConcurrentEnqueueRace(t *testing.T) {
 		}
 	}
 }
+
+// contendedSpecEngine is a batch engine under spec with a fake scalar lane and a
+// fake cohort lane. The run worker is not started, so tests drive execute directly.
+func contendedSpecEngine(scalarCalls *int, batchWidths *[]int, contended bool) *inkling2LoopBatchEngine {
+	adm := inkling2Admission{gap: 0, maxWait: time.Millisecond, max: 4, clock: newFakeInkling2Clock()}
+	e := newInkling2LoopBatchEngineWith(func(context.Context, []int, int, map[int]bool, func(int) bool) (agent.Inkling2LoopGeneration, error) {
+		*scalarCalls++
+		return agent.Inkling2LoopGeneration{}, nil
+	}, func(reqs []ggufload.Inkling2LoopBatchRequest) ([]ggufload.Inkling2LoopBatchResult, error) {
+		*batchWidths = append(*batchWidths, len(reqs))
+		return make([]ggufload.Inkling2LoopBatchResult, len(reqs)), nil
+	}, adm, 1024)
+	e.loneCohort = true
+	e.specActive = true
+	e.specContendedCohort = contended
+	return e
+}
+
+func contendedSpecRequest(prompt []int) *inkling2QueuedRequest {
+	return &inkling2QueuedRequest{
+		entered: time.Now(), ctx: context.Background(), prompt: prompt, maxNew: 2,
+		sink: &inkling2RowSink{emit: func(int) bool { return true }},
+		done: make(chan inkling2QueuedResult, 1),
+	}
+}
+
+// (A) spec active with an empty queue: the lone greedy row stays on the spec scalar lane.
+func TestInkling2SpecContendedUncontendedLoneStaysScalar(t *testing.T) {
+	var scalarCalls int
+	var widths []int
+	e := contendedSpecEngine(&scalarCalls, &widths, true)
+	r := contendedSpecRequest([]int{1, 2, 3})
+	e.execute([]*inkling2QueuedRequest{r})
+	if scalarCalls != 1 || len(widths) != 0 {
+		t.Fatalf("uncontended lone under spec: scalar=%d batchWidths=%v, want scalar=1 batch=none", scalarCalls, widths)
+	}
+	if res := <-r.done; res.err != nil {
+		t.Fatalf("scalar result err = %v", res.err)
+	}
+}
+
+// (B) spec active and a second greedy request queued: the lone row runs as a
+// one-row cohort so the queued arrival is served beside it.
+func TestInkling2SpecContendedQueuedRequestRoutesLoneToCohort(t *testing.T) {
+	var scalarCalls int
+	var widths []int
+	e := contendedSpecEngine(&scalarCalls, &widths, true)
+	e.queue <- contendedSpecRequest([]int{4, 5, 6})
+	r := contendedSpecRequest([]int{1, 2, 3})
+	e.execute([]*inkling2QueuedRequest{r})
+	if scalarCalls != 0 || !slices.Equal(widths, []int{1}) {
+		t.Fatalf("contended lone under spec: scalar=%d batchWidths=%v, want scalar=0 batch=[1]", scalarCalls, widths)
+	}
+	if res := <-r.done; res.err != nil || res.gen.Width != 1 {
+		t.Fatalf("cohort result = %+v, want width 1 and no error", res)
+	}
+}
+
+// (C) flag off: the same contended lone row stays on the spec scalar lane.
+func TestInkling2SpecContendedFlagOffKeepsScalar(t *testing.T) {
+	var scalarCalls int
+	var widths []int
+	e := contendedSpecEngine(&scalarCalls, &widths, false)
+	e.queue <- contendedSpecRequest([]int{4, 5, 6})
+	r := contendedSpecRequest([]int{1, 2, 3})
+	e.execute([]*inkling2QueuedRequest{r})
+	if scalarCalls != 1 || len(widths) != 0 {
+		t.Fatalf("flag off under spec: scalar=%d batchWidths=%v, want scalar=1 batch=none", scalarCalls, widths)
+	}
+	if res := <-r.done; res.err != nil {
+		t.Fatalf("scalar result err = %v", res.err)
+	}
+}
+
+// The flag is parsed once from the lookup, with the default a single constant.
+func TestInkling2SpecContendedCohortEnvParse(t *testing.T) {
+	env := func(v string, set bool) func(string) (string, bool) {
+		return func(key string) (string, bool) {
+			if key != inkling2SpecContendedCohortEnv {
+				return "", false
+			}
+			return v, set
+		}
+	}
+	cases := []struct {
+		name string
+		look func(string) (string, bool)
+		want bool
+	}{
+		{"unset keeps default", env("", false), inkling2SpecContendedCohortDefault},
+		{"1 enables", env("1", true), true},
+		{"on enables", env(" ON ", true), true},
+		{"true enables", env("true", true), true},
+		{"0 disables", env("0", true), false},
+		{"off disables", env("off", true), false},
+		{"false disables", env("False", true), false},
+		{"garbage keeps default", env("maybe", true), inkling2SpecContendedCohortDefault},
+		{"nil lookup keeps default", nil, inkling2SpecContendedCohortDefault},
+	}
+	for _, c := range cases {
+		if got := inkling2SpecContendedCohort(c.look); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+	if inkling2SpecContendedCohortDefault {
+		t.Fatal("default must stay off until the GPU witness passes; flip it only then")
+	}
+}
+
+// parityTokens is a deterministic greedy stream for a prompt: the same prompt always
+// yields the same ids, whichever lane serves it.
+func parityTokens(prompt []int, n int) []int {
+	sum := 0
+	for _, p := range prompt {
+		sum += p
+	}
+	out := make([]int, n)
+	for i := range out {
+		out[i] = (sum + 13*i) % 97
+	}
+	return out
+}
+
+// (D) greedy token parity: with spec active and a queued arrival, the same greedy prompt
+// emits identical ids on the spec scalar lane (flag off) and on the one-row cohort (flag
+// on). Both lanes are fakes, so this checks routing and emitted tokens, not GPU numerics.
+func TestInkling2SpecContendedGreedyTokenParity(t *testing.T) {
+	prompt := []int{1, 2, 3}
+	const maxNew = 4
+	want := parityTokens(prompt, maxNew)
+	run := func(contended bool) (tokens []int, scalarCalls int, widths []int) {
+		adm := inkling2Admission{gap: 0, maxWait: time.Millisecond, max: 4, clock: newFakeInkling2Clock()}
+		e := newInkling2LoopBatchEngineWith(func(_ context.Context, p []int, n int, _ map[int]bool, emit func(int) bool) (agent.Inkling2LoopGeneration, error) {
+			scalarCalls++
+			toks := parityTokens(p, n)
+			for _, tok := range toks {
+				if !emit(tok) {
+					break
+				}
+			}
+			return agent.Inkling2LoopGeneration{Generated: len(toks)}, nil
+		}, func(reqs []ggufload.Inkling2LoopBatchRequest) ([]ggufload.Inkling2LoopBatchResult, error) {
+			widths = append(widths, len(reqs))
+			out := make([]ggufload.Inkling2LoopBatchResult, len(reqs))
+			for i, rq := range reqs {
+				toks := parityTokens(rq.Prompt, rq.MaxTokens)
+				for _, tok := range toks {
+					if !rq.Emit(tok) {
+						break
+					}
+				}
+				out[i] = ggufload.Inkling2LoopBatchResult{Generated: len(toks)}
+			}
+			return out, nil
+		}, adm, 1024)
+		e.loneCohort = true
+		e.specActive = true
+		e.specContendedCohort = contended
+		e.queue <- contendedSpecRequest([]int{4, 5, 6})
+		r := &inkling2QueuedRequest{
+			entered: time.Now(), ctx: context.Background(), prompt: prompt, maxNew: maxNew,
+			sink: &inkling2RowSink{emit: func(tok int) bool { tokens = append(tokens, tok); return true }},
+			done: make(chan inkling2QueuedResult, 1),
+		}
+		e.execute([]*inkling2QueuedRequest{r})
+		if res := <-r.done; res.err != nil {
+			t.Fatalf("contended=%v result err = %v", contended, res.err)
+		}
+		return tokens, scalarCalls, widths
+	}
+	onTokens, onScalar, onWidths := run(true)
+	offTokens, offScalar, offWidths := run(false)
+	if onScalar != 0 || !slices.Equal(onWidths, []int{1}) {
+		t.Fatalf("flag on: scalar=%d batchWidths=%v, want scalar=0 batch=[1]", onScalar, onWidths)
+	}
+	if offScalar != 1 || len(offWidths) != 0 {
+		t.Fatalf("flag off: scalar=%d batchWidths=%v, want scalar=1 batch=none", offScalar, offWidths)
+	}
+	if !slices.Equal(offTokens, want) {
+		t.Fatalf("scalar lane tokens = %v, want %v", offTokens, want)
+	}
+	if !slices.Equal(onTokens, offTokens) {
+		t.Fatalf("greedy tokens differ: one-row cohort=%v spec scalar=%v", onTokens, offTokens)
+	}
+}

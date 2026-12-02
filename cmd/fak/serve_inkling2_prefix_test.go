@@ -1145,3 +1145,33 @@ func TestInkling2ParkDiscardCapAndFallbackOnFailure(t *testing.T) {
 		t.Fatalf("host-RAM cap violated: parked=%d hostBytes=%d cap=%d", len(stCap.parked), stCap.hostBytes, stCap.hostCapBytes)
 	}
 }
+
+// A checkpoint the device reports unavailable is swallowed so the row runs cold, and
+// the swallow is counted so the witness can tell it apart from a true miss.
+func TestInkling2ServeCheckpointUnavailableIsCounted(t *testing.T) {
+	eng, opened := inkling2FakeEngine([]int{'x', 'y'})
+	defer eng.Close()
+	realOpen := eng.open
+	eng.open = func() (ggufload.Inkling2LoopSession, error) {
+		session, err := realOpen()
+		if err == nil {
+			session.(*inkling2FakeSession).ckErr = ggufload.ErrInkling2CheckpointUnavailable
+		}
+		return session, err
+	}
+	if got := eng.checkpointUnavailableCount(); got != 0 {
+		t.Fatalf("counter before any request = %d, want 0", got)
+	}
+	gen, _ := inkling2Gen(t, eng, []int{'A', 'a'}, 1)
+	if gen.CachedPromptTokens != 0 {
+		t.Fatalf("row with unavailable checkpoint reported cached=%d, want 0", gen.CachedPromptTokens)
+	}
+	if got := eng.checkpointUnavailableCount(); got != 1 {
+		t.Fatalf("counter after one swallowed checkpoint = %d, want 1", got)
+	}
+	(*opened)[0].ckErr = nil
+	inkling2Gen(t, eng, []int{'B', 'b'}, 1)
+	if got := eng.checkpointUnavailableCount(); got != 1 {
+		t.Fatalf("counter after a clean checkpoint = %d, want still 1", got)
+	}
+}

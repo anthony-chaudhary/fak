@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/agent"
@@ -221,26 +222,29 @@ type Inkling2SlotMemoryStatus = cohortbatch.SlotMemoryStatus
 // inkling2PrefixState holds per-engine ledger and trace state outside the
 // inkling2LoopEngine struct definition in serve_inkling2.go.
 type inkling2PrefixState struct {
-	ledger               *inkling2ByteLedger
-	slotKeys             map[*inkling2PrefixSlot]string
-	nextSlotID           uint64
-	hits                 uint64
-	misses               uint64
-	evictions            uint64
-	lastHitTime          time.Time
-	now                  func() time.Time
-	effectiveSlots       int
-	effectiveLogged      bool
-	trace                bool
-	traceOut             io.Writer
-	parked               []*inkling2ParkedSlot
-	hostCapBytes         int64
-	hostBytes            int64
-	parkIdleAfter        time.Duration
-	parkDiscardAfter     time.Duration
-	parks                uint64
-	parkRestores         uint64
-	parkRestoreFallbacks uint64
+	ledger *inkling2ByteLedger
+	// checkpointUnavailable counts scalar-lane checkpoints ggufload reported as
+	// unavailable; the row still runs cold, so this is the only record of them.
+	checkpointUnavailable atomic.Uint64
+	slotKeys              map[*inkling2PrefixSlot]string
+	nextSlotID            uint64
+	hits                  uint64
+	misses                uint64
+	evictions             uint64
+	lastHitTime           time.Time
+	now                   func() time.Time
+	effectiveSlots        int
+	effectiveLogged       bool
+	trace                 bool
+	traceOut              io.Writer
+	parked                []*inkling2ParkedSlot
+	hostCapBytes          int64
+	hostBytes             int64
+	parkIdleAfter         time.Duration
+	parkDiscardAfter      time.Duration
+	parks                 uint64
+	parkRestores          uint64
+	parkRestoreFallbacks  uint64
 }
 
 type inkling2ParkedSlot struct {
@@ -500,10 +504,18 @@ func (e *inkling2LoopEngine) prefixTrim() {
 	_, _, _ = e.prefixMeter()
 	if st.trace {
 		snap := st.ledger.Snapshot()
-		fmt.Fprintf(st.writer(), "inkling2.prefix effective_slots=%d slots=%d hits=%d misses=%d evictions=%d held_bytes=%d (slot=%d lazy_prefill=%d cohort_arena=%d prefix_store=%d cap=%d)\n",
-			st.effectiveSlots, len(e.cache), st.hits, st.misses, st.evictions,
+		fmt.Fprintf(st.writer(), "inkling2.prefix effective_slots=%d slots=%d hits=%d misses=%d evictions=%d checkpoint_unavailable=%d held_bytes=%d (slot=%d lazy_prefill=%d cohort_arena=%d prefix_store=%d cap=%d)\n",
+			st.effectiveSlots, len(e.cache), st.hits, st.misses, st.evictions, st.checkpointUnavailable.Load(),
 			snap.Total, snap.SlotBytes, snap.LazyPrefillBytes, snap.CohortArenaBytes, snap.PrefixStoreBytes, snap.Cap)
 	}
+}
+
+// checkpointUnavailableCount reads the swallowed-checkpoint counter; safe on a nil engine.
+func (e *inkling2LoopEngine) checkpointUnavailableCount() uint64 {
+	if e == nil {
+		return 0
+	}
+	return e.prefixState().checkpointUnavailable.Load()
 }
 
 func (e *inkling2LoopEngine) runOnWorker(fn func()) bool {

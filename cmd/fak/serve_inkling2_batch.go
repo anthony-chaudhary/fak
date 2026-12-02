@@ -29,6 +29,36 @@ const (
 	inkling2BatchDurationMax    = cohortbatch.MaxDuration
 )
 
+// inkling2SpecContendedCohortDefault is the resolved default for
+// FAK_INKLING2_SPEC_CONTENDED_COHORT. It is off: the greedy-token parity between the
+// one-row cohort and the spec scalar path is covered only by fake engines, and no GPU
+// witness has run. When the default-on path is witnessed, flip it here, not per call
+// site. Once on, it applies to every spec-active backend, not only CUDA.
+const (
+	inkling2SpecContendedCohortEnv     = "FAK_INKLING2_SPEC_CONTENDED_COHORT"
+	inkling2SpecContendedCohortDefault = false
+)
+
+// inkling2SpecContendedCohort resolves FAK_INKLING2_SPEC_CONTENDED_COHORT once at
+// engine construction: 1/on/true enable it, 0/off/false disable it, and an unset or
+// unrecognised value keeps the default.
+func inkling2SpecContendedCohort(lookup func(string) (string, bool)) bool {
+	if lookup == nil {
+		return inkling2SpecContendedCohortDefault
+	}
+	v, ok := lookup(inkling2SpecContendedCohortEnv)
+	if !ok {
+		return inkling2SpecContendedCohortDefault
+	}
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "on", "true":
+		return true
+	case "0", "off", "false":
+		return false
+	}
+	return inkling2SpecContendedCohortDefault
+}
+
 // inkling2ServeBatchEnabled reads the explicit or backend-selected serving mode.
 func inkling2ServeBatchEnabled(lookup func(string) (string, bool)) bool {
 	v, _ := lookup("FAK_INKLING2_SERVE_BATCH")
@@ -320,22 +350,37 @@ type inkling2LoopBatchEngine struct {
 	cohortAutotuneStats func() ggufload.Inkling2CohortAutotuneStats
 	prefixHitWatch      inkling2PrefixHitWatch
 	specActive          bool
-	scalarOpen          inkling2LoopSessionOpener
-	scalarClose         func() error
-	scalarDropSlots     func() error
-	cohortsClose        func()
-	life                sync.Mutex
-	closed              bool
-	quit                chan struct{}
-	done                chan struct{}
-	senders             sync.WaitGroup
-	closeOnce           sync.Once
-	closeErr            error
+	// specContendedCohort routes a lone greedy row under spec to a one-row cohort
+	// while other work waits, so later arrivals can be admitted beside it. Resolved
+	// once in newInkling2LoopBatchEngine; false in newInkling2LoopBatchEngineWith.
+	specContendedCohort bool
+	// checkpointUnavailable reads the scalar lane's swallowed-checkpoint count; nil when unset.
+	checkpointUnavailable func() uint64
+	scalarOpen            inkling2LoopSessionOpener
+	scalarClose           func() error
+	scalarDropSlots       func() error
+	cohortsClose          func()
+	life                  sync.Mutex
+	closed                bool
+	quit                  chan struct{}
+	done                  chan struct{}
+	senders               sync.WaitGroup
+	closeOnce             sync.Once
+	closeErr              error
 }
 
 // Inkling2AutotuneStats captures live cohort/autotune counters from an
 // inkling2LoopBatchEngine.
 type Inkling2AutotuneStats = cohortbatch.AutotuneStats
+
+// CheckpointUnavailableTotal reports checkpoints the scalar lane swallowed as
+// unavailable; zero when the scalar lane is not wired.
+func (e *inkling2LoopBatchEngine) CheckpointUnavailableTotal() uint64 {
+	if e == nil || e.checkpointUnavailable == nil {
+		return 0
+	}
+	return e.checkpointUnavailable()
+}
 
 // AutotuneStats returns a snapshot of the batch engine's autotune counters.
 func (e *inkling2LoopBatchEngine) AutotuneStats() Inkling2AutotuneStats {
@@ -430,6 +475,7 @@ func newInkling2LoopBatchEngine(scalar inkling2ScalarGenerate, model *ggufload.I
 	e := newInkling2LoopBatchEngineWith(scalar, cohorts.Generate, adm, contextTokens)
 	e.initialDecodeHeadroom = ggufload.Inkling2InitialDecodeHeadroom(lookup)
 	e.holBackfillMax = inkling2HoLBackfillMax(lookup)
+	e.specContendedCohort = inkling2SpecContendedCohort(lookup)
 	_, capBytes := inkling2PrefixCacheFromEnv(lookup)
 	e.ledger = newInkling2ByteLedger(capBytes)
 	e.releaseArenas = cohorts.ReleaseArenas
@@ -661,19 +707,33 @@ func (e *inkling2LoopBatchEngine) execute(group []*inkling2QueuedRequest) {
 		}
 	}
 	for _, g := range e.splitGroup(greedy) {
-		e.runGroup(g, &owned)
+		e.runGroup(g, &owned, len(greedy) == 1)
 	}
 }
 
 func (e *inkling2LoopBatchEngine) shouldRunScalarLone(r *inkling2QueuedRequest) bool {
-	if !e.loneCohort || e.specActive {
+	if !e.loneCohort {
 		return true
+	}
+	if e.specActive {
+		// Under spec an uncontended lone greedy row keeps the spec scalar path. With
+		// other work waiting it runs as a one-row cohort, so arrivals behind it are not
+		// serialized behind a whole spec decode.
+		// execute routes only greedy rows here, so the sample and draft checks are defensive.
+		return !(e.specContendedCohort && r.sample == nil && r.draft == nil && e.contended())
 	}
 	if e.fitsMultiRow != nil {
 		pos := ggufload.Inkling2InitialReservePositions(len(r.prompt), r.maxNew, e.initialDecodeHeadroom)
 		return !e.fitsMultiRow(pos)
 	}
 	return false
+}
+
+// contended reports whether other greedy or non-greedy work waits behind the request
+// being executed. The run worker is the only reader of pending and deferred, and
+// len on the queue channel is safe from any goroutine.
+func (e *inkling2LoopBatchEngine) contended() bool {
+	return e.pending != nil || len(e.deferred) > 0 || len(e.queue) > 0
 }
 
 // runScalar serves one row on the serialized engine, beside the weight binding only.
@@ -783,9 +843,11 @@ func (e *inkling2LoopBatchEngine) splitGroup(group []*inkling2QueuedRequest) [][
 // runGroup serves a sub-cohort: one row on the serialized engine, more as a batch. A
 // batch refused for device memory before any row ran is halved and each half served
 // the same way, so memory pressure narrows a cohort down to the serialized engine
-// instead of failing its rows.
-func (e *inkling2LoopBatchEngine) runGroup(group []*inkling2QueuedRequest, owned *[]*inkling2QueuedRequest) {
-	if len(group) == 1 && e.shouldRunScalarLone(group[0]) {
+// instead of failing its rows. decided reports that the caller already applied
+// shouldRunScalarLone to a lone row, so the lone decision is not re-evaluated: contended()
+// can flip between the two reads and split one row across both lanes.
+func (e *inkling2LoopBatchEngine) runGroup(group []*inkling2QueuedRequest, owned *[]*inkling2QueuedRequest, decided bool) {
+	if len(group) == 1 && !decided && e.shouldRunScalarLone(group[0]) {
 		if e.loneCohort && !e.specActive && e.fitsMultiRow != nil {
 			e.c1LongCtxFallbacks.Add(1)
 		}
@@ -818,8 +880,8 @@ func (e *inkling2LoopBatchEngine) runGroup(group []*inkling2QueuedRequest, owned
 		fmt.Fprintf(os.Stderr, "inkling2.split refused width=%d halves=%d+%d\n", len(group), len(group)/2, len(group)-len(group)/2)
 	}
 	half := len(group) / 2
-	e.runGroup(group[:half], owned)
-	e.runGroup(group[half:], owned)
+	e.runGroup(group[:half], owned, false)
+	e.runGroup(group[half:], owned, false)
 }
 
 func (e *inkling2LoopBatchEngine) observePeak(width int) {

@@ -511,6 +511,8 @@ func (e *inkling2LoopEngine) serve(r *inkling2LoopRequest) (res agent.Inkling2Lo
 			sl.ckpt, sl.hasCkpt = append(sl.ckpt[:0], prompt[:n-1]...), true
 			sl.boundary = fakmodel.Inkling2SnapshotBoundary{Kind: fakmodel.Inkling2SnapshotBoundaryTurnEnd, Pos: len(sl.ckpt)}
 		case errors.Is(err, ggufload.ErrInkling2CheckpointUnavailable):
+			// the row still runs cold; the counter keeps the swallowed checkpoint visible
+			e.prefixState().checkpointUnavailable.Add(1)
 			err = nil
 		default:
 			return res, err
@@ -932,11 +934,16 @@ func newServeInkling2GeneratorWithContext(m *ggufload.Inkling2LoopModel, be comp
 	batchEng.shedIdleSlots = scalar.ShedIdleSlots
 	batchEng.slotMemoryStatus = scalar.SlotMemoryStatus
 	batchEng.specActive = spec.Active()
+	batchEng.checkpointUnavailable = scalar.checkpointUnavailableCount
 	if spec.Active() {
 		batchEng.scalarDropSlots = scalar.dropCachedSlots
 	}
+	contended := ""
+	if spec.Active() {
+		contended = fmt.Sprintf("; spec contended cohort=%t", batchEng.specContendedCohort)
+	}
 	return batchEng,
-		fmt.Sprintf("greedy decode%s; cohorts up to %d, admission gap=%s wait=%s%s%s", specSuffix, adm.max, adm.gap, adm.maxWait, prefix, suffix), nil
+		fmt.Sprintf("greedy decode%s; cohorts up to %d, admission gap=%s wait=%s%s%s%s", specSuffix, adm.max, adm.gap, adm.maxWait, prefix, suffix, contended), nil
 }
 
 // newServeInkling2LoopPlanner binds an engine to the chat surface with a config
@@ -1247,6 +1254,7 @@ func newInkling2ServeStatusProvider(modelID string, env ggufload.Inkling2ServeEn
 			snap.C1LongCtxFallbacksTotal = stats.C1LongCtxFallbacksTotal
 			snap.LastCohortWidth = stats.LastCohortWidth
 			snap.LastChunkSize = stats.LastChunkSize
+			snap.CheckpointUnavailableTotal = batchEng.CheckpointUnavailableTotal()
 		}
 		return snap
 	}
