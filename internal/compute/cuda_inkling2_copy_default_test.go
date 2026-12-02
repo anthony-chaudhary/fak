@@ -1,6 +1,7 @@
 package compute
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,15 +17,43 @@ func TestInkling2CopyExpertAsyncUsesMemcpyDefault(t *testing.T) {
 	}
 	src := string(raw)
 
-	const sig = `extern "C" int fcuda_ink2_copy_expert_async(`
+	copyBody, err := extractInkling2CFunctionBody(src, "fcuda_ink2_copy_expert_async")
+	if err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	if !strings.Contains(copyBody, "cudaMemcpyDefault") {
+		t.Fatalf("%s: fcuda_ink2_copy_expert_async must use cudaMemcpyDefault for UVA/P2P expert refill:\n%s", path, copyBody)
+	}
+	if strings.Contains(stripLineComments(copyBody), "cudaMemcpyHostToDevice") {
+		t.Fatalf("%s: fcuda_ink2_copy_expert_async must NOT use cudaMemcpyHostToDevice:\n%s", path, copyBody)
+	}
+
+	ptrBody, err := extractInkling2CFunctionBody(src, "fcuda_ink2_ptr_table_write")
+	if err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	if !strings.Contains(ptrBody, "cudaMemcpyDefault") {
+		t.Fatalf("%s: fcuda_ink2_ptr_table_write must use cudaMemcpyDefault for CUDA 13 UVA safety:\n%s", path, ptrBody)
+	}
+	if strings.Contains(stripLineComments(ptrBody), "cudaMemcpyHostToDevice") {
+		t.Fatalf("%s: fcuda_ink2_ptr_table_write must NOT use cudaMemcpyHostToDevice:\n%s", path, ptrBody)
+	}
+
+	if strings.Contains(stripLineComments(src), "cudaMemcpyHostToDevice") {
+		t.Fatalf("%s: must NOT use cudaMemcpyHostToDevice anywhere in non-comment code", path)
+	}
+}
+
+func extractInkling2CFunctionBody(src, fn string) (string, error) {
+	sig := `extern "C" int ` + fn + `(`
 	start := strings.Index(src, sig)
 	if start < 0 {
-		t.Fatalf("%s: %s not found", path, sig)
+		return "", fmt.Errorf("%s not found", sig)
 	}
 	rest := src[start:]
 	open := strings.IndexByte(rest, '{')
 	if open < 0 {
-		t.Fatalf("%s: opening brace for fcuda_ink2_copy_expert_async not found", path)
+		return "", fmt.Errorf("opening brace for %s not found", fn)
 	}
 	depth := 0
 	end := -1
@@ -43,24 +72,21 @@ func TestInkling2CopyExpertAsyncUsesMemcpyDefault(t *testing.T) {
 		}
 	}
 	if end < 0 {
-		t.Fatalf("%s: closing brace for fcuda_ink2_copy_expert_async not found", path)
+		return "", fmt.Errorf("closing brace for %s not found", fn)
 	}
-	body := rest[:end]
+	return rest[:end], nil
+}
 
-	if !strings.Contains(body, "cudaMemcpyDefault") {
-		t.Fatalf("%s: fcuda_ink2_copy_expert_async must use cudaMemcpyDefault for UVA/P2P expert refill:\n%s", path, body)
-	}
-	// Strip single-line comments before checking for cudaMemcpyHostToDevice so an
-	// explanatory comment mentioning the rejected flag does not trip the guard.
-	var codeOnly strings.Builder
-	for _, line := range strings.Split(body, "\n") {
+// stripLineComments removes single-line comments so an explanatory comment
+// mentioning a rejected flag does not trip the guard.
+func stripLineComments(s string) string {
+	var b strings.Builder
+	for _, line := range strings.Split(s, "\n") {
 		if idx := strings.Index(line, "//"); idx >= 0 {
 			line = line[:idx]
 		}
-		codeOnly.WriteString(line)
-		codeOnly.WriteByte('\n')
+		b.WriteString(line)
+		b.WriteByte('\n')
 	}
-	if strings.Contains(codeOnly.String(), "cudaMemcpyHostToDevice") {
-		t.Fatalf("%s: fcuda_ink2_copy_expert_async must NOT use cudaMemcpyHostToDevice:\n%s", path, body)
-	}
+	return b.String()
 }

@@ -2286,7 +2286,8 @@ extern "C" void fcuda_ink2_ptr_table_free(void *devPtrs) {
 extern "C" int fcuda_ink2_ptr_table_write(void *devPtrs, const void *const *hostPtrs, int nExperts) {
   if (!devPtrs || !hostPtrs || nExperts <= 0) return (int)cudaErrorInvalidValue;
   cudaError_t e = cudaSuccess;
-  FCUDA_TS("h2d_upload", dim3(0, 0), e = cudaMemcpyAsync(devPtrs, hostPtrs, (size_t)nExperts * sizeof(void *), cudaMemcpyHostToDevice, g_stream));
+  // CUDA 13 rejects cudaMemcpyHostToDevice on UVA mapped-host pointers; cudaMemcpyDefault handles host and UVA sources.
+  FCUDA_TS("h2d_upload", dim3(0, 0), e = cudaMemcpyAsync(devPtrs, hostPtrs, (size_t)nExperts * sizeof(void *), cudaMemcpyDefault, g_stream));
   return (int)e;
 }
 
