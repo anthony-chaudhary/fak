@@ -53,6 +53,14 @@ func yieldInKernelPrefillBoundary(ctx context.Context) error {
 func prefillSessionContext(ctx context.Context, s inKernelPrefillSession, ids []int, wantLogits bool) ([]float32, error) {
 	if contextual, ok := s.(inKernelContextPrefillSession); ok {
 		if wantLogits {
+			if reply, offered := offerV41ColdPrefill(ctx, s, ids); offered {
+				if !reply.serial {
+					return reply.logits, reply.err
+				}
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+			}
 			return contextual.PrefillContext(ctx, ids)
 		}
 		return nil, contextual.PrefillNoLogitsContext(ctx, ids)

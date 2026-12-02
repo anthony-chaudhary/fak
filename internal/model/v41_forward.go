@@ -321,6 +321,14 @@ func (m *Model) forwardV41WithHeadMode(ids []int, st *v41ForwardState, lastHeadO
 // The optional capture wrapper observes this whole call, including all deferred
 // trace/device cleanup. The ordinary nil-capture arithmetic body is unchanged.
 func (m *Model) forwardV41WithHeadModeCore(ids []int, st *v41ForwardState, lastHeadOnly, wantLogits bool) (act *Activations, err error) {
+	return m.forwardV41WithHeadModeCoreYield(ids, st, lastHeadOnly, wantLogits, nil)
+}
+
+// forwardV41WithHeadModeCoreYield is the ordinary cold forward with one optional
+// scheduling boundary after each fully completed layer. A nil yield preserves the
+// historical call exactly. Returning false unwinds the ordinary transaction before
+// another session is visited; no layer is ever split across scheduler turns.
+func (m *Model) forwardV41WithHeadModeCoreYield(ids []int, st *v41ForwardState, lastHeadOnly, wantLogits bool, yield func(int) bool) (act *Activations, err error) {
 	if st != nil && st.activeStepRound != nil {
 		return nil, errV41StepRoundState
 	}
@@ -535,6 +543,9 @@ func (m *Model) forwardV41WithHeadModeCore(ids []int, st *v41ForwardState, lastH
 			act.Hidden = append(act.Hidden, hidden)
 		} else if full && l == cfg.NumLayers-1 {
 			act.Hidden = [][]float32{hidden}
+		}
+		if yield != nil && !yield(l) {
+			return nil, errV41ColdCohortStopped
 		}
 	}
 

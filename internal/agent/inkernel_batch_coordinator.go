@@ -118,12 +118,13 @@ func (p *InKernelPlanner) SetCoalesceReadyHookForTest(hook func()) func() {
 }
 
 type InKernelBatchReceipt struct {
-	CohortID      uint64 `json:"cohort_id"`
-	CohortSize    int    `json:"cohort_size"`
-	SharedPanels  int    `json:"shared_panels"`
-	SharedRows    int    `json:"shared_rows,omitempty"`
-	SharedMACs    int64  `json:"shared_macs"`
-	SessionCloses uint32 `json:"session_closes"`
+	ColdPrefillLanes int    `json:"cold_prefill_lanes,omitempty"`
+	CohortID         uint64 `json:"cohort_id"`
+	CohortSize       int    `json:"cohort_size"`
+	SharedPanels     int    `json:"shared_panels"`
+	SharedRows       int    `json:"shared_rows,omitempty"`
+	SharedMACs       int64  `json:"shared_macs"`
+	SessionCloses    uint32 `json:"session_closes"`
 }
 type inKernelCoalesceResult struct {
 	result inKernelGenerateResult

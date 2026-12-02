@@ -36,18 +36,19 @@ func (p *InKernelPlanner) runV41CoalescedGenerate(ctx context.Context, run func(
 }
 
 type inKernelV41RequestState struct {
-	req           *inKernelCoalesceRequest
-	lane          *decodeLane
-	panic         any
-	basePanels    int
-	baseRows      int
-	endPanels     int
-	endRows       int
-	endCloses     uint32
-	peakActive    int
-	participated  bool
-	ended         bool
-	receiptStored bool
+	req              *inKernelCoalesceRequest
+	lane             *decodeLane
+	panic            any
+	basePanels       int
+	baseRows         int
+	endPanels        int
+	endRows          int
+	endCloses        uint32
+	peakActive       int
+	coldPrefillLanes int
+	participated     bool
+	ended            bool
+	receiptStored    bool
 }
 
 type inKernelV41Fatal struct {
@@ -106,7 +107,7 @@ func (p *InKernelPlanner) runV41DecodeCohortCore(cohort []*inKernelCoalesceReque
 		}
 	}
 	receiptFor := func(state *inKernelV41RequestState) InKernelBatchReceipt {
-		receipt := InKernelBatchReceipt{CohortID: cohortID, SessionCloses: state.endCloses}
+		receipt := InKernelBatchReceipt{CohortID: cohortID, SessionCloses: state.endCloses, ColdPrefillLanes: state.coldPrefillLanes}
 		if state.participated {
 			endPanels, endRows := sharedPanels, sharedRows
 			if state.ended {
@@ -155,6 +156,25 @@ func (p *InKernelPlanner) runV41DecodeCohortCore(cohort []*inKernelCoalesceReque
 			selected[index] = state
 		}
 		admitted := make([]*decodeLane, 0, len(requests))
+		accept := func(state *inKernelV41RequestState, lane *decodeLane) {
+			if lane != nil {
+				state.lane = lane
+				lane.ctx = state.req.ctx
+				active = append(active, state)
+				byLane[lane] = state
+				admitted = append(admitted, lane)
+				return
+			}
+			<-state.req.done
+			state.endCloses = joinedCloses
+			if state.panic != nil {
+				setPrimary(state.panic, state)
+			}
+			publish(state)
+		}
+		offerCh := v41ColdOfferChannel(len(selected))
+		var offers []*v41ColdOffer
+		var parked []*inKernelV41RequestState
 		started := 0
 		for _, state := range selected {
 			go func(state *inKernelV41RequestState) {
@@ -179,24 +199,40 @@ func (p *InKernelPlanner) runV41DecodeCohortCore(cohort []*inKernelCoalesceReque
 					}
 				}()
 				runCtx := context.WithValue(request.ctx, inKernelCoalesceContextKey{}, request)
+				if offerCh != nil {
+					runCtx = context.WithValue(runCtx, v41ColdPrefillKey{}, &v41ColdPrefillSlot{offers: offerCh})
+				}
 				out.result, out.err = request.run(runCtx)
 			}(state)
 			started++
-			if lane := <-state.req.prepared; lane != nil {
-				state.lane = lane
-				lane.ctx = state.req.ctx
-				active = append(active, state)
-				byLane[lane] = state
-				admitted = append(admitted, lane)
-			} else {
-				<-state.req.done
-				state.endCloses = joinedCloses
-				if state.panic != nil {
-					setPrimary(state.panic, state)
-					publish(state)
-					break
+			select {
+			case offer := <-offerCh:
+				offers = append(offers, offer)
+				parked = append(parked, state)
+			case lane := <-state.req.prepared:
+				accept(state, lane)
+			}
+			if primary != nil {
+				break
+			}
+		}
+		if len(offers) != 0 {
+			var replies []v41ColdReply
+			if primary == nil {
+				var panicValue any
+				replies, panicValue = resolveV41ColdOffers(offers, p.m.PrefillV41ColdCohort)
+				setPrimary(panicValue, parked[0])
+			}
+			for index, offer := range offers {
+				reply := v41ColdReply{err: errInKernelV41CohortAborted}
+				if primary == nil {
+					reply = replies[index]
+					if !reply.serial && reply.err == nil && len(reply.logits) != 0 {
+						parked[index].coldPrefillLanes = len(offers)
+					}
 				}
-				publish(state)
+				offer.resume <- reply
+				accept(parked[index], <-parked[index].req.prepared)
 			}
 		}
 		if primary != nil {

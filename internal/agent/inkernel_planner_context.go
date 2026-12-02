@@ -529,7 +529,11 @@ func inKernelCohortReceiptClause(r InKernelBatchReceipt) string {
 	if r.CohortID == 0 {
 		return ""
 	}
-	return fmt.Sprintf(" cohort=%d/lanes=%d/panels=%d", r.CohortID, r.CohortSize, r.SharedPanels)
+	clause := fmt.Sprintf(" cohort=%d/lanes=%d/panels=%d", r.CohortID, r.CohortSize, r.SharedPanels)
+	if r.ColdPrefillLanes > 0 {
+		clause += fmt.Sprintf("/cold_prefill_lanes=%d", r.ColdPrefillLanes)
+	}
+	return clause
 }
 
 // kvPrecisionLabel is the kv= value of the execution summary: the realized KV tier,
