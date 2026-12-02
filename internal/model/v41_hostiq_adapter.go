@@ -106,6 +106,16 @@ func hostiqLayerForward(p *hostiq.Pool, mode hostiq.Mode, gate, up, down []hosti
 // (token, slot) pair's activation a is quantized once for down.
 func hostiqLayerForwardScratch(s *hostiqLayerScratch, p *hostiq.Pool, mode hostiq.Mode,
 	gate, up, down []hostiq.Matrix, ids []int32, weights, x []float32, tokens, k int, out []float32) error {
+	return hostiqLayerForwardLimitScratch(s, 0, p, mode, gate, up, down, ids, weights, x, tokens, k, out)
+}
+
+// hostiqLayerForwardLimitScratch is hostiqLayerForwardScratch with the model's
+// swiglu_limit. limit > 0 clamps the gate to limit and the up branch to ±limit before
+// the activation, as the device k_v41q8c_gate_up does. limit <= 0 is no clamp.
+// DS4.1 sets limit = 10. Without the clamp the host and device expert outputs differ
+// whenever a gate or up value exceeds the limit.
+func hostiqLayerForwardLimitScratch(s *hostiqLayerScratch, swigluLimit float32, p *hostiq.Pool, mode hostiq.Mode,
+	gate, up, down []hostiq.Matrix, ids []int32, weights, x []float32, tokens, k int, out []float32) error {
 	if len(gate) == 0 || len(gate) != len(up) || len(gate) != len(down) {
 		return fmt.Errorf("model: hostiq layer needs equal non-empty gate/up/down expert lists (%d/%d/%d)", len(gate), len(up), len(down))
 	}
@@ -143,8 +153,9 @@ func hostiqLayerForwardScratch(s *hostiqLayerScratch, p *hostiq.Pool, mode hosti
 		if err := hostiq.MulMatIDQ8(p, up, ids, s.qx, tokens, k, h2); err != nil {
 			return err
 		}
+		// q8 contract SwiGLU: the device expf definition, with the device clamp first.
 		for i := range h1 {
-			h1[i] = silu(h1[i]) * h2[i]
+			h1[i] = hostiq.SwiGLUClamped(h1[i], h2[i], swigluLimit)
 		}
 		// Each (t, j) pair owns its activation row, so the down pass is one token per pair with k=1.
 		if s.qa, err = hostiq.QuantizeTokens(h1, pairs, ffn); err != nil {
@@ -161,7 +172,8 @@ func hostiqLayerForwardScratch(s *hostiqLayerScratch, p *hostiq.Pool, mode hosti
 			return err
 		}
 		for i := range h1 {
-			h1[i] = silu(h1[i]) * h2[i]
+			g, u := hostiq.ClampSwiGLU(h1[i], h2[i], swigluLimit)
+			h1[i] = silu(g) * u
 		}
 		if err := hostiq.MulMatID(p, mode, down, ids, h1, pairs, 1, r); err != nil {
 			return err

@@ -13,8 +13,9 @@
 // __fdiv_rn, so nvcc cannot contract a multiply into an add (no FMA), matching the CPU
 // build which sets no -mfma. Integer sums are order-independent, so the warp reduction is exact.
 //
-// Not covered by the bit-identity contract: the SwiGLU activation uses device expf (the CPU
-// side uses Go math.Exp); the witness reports its ULP distance separately.
+// The SwiGLU activation uses v41q8c_expf (above), the same operations as hostiq.SwiGLU on the CPU,
+// so expert outputs are bit-identical. Unwitnessed on GPU until built with nvcc (no nvcc on the
+// lane workstation); the Go/C side is pinned by swiglu_q8c_test.go.
 //
 // Layout (all device pointers, caller-owned scratch):
 //   activations  f32 [T][cols]; q8 scale f32 [T*nblk]; q8 quants i8 [T*nblk*256].
@@ -27,6 +28,35 @@
 #define V41Q8C_IQ2XS 1
 #define V41Q8C_IQ1M 2
 #define V41Q8C_MAX_K 8
+
+// q8c expf (bit-identical to hostiq.SwiGLU / q8c_expf in internal/compute/hostiq): range
+// reduction n = rintf(x*log2e), r = x - n*ln2 (hi/lo split), degree-7 Horner in f32 with
+// __fmul_rn/__fadd_rn (no FMA), then exact scaling by 2^n. Domain (-87, 88); saturates outside.
+__device__ static __forceinline__ float v41q8c_expf(float x) {
+  if (x != x) return x;
+  if (x >= 88.0f) return __int_as_float(0x7f800000);
+  if (x <= -87.0f) return 0.f;
+  const float n = rintf(__fmul_rn(x, 1.44269504f));
+  float r = __fsub_rn(x, __fmul_rn(n, 0.693145751953125f));
+  r = __fsub_rn(r, __fmul_rn(n, 1.42860682e-6f));
+  float p = 1.98412698e-4f;
+  p = __fadd_rn(__fmul_rn(p, r), 1.38888889e-3f);
+  p = __fadd_rn(__fmul_rn(p, r), 8.33333333e-3f);
+  p = __fadd_rn(__fmul_rn(p, r), 4.16666667e-2f);
+  p = __fadd_rn(__fmul_rn(p, r), 1.66666667e-1f);
+  p = __fadd_rn(__fmul_rn(p, r), 0.5f);
+  p = __fadd_rn(__fmul_rn(p, r), 1.f);
+  p = __fadd_rn(__fmul_rn(p, r), 1.f);
+  const int ni = (int)n;
+  const int e1 = ni / 2, e2 = ni - e1;
+  const float s1 = __int_as_float((e1 + 127) << 23), s2 = __int_as_float((e2 + 127) << 23);
+  return __fmul_rn(__fmul_rn(p, s1), s2);
+}
+
+// Little-endian u32 from a 2-byte-aligned address: two aligned 16-bit loads.
+__device__ static __forceinline__ unsigned v41f_u32e(const unsigned char *p) {
+  return (unsigned)(*(const unsigned short *)p) | ((unsigned)(*(const unsigned short *)(p + 2)) << 16);
+}
 
 __device__ static __forceinline__ int v41q8c_block_bytes(int fmt) {
   return fmt == V41Q8C_IQ2XXS ? 66 : (fmt == V41Q8C_IQ2XS ? 74 : 56);
@@ -220,7 +250,7 @@ __global__ void k_v41q8c_gate_up(int fmt, const unsigned char *__restrict__ Wg, 
     g = fminf(g, swiglu_limit);
     u = fminf(fmaxf(u, -swiglu_limit), swiglu_limit);
   }
-  if (lane == 0) H[(size_t)tk * ff + o] = __fmul_rn(__fdiv_rn(g, __fadd_rn(1.f, expf(-g))), u);
+  if (lane == 0) H[(size_t)tk * ff + o] = __fmul_rn(__fdiv_rn(g, __fadd_rn(1.f, v41q8c_expf(-g))), u);
 }
 
 // Down projection of all K picks with the weighted sum in fixed k order.
@@ -245,6 +275,266 @@ __global__ void k_v41q8c_down(int fmt, const unsigned char *__restrict__ Wd, siz
   if (lane == 0) out[(size_t)t * hidden + o] = acc;
 }
 
+
+// ---------------------------------------------------------------------------------------------
+// ds41-device-q8-speed-20261202: batched fast path (default fcuda_v41q8c_mmid). The v1 kernels
+// above stay as the witness baseline (fcuda_v41q8c_mmid_ref); both use the same float order, so
+// they agree bit for bit. Lane b owns whole 256-value block b (nb <= 32). Integer dots use __dp4a
+// on q8 activations staged in shared memory; signs are applied with a per-sign 64-bit byte-mask
+// table and __vsub4 (negation of each byte), IQ1 weights unpack with a mask and __vsub4; weight
+// rows are staged per warp with 8-byte coalesced loads; IQ grid and sign tables live in shared
+// memory per format; block terms are added in block order by shuffle.
+
+#define V41F_RPW 4          // rows per warp per block: block covers 8 warps * 4 rows = 32 output rows
+#define V41F_MAXNB 32       // nb <= 32 so one lane owns one block
+#define V41F_QSTRIDE 260    // smem bytes per q8 block: 256 quants + 4 pad (conflict-free word reads)
+#define V41F_ROWMAX (32 * 74)
+
+// Byte-mask for a 7-bit IQ2 sign index: the 8-bit pattern ks = ksigns[idx] makes byte j 0xff
+// exactly when bit j of ks is set. Low 32 bits cover bytes 0..3, high 32 bits cover bytes 4..7.
+__host__ __device__ static __forceinline__ unsigned long long v41f_signmask(unsigned ks) {
+  unsigned long long lo = 0ull, hi = 0ull;
+  for (int j = 0; j < 4; ++j) {
+    if ((ks >> j) & 1u) lo |= 0xffull << (8 * j);
+    if ((ks >> (j + 4)) & 1u) hi |= 0xffull << (8 * j);
+  }
+  return lo | (hi << 32);
+}
+
+// Contract float term of one block. Integer sums are exact; the float expression matches v41q8c_row_dot.
+template <int FMT>
+__device__ static __forceinline__ float v41f_block_term(const unsigned char *blk, const unsigned char *sq, float ad,
+                                                        const unsigned long long *g64,
+                                                        const unsigned long long *smask,
+                                                        const unsigned int *g32) {
+  if (FMT == V41Q8C_IQ2XXS) {
+    const float dw = v41q8c_f16(blk);
+    const unsigned char *qs = blk + 2;  // even offset: 2-byte loads are aligned
+    int isum = 0;
+#pragma unroll
+    for (int ib32 = 0; ib32 < 8; ++ib32) {
+      const unsigned aux0 = v41f_u32e(qs + 8 * ib32);
+      const unsigned aux1 = v41f_u32e(qs + 8 * ib32 + 4);
+      int sub = 0;
+#pragma unroll
+      for (int l = 0; l < 4; ++l) {
+        const unsigned long long gv = g64[(aux0 >> (8 * l)) & 0xffu];
+        const unsigned long long sm = smask[(aux1 >> (7 * l)) & 127u];
+        const int *qw = (const int *)(sq + ib32 * 32 + l * 8);
+        const unsigned slo = (unsigned)sm, shi = (unsigned)(sm >> 32);
+        sub = __dp4a((int)__vsub4((unsigned)gv ^ slo, slo), qw[0], sub);
+        sub = __dp4a((int)__vsub4((unsigned)(gv >> 32) ^ shi, shi), qw[1], sub);
+      }
+      isum += (int)(2u * (aux1 >> 28) + 1u) * sub;
+    }
+    return __fmul_rn(__fmul_rn(__fmul_rn(dw, ad), 0.125f), (float)isum);
+  } else if (FMT == V41Q8C_IQ2XS) {
+    const float dw = v41q8c_f16(blk);
+    int isum = 0;
+#pragma unroll
+    for (int ib32 = 0; ib32 < 8; ++ib32) {
+      const unsigned sc = blk[66 + ib32];
+#pragma unroll
+      for (int l = 0; l < 4; ++l) {
+        const unsigned qv = v41q8c_u16(blk + 2 + 2 * (4 * ib32 + l));
+        const unsigned long long gv = g64[qv & 511u];
+        const unsigned long long sm = smask[qv >> 9];
+        const int wgt = (l < 2) ? (2 * (int)(sc & 0x0fu) + 1) : (2 * (int)(sc >> 4) + 1);
+        const int *qw = (const int *)(sq + ib32 * 32 + l * 8);
+        const unsigned slo = (unsigned)sm, shi = (unsigned)(sm >> 32);
+        int sub = __dp4a((int)__vsub4((unsigned)gv ^ slo, slo), qw[0], 0);
+        sub = __dp4a((int)__vsub4((unsigned)(gv >> 32) ^ shi, shi), qw[1], sub);
+        isum += wgt * sub;
+      }
+    }
+    return __fmul_rn(__fmul_rn(__fmul_rn(dw, ad), 0.125f), (float)isum);
+  } else {
+    const unsigned sc0 = v41q8c_u16(blk + 48), sc1 = v41q8c_u16(blk + 50);
+    const unsigned sc2 = v41q8c_u16(blk + 52), sc3 = v41q8c_u16(blk + 54);
+    const unsigned scaleBits = (sc0 >> 12) | ((sc1 >> 8) & 0x00f0u) | ((sc2 >> 4) & 0x0f00u) | (sc3 & 0xf000u);
+    const float dw = __half2float(__ushort_as_half((unsigned short)scaleBits));
+    int isum1 = 0, isum2 = 0;
+#pragma unroll
+    for (int ib32 = 0; ib32 < 8; ++ib32) {
+      const unsigned scw = (ib32 >> 1) == 0 ? sc0 : ((ib32 >> 1) == 1 ? sc1 : ((ib32 >> 1) == 2 ? sc2 : sc3));
+#pragma unroll
+      for (int l = 0; l < 4; ++l) {
+        const unsigned shift = 6u * (ib32 & 1) + 3u * (l >> 1);
+        const int wsel = 2 * (int)((scw >> shift) & 7u) + 1;
+        const unsigned hb = (l < 2) ? blk[32 + 2 * ib32] : blk[32 + 2 * ib32 + 1];
+        const unsigned index = (unsigned)blk[4 * ib32 + l] | ((hb << ((l & 1) == 0 ? 8u : 4u)) & 0x700u);
+        const int dsign = (hb & ((l & 1) == 0 ? 0x08u : 0x80u)) ? -1 : 1;
+        const unsigned gw = g32[index];
+        // Nibble j (value+1 in {0,1,2}) sits at bits 8*(j&3) + 4*(j>>2): masking gives one value per byte.
+        const int w0 = (int)__vsub4(gw & 0x0f0f0f0fu, 0x01010101u);
+        const int w1 = (int)__vsub4((gw >> 4) & 0x0f0f0f0fu, 0x01010101u);
+        const int *qw = (const int *)(sq + ib32 * 32 + l * 8);
+        const int g = __dp4a(w1, qw[1], __dp4a(w0, qw[0], 0));
+        const int qsum = __dp4a(0x01010101, qw[1], __dp4a(0x01010101, qw[0], 0));
+        isum1 += wsel * g;
+        isum2 += wsel * dsign * qsum;
+      }
+    }
+    return __fmul_rn(__fmul_rn(dw, ad), __fadd_rn((float)isum1, __fmul_rn(0.125f, (float)isum2)));
+  }
+}
+
+// One row dot: lane b computes block b's term; terms are added in block order (v1 float order).
+template <int FMT>
+__device__ static __forceinline__ float v41f_row_dot(const unsigned char *rowb, int nb, const float *sqd,
+                                                     const unsigned char *sq, const unsigned long long *g64,
+                                                     const unsigned long long *smask, const unsigned int *g32) {
+  const int lane = threadIdx.x & 31;
+  float term = 0.f;
+  if (lane < nb)
+    term = v41f_block_term<FMT>(rowb + lane * v41q8c_block_bytes(FMT), sq + lane * V41F_QSTRIDE, sqd[lane], g64,
+                                smask, g32);
+  float acc = 0.f;
+  for (int b = 0; b < nb; ++b) acc = __fadd_rn(acc, __shfl_sync(0xffffffffu, term, b));
+  return acc;
+}
+
+// Coalesced stage of one weight row into the warp's shared buffer. The 8-byte path issues every
+// load before the first store (a row costs about one memory latency); it needs 8-byte alignment,
+// which holds for DS4.1 rows (block bytes are even and nb*bb is a multiple of 8 at these shapes).
+__device__ static __forceinline__ void v41f_stage_row(const unsigned char *g, int nbytes, unsigned char *dst, int lane) {
+  if ((((uintptr_t)g | (uintptr_t)dst) & 7u) == 0 && (nbytes & 7) == 0) {
+    const uint2 *s = (const uint2 *)g;
+    uint2 *d = (uint2 *)dst;
+    const int n = nbytes >> 3;
+    uint2 v[10];  // ceil(V41F_ROWMAX / 8 / 32) = 10
+#pragma unroll
+    for (int j = 0; j < 10; ++j) {
+      const int i = lane + 32 * j;
+      if (i < n) v[j] = s[i];
+    }
+#pragma unroll
+    for (int j = 0; j < 10; ++j) {
+      const int i = lane + 32 * j;
+      if (i < n) d[i] = v[j];
+    }
+    return;
+  }
+  const unsigned short *s = (const unsigned short *)g;
+  unsigned short *d = (unsigned short *)dst;
+  for (int i = lane; i < (nbytes >> 1); i += 32) d[i] = s[i];
+}
+
+// Stage nb q8 blocks (block-major quants, one scale per block) for one token into shared memory.
+__device__ static __forceinline__ void v41f_stage_q8(const float *QD, const signed char *QQ, int nb, unsigned char *sq,
+                                                     float *sqd, int tid) {
+  const int *src = (const int *)QQ;
+  for (int w = tid; w < nb * 64; w += blockDim.x) {
+    const int b = w >> 6, i = w & 63;
+    *(int *)(sq + b * V41F_QSTRIDE + 4 * i) = src[w];
+  }
+  for (int b = tid; b < nb; b += blockDim.x) sqd[b] = QD[b];
+}
+
+template <int FMT>
+__device__ static __forceinline__ void v41f_load_tables(unsigned long long *g64, unsigned long long *smask,
+                                                        unsigned int *g32, int tid) {
+  if (FMT == V41Q8C_IQ2XXS)
+    for (int i = tid; i < 256; i += blockDim.x) g64[i] = fcuda_iq2xxs_grid[i];
+  if (FMT == V41Q8C_IQ2XS)
+    for (int i = tid; i < 512; i += blockDim.x) g64[i] = fcuda_iq2xs_grid[i];
+  if (FMT == V41Q8C_IQ1M)
+    for (int i = tid; i < 2048; i += blockDim.x) g32[i] = fcuda_iq1s_grid_gpu[i];
+  if (FMT != V41Q8C_IQ1M)
+    for (int i = tid; i < 128; i += blockDim.x) smask[i] = v41f_signmask(fcuda_ksigns_iq2xs[i]);
+}
+
+// Gate and up for all K picks and T rows in one launch, fused with SwiGLU.
+// grid = (ceil(ff/32), K, T), block = 256 (8 warps). Warp w owns rows (bx*RPW + r)*8 + w.
+template <int FMT>
+__global__ void __launch_bounds__(256) k_v41f_gate_up(const unsigned char *__restrict__ Wg,
+                                                      const unsigned char *__restrict__ Wu, size_t estride, int ff,
+                                                      int nb, int K, int n_expert, const int *__restrict__ ids,
+                                                      const float *__restrict__ QD, const signed char *__restrict__ QQ,
+                                                      float swiglu_limit, float *__restrict__ H) {
+  __shared__ unsigned long long s_g64[FMT == V41Q8C_IQ2XS ? 512 : (FMT == V41Q8C_IQ2XXS ? 256 : 1)];
+  __shared__ unsigned long long s_smask[128];
+  __shared__ unsigned int s_g32[FMT == V41Q8C_IQ1M ? 2048 : 1];
+  __shared__ __align__(16) unsigned char s_q[V41F_MAXNB * V41F_QSTRIDE];
+  __shared__ float s_qd[V41F_MAXNB];
+  __shared__ __align__(8) unsigned char s_row[8][V41F_ROWMAX];
+  const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
+  const int k = blockIdx.y, t = blockIdx.z, tk = t * K + k;
+  const int bb = v41q8c_block_bytes(FMT);
+  v41f_load_tables<FMT>(s_g64, s_smask, s_g32, tid);
+  v41f_stage_q8(QD + (size_t)t * nb, QQ + (size_t)t * nb * 256, nb, s_q, s_qd, tid);
+  __syncthreads();
+  const size_t e = (size_t)(unsigned)ids[tk];
+  const bool valid = e < (size_t)n_expert;  // router id out of range: H is zeroed, no weight address formed
+  const size_t row_bytes = (size_t)nb * bb;
+#pragma unroll
+  for (int r = 0; r < V41F_RPW; ++r) {
+    const int o = (blockIdx.x * V41F_RPW + r) * 8 + warp;
+    if (o >= ff) continue;
+    if (!valid) {
+      if (lane == 0) H[(size_t)tk * ff + o] = 0.f;
+      continue;
+    }
+    v41f_stage_row(Wg + e * estride + (size_t)o * row_bytes, (int)row_bytes, s_row[warp], lane);
+    __syncwarp();
+    float g = v41f_row_dot<FMT>(s_row[warp], nb, s_qd, s_q, s_g64, s_smask, s_g32);
+    __syncwarp();
+    v41f_stage_row(Wu + e * estride + (size_t)o * row_bytes, (int)row_bytes, s_row[warp], lane);
+    __syncwarp();
+    float u = v41f_row_dot<FMT>(s_row[warp], nb, s_qd, s_q, s_g64, s_smask, s_g32);
+    __syncwarp();
+    if (swiglu_limit > 0.f) {
+      g = fminf(g, swiglu_limit);
+      u = fminf(fmaxf(u, -swiglu_limit), swiglu_limit);
+    }
+    if (lane == 0) H[(size_t)tk * ff + o] = __fmul_rn(__fdiv_rn(g, __fadd_rn(1.f, v41q8c_expf(-g))), u);
+  }
+}
+
+// Down projection for all K picks with the k-ordered weighted sum, one launch per layer.
+// grid = (ceil(hidden/32), T), block = 256. Picks are staged one at a time into shared memory.
+template <int FMT>
+__global__ void __launch_bounds__(256) k_v41f_down(const unsigned char *__restrict__ Wd, size_t estride, int hidden,
+                                                   int nbf, int K, int n_expert, const int *__restrict__ ids,
+                                                   const float *__restrict__ pw, const float *__restrict__ HQD,
+                                                   const signed char *__restrict__ HQQ, float *__restrict__ out) {
+  __shared__ unsigned long long s_g64[FMT == V41Q8C_IQ2XS ? 512 : (FMT == V41Q8C_IQ2XXS ? 256 : 1)];
+  __shared__ unsigned long long s_smask[128];
+  __shared__ unsigned int s_g32[FMT == V41Q8C_IQ1M ? 2048 : 1];
+  __shared__ __align__(16) unsigned char s_q[V41F_MAXNB * V41F_QSTRIDE];
+  __shared__ float s_qd[V41F_MAXNB];
+  __shared__ __align__(8) unsigned char s_row[8][V41F_ROWMAX];
+  const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
+  const int t = blockIdx.y;
+  const int bb = v41q8c_block_bytes(FMT);
+  v41f_load_tables<FMT>(s_g64, s_smask, s_g32, tid);
+  float acc[V41F_RPW] = {0.f, 0.f, 0.f, 0.f};
+  const size_t row_bytes = (size_t)nbf * bb;
+  for (int k = 0; k < K; ++k) {
+    const int tk = t * K + k;
+    const size_t e = (size_t)(unsigned)ids[tk];
+    const bool valid = e < (size_t)n_expert;  // block-uniform: an invalid pick adds nothing
+    __syncthreads();
+    if (valid) v41f_stage_q8(HQD + (size_t)tk * nbf, HQQ + (size_t)tk * nbf * 256, nbf, s_q, s_qd, tid);
+    __syncthreads();
+    if (!valid) continue;
+#pragma unroll
+    for (int r = 0; r < V41F_RPW; ++r) {
+      const int o = (blockIdx.x * V41F_RPW + r) * 8 + warp;
+      if (o >= hidden) continue;
+      v41f_stage_row(Wd + e * estride + (size_t)o * row_bytes, (int)row_bytes, s_row[warp], lane);
+      __syncwarp();
+      const float dot = v41f_row_dot<FMT>(s_row[warp], nbf, s_qd, s_q, s_g64, s_smask, s_g32);
+      __syncwarp();
+      acc[r] = __fadd_rn(acc[r], __fmul_rn(pw[tk], dot));
+    }
+  }
+#pragma unroll
+  for (int r = 0; r < V41F_RPW; ++r) {
+    const int o = (blockIdx.x * V41F_RPW + r) * 8 + warp;
+    if (o < hidden && lane == 0) out[(size_t)t * hidden + o] = acc[r];
+  }
+}
 // Host entry points. All launches go to g_stream with no host synchronization. Returns 0 on
 // success, 1 for invalid geometry, otherwise the cudaError_t of the failing launch.
 extern "C" int fcuda_v41q8c_quantize(const float *dX, int nblk, float *dQD, signed char *dQQ) {
@@ -269,7 +559,7 @@ extern "C" int fcuda_v41q8c_rowdot(int fmt, const uint8_t *dW, int nb, int rows,
 //   dScratchQD/QQ: q8 of dX, sized T*(hidden/256) scales and T*hidden quants.
 //   dH [T*K*ff] f32; dHQD/dHQQ: q8 of H, sized T*K*(ff/256) and T*K*ff.
 //   dOut [T*hidden] f32. Three launches, no synchronization between them.
-extern "C" int fcuda_v41q8c_mmid(int fmt, const uint8_t *dWg, const uint8_t *dWu, const uint8_t *dWd,
+extern "C" int fcuda_v41q8c_mmid_ref(int fmt, const uint8_t *dWg, const uint8_t *dWu, const uint8_t *dWd,
                                  size_t estride_gu, size_t estride_d, int hidden, int ff, int K, int T, int n_expert,
                                  const float *dX, const int *dIds, const float *dPW, float swiglu_limit,
                                  float *dScratchQD, signed char *dScratchQQ, float *dH, float *dHQD,
@@ -290,5 +580,46 @@ extern "C" int fcuda_v41q8c_mmid(int fmt, const uint8_t *dWg, const uint8_t *dWu
   FCUDA_TS("k_v41q8c_down", dim3((hidden + 7) / 8, T),
            k_v41q8c_down<<<dim3((hidden + 7) / 8, T), 256, 0, g_stream>>>(fmt, dWd, estride_d, hidden, nbf, K,
                                                                           n_expert, dIds, dPW, dHQD, dHQQ, dOut));
+  return (int)cudaGetLastError();
+}
+
+// Fast batched routed layer (default entry, same contract and arguments as fcuda_v41q8c_mmid_ref).
+extern "C" int fcuda_v41q8c_mmid(int fmt, const uint8_t *dWg, const uint8_t *dWu, const uint8_t *dWd,
+                                 size_t estride_gu, size_t estride_d, int hidden, int ff, int K, int T, int n_expert,
+                                 const float *dX, const int *dIds, const float *dPW, float swiglu_limit,
+                                 float *dScratchQD, signed char *dScratchQQ, float *dH, float *dHQD,
+                                 signed char *dHQQ, float *dOut) {
+  if (fmt < 0 || fmt > V41Q8C_IQ1M || hidden <= 0 || ff <= 0 || (hidden % 256) || (ff % 256)) return 1;
+  if (K < 1 || K > V41Q8C_MAX_K || T < 1 || T > 65535 || n_expert < 1) return 1;
+  // Stage-row fallback copies 2-byte units, so expert strides must keep 2-byte alignment.
+  if ((estride_gu & 1) || (estride_d & 1)) return 1;
+  const int nb = hidden / 256, nbf = ff / 256;
+  if (nb > V41F_MAXNB || nbf > V41F_MAXNB) return 1;
+  int rc = fcuda_v41q8c_quantize(dX, T * nb, dScratchQD, dScratchQQ);
+  if (rc) return rc;
+  const dim3 gu_grid((ff + V41F_RPW * 8 - 1) / (V41F_RPW * 8), K, T);
+  if (fmt == V41Q8C_IQ2XXS)
+    k_v41f_gate_up<V41Q8C_IQ2XXS><<<gu_grid, 256, 0, g_stream>>>(dWg, dWu, estride_gu, ff, nb, K, n_expert, dIds,
+                                                                 dScratchQD, dScratchQQ, swiglu_limit, dH);
+  else if (fmt == V41Q8C_IQ2XS)
+    k_v41f_gate_up<V41Q8C_IQ2XS><<<gu_grid, 256, 0, g_stream>>>(dWg, dWu, estride_gu, ff, nb, K, n_expert, dIds,
+                                                                dScratchQD, dScratchQQ, swiglu_limit, dH);
+  else
+    k_v41f_gate_up<V41Q8C_IQ1M><<<gu_grid, 256, 0, g_stream>>>(dWg, dWu, estride_gu, ff, nb, K, n_expert, dIds,
+                                                               dScratchQD, dScratchQQ, swiglu_limit, dH);
+  rc = (int)cudaGetLastError();
+  if (rc) return rc;
+  rc = fcuda_v41q8c_quantize(dH, T * K * nbf, dHQD, dHQQ);
+  if (rc) return rc;
+  const dim3 d_grid((hidden + V41F_RPW * 8 - 1) / (V41F_RPW * 8), T);
+  if (fmt == V41Q8C_IQ2XXS)
+    k_v41f_down<V41Q8C_IQ2XXS><<<d_grid, 256, 0, g_stream>>>(dWd, estride_d, hidden, nbf, K, n_expert, dIds, dPW,
+                                                             dHQD, dHQQ, dOut);
+  else if (fmt == V41Q8C_IQ2XS)
+    k_v41f_down<V41Q8C_IQ2XS><<<d_grid, 256, 0, g_stream>>>(dWd, estride_d, hidden, nbf, K, n_expert, dIds, dPW,
+                                                            dHQD, dHQQ, dOut);
+  else
+    k_v41f_down<V41Q8C_IQ1M><<<d_grid, 256, 0, g_stream>>>(dWd, estride_d, hidden, nbf, K, n_expert, dIds, dPW,
+                                                           dHQD, dHQQ, dOut);
   return (int)cudaGetLastError();
 }

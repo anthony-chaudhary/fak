@@ -26,6 +26,8 @@ func init() {
 	)
 	// FAK_HOSTIQ_SCALAR=1 forces the scalar C path.
 	haveAVX2 = C.hostiq_have_avx2() == 1 && os.Getenv("FAK_HOSTIQ_SCALAR") != "1"
+	// FAK_HOSTIQ_NOVNNI=1 keeps the AVX2 kernels even when VNNI is present.
+	haveVNNI = haveAVX2 && C.hostiq_have_avx512vnni() == 1 && os.Getenv("FAK_HOSTIQ_NOVNNI") != "1"
 }
 
 // runExact writes out[o-lo] = dot(row o, x) for o in [lo, hi), with f32 activations.
@@ -38,15 +40,16 @@ func runExact(m *Matrix, x []float32, lo, hi int, out []float32, avx bool) {
 		C.int64_t(lo), C.int64_t(hi), (*C.float)(unsafe.Pointer(&out[0])))
 }
 
-// runQ8K writes out[o-lo] = dot(row o, q) for o in [lo, hi), with q8_K activations.
-func runQ8K(m *Matrix, q []Q8KBlock, lo, hi int, out []float32, avx bool) {
+// runQ8KISA writes out[o-lo] = dot(row o, q) for o in [lo, hi), with q8_K activations,
+// at instruction level isa (isaScalar, isaAVX2 or isaVNNI). Every level gives the same bits.
+func runQ8KISA(m *Matrix, q []Q8KBlock, lo, hi int, out []float32, isa int) {
 	if hi <= lo {
 		return
 	}
 	raw := m.Raw
 	rb := m.RowBytes()
 	nb := m.Cols / BlockWeights
-	C.hostiq_q8k_rows(C.int(m.Format), boolInt(avx), (*C.uint8_t)(unsafe.Pointer(&raw[0])), C.int64_t(rb),
+	C.hostiq_q8k_rows_isa(C.int(m.Format), C.int(isa), (*C.uint8_t)(unsafe.Pointer(&raw[0])), C.int64_t(rb),
 		C.int64_t(nb), (*C.hostiq_q8k)(unsafe.Pointer(&q[0])), C.int64_t(lo), C.int64_t(hi),
 		(*C.float)(unsafe.Pointer(&out[0])))
 }
@@ -57,3 +60,9 @@ func boolInt(b bool) C.int {
 	}
 	return 0
 }
+
+// cQ8CExpf and cQ8CSwiGLU run the C q8c expf and SwiGLU, for the bit-identity test
+// against q8cExpf and SwiGLU in swiglu_q8c.go.
+func cQ8CExpf(x float32) float32 { return float32(C.hostiq_q8c_expf(C.float(x))) }
+
+func cQ8CSwiGLU(g, u float32) float32 { return float32(C.hostiq_q8c_swiglu(C.float(g), C.float(u))) }

@@ -49,6 +49,19 @@ func avxModes() []bool {
 	return []bool{false}
 }
 
+// isaModes lists the q8_K instruction levels to exercise: scalar, AVX2 and VNNI as the
+// CPU has them. Every level must return the reference bits.
+func isaModes() []int {
+	modes := []int{isaScalar}
+	if HaveAVX2() {
+		modes = append(modes, isaAVX2)
+	}
+	if HaveVNNI() {
+		modes = append(modes, isaVNNI)
+	}
+	return modes
+}
+
 func sameBits(a, b float32) bool { return math.Float32bits(a) == math.Float32bits(b) }
 
 func TestExactRowsMatchReferenceBitForBit(t *testing.T) {
@@ -98,13 +111,13 @@ func TestQ8KRowsMatchReference(t *testing.T) {
 			t.Fatal(err)
 		}
 		rb := m.RowBytes()
-		for _, avx := range avxModes() {
+		for _, isa := range isaModes() {
 			out := make([]float32, rows)
-			runQ8K(&m, q, 0, rows, out, avx)
+			runQ8KISA(&m, q, 0, rows, out, isa)
 			for o := 0; o < rows; o++ {
 				want := RefQ8KRow(f, m.Raw[o*rb:(o+1)*rb], q)
 				if !sameBits(out[o], want) {
-					t.Fatalf("%s avx=%v row %d: got %v want %v", f, avx, o, out[o], want)
+					t.Fatalf("%s isa=%d row %d: got %v want %v", f, isa, o, out[o], want)
 				}
 			}
 		}

@@ -22,6 +22,7 @@ package hostiq
 import (
 	"fmt"
 	"math"
+	"os"
 )
 
 // BlockWeights is the number of weights in one GGUF super-block and in one q8_K block.
@@ -113,6 +114,46 @@ var haveAVX2 bool
 
 // HaveAVX2 reports whether the AVX2 kernels are in use.
 func HaveAVX2() bool { return haveAVX2 }
+
+// haveVNNI is set once at init by kernels_cgo.go: the AVX-512 VNNI q8_K kernels.
+var haveVNNI bool
+
+// HaveVNNI reports whether the AVX-512 VNNI kernels are in use.
+func HaveVNNI() bool { return haveVNNI }
+
+// Instruction levels for the q8_K kernels. They match HOSTIQ_ISA_* in hostiq.h.
+const (
+	isaScalar = 0
+	isaAVX2   = 1
+	isaVNNI   = 2
+)
+
+// bestISA is the highest instruction level in use.
+func bestISA() int {
+	if haveVNNI {
+		return isaVNNI
+	}
+	if haveAVX2 {
+		return isaAVX2
+	}
+	return isaScalar
+}
+
+// iq2VNNI is set by FAK_HOSTIQ_IQ2_VNNI=1 and sends the IQ2 families to the VNNI
+// kernels. Off by default: on the Zen5 workstation the AVX2 whole-sub-block kernels
+// are faster for IQ2_XXS and IQ2_XS, while IQ1_M is faster with VNNI.
+var iq2VNNI = os.Getenv("FAK_HOSTIQ_IQ2_VNNI") == "1"
+
+// isaFor is the instruction level for one format, given the best level in use.
+func isaFor(f Format, best int) int {
+	if f == IQ1M || iq2VNNI {
+		return best
+	}
+	if best == isaVNNI {
+		return isaAVX2
+	}
+	return best
+}
 
 // QuantizeQ8K writes the q8_K form of x into dst: len(x) must equal len(dst)*256.
 // The rounding is llama.cpp's: scale = -127/max|x| (signed max), round to nearest

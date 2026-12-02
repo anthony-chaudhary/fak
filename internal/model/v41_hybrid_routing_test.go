@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/anthony-chaudhary/fak/internal/compute"
+	"github.com/anthony-chaudhary/fak/internal/compute/hostiq"
 )
 
 func v41HybridSpec(be compute.Backend, name string, out, in int, w []float32) v41PinSpec {
@@ -190,18 +191,53 @@ func TestV41QuantizeRowQ8Contract(t *testing.T) {
 		t.Fatalf("zero block: err=%v scale=%v q=%d", err, row.Scales[0], row.Quants[0])
 	}
 	x := make([]float32, v41Q8BlockSize)
-	x[0] = 127
+	x[0] = 127 // first max |x|: scale = -127/127 = -1, D = -1
 	x[1] = -127
-	x[2] = 0.5 // 0.5 * (127/127) = 0.5 rounds half away from zero to 1
-	x[3] = -0.5
+	x[2] = 1.5 // -1.5 rounds to even -2
+	x[3] = 2.5 // -2.5 rounds to even -2
 	row, err = v41QuantizeRowQ8(x)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if row.Quants[0] != 127 || row.Quants[1] != -127 || row.Quants[2] != 1 || row.Quants[3] != -1 {
-		t.Fatalf("quants = %v %v %v %v", row.Quants[0], row.Quants[1], row.Quants[2], row.Quants[3])
+	if row.Scales[0] != -1 || row.Quants[0] != -127 || row.Quants[1] != 127 || row.Quants[2] != -2 || row.Quants[3] != -2 {
+		t.Fatalf("scale=%v quants = %v %v %v %v", row.Scales[0], row.Quants[0], row.Quants[1], row.Quants[2], row.Quants[3])
 	}
 	if _, err := v41QuantizeRowQ8(make([]float32, 100)); err == nil {
 		t.Fatal("non-multiple width accepted")
+	}
+}
+
+// TestV41QuantizeRowQ8MatchesHostiq pins the hybrid input quantizer to hostiq.QuantizeQ8K bit
+// for bit (scales and quants), so the CPU hybrid path and the hostiq/CUDA contract cannot drift.
+func TestV41QuantizeRowQ8MatchesHostiq(t *testing.T) {
+	rng := rand.New(rand.NewSource(0x9a11))
+	for trial := 0; trial < 64; trial++ {
+		nb := 1 + trial%3
+		x := pagingRandVec(rng, nb*v41Q8BlockSize)
+		if trial%4 == 0 {
+			// Exact ties and a negative first maximum exercise RoundToEven and the sign rule.
+			for i := range x {
+				x[i] = float32(rng.Intn(65)-32) / 2
+			}
+			x[0] = -64
+		}
+		row, err := v41QuantizeRowQ8(x)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ref := make([]hostiq.Q8KBlock, nb)
+		if err := hostiq.QuantizeQ8K(ref, x); err != nil {
+			t.Fatal(err)
+		}
+		for b := range ref {
+			if math.Float32bits(row.Scales[b]) != math.Float32bits(ref[b].D) {
+				t.Fatalf("trial %d block %d: scale %v want %v", trial, b, row.Scales[b], ref[b].D)
+			}
+			for j := 0; j < v41Q8BlockSize; j++ {
+				if row.Quants[b*v41Q8BlockSize+j] != ref[b].Qs[j] {
+					t.Fatalf("trial %d block %d quant %d: %d want %d", trial, b, j, row.Quants[b*v41Q8BlockSize+j], ref[b].Qs[j])
+				}
+			}
+		}
 	}
 }

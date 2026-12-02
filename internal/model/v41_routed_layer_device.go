@@ -895,6 +895,15 @@ func (s *Session) v41RoutedLayerRingFits(r *pagedRing, names [][3]string) bool {
 // batched routed layer. handled=false leaves the per-pick loop to run, which
 // also keeps every malformed-pick refusal on its original path.
 func (m *Model) v41RoutedLayerStep(l int, picks []routePick, ffnX []float32, scratch *v41ProjScratch) ([]float32, bool, error) {
+	// Static hybrid placement (FAK_V41_STATIC_PLACEMENT=1): host-placed layers take the q8
+	// host path. Device-placed layers and the flag-off default fall through unchanged.
+	if out, handled, err := m.v41HybridHostRouted(l, ffnX, picks); handled {
+		return out, true, err
+	}
+	// Device-placed layers under FAK_V41_Q8_CONTRACT=1 take one device q8 call per layer.
+	if out, handled, err := m.v41HybridDeviceRouted(l, ffnX, picks); handled {
+		return out, true, err
+	}
 	if scratch != nil && scratch.routedLayer == nil && scratch.exactRoutedLayer != nil {
 		return m.v41ExactRoutedLayerStep(l, picks, ffnX, scratch)
 	}

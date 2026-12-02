@@ -86,3 +86,16 @@ func cudaV41Q8CMMID(a cudaV41Q8CArgs) error {
 	}
 	return nil
 }
+
+// V41Q8CLayerArgs is the exported form of the device buffers for one routed layer, for the
+// model-side q8 dispatch (ds41-hybrid-serve-20261202 W3). Field meaning matches cudaV41Q8CArgs.
+type V41Q8CLayerArgs = cudaV41Q8CArgs
+
+// V41Q8CMMIDLayer runs one routed MoE layer under the q8 contract in one device call. It takes
+// cudaMu itself, so callers outside this package need no lock. The caller owns every pointer
+// and must keep the buffers alive until the call returns.
+func V41Q8CMMIDLayer(a V41Q8CLayerArgs) error {
+	cudaMu.Lock()
+	defer cudaMu.Unlock()
+	return cudaV41Q8CMMID(a)
+}

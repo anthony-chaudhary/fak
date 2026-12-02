@@ -32,11 +32,21 @@ enum {
 	HOSTIQ_IQ1M = 2,
 };
 
+/* Instruction levels for the q8_K path. VNNI requires AVX2 and AVX-512 BW/VL and VNNI. */
+enum {
+	HOSTIQ_ISA_SCALAR = 0,
+	HOSTIQ_ISA_AVX2 = 1,
+	HOSTIQ_ISA_VNNI = 2,
+};
+
 /* Copies the grid and sign tables into C-owned storage. Call once before use. */
 void hostiq_load_tables(const uint64_t *g2xxs, const uint64_t *g2xs, const uint64_t *g1s, const uint8_t *ksigns);
 
 /* Returns 1 when the CPU supports AVX2, else 0. */
 int hostiq_have_avx2(void);
+
+/* Returns 1 when the CPU supports AVX-512 F/BW/VL and VNNI, else 0. */
+int hostiq_have_avx512vnni(void);
 
 /* y[o-lo] = dot(row o, x) for o in [lo, hi); y points at row lo. Row o starts at raw + o*row_bytes and
  * holds nblk super-blocks; x has nblk*256 values. */
@@ -46,5 +56,14 @@ void hostiq_exact_rows(int fmt, int avx2, const uint8_t *raw, int64_t row_bytes,
 /* y[o-lo] = dot(row o, q) for o in [lo, hi), with q the q8_K blocks of one token. */
 void hostiq_q8k_rows(int fmt, int avx2, const uint8_t *raw, int64_t row_bytes, int64_t nblk,
                      const hostiq_q8k *q, int64_t lo, int64_t hi, float *y);
+
+/* As hostiq_q8k_rows, with an explicit instruction level (HOSTIQ_ISA_*). The caller
+ * must only request a level the CPU supports. Every level returns the same bits. */
+void hostiq_q8k_rows_isa(int fmt, int isa, const uint8_t *raw, int64_t row_bytes, int64_t nblk,
+                         const hostiq_q8k *q, int64_t lo, int64_t hi, float *y);
+
+/* q8c expf and SwiGLU (same operations as the device kernel; see swiglu_q8c.go). */
+float hostiq_q8c_expf(float x);
+float hostiq_q8c_swiglu(float g, float u);
 
 #endif

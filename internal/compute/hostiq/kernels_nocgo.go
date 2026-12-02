@@ -14,10 +14,15 @@ func runExact(m *Matrix, x []float32, lo, hi int, out []float32, _ bool) {
 	}
 }
 
-// runQ8K writes out[o-lo] = dot(row o, q) for o in [lo, hi), with q8_K activations.
-func runQ8K(m *Matrix, q []Q8KBlock, lo, hi int, out []float32, _ bool) {
+// runQ8KISA writes out[o-lo] = dot(row o, q) for o in [lo, hi), with q8_K activations.
+func runQ8KISA(m *Matrix, q []Q8KBlock, lo, hi int, out []float32, _ int) {
 	rb := m.RowBytes()
 	for o := lo; o < hi; o++ {
 		out[o-lo] = RefQ8KRow(m.Format, m.Raw[o*rb:(o+1)*rb], q)
 	}
 }
+
+// cQ8CExpf and cQ8CSwiGLU are the Go implementations without cgo.
+func cQ8CExpf(x float32) float32 { return q8cExpf(x) }
+
+func cQ8CSwiGLU(g, u float32) float32 { return SwiGLU(g, u) }

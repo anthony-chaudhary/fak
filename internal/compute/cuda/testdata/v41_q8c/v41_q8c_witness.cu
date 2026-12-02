@@ -4,10 +4,11 @@
 // extracts the reference grid tables from the hostiq CPU lane. Compares, bit for bit:
 //   1. device q8 quantizer vs a host mirror of hostiq.QuantizeQ8K (scales and quants);
 //   2. device row dots (IQ2_XXS, IQ2_XS, IQ1_M) vs hostiq_q8k_rows at DS4.1 shape (hidden 5120);
-//   3. device MMID (gate/up+SwiGLU, H quantize, down+weighted sum): the H quantize and the
-//      down/combine outputs vs the host reference built from the device H. The SwiGLU itself is
-//      reported as a ULP distance (device expf vs host expf), not as a bit-identity claim.
-// Then times the MMID layer (1 row and 16 rows, 6 picks) against the per-pick k_iq2xxs_gemv path.
+//   3. device MMID fast path (gate/up+SwiGLU, H quantize, down+weighted sum): H (SwiGLU through the
+//      q8c_expf contract, mirrored here by q8c_expf_host), the H quantize, and the down/combine
+//      outputs, all bit for bit, vs the host reference built from the device H;
+//   4. fast path vs the v1 kernels (fcuda_v41q8c_mmid_ref), bit for bit.
+// Then times the MMID layer (1 row and 16 rows, 6 picks): fast, v1 ref, and the per-pick k_iq2xxs_gemv path.
 //
 // Build: nvcc -O2 -arch=sm_120 -ffp-contract=off (no fast-math), with hostiq.o and ref_tables.inc.
 
@@ -94,6 +95,35 @@ static void host_quant(const float *x, int nblk, float *D, int8_t *Q) {
 }
 
 static int bits_eq(float a, float b) { uint32_t x, y; memcpy(&x, &a, 4); memcpy(&y, &b, 4); return x == y; }
+
+// Host mirror of the device q8c_expf contract (cuda/v41_q8c_mmid.cuh), op for op. Built with
+// -ffp-contract=off so no multiply-add is fused.
+static float q8c_expf_host(float x) {
+  const float log2e = 1.44269504f;
+  const float ln2hi = 0.693145751953125f;
+  const float ln2lo = 1.42860682e-6f;
+  if (x != x) return x;
+  if (x >= 88.0f) { uint32_t inf = 0x7f800000u; float f; memcpy(&f, &inf, 4); return f; }
+  if (x <= -87.0f) return 0.0f;
+  const float n = nearbyintf(x * log2e);
+  float r = x - n * ln2hi;
+  r = r - n * ln2lo;
+  float p = 1.98412698e-4f;
+  p = p * r + 1.38888889e-3f;
+  p = p * r + 8.33333333e-3f;
+  p = p * r + 4.16666667e-2f;
+  p = p * r + 1.66666667e-1f;
+  p = p * r + 0.5f;
+  p = p * r + 1.0f;
+  p = p * r + 1.0f;
+  const int ni = (int)n;
+  const int e1 = ni / 2, e2 = ni - e1;
+  const uint32_t b1 = (uint32_t)(e1 + 127) << 23, b2 = (uint32_t)(e2 + 127) << 23;
+  float s1, s2;
+  memcpy(&s1, &b1, 4);
+  memcpy(&s2, &b2, 4);
+  return (p * s1) * s2;
+}
 
 static int ulp_dist(float a, float b) {
   int32_t x, y; memcpy(&x, &a, 4); memcpy(&y, &b, 4);
@@ -219,6 +249,23 @@ static void check_mmid(int fmt, int T, int hidden, int ff, int E, int K, int avx
   CK(cudaMemcpy(HQD.data(), dHQD, HQD.size() * 4, cudaMemcpyDeviceToHost));
   CK(cudaMemcpy(HQQ.data(), dHQQ, HQQ.size(), cudaMemcpyDeviceToHost));
   CK(cudaMemcpy(Out.data(), dOut, Out.size() * 4, cudaMemcpyDeviceToHost));
+  // The v1 reference kernels must agree with the fast path bit for bit.
+  int ref_mis = 0;
+  {
+    float *dHr, *dHQDr, *dOutr; signed char *dHQQr;
+    CK(cudaMalloc(&dHr, H.size() * 4)); CK(cudaMalloc(&dHQDr, (size_t)T * K * nbf * 4));
+    CK(cudaMalloc(&dHQQr, (size_t)T * K * ff)); CK(cudaMalloc(&dOutr, (size_t)T * hidden * 4));
+    int rr = fcuda_v41q8c_mmid_ref(fmt, dWg, dWu, dWd, gu_stride, d_stride, hidden, ff, K, T, E, dX, dIds, dPW, 0.f,
+                                   dScQD, dScQQ, dHr, dHQDr, dHQQr, dOutr);
+    CK(cudaDeviceSynchronize());
+    if (rr) { fprintf(stderr, "mmid_ref rc=%d\n", rr); exit(2); }
+    std::vector<float> Hr(H.size()), Outr(Out.size());
+    CK(cudaMemcpy(Hr.data(), dHr, H.size() * 4, cudaMemcpyDeviceToHost));
+    CK(cudaMemcpy(Outr.data(), dOutr, Out.size() * 4, cudaMemcpyDeviceToHost));
+    for (size_t i = 0; i < H.size(); ++i) ref_mis += !bits_eq(Hr[i], H[i]);
+    for (size_t i = 0; i < Out.size(); ++i) ref_mis += !bits_eq(Outr[i], Out[i]);
+    cudaFree(dHr); cudaFree(dHQDr); cudaFree(dHQQr); cudaFree(dOutr);
+  }
 
   // Host: q8 of X per token, gate/up dots, SwiGLU (host expf, ULP reported only).
   std::vector<float> Dx((size_t)T * nb); std::vector<int8_t> Qx((size_t)T * hidden);
@@ -227,7 +274,7 @@ static void check_mmid(int fmt, int T, int hidden, int ff, int E, int K, int avx
   pack_q8k(Dx.data(), Qx.data(), T * nb, hx.data());
   std::vector<float> Href(H.size());
   std::vector<float> g(ff), u(ff);
-  int maxulp = 0;
+  int h_mis = 0;
   for (int t = 0; t < T; ++t)
     for (int k = 0; k < K; ++k) {
       const int tk = t * K + k, e = ids[tk];
@@ -235,11 +282,11 @@ static void check_mmid(int fmt, int T, int hidden, int ff, int E, int K, int avx
       hostiq_q8k_rows(fmt, avx, Wg.data() + e * gu_stride, (int64_t)nb * bb, nb, hx.data() + (size_t)t * nb, 0, ff, g.data());
       hostiq_q8k_rows(fmt, avx, Wu.data() + e * gu_stride, (int64_t)nb * bb, nb, hx.data() + (size_t)t * nb, 0, ff, u.data());
       for (int o = 0; o < ff; ++o) {
-        volatile float ge = g[o];
-        volatile float sg = ge / (1.f + expf(-ge));
+        const float ge = g[o];
+        const float den = 1.f + q8c_expf_host(-ge);
+        const float sg = ge / den;
         Href[(size_t)tk * ff + o] = sg * u[o];
-        int ud = ulp_dist(Href[(size_t)tk * ff + o], H[(size_t)tk * ff + o]);
-        if (ud > maxulp) maxulp = ud;
+        h_mis += !bits_eq(Href[(size_t)tk * ff + o], H[(size_t)tk * ff + o]);
       }
     }
   // H quantize: device vs host quantizer applied to the device H.
@@ -273,9 +320,9 @@ static void check_mmid(int fmt, int T, int hidden, int ff, int E, int K, int avx
   double oabs = 0.0, habs = 0.0;
   for (float v : Out) oabs += fabs((double)v);
   for (float v : H) habs += fabs((double)v);
-  printf("mmid[fmt=%d T=%d K=%d hidden=%d ff=%d E=%d] H_ulp_max=%d (expf, informational) h_quant_mismatch=%d out_bit_mismatch=%d out_max_abs=%g sum_abs_H=%.6g sum_abs_out=%.6g\n",
-         fmt, T, K, hidden, ff, E, maxulp, hq_mis, out_mis, (double)maxerr, habs, oabs);
-  g_fail += hq_mis + out_mis;
+  printf("mmid[fmt=%d T=%d K=%d hidden=%d ff=%d E=%d] h_swiglu_bit_mismatch=%d h_quant_mismatch=%d out_bit_mismatch=%d fast_vs_ref_mismatch=%d out_max_abs=%g sum_abs_H=%.6g sum_abs_out=%.6g\n",
+         fmt, T, K, hidden, ff, E, h_mis, hq_mis, out_mis, ref_mis, (double)maxerr, habs, oabs);
+  g_fail += h_mis + hq_mis + out_mis + ref_mis;
   cudaFree(dWg); cudaFree(dWu); cudaFree(dWd); cudaFree(dX); cudaFree(dPW); cudaFree(dIds);
   cudaFree(dScQD); cudaFree(dScQQ); cudaFree(dH); cudaFree(dHQD); cudaFree(dHQQ); cudaFree(dOut);
 }
@@ -299,18 +346,25 @@ static void run_mmid(void *p) {
   fcuda_v41q8c_mmid(c->fmt, c->Wg, c->Wu, c->Wd, c->gs, c->ds, c->hidden, c->ff, c->K, c->T, c->E, c->X, c->ids, c->PW,
                     0.f, c->QD, c->QQ, c->H, c->HQD, c->HQQ, c->Out);
 }
+static void run_mmid_ref(void *p) {
+  mmid_ctx *c = (mmid_ctx *)p;
+  fcuda_v41q8c_mmid_ref(c->fmt, c->Wg, c->Wu, c->Wd, c->gs, c->ds, c->hidden, c->ff, c->K, c->T, c->E, c->X, c->ids,
+                        c->PW, 0.f, c->QD, c->QQ, c->H, c->HQD, c->HQQ, c->Out);
+}
 
-struct base_ctx { uint8_t *Wg, *Wu, *Wd; size_t gs, ds; float *X, *Y; int *ids; int hidden, ff, K, T; };
+struct base_ctx { uint8_t *Wg, *Wu, *Wd; size_t gs, ds; float *X, *Y; const int32_t *hids; int hidden, ff, K, T; };
 static void run_baseline(void *p) {
-  // Per-pick path: k_iq2xxs_gemv once per pick for gate, up, and down (f32 activations).
+  // Per-pick path, expert-correct: for every (token, pick) run k_iq2xxs_gemv on the routed expert's
+  // gate, up and down matrices (f32 activations, one row per launch, 3*T*K launches).
   base_ctx *c = (base_ctx *)p;
-  const int nb_h = c->hidden / 256, nb_f = c->ff / 256;
-  (void)nb_h; (void)nb_f;
-  for (int k = 0; k < c->K; ++k) {
-    fcuda_iq2xxs_gemv(c->Wg, c->X, c->Y, c->ff, c->hidden, c->T);
-    fcuda_iq2xxs_gemv(c->Wu, c->X, c->Y, c->ff, c->hidden, c->T);
-    fcuda_iq2xxs_gemv(c->Wd, c->X, c->Y, c->hidden, c->ff, c->T);
-  }
+  for (int t = 0; t < c->T; ++t)
+    for (int k = 0; k < c->K; ++k) {
+      const size_t e = (size_t)(uint32_t)c->hids[t * c->K + k];
+      const float *xt = c->X + (size_t)t * c->hidden;
+      fcuda_iq2xxs_gemv(c->Wg + e * c->gs, xt, c->Y, c->ff, c->hidden, 1);
+      fcuda_iq2xxs_gemv(c->Wu + e * c->gs, xt, c->Y, c->ff, c->hidden, 1);
+      fcuda_iq2xxs_gemv(c->Wd + e * c->ds, xt, c->Y, c->hidden, c->ff, 1);
+    }
 }
 
 static void bench(int T, int hidden, int ff, int E, int K) {
@@ -332,11 +386,13 @@ static void bench(int T, int hidden, int ff, int E, int K) {
   base_ctx b{};
   b.Wg = m.Wg; b.Wu = m.Wu; b.Wd = m.Wd; b.gs = gs; b.ds = ds; b.X = m.X;
   CK(cudaMalloc(&b.Y, (size_t)T * ff * 4 + (size_t)T * hidden * 4));
+  b.hids = ids.data();
   b.hidden = hidden; b.ff = ff; b.K = K; b.T = T;
   float us_fused = time_ms(run_mmid, &m, 200);
+  float us_ref = time_ms(run_mmid_ref, &m, 200);
   float us_base = time_ms(run_baseline, &b, 200);
-  printf("bench[T=%d K=%d hidden=%d ff=%d] fused_mmid_us_per_layer=%.2f per_pick_iq2xxs_gemv_us_per_layer=%.2f (f32 act, 3*K launches)\n",
-         T, K, hidden, ff, us_fused, us_base);
+  printf("bench[T=%d K=%d hidden=%d ff=%d] fast_mmid_us_per_layer=%.2f v1_ref_mmid_us_per_layer=%.2f per_pick_iq2xxs_gemv_us_per_layer=%.2f (f32 act, 3*K launches)\n",
+         T, K, hidden, ff, us_fused, us_ref, us_base);
   cudaFree(m.Wg); cudaFree(m.Wu); cudaFree(m.Wd); cudaFree(m.X); cudaFree(m.PW); cudaFree(m.QD); cudaFree(m.QQ);
   cudaFree(m.H); cudaFree(m.HQD); cudaFree(m.HQQ); cudaFree(m.Out); cudaFree(m.ids); cudaFree(b.Y);
 }
@@ -363,8 +419,12 @@ int main(void) {
     for (int T : {1, 16}) check_rowdot(fmt, T, 512, nb, avx);
     for (int T : {1, 16}) check_mmid(fmt, T, hidden, ff, E, K, avx);
   }
-  bench(1, hidden, ff, E, K);
-  bench(16, hidden, ff, E, K);
+  // Expert pool sized to the free VRAM of a shared Aegis card (~800 MiB beside serving). T=1 uses
+  // K distinct experts. T=16 would need 96 distinct sets (~780 MB), so it cycles a 24-set pool
+  // (~195 MB, 4x reuse per expert); both the batched layer and the per-pick path stream weights
+  // from device memory, but T=16 reuse can hit L2 more than a full distinct set would.
+  bench(1, hidden, ff, 1 * K, K);
+  bench(16, hidden, ff, 24, K);
   printf("WITNESS_RESULT %s mismatches=%d\n", g_fail == 0 ? "PASS" : "FAIL", g_fail);
   return g_fail == 0 ? 0 : 1;
 }

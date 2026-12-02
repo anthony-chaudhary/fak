@@ -1,0 +1,154 @@
+package model
+
+import (
+	"fmt"
+	"unsafe"
+)
+
+// v41_device_q8_dispatch.go: device q8 MMID dispatch for device-placed layers in the static
+// hybrid placement mode (ticket ds41-hybrid-serve-20261202, W3). Gated by BOTH
+// FAK_V41_STATIC_PLACEMENT=1 and FAK_V41_Q8_CONTRACT=1. With either flag unset the hook
+// returns at its first check and the existing device route is untouched.
+//
+// For one device-placed layer, every routed pick of the token (and every row when a call
+// carries several) goes to the device in ONE dispatcher call. The device quantizes the
+// normalized hidden rows under the q8 contract itself (fcuda_v41q8c_mmid takes f32 X), so no
+// host quantization happens on this path. The routed sum comes back as host f32 for the
+// existing layer caller.
+//
+// Binding. The dispatcher needs device-resident expert stacks for the layer. Nothing in the
+// production load path binds one yet, so the hook counts fallback_no_device_dispatcher and
+// keeps the existing route. The CUDA implementation (v41_device_q8_cuda.go) is compiled only
+// under the cuda && cgo tags; other builds get the nil stub in v41_device_q8_stub.go.
+
+// v41DeviceQ8Call is one device-layer routed dispatch. Picks holds Rows*K entries, row-major.
+// X holds Rows*Hidden normalized hidden values.
+type v41DeviceQ8Call struct {
+	Layer  int
+	Rows   int
+	K      int
+	Hidden int
+	Picks  []v41HybridPick
+	X      []float32
+}
+
+// v41DeviceQ8Dispatcher runs every routed pick of one device-placed layer and returns the
+// Rows*Hidden routed sums. An error means the device path ran and failed; the caller
+// surfaces it rather than silently taking another route.
+type v41DeviceQ8Dispatcher interface {
+	DispatchRoutedQ8(call v41DeviceQ8Call) ([]float32, error)
+}
+
+// Counted reasons for device q8 fallbacks. They land on the fak_v41_hybrid expvar map as
+// fallback_<reason>.
+const (
+	v41HybridReasonNoDispatcher = "no_device_dispatcher"
+	v41HybridReasonBadShape     = "device_bad_shape"
+	v41HybridReasonNoPicks      = "device_no_picks"
+	v41HybridReasonNonFinite    = "device_nonfinite_weight"
+	v41HybridReasonHidden       = "device_hidden_width"
+	v41HybridReasonDeviceErr    = "device_error"
+)
+
+// v41DeviceQ8Refusal decides whether one device-layer call may go to the device. It returns
+// "" when the call may go, otherwise the counted fallback reason. Pure function, no state.
+func v41DeviceQ8Refusal(bound bool, call v41DeviceQ8Call) string {
+	if !bound {
+		return v41HybridReasonNoDispatcher
+	}
+	if call.Rows <= 0 || call.K <= 0 {
+		return v41HybridReasonNoPicks
+	}
+	if call.Hidden <= 0 || call.Hidden%v41Q8BlockSize != 0 {
+		return v41HybridReasonHidden
+	}
+	if len(call.Picks) != call.Rows*call.K || len(call.X) != call.Rows*call.Hidden {
+		return v41HybridReasonBadShape
+	}
+	for _, p := range call.Picks {
+		if !finite32(p.Weight) {
+			return v41HybridReasonNonFinite
+		}
+	}
+	return ""
+}
+
+// v41DeviceQ8Args holds the device pointers for one routed-layer call. The CUDA call site
+// copies them into compute.V41Q8CLayerArgs. Fmt is the device weight format code (0 = IQ2_XXS).
+type v41DeviceQ8Args struct {
+	Fmt                 int
+	Wg, Wu, Wd          unsafe.Pointer
+	EstrideGU, EstrideD uintptr
+	FF, NExpert         int
+	SwigluLimit         float32
+	X, Ids, PW          unsafe.Pointer
+	ScratchQD           unsafe.Pointer
+	ScratchQQ           unsafe.Pointer
+	H, HQD, HQQ, Out    unsafe.Pointer
+}
+
+// v41DeviceQ8Stager supplies device buffers for one call and reads the sums back. Stage
+// uploads call.X and the picks and returns the layer args with Out set. Read copies n floats
+// from out to host f32. Implementations are backend-specific and live beside the CUDA build.
+type v41DeviceQ8Stager interface {
+	Stage(call v41DeviceQ8Call) (v41DeviceQ8Args, error)
+	Read(out unsafe.Pointer, n int) ([]float32, error)
+}
+
+// bindV41DeviceQ8 installs the device q8 dispatcher on the model's hybrid state. A nil
+// dispatcher clears it. It does nothing when the static placement is not installed.
+func (m *Model) bindV41DeviceQ8(d v41DeviceQ8Dispatcher) {
+	if m == nil || m.v41Hybrid == nil {
+		return
+	}
+	m.v41Hybrid.device = d
+}
+
+// v41HybridDeviceRouted answers the routed sum of one device-placed decode layer through
+// the device q8 dispatcher. handled=false keeps the existing route; a counted reason says
+// why. An error from a dispatched call is returned with handled=true.
+func (m *Model) v41HybridDeviceRouted(layer int, ffnX []float32, picks []routePick) ([]float32, bool, error) {
+	if !V41StaticPlacementEnabled() || !V41Q8ContractEnabled() {
+		return nil, false, nil
+	}
+	hs := m.v41Hybrid
+	if hs == nil || hs.host[layer] {
+		// Host-placed layers belong to v41HybridHostRouted; nil state has counted already.
+		return nil, false, nil
+	}
+	if v41HybridRouteFor(hs.placement, layer, true, true) != v41RouteDeviceQ8 {
+		return nil, false, nil
+	}
+	if hs.deviceSkip[layer] {
+		v41HybridCount(v41HybridVarFallback + v41HybridReasonUnpinned)
+		return nil, false, nil
+	}
+	hp := make([]v41HybridPick, len(picks))
+	for i, p := range picks {
+		hp[i] = v41HybridPick{Expert: p.expert, Weight: p.weight}
+	}
+	call := v41DeviceQ8Call{
+		Layer:  layer,
+		Rows:   1,
+		K:      len(picks),
+		Hidden: m.Cfg.HiddenSize,
+		Picks:  hp,
+		X:      ffnX,
+	}
+	if reason := v41DeviceQ8Refusal(hs.device != nil, call); reason != "" {
+		v41HybridCount(v41HybridVarFallback + reason)
+		return nil, false, nil
+	}
+	out, err := hs.device.DispatchRoutedQ8(call)
+	if err != nil {
+		v41HybridCount(v41HybridVarFallback + v41HybridReasonDeviceErr)
+		return nil, true, fmt.Errorf("%w: device q8 layer %d: %v", ErrV41HybridRouting, layer, err)
+	}
+	if len(out) != call.Rows*call.Hidden {
+		v41HybridCount(v41HybridVarFallback + v41HybridReasonDeviceErr)
+		return nil, true, fmt.Errorf("%w: device q8 layer %d output width %d, want %d",
+			ErrV41HybridRouting, layer, len(out), call.Rows*call.Hidden)
+	}
+	v41HybridCount(v41HybridVarDeviceQ8)
+	return out, true, nil
+}

@@ -113,13 +113,24 @@ File: `internal/model/v41_hostiq_adapter.go`.
 - `hostiqLayerScratch` holds the h1/h2/r/qx/qa buffers. A nil scratch allocates per
   call. Results never depend on the scratch contents.
 - Steps per (t, j): `h1 = gate[e] . q8(x_t)`, `h2 = up[e] . q8(x_t)`,
-  `a_i = silu(h1_i) * h2_i` in f32, `q8(a)` (section 1, rounding applied to `a`),
+  `a_i = SwiGLU(h1_i, h2_i)` (q8c expf, section 4 notes), `q8(a)` (section 1, rounding applied to `a`),
   `r = down[e] . q8(a)`, then `out_t += weights[t*k+j] * r` accumulated over
   `j = 0..k-1` in ascending order (float32, `out_t` starts at 0).
-- SiLU is the model package's `silu` (`internal/model/forward.go`):
-  `z / (1 + float32(math.Exp(float64(-z))))`. It is host-only. The GPU lane must
-  reproduce it with the same expression or take the host-computed `a` vector; it is
-  not covered by the integer contract.
+- SwiGLU (q8 path only): `a_i = SwiGLU(h1_i, h2_i) = g / (1 + qexp(-g)) * u` with
+  `g = h1_i`, `u = h2_i`, implemented as `hostiq.SwiGLU` (`swiglu_q8c.go`). When the model
+  sets `swiglu_limit = L > 0` (DS4.1: L = 10), the clamp of `k_v41q8c_gate_up` runs first:
+  `g = min(g, L)` and `u = clamp(u, -L, L)`, implemented as `hostiq.ClampSwiGLU` and
+  `hostiq.SwiGLUClamped`. `L <= 0` means no clamp. The model entry point that takes L is
+  `hostiqLayerForwardLimitScratch`; `hostiqLayerForward` and `hostiqLayerForwardScratch` pass 0.
+  ModeExact applies the same clamp before `silu(g) * u`. `qexp` is the
+  q8c expf: range reduction `n = RoundToEven(float32(x*log2e))`, `r = x - n*ln2hi - n*ln2lo`
+  (each product wrapped in float32), degree-7 Horner in float32 (coefficients 1/7!..1, with
+  the two trailing 1s), then exact scaling by `2^n` split as `2^(n/2) * 2^(n-n/2)` (truncating
+  division). Domain (-87, 88): x <= -87 gives 0, x >= 88 gives +Inf, NaN passes through.
+  Measured worst error vs correctly rounded exp is 1 ULP on the test sweep. The C mirror is
+  `hostiq_q8c_swiglu` in `hostiq.c` and the device mirror is `v41q8c_expf` in
+  `cuda/v41_q8c_mmid.cuh`; `swiglu_q8c_test.go` pins Go and C to the same bits. The device
+  side is not yet witnessed (no nvcc on the workstation).
 - Float rounding: the Go reference (`ref.go`) wraps each product in an explicit
   `float32(...)` conversion. The Go spec then forbids FMA fusion, so the reference
   matches the C path on every GOARCH.
@@ -138,7 +149,7 @@ File: `internal/model/v41_hostiq_adapter.go`.
 
 - `hostiq_test.go`: C q8k rows equal `RefQ8KRow` bit for bit for all three formats.
 - Layer forward equals the step-by-step reference above, bit for bit, for the q8
-  path (the SiLU step uses the same Go function on both sides).
+  path (the SwiGLU step uses the same Go function on both sides).
 
 ## Non-goals of v1
 

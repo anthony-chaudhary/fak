@@ -13,6 +13,7 @@
  */
 #include "hostiq.h"
 
+#include <math.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -403,12 +404,6 @@ static float q8k_row(int fmt, int avx2, const uint8_t *row, int64_t nblk, const 
 }
 
 #if HOSTIQ_X86
-__attribute__((target("avx2"))) static float q8k_row_avx2(int fmt, const uint8_t *row, int64_t nblk, const hostiq_q8k *q) {
-	return q8k_row(fmt, 1, row, nblk, q);
-}
-#endif
-
-#if HOSTIQ_X86
 /* IQ2_XXS q8_K row, AVX2 over whole 32-weight sub-blocks. The four groups of a
  * sub-block fill one 256-bit vector: magnitudes from the grid, signs from SIGN8,
  * activations sign-applied, then one maddubs/madd. Integer sums are exact, so this
@@ -483,22 +478,323 @@ __attribute__((target("avx2"))) static float q8k_row_iq2xs_avx2(const uint8_t *r
 }
 #endif
 
-void hostiq_q8k_rows(int fmt, int avx2, const uint8_t *raw, int64_t row_bytes, int64_t nblk,
-                     const hostiq_q8k *q, int64_t lo, int64_t hi, float *y) {
+/* ---- AVX-512 VNNI and whole-sub-block AVX2 IQ1_M (q8_K path) ----
+ *
+ * Each kernel computes the same integer group sums as the scalar path, so the
+ * per-block float update (the same expression as q8k_row) gives the same bits.
+ * vpdpbusd needs an unsigned first operand, so the magnitude side is the unsigned
+ * grid (IQ2: grid bytes; IQ1_M: |w| from the signed grid) and the sign is applied
+ * to the activations with a byte mask built from KSIGNS (IQ2) or the sign bits of
+ * the grid bytes (IQ1_M). */
+#if HOSTIQ_X86
+#define HOSTIQ_VNNI __attribute__((target("avx2,avx512f,avx512bw,avx512vl,avx512vnni")))
+#define HOSTIQ_PREFETCH_DIST 2
+
+int hostiq_have_avx512vnni(void) {
+#if defined(__GNUC__) || defined(__clang__)
+	__builtin_cpu_init();
+	return (__builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") &&
+		__builtin_cpu_supports("avx512vl") && __builtin_cpu_supports("avx512vnni"))
+		? 1
+		: 0;
+#else
+	return 0;
+#endif
+}
+
+HOSTIQ_VNNI static inline int32_t hsum512_epi32(__m512i v) {
+	__m256i s = _mm256_add_epi32(_mm512_castsi512_si256(v), _mm512_extracti64x4_epi64(v, 1));
+	return hsum_epi32_128(_mm_add_epi32(_mm256_castsi256_si128(s), _mm256_extracti128_si256(s, 1)));
+}
+
+HOSTIQ_VNNI static inline void prefetch_block(const uint8_t *row, int64_t blk, int64_t nblk, int bb) {
+	if (blk + HOSTIQ_PREFETCH_DIST < nblk) {
+		const uint8_t *p = row + (blk + HOSTIQ_PREFETCH_DIST) * bb;
+		__builtin_prefetch(p, 0, 0);
+		__builtin_prefetch(p + 64, 0, 0);
+	}
+}
+
+/* IQ2_XXS and IQ2_XS: two 32-weight sub-blocks per 512-bit step. Lane i of the
+ * int32 vector covers bytes 4i..4i+3, that is group i/2 of the pair. */
+HOSTIQ_VNNI static float q8k_row_iq2_vnni(int fmt, const uint8_t *row, int64_t nblk, const hostiq_q8k *q) {
+	const int bb = block_bytes(fmt);
+	const __m512i zero = _mm512_setzero_si512();
+	float acc = 0.0f;
+	for (int64_t blk = 0; blk < nblk; blk++) {
+		prefetch_block(row, blk, nblk, bb);
+		const uint8_t *b = row + blk * bb;
+		const hostiq_q8k *a = q + blk;
+		const float dw = f16_to_f32(u16le(b));
+		const uint8_t *qs = b + 2;
+		__m512i vacc = zero;
+		for (int ib32 = 0; ib32 < 8; ib32 += 2) {
+			int64_t mags[8] __attribute__((aligned(64)));
+			int32_t wl[16] __attribute__((aligned(64)));
+			uint64_t neg = 0;
+			for (int s = 0; s < 2; s++) {
+				const int ib = ib32 + s;
+				if (fmt == HOSTIQ_IQ2XXS) {
+					const uint32_t aux0 = u32le(qs + 8 * ib);
+					const uint32_t aux1 = u32le(qs + 8 * ib + 4);
+					const int32_t w = 2 * (int32_t)(aux1 >> 28) + 1;
+					for (int l = 0; l < 4; l++) {
+						mags[4 * s + l] = (int64_t)G2XXS[(aux0 >> (8 * l)) & 0xffu];
+						neg |= (uint64_t)KSIGNS[(aux1 >> (7 * l)) & 127u] << (8 * (4 * s + l));
+					}
+					for (int i = 0; i < 8; i++) {
+						wl[8 * s + i] = w;
+					}
+				} else {
+					const uint8_t *scales = b + 66;
+					const int32_t wlo = 2 * (int32_t)(scales[ib] & 0x0f) + 1;
+					const int32_t whi = 2 * (int32_t)(scales[ib] >> 4) + 1;
+					for (int l = 0; l < 4; l++) {
+						const uint16_t qv = u16le(qs + 2 * (4 * ib + l));
+						mags[4 * s + l] = (int64_t)G2XS[qv & 511u];
+						neg |= (uint64_t)KSIGNS[qv >> 9] << (8 * (4 * s + l));
+					}
+					for (int i = 0; i < 4; i++) {
+						wl[8 * s + i] = wlo;
+						wl[8 * s + 4 + i] = whi;
+					}
+				}
+			}
+			const __m512i mv = _mm512_loadu_si512((const void *)mags);
+			const __m512i qv = _mm512_loadu_si512((const void *)(a->qs + ib32 * 32));
+			const __m512i qsg = _mm512_mask_sub_epi8(qv, (__mmask64)neg, zero, qv);
+			const __m512i p = _mm512_dpbusd_epi32(zero, mv, qsg);
+			vacc = _mm512_add_epi32(vacc, _mm512_mullo_epi32(p, _mm512_load_si512((const void *)wl)));
+		}
+		const int32_t isum = hsum512_epi32(vacc);
+		acc += dw * a->d * 0.125f * (float)isum;
+	}
+	return acc;
+}
+
+/* IQ2_XXS, 256-bit VNNI: one 32-weight sub-block per step. vpdpbusd fuses the
+ * maddubs/madd pair of the AVX2 kernel into one instruction. Integer sums are exact. */
+__attribute__((target("avx2,avx512f,avx512bw,avx512vl,avx512vnni"))) static float q8k_row_iq2xxs_vnni256(const uint8_t *row, int64_t nblk, const hostiq_q8k *q) {
+	const __m256i zero = _mm256_setzero_si256();
+	float acc = 0.0f;
+	for (int64_t blk = 0; blk < nblk; blk++) {
+		prefetch_block(row, blk, nblk, 66);
+		const uint8_t *b = row + blk * 66;
+		const hostiq_q8k *a = q + blk;
+		const float dw = f16_to_f32(u16le(b));
+		const uint8_t *qs = b + 2;
+		__m256i vacc = zero;
+		for (int ib32 = 0; ib32 < 8; ib32++) {
+			const uint32_t aux0 = u32le(qs + 8 * ib32);
+			const uint32_t aux1 = u32le(qs + 8 * ib32 + 4);
+			int64_t mags[4] __attribute__((aligned(32)));
+			uint64_t neg = 0;
+			for (int l = 0; l < 4; l++) {
+				mags[l] = (int64_t)G2XXS[(aux0 >> (8 * l)) & 0xffu];
+				neg |= (uint64_t)KSIGNS[(aux1 >> (7 * l)) & 127u] << (8 * l);
+			}
+			const __m256i mv = _mm256_load_si256((const __m256i *)mags);
+			const __m256i qv = _mm256_loadu_si256((const __m256i *)(a->qs + ib32 * 32));
+			const __m256i qsg = _mm256_mask_sub_epi8(qv, (__mmask32)neg, zero, qv);
+			const __m256i p = _mm256_dpbusd_epi32(zero, mv, qsg);
+			vacc = _mm256_add_epi32(vacc, _mm256_mullo_epi32(p, _mm256_set1_epi32((int32_t)(2 * (aux1 >> 28) + 1))));
+		}
+		const int32_t isum = hsum_epi32_128(_mm_add_epi32(_mm256_castsi256_si128(vacc), _mm256_extracti128_si256(vacc, 1)));
+		acc += dw * a->d * 0.125f * (float)isum;
+	}
+	return acc;
+}
+
+/* IQ1_M, whole sub-blocks: per 512-bit step, two sub-blocks. isum1 uses the signed
+ * grid weights (|w| times the sign-applied activations); isum2 uses the activation
+ * sums with the group weight and dsign. Both are exact int32 sums. */
+HOSTIQ_VNNI static float q8k_row_iq1m_vnni(const uint8_t *row, int64_t nblk, const hostiq_q8k *q) {
+	const __m512i zero = _mm512_setzero_si512();
+	const __m512i ones = _mm512_set1_epi8(1);
+	float acc = 0.0f;
+	for (int64_t blk = 0; blk < nblk; blk++) {
+		prefetch_block(row, blk, nblk, 56);
+		const uint8_t *b = row + blk * 56;
+		const hostiq_q8k *a = q + blk;
+		const uint8_t *qh = b + 32;
+		const uint8_t *scales = b + 48;
+		uint16_t sc[4];
+		for (int k = 0; k < 4; k++) {
+			sc[k] = u16le(scales + 2 * k);
+		}
+		const uint16_t scaleBits = (uint16_t)((sc[0] >> 12) | ((sc[1] >> 8) & 0x00f0u) | ((sc[2] >> 4) & 0x0f00u) | (sc[3] & 0xf000u));
+		const float dw = f16_to_f32(scaleBits);
+		__m512i v1 = zero, v2 = zero;
+		for (int ib32 = 0; ib32 < 8; ib32 += 2) {
+			int64_t g[8] __attribute__((aligned(64)));
+			int32_t wl[16] __attribute__((aligned(64)));
+			int32_t w2[16] __attribute__((aligned(64)));
+			for (int s = 0; s < 2; s++) {
+				const int ib = ib32 + s;
+				const uint16_t scaleWord = sc[ib / 2];
+				const int shift = 6 * (ib % 2);
+				const int32_t wsel[2] = {2 * (int32_t)((scaleWord >> (shift + 0)) & 7) + 1, 2 * (int32_t)((scaleWord >> (shift + 3)) & 7) + 1};
+				const uint8_t high0 = qh[2 * ib];
+				const uint8_t high1 = qh[2 * ib + 1];
+				uint16_t index[4];
+				index[0] = (uint16_t)(b[4 * ib + 0] | ((high0 << 8) & 0x700));
+				index[1] = (uint16_t)(b[4 * ib + 1] | ((high0 << 4) & 0x700));
+				index[2] = (uint16_t)(b[4 * ib + 2] | ((high1 << 8) & 0x700));
+				index[3] = (uint16_t)(b[4 * ib + 3] | ((high1 << 4) & 0x700));
+				const int32_t dsign[4] = {
+					(high0 & 0x08) ? -1 : 1, (high0 & 0x80) ? -1 : 1, (high1 & 0x08) ? -1 : 1, (high1 & 0x80) ? -1 : 1};
+				for (int l = 0; l < 4; l++) {
+					g[4 * s + l] = (int64_t)G1S[index[l]];
+					const int32_t wgt = wsel[l / 2];
+					wl[8 * s + 2 * l] = wgt;
+					wl[8 * s + 2 * l + 1] = wgt;
+					w2[8 * s + 2 * l] = wgt * dsign[l];
+					w2[8 * s + 2 * l + 1] = wgt * dsign[l];
+				}
+			}
+			const __m512i wv8 = _mm512_loadu_si512((const void *)g);
+			const __mmask64 negm = _mm512_movepi8_mask(wv8);
+			const __m512i absw = _mm512_abs_epi8(wv8);
+			const __m512i qv = _mm512_loadu_si512((const void *)(a->qs + ib32 * 32));
+			const __m512i qsg = _mm512_mask_sub_epi8(qv, negm, zero, qv);
+			const __m512i gsum = _mm512_dpbusd_epi32(zero, absw, qsg);
+			const __m512i qsum = _mm512_dpbusd_epi32(zero, ones, qv);
+			v1 = _mm512_add_epi32(v1, _mm512_mullo_epi32(gsum, _mm512_load_si512((const void *)wl)));
+			v2 = _mm512_add_epi32(v2, _mm512_mullo_epi32(qsum, _mm512_load_si512((const void *)w2)));
+		}
+		const int32_t isum1 = hsum512_epi32(v1);
+		const int32_t isum2 = hsum512_epi32(v2);
+		acc += dw * a->d * ((float)isum1 + 0.125f * (float)isum2);
+	}
+	return acc;
+}
+
+/* IQ1_M, AVX2 whole sub-blocks: one 32-weight sub-block per step (256-bit). */
+__attribute__((target("avx2"))) static float q8k_row_iq1m_avx2_sub(const uint8_t *row, int64_t nblk, const hostiq_q8k *q) {
+	const __m256i ones8 = _mm256_set1_epi8(1);
+	const __m256i ones16 = _mm256_set1_epi16(1);
+	float acc = 0.0f;
+	for (int64_t blk = 0; blk < nblk; blk++) {
+		const uint8_t *b = row + blk * 56;
+		const hostiq_q8k *a = q + blk;
+		const uint8_t *qh = b + 32;
+		const uint8_t *scales = b + 48;
+		uint16_t sc[4];
+		for (int k = 0; k < 4; k++) {
+			sc[k] = u16le(scales + 2 * k);
+		}
+		const uint16_t scaleBits = (uint16_t)((sc[0] >> 12) | ((sc[1] >> 8) & 0x00f0u) | ((sc[2] >> 4) & 0x0f00u) | (sc[3] & 0xf000u));
+		const float dw = f16_to_f32(scaleBits);
+		__m256i v1 = _mm256_setzero_si256(), v2 = _mm256_setzero_si256();
+		for (int ib = 0; ib < 8; ib++) {
+			const uint16_t scaleWord = sc[ib / 2];
+			const int shift = 6 * (ib % 2);
+			const int32_t wsel[2] = {2 * (int32_t)((scaleWord >> (shift + 0)) & 7) + 1, 2 * (int32_t)((scaleWord >> (shift + 3)) & 7) + 1};
+			const uint8_t high0 = qh[2 * ib];
+			const uint8_t high1 = qh[2 * ib + 1];
+			uint16_t index[4];
+			index[0] = (uint16_t)(b[4 * ib + 0] | ((high0 << 8) & 0x700));
+			index[1] = (uint16_t)(b[4 * ib + 1] | ((high0 << 4) & 0x700));
+			index[2] = (uint16_t)(b[4 * ib + 2] | ((high1 << 8) & 0x700));
+			index[3] = (uint16_t)(b[4 * ib + 3] | ((high1 << 4) & 0x700));
+			const int32_t dsign[4] = {
+				(high0 & 0x08) ? -1 : 1, (high0 & 0x80) ? -1 : 1, (high1 & 0x08) ? -1 : 1, (high1 & 0x80) ? -1 : 1};
+			int32_t wl[8] __attribute__((aligned(32)));
+			int32_t w2[8] __attribute__((aligned(32)));
+			for (int l = 0; l < 4; l++) {
+				wl[2 * l] = wsel[l / 2];
+				wl[2 * l + 1] = wsel[l / 2];
+				w2[2 * l] = wsel[l / 2] * dsign[l];
+				w2[2 * l + 1] = wsel[l / 2] * dsign[l];
+			}
+			const __m256i wv = _mm256_set_epi64x((int64_t)G1S[index[3]], (int64_t)G1S[index[2]], (int64_t)G1S[index[1]], (int64_t)G1S[index[0]]);
+			const __m256i qv = _mm256_loadu_si256((const __m256i *)(a->qs + ib * 32));
+			const __m256i gsum = _mm256_madd_epi16(_mm256_maddubs_epi16(_mm256_abs_epi8(wv), _mm256_sign_epi8(qv, wv)), ones16);
+			const __m256i qsum = _mm256_madd_epi16(_mm256_maddubs_epi16(ones8, qv), ones16);
+			v1 = _mm256_add_epi32(v1, _mm256_mullo_epi32(gsum, _mm256_load_si256((const __m256i *)wl)));
+			v2 = _mm256_add_epi32(v2, _mm256_mullo_epi32(qsum, _mm256_load_si256((const __m256i *)w2)));
+		}
+		const int32_t isum1 = hsum_epi32_128(_mm_add_epi32(_mm256_castsi256_si128(v1), _mm256_extracti128_si256(v1, 1)));
+		const int32_t isum2 = hsum_epi32_128(_mm_add_epi32(_mm256_castsi256_si128(v2), _mm256_extracti128_si256(v2, 1)));
+		acc += dw * a->d * ((float)isum1 + 0.125f * (float)isum2);
+	}
+	return acc;
+}
+#else
+/* Non-x86 builds have no AVX-512 VNNI path; the Go side calls this symbol from
+ * every cgo build, so the stub is required to link. */
+int hostiq_have_avx512vnni(void) { return 0; }
+#endif
+
+void hostiq_q8k_rows_isa(int fmt, int isa, const uint8_t *raw, int64_t row_bytes, int64_t nblk,
+                         const hostiq_q8k *q, int64_t lo, int64_t hi, float *y) {
 	for (int64_t o = lo; o < hi; o++) {
 		const uint8_t *row = raw + o * row_bytes;
+		float v;
 #if HOSTIQ_X86
-		if (avx2) {
-			if (fmt == HOSTIQ_IQ2XXS) {
-				y[o - lo] = q8k_row_iq2xxs_avx2(row, nblk, q);
-			} else if (fmt == HOSTIQ_IQ2XS) {
-				y[o - lo] = q8k_row_iq2xs_avx2(row, nblk, q);
-			} else {
-				y[o - lo] = q8k_row_avx2(fmt, row, nblk, q);
-			}
-			continue;
+		if (isa == HOSTIQ_ISA_VNNI && fmt == HOSTIQ_IQ2XXS) {
+			v = q8k_row_iq2xxs_vnni256(row, nblk, q);
+		} else if (isa == HOSTIQ_ISA_VNNI && fmt != HOSTIQ_IQ1M) {
+			v = q8k_row_iq2_vnni(fmt, row, nblk, q);
+		} else if (isa == HOSTIQ_ISA_VNNI) {
+			v = q8k_row_iq1m_vnni(row, nblk, q);
+		} else if (isa == HOSTIQ_ISA_AVX2 && fmt == HOSTIQ_IQ2XXS) {
+			v = q8k_row_iq2xxs_avx2(row, nblk, q);
+		} else if (isa == HOSTIQ_ISA_AVX2 && fmt == HOSTIQ_IQ2XS) {
+			v = q8k_row_iq2xs_avx2(row, nblk, q);
+		} else if (isa == HOSTIQ_ISA_AVX2) {
+			v = q8k_row_iq1m_avx2_sub(row, nblk, q);
+		} else {
+			v = q8k_row(fmt, 0, row, nblk, q);
 		}
+#else
+		v = q8k_row(fmt, 0, row, nblk, q);
 #endif
-		y[o - lo] = q8k_row(fmt, 0, row, nblk, q);
+		y[o - lo] = v;
 	}
+}
+
+void hostiq_q8k_rows(int fmt, int avx2, const uint8_t *raw, int64_t row_bytes, int64_t nblk,
+                     const hostiq_q8k *q, int64_t lo, int64_t hi, float *y) {
+	hostiq_q8k_rows_isa(fmt, avx2 ? HOSTIQ_ISA_AVX2 : HOSTIQ_ISA_SCALAR, raw, row_bytes, nblk, q, lo, hi, y);
+}
+
+/* q8c expf and SwiGLU: the same float32 operations, in the same order, as
+ * v41q8c_expf and the SwiGLU line of k_v41q8c_gate_up (cuda/v41_q8c_mmid.cuh) and
+ * hostiq.SwiGLU in swiglu_q8c.go. No FMA: the build sets no -mfma. */
+static float q8c_expf_scalar(float x) {
+	const float log2e = 1.44269504f;
+	const float ln2hi = 0.693145751953125f;
+	const float ln2lo = 1.42860682e-6f;
+	float t, n, r, p;
+	int ni, e1, e2;
+	union { uint32_t u; float f; } s1, s2;
+	if (x != x) return x;
+	if (x >= 88.0f) { union { uint32_t u; float f; } inf; inf.u = 0x7f800000u; return inf.f; }
+	if (x <= -87.0f) return 0.0f;
+	t = x * log2e;
+	n = rintf(t);
+	r = x - n * ln2hi;
+	r = r - n * ln2lo;
+	p = 1.98412698e-4f;
+	p = p * r + 1.38888889e-3f;
+	p = p * r + 8.33333333e-3f;
+	p = p * r + 4.16666667e-2f;
+	p = p * r + 1.66666667e-1f;
+	p = p * r + 0.5f;
+	p = p * r + 1.0f;
+	p = p * r + 1.0f;
+	ni = (int)n;
+	e1 = ni / 2;
+	e2 = ni - e1;
+	s1.u = (uint32_t)(e1 + 127) << 23;
+	s2.u = (uint32_t)(e2 + 127) << 23;
+	return (p * s1.f) * s2.f;
+}
+
+float hostiq_q8c_expf(float x) { return q8c_expf_scalar(x); }
+
+float hostiq_q8c_swiglu(float g, float u) {
+	float s = g / (1.0f + q8c_expf_scalar(-g));
+	return s * u;
 }

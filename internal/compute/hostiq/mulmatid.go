@@ -3,11 +3,16 @@ package hostiq
 import (
 	"errors"
 	"fmt"
+	"sync"
 )
 
-// rowsPerTask is the output-row chunk one pool task owns. Each (expert, chunk) task
-// reads its rows once and applies them to every token routed to that expert.
-const rowsPerTask = 16
+// l2TaskBytes is the weight bytes one pool task owns. A (expert, row-range) task
+// streams its rows once and applies them to every token routed to that expert, so
+// the chunk is sized to stay resident in the per-core L2 across those passes.
+const l2TaskBytes = 1 << 20
+
+// minRowsPerTask keeps tasks large enough that per-task overhead stays small.
+const minRowsPerTask = 16
 
 // MatVec computes y = m · x for one token. len(x) must be m.Cols and len(y) m.Rows.
 func MatVec(p *Pool, mode Mode, m Matrix, x, y []float32) error {
@@ -43,13 +48,41 @@ func MulMatID(p *Pool, mode Mode, mats []Matrix, ids []int32, x []float32, token
 	if tokens == 0 || k == 0 {
 		return nil
 	}
-	var q []Q8KBlock
 	if mode == ModeQ8K {
-		if q, err = QuantizeTokens(x, tokens, cols); err != nil {
+		qb := q8Scratch.Get().(*[]Q8KBlock)
+		*qb = growQ8(*qb, tokens*(cols/BlockWeights))
+		if err := quantizeInto(*qb, x, tokens, cols); err != nil {
+			q8Scratch.Put(qb)
+			return err
+		}
+		grouped(p, mode, mats, ids, x, *qb, tokens, k, rows, cols, y)
+		q8Scratch.Put(qb)
+		return nil
+	}
+	grouped(p, mode, mats, ids, x, nil, tokens, k, rows, cols, y)
+	return nil
+}
+
+// q8Scratch recycles the per-call activation blocks of MulMatID, so a warm call
+// allocates nothing.
+var q8Scratch = sync.Pool{New: func() any { return new([]Q8KBlock) }}
+
+// growQ8 returns s resized to n blocks, reusing capacity.
+func growQ8(s []Q8KBlock, n int) []Q8KBlock {
+	if cap(s) < n {
+		return make([]Q8KBlock, n)
+	}
+	return s[:n]
+}
+
+// quantizeInto quantizes tokens rows of x into q (tokens*(cols/BlockWeights) blocks).
+func quantizeInto(q []Q8KBlock, x []float32, tokens, cols int) error {
+	nb := cols / BlockWeights
+	for t := 0; t < tokens; t++ {
+		if err := QuantizeQ8K(q[t*nb:(t+1)*nb], x[t*cols:(t+1)*cols]); err != nil {
 			return err
 		}
 	}
-	grouped(p, mode, mats, ids, x, q, tokens, k, rows, cols, y)
 	return nil
 }
 
@@ -66,12 +99,9 @@ func QuantizeTokens(x []float32, tokens, cols int) ([]Q8KBlock, error) {
 	if len(x) != tokens*cols {
 		return nil, fmt.Errorf("hostiq: QuantizeTokens x=%d want %d", len(x), tokens*cols)
 	}
-	nb := cols / BlockWeights
-	q := make([]Q8KBlock, tokens*nb)
-	for t := 0; t < tokens; t++ {
-		if err := QuantizeQ8K(q[t*nb:(t+1)*nb], x[t*cols:(t+1)*cols]); err != nil {
-			return nil, err
-		}
+	q := make([]Q8KBlock, tokens*(cols/BlockWeights))
+	if err := quantizeInto(q, x, tokens, cols); err != nil {
+		return nil, err
 	}
 	return q, nil
 }
@@ -130,6 +160,31 @@ func checkGroup(mats []Matrix, ids []int32, tokens, k, rows int, y []float32) er
 	return nil
 }
 
+// groupCall holds one grouped product. It is recycled through groupFree, so the
+// steady state allocates nothing: the routing scratch and the task list keep their
+// capacity across calls. It implements taskRunner for the pool.
+type groupCall struct {
+	mode  Mode
+	mats  []Matrix
+	x     []float32
+	q     []Q8KBlock
+	k     int
+	nb    int
+	cols  int
+	rows  int
+	y     []float32
+	isa   int
+	start []int
+	order []int32
+	fill  []int
+	tasks []groupTask
+}
+
+// groupTask is one (expert, row-range) unit of work.
+type groupTask struct{ e, lo, hi int }
+
+var groupFree = sync.Pool{New: func() any { return new(groupCall) }}
+
 // grouped runs the product once the arguments are validated. x is read in
 // ModeExact; q is read in ModeQ8K.
 func grouped(p *Pool, mode Mode, mats []Matrix, ids []int32, x []float32, q []Q8KBlock,
@@ -137,46 +192,95 @@ func grouped(p *Pool, mode Mode, mats []Matrix, ids []int32, x []float32, q []Q8
 	if p == nil {
 		p = SharedCrew()
 	}
-	nb := cols / BlockWeights
+	g := groupFree.Get().(*groupCall)
+	g.mode, g.mats, g.x, g.q = mode, mats, x, q
+	g.k, g.nb, g.cols, g.rows, g.y, g.isa = k, cols/BlockWeights, cols, rows, y, bestISA()
 
 	// Counting sort of (token, slot) pairs by expert: pair index pi = t*k+j.
-	start := make([]int, len(mats)+1)
+	g.start = growZeroInts(g.start, len(mats)+1)
 	for _, e := range ids {
-		start[e+1]++
+		g.start[e+1]++
 	}
 	for e := 0; e < len(mats); e++ {
-		start[e+1] += start[e]
+		g.start[e+1] += g.start[e]
 	}
-	order := make([]int32, len(ids))
-	fill := append([]int(nil), start[:len(mats)]...)
+	g.order = growInt32s(g.order, len(ids))
+	g.fill = growInts(g.fill, len(mats))
+	copy(g.fill, g.start[:len(mats)])
 	for pi, e := range ids {
-		order[fill[e]] = int32(pi)
-		fill[e]++
+		g.order[g.fill[e]] = int32(pi)
+		g.fill[e]++
 	}
 
-	type task struct{ e, lo, hi int }
-	var tasks []task
+	// Chunk the rows so one chunk of the widest matrix fits in L2, but never so
+	// coarse that the active experts give fewer than four tasks per worker (decode
+	// has few active experts, so the L2 bound alone would leave workers idle).
+	rb, active := 0, 0
+	for i := range mats {
+		rb = max(rb, mats[i].RowBytes())
+	}
 	for e := range mats {
-		if start[e+1] == start[e] {
+		if g.start[e+1] > g.start[e] {
+			active++
+		}
+	}
+	chunk := max(minRowsPerTask, l2TaskBytes/max(rb, 1))
+	perExpert := (4*p.n + active - 1) / max(active, 1)
+	chunk = min(chunk, max(minRowsPerTask, rows/max(perExpert, 1)))
+	chunk -= chunk % minRowsPerTask
+	chunk = max(chunk, minRowsPerTask)
+
+	g.tasks = g.tasks[:0]
+	for e := range mats {
+		if g.start[e+1] == g.start[e] {
 			continue
 		}
-		for lo := 0; lo < rows; lo += rowsPerTask {
-			tasks = append(tasks, task{e, lo, min(lo+rowsPerTask, rows)})
+		for lo := 0; lo < rows; lo += chunk {
+			g.tasks = append(g.tasks, groupTask{e, lo, min(lo+chunk, rows)})
 		}
 	}
 
-	avx := haveAVX2
-	p.run(len(tasks), func(ti int) {
-		tk := tasks[ti]
-		m := &mats[tk.e]
-		for _, pi := range order[start[tk.e]:start[tk.e+1]] {
-			t := int(pi) / k
-			out := y[int(pi)*rows+tk.lo : int(pi)*rows+tk.hi]
-			if mode == ModeQ8K {
-				runQ8K(m, q[t*nb:(t+1)*nb], tk.lo, tk.hi, out, avx)
-			} else {
-				runExact(m, x[t*cols:(t+1)*cols], tk.lo, tk.hi, out, avx)
-			}
+	p.runTasks(len(g.tasks), g)
+
+	// Drop references to the caller's buffers before the call is recycled.
+	g.mats, g.x, g.q, g.y = nil, nil, nil, nil
+	groupFree.Put(g)
+}
+
+// runTask computes one (expert, row-range) task for every token routed to the expert.
+func (g *groupCall) runTask(ti int) {
+	tk := g.tasks[ti]
+	m := &g.mats[tk.e]
+	for _, pi := range g.order[g.start[tk.e]:g.start[tk.e+1]] {
+		t := int(pi) / g.k
+		out := g.y[int(pi)*g.rows+tk.lo : int(pi)*g.rows+tk.hi]
+		if g.mode == ModeQ8K {
+			runQ8KISA(m, g.q[t*g.nb:(t+1)*g.nb], tk.lo, tk.hi, out, isaFor(m.Format, g.isa))
+		} else {
+			runExact(m, g.x[t*g.cols:(t+1)*g.cols], tk.lo, tk.hi, out, g.isa >= isaAVX2)
 		}
-	})
+	}
+}
+
+// growInts returns s resized to n, reusing capacity.
+func growInts(s []int, n int) []int {
+	if cap(s) < n {
+		return make([]int, n)
+	}
+	return s[:n]
+}
+
+// growZeroInts returns s resized to n and cleared.
+func growZeroInts(s []int, n int) []int {
+	s = growInts(s, n)
+	clear(s)
+	return s
+}
+
+// growInt32s returns s resized to n, reusing capacity.
+func growInt32s(s []int32, n int) []int32 {
+	if cap(s) < n {
+		return make([]int32, n)
+	}
+	return s[:n]
 }

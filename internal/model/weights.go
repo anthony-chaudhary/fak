@@ -234,6 +234,10 @@ type Model struct {
 	manifest              map[string]tensorMeta
 	raw                   []byte // all tensors, f32 LE, at the manifest offsets
 
+	// v41Hybrid is the static hybrid placement state (v41_hybrid_serve.go); nil unless the
+	// loader installs it under FAK_V41_STATIC_PLACEMENT=1.
+	v41Hybrid *v41HybridServeState
+
 	// q8w holds the optional Q8_0-quantized copy of the matmul weights, built once by
 	// Quantize() or on-demand by q8(), and consumed only by the opt-in quantized forward
 	// path (quant.go / quant_forward.go). nil unless quantization was requested; the f32
