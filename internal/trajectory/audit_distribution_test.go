@@ -193,7 +193,7 @@ func TestAuditToolResultsClaudeMCPAndResultBeforeCall(t *testing.T) {
 	d.observe(AuditSourceClaude, []byte(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"mcp-2","is_error":true,"content":"permission denied"}]}}`))
 	d.observe(AuditSourceClaude, []byte(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"mcp-3","is_error":true,"content":{"status":"timed_out"}}]}}`))
 	got := auditToolResultByName(d.toolResultRows(), "mcp__github__get_issue")
-	if got.Subtype != "mcp" || got.Results != 3 || got.Success != 1 || got.Errors != 1 || got.Timeouts != 1 || got.ChannelUnknown != 3 {
+	if got.Subtype != "mcp" || got.Results != 3 || got.Success != 1 || got.Errors != 2 || got.Timeouts != 1 || got.ChannelUnknown != 3 {
 		t.Fatalf("Claude MCP outcomes = %+v", got)
 	}
 }

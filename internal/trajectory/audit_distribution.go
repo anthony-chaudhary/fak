@@ -17,6 +17,8 @@ type AuditDistributionRow struct {
 	Calls       int      `json:"calls,omitempty"`
 	ExemplarIDs []string `json:"exemplar_ids,omitempty"`
 }
+
+// AuditToolResultRow counts Claude protocol failures in Errors even when they time out or are unmatched.
 type AuditToolResultRow struct {
 	Name           string `json:"name"`
 	Subtype        string `json:"subtype"`
@@ -56,6 +58,7 @@ type auditDistribution struct {
 	pendingResults map[string][]auditToolResult
 	storage        map[string]*AuditStorageRow
 	exemplars      *auditUnknownExemplarReservoir
+
 	antigravityPending []string
 }
 
@@ -67,6 +70,7 @@ type auditResultCall struct {
 type auditToolResult struct {
 	bytes          int64
 	status         string
+	protocolError  bool
 	truncated      bool
 	exitKnown      bool
 	exitCode       int64
@@ -337,9 +341,9 @@ func (d *auditDistribution) observeToolResult(source, typ string, payload json.R
 			d.observeResultCall(rawString(block["id"]), name, auditToolSubtype("tool_use", name))
 		case "tool_result":
 			content, present := block["content"]
-			_, errorPresent := block["is_error"]
-			explicitError := rawBool(block["is_error"])
-			d.observeResult(rawString(block["tool_use_id"]), auditToolResultProjection(content, present, explicitError, errorPresent && !explicitError))
+			id := rawString(block["tool_use_id"])
+			result := auditClaudeToolResultProjection(content, present, rawBool(block["is_error"]), d.resultCalls[id].name)
+			d.observeResult(id, result)
 		}
 	}
 }
@@ -385,6 +389,9 @@ func (d *auditDistribution) addResult(call auditResultCall, result auditToolResu
 func applyAuditToolResult(row *AuditToolResultRow, result auditToolResult) {
 	row.Bytes += result.bytes
 	row.Results++
+	if result.protocolError && result.status != "error" {
+		row.Errors++
+	}
 	switch result.status {
 	case "success":
 		row.Success++
@@ -429,16 +436,10 @@ func applyAuditToolResult(row *AuditToolResultRow, result auditToolResult) {
 func auditToolResultKey(name, subtype string) string { return name + "\x00" + subtype }
 
 func auditToolResultProjection(content json.RawMessage, present, explicitError, explicitSuccess bool) auditToolResult {
-	result := auditToolResult{bytes: int64(len(joinRaw(content))), status: "unknown"}
-	if !present {
+	result, value, ok := decodeAuditToolResult(content, present)
+	if !ok {
 		return result
 	}
-	var value any
-	if json.Unmarshal(content, &value) != nil {
-		return result
-	}
-	result.truncated = auditOutputIsTruncated(value)
-	auditToolResultMetadata(value, &result)
 	switch {
 	case auditOutputIsTimeout(value):
 		result.status = "timeout"
@@ -448,6 +449,34 @@ func auditToolResultProjection(content json.RawMessage, present, explicitError, 
 		result.status = "success"
 	}
 	return result
+}
+
+func auditClaudeToolResultProjection(content json.RawMessage, present, isError bool, toolName string) auditToolResult {
+	result, value, _ := decodeAuditToolResult(content, present)
+	// Claude's is_error is optional and defaults to false. Tool output can quote
+	// failures without the tool itself failing.
+	result.status = "success"
+	if auditExpectedWaitTimeout(auditToolCall{name: toolName}, value) {
+		result.status = "timeout"
+	} else if isError {
+		result.protocolError = true
+		result.status = "error"
+		if auditOutputIsTimeout(value) {
+			result.status = "timeout"
+		}
+	}
+	return result
+}
+
+func decodeAuditToolResult(content json.RawMessage, present bool) (auditToolResult, any, bool) {
+	result := auditToolResult{bytes: int64(len(joinRaw(content))), status: "unknown"}
+	var value any
+	if !present || json.Unmarshal(content, &value) != nil {
+		return result, nil, false
+	}
+	result.truncated = auditOutputIsTruncated(value)
+	auditToolResultMetadata(value, &result)
+	return result, value, true
 }
 
 func auditOutputIsSuccess(value any) bool {

@@ -66,6 +66,74 @@ func TestAuditSchemaBaselineRejectsUnknownVersion(t *testing.T) {
 	}
 }
 
+func TestAuditClaudePerToolErrorsMatchProtocolEnvelope(t *testing.T) {
+	const sessionID = "per-tool-envelope"
+	lines := []string{
+		`{"sessionId":"` + sessionID + `","type":"assistant","message":{"content":[` +
+			`{"type":"tool_use","id":"bash-explicit-ok","name":"Bash","input":{}},` +
+			`{"type":"tool_use","id":"bash-implicit-ok","name":"Bash","input":{}},` +
+			`{"type":"tool_use","id":"bash-failure","name":"Bash","input":{}},` +
+			`{"type":"tool_use","id":"bash-timeout","name":"Bash","input":{}},` +
+			`{"type":"tool_use","id":"read-explicit-ok","name":"Read","input":{}},` +
+			`{"type":"tool_use","id":"read-implicit-ok","name":"Read","input":{}},` +
+			`{"type":"tool_use","id":"wait-poll","name":"wait_agent","input":{}}]}}`,
+		`{"sessionId":"` + sessionID + `","type":"user","message":{"content":[` +
+			`{"type":"tool_result","tool_use_id":"bash-explicit-ok","is_error":false,"content":{"nested":{"exit_code":1}}},` +
+			`{"type":"tool_result","tool_use_id":"bash-implicit-ok","content":"{\"is_error\":true}"},` +
+			`{"type":"tool_result","tool_use_id":"read-explicit-ok","is_error":false,"content":{"nested":{"status":"failed"}}},` +
+			`{"type":"tool_result","tool_use_id":"read-implicit-ok","content":"{\"exit_code\":1}"},` +
+			`{"type":"tool_result","tool_use_id":"bash-failure","is_error":true,"content":"ordinary bash failure"},` +
+			`{"type":"tool_result","tool_use_id":"bash-timeout","is_error":true,"content":{"status":"timed_out"}},` +
+			`{"type":"tool_result","tool_use_id":"read-failure","is_error":true,"content":"missing file"},` +
+			`{"type":"tool_result","tool_use_id":"wait-poll","is_error":true,"content":{"status":"timed_out"}}]}}`,
+		`{"sessionId":"` + sessionID + `","type":"assistant","message":{"content":[` +
+			`{"type":"tool_use","id":"read-failure","name":"Read","input":{}}]}}`,
+	}
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "session.jsonl"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := RunAudit(AuditOptions{Sources: []AuditSource{{
+		Name: AuditSourceClaude, Root: root, RootLabel: "claude/projects",
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Refusals) != 0 {
+		t.Fatalf("protocol-envelope fixture must remain parseable: %+v", result.Refusals)
+	}
+
+	rows := make(map[string]AuditToolResultRow, 3)
+	summedErrors := 0
+	for _, row := range result.Summary.ToolResults {
+		summedErrors += row.Errors
+		if _, duplicate := rows[row.Name]; duplicate {
+			t.Fatalf("duplicate per-tool outcome row for %q: %+v", row.Name, result.Summary.ToolResults)
+		}
+		rows[row.Name] = row
+	}
+	if summedErrors != result.Summary.ToolErrors || result.Summary.ToolErrors != 3 {
+		t.Fatalf("per-tool errors = %d, summary tool errors = %d, want 3/3: %+v", summedErrors, result.Summary.ToolErrors, result.Summary.ToolResults)
+	}
+	want := map[string]AuditToolResultRow{
+		"Bash":       {Results: 4, Success: 2, Errors: 2, Timeouts: 1},
+		"Read":       {Results: 3, Success: 2, Errors: 1},
+		"wait_agent": {Results: 1, Timeouts: 1},
+	}
+	if len(rows) != len(want) {
+		t.Fatalf("per-tool outcome rows = %+v, want exactly Bash, Read, and wait_agent", result.Summary.ToolResults)
+	}
+	for name, expected := range want {
+		got, ok := rows[name]
+		if !ok || got.Results != expected.Results || got.Success != expected.Success || got.Errors != expected.Errors || got.Timeouts != expected.Timeouts {
+			t.Errorf("%s outcomes = %+v, want results=%d success=%d errors=%d timeouts=%d", name, got, expected.Results, expected.Success, expected.Errors, expected.Timeouts)
+		}
+	}
+	if result.Summary.ExpectedWaitTimeouts != 1 {
+		t.Fatalf("expected wait timeouts = %d, want 1", result.Summary.ExpectedWaitTimeouts)
+	}
+}
+
 func assertAuditBuildIdentity(t *testing.T, result AuditResult, source string, want AuditBuildIdentity) {
 	t.Helper()
 	row := auditSession(t, result, source)
