@@ -2865,3 +2865,10 @@ Field on ExpertSlotRefill identifying the MoE expert ID evicted from a VRAM slot
 Counter recording how many MoE expert/page/adapter promotions were skipped because all candidate VRAM slots were pinned or active.
 
 **Distinct from:** Counts pinned-slot admission refusals in ExpertSlotPool and Tier3 managers; distinct from KV cache budget eviction.
+
+
+### Trajectory audit record coverage
+
+The percentage of scanned transcript records decoded by a live trajectory audit.
+
+**Distinct from:** The record coverage floor governs acceptance of malformed records already encountered by a live audit. A present source with no supported parser still produces the unsupported_coverage refusal.

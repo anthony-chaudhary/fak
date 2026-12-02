@@ -18,6 +18,70 @@ func isolateTrajectoryAuditOpenCode(t *testing.T) {
 	t.Setenv("OPENCODE_HOME", filepath.Join(t.TempDir(), "missing-opencode"))
 }
 
+func TestRunTrajectoryAuditRecordCoverage(t *testing.T) {
+	isolateTrajectoryAuditOpenCode(t)
+	t.Setenv("DSH_SESSION_ROOT", filepath.Join(t.TempDir(), "missing-dsh"))
+	const valid = "{\"type\":\"assistant\",\"message\":{\"id\":\"fixture\",\"usage\":{\"input_tokens\":3,\"output_tokens\":2}}}\n"
+	const malformed = "\x00\x00\n"
+	for _, tc := range []struct {
+		name     string
+		data     string
+		floor    string
+		exit     int
+		coverage string
+		receipt  string
+	}{
+		{name: "strict", data: valid + malformed, exit: 1, receipt: "malformed_json"},
+		{name: "at floor", data: valid + "\n" + malformed, floor: "50", coverage: "DEGRADED_COVERAGE", receipt: "malformed_json"},
+		{name: "below floor", data: valid + malformed, floor: "51", exit: 1, coverage: "NO_VERDICT", receipt: "malformed_json"},
+		{name: "complete", data: valid, floor: "100", coverage: "COMPLETE"},
+		{name: "empty", floor: "50", exit: 1, coverage: "NO_VERDICT"},
+		{name: "all malformed", data: malformed, floor: "1", exit: 1, coverage: "NO_VERDICT", receipt: "malformed_json"},
+		{name: "semantic refusal", data: valid + "{\"type\":\"assistant\",\"message\":{\"usage\":false}}\n", floor: "50", exit: 1, coverage: "NO_VERDICT", receipt: "claude_usage_not_object"},
+		{name: "invalid floor", data: valid, floor: "NaN", exit: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			source := filepath.Join(root, "claude")
+			if err := os.Mkdir(source, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(source, "audit.jsonl"), []byte(tc.data), 0600); err != nil {
+				t.Fatal(err)
+			}
+			jsonl, markdown := filepath.Join(root, "rows.jsonl"), filepath.Join(root, "report.md")
+			args := []string{"audit", "--since", "0", "--claude-root", source, "--codex-root", filepath.Join(root, "missing-codex"), "--jsonl", jsonl, "--md", markdown}
+			if tc.floor != "" {
+				args = append(args, "--min-record-coverage-pct", tc.floor)
+			}
+			var stderr bytes.Buffer
+			if got := runTrajectory(&bytes.Buffer{}, &stderr, args); got != tc.exit {
+				t.Fatalf("exit=%d, want %d; stderr=%s", got, tc.exit, &stderr)
+			}
+			if tc.exit == 2 {
+				return
+			}
+			rows, report := mustReadTrajectoryAuditFile(t, jsonl), mustReadTrajectoryAuditFile(t, markdown)
+			if tc.coverage != "" && (!bytes.Contains(rows, []byte(`"coverage_verdict":"`+tc.coverage+`"`)) || !bytes.Contains(report, []byte(tc.coverage))) {
+				t.Fatalf("missing verdict %s; stderr=%s", tc.coverage, &stderr)
+			}
+			if tc.receipt != "" && !bytes.Contains(rows, []byte(`"code":"`+tc.receipt+`"`)) {
+				t.Fatalf("missing refusal %s", tc.receipt)
+			}
+			if tc.name == "at floor" {
+				for _, want := range []string{`"parsed_records":1`, `"refused_records":1`, `"coverage_pct":50`, `"source_path":"audit.jsonl","line":3`, `"input_tokens":3,"output_tokens":2`} {
+					if !bytes.Contains(rows, []byte(want)) {
+						t.Errorf("coverage fixture JSONL missing %s", want)
+					}
+				}
+				if !bytes.Contains(report, []byte("supported for parsed records")) {
+					t.Error("degraded report did not scope conclusions to parsed records")
+				}
+			}
+		})
+	}
+}
+
 func TestRunTrajectoryAuditPinnedCrossHarness(t *testing.T) {
 	isolateTrajectoryAuditOpenCode(t)
 	temp := t.TempDir()

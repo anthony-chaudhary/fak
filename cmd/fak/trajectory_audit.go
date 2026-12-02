@@ -103,6 +103,7 @@ func runTrajectoryAudit(stdout, stderr io.Writer, args []string) int {
 	jsonlPath := flags.String("jsonl", "", "write versioned JSONL rows to this path")
 	markdownPath := flags.String("md", "", "write the operator markdown report to this path")
 	baselinePath := flags.String("baseline", "", "compare with a prior fak-trajectory-audit/1 JSONL artifact")
+	minRecordCoverage := flags.Float64("min-record-coverage-pct", 0, "accept a live audit with malformed records if parsed coverage meets this percent (0–100, exclusive of 0)")
 	userContains := flags.String("user-contains", "", "keep transcripts whose user-authored prompts contain this case-insensitive literal")
 	claudeRoot := flags.String("claude-root", "", "override Claude projects root")
 	codexRoot := flags.String("codex-root", "", "override Codex sessions root")
@@ -171,6 +172,15 @@ func runTrajectoryAudit(stdout, stderr io.Writer, args []string) int {
 	if flags.NArg() != 0 {
 		fmt.Fprintf(stderr, "fak trajectory audit: unexpected arguments: %s\n", strings.Join(flags.Args(), " "))
 		return finish(2, "refused", "UNEXPECTED_ARGUMENTS")
+	}
+	if explicit["min-record-coverage-pct"] {
+		if !(*minRecordCoverage > 0 && *minRecordCoverage <= 100) {
+			fmt.Fprintln(stderr, "fak trajectory audit: --min-record-coverage-pct must be greater than 0 and at most 100")
+			return finish(2, "refused", "COVERAGE_FLOOR_INVALID")
+		}
+		if operation != "" {
+			return finish(trajectoryAuditSnapshotFlagRefusal(stderr, "--min-record-coverage-pct is only supported for live audits"), "refused", "SNAPSHOT_FLAGS_INCOMPATIBLE")
+		}
 	}
 	if *jsonlPath != "" && *markdownPath != "" && filepath.Clean(*jsonlPath) == filepath.Clean(*markdownPath) {
 		fmt.Fprintln(stderr, "fak trajectory audit: --jsonl and --md must name different outputs")
@@ -287,11 +297,12 @@ func runTrajectoryAudit(stdout, stderr io.Writer, args []string) int {
 		snapshotManifest = &manifest
 	default:
 		result, err = trajectory.RunAudit(trajectory.AuditOptions{
-			Sources:      sources,
-			Since:        since,
-			Baseline:     baseline,
-			UserContains: strings.TrimSpace(*userContains),
-			Progress:     progressReporter,
+			Sources:              sources,
+			Since:                since,
+			Baseline:             baseline,
+			MinRecordCoveragePct: *minRecordCoverage,
+			UserContains:         strings.TrimSpace(*userContains),
+			Progress:             progressReporter,
 		})
 		if err != nil {
 			fmt.Fprintln(stderr, err)
@@ -321,10 +332,19 @@ func runTrajectoryAudit(stdout, stderr io.Writer, args []string) int {
 
 	fmt.Fprintf(stderr, "trajectory audit: sessions=%d exact_usage=%d refused=%d schema_drift=%d schema_breaking=%d\n",
 		result.Summary.Transcripts, result.Summary.UsageRecordsExact, len(result.Refusals), result.ConclusionStatus.SchemaDriftCount, result.ConclusionStatus.BreakingSchemaDrift)
-	if len(result.Refusals) > 0 {
-		first := result.Refusals[0]
-		fmt.Fprintf(stderr, "TRAJECTORY_SCHEMA_REFUSED %s %s:%d %s\n", first.Source, first.SourcePath, first.Line, first.Code)
-		return finish(1, "refused", "TRAJECTORY_SCHEMA_REFUSED")
+	auditRefused := len(result.Refusals) > 0
+	if coverage := result.Summary.RecordCoverage; coverage != nil {
+		fmt.Fprintf(stderr, "trajectory audit coverage: %s parsed=%d unreadable=%d floor_pct=%g\n",
+			coverage.Verdict, coverage.ParsedRecords, coverage.RefusedRecords, coverage.FloorPct)
+		auditRefused = coverage.Verdict == trajectory.AuditRecordCoverageNoVerdict
+	}
+	if auditRefused {
+		if len(result.Refusals) > 0 {
+			first := result.Refusals[0]
+			fmt.Fprintf(stderr, "TRAJECTORY_SCHEMA_REFUSED %s %s:%d %s\n", first.Source, first.SourcePath, first.Line, first.Code)
+			return finish(1, "refused", "TRAJECTORY_SCHEMA_REFUSED")
+		}
+		return finish(1, "refused", "RECORD_COVERAGE_UNAVAILABLE")
 	}
 	if snapshotManifest != nil {
 		fmt.Fprintf(stderr, "trajectory audit snapshot: corpus_sha256=%s files=%d verified=true\n", snapshotManifest.CorpusDigest, len(snapshotManifest.Files))

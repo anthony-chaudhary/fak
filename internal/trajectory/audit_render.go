@@ -16,6 +16,17 @@ func WriteAuditMarkdown(w io.Writer, result AuditResult) error {
 	if result.ConclusionStatus.BroadEfficiencySupported {
 		status = "supported"
 	}
+	if coverage := summary.RecordCoverage; coverage != nil {
+		if coverage.Verdict == AuditRecordCoverageDegraded {
+			status = "supported for parsed records"
+		}
+		percent := "unavailable"
+		if coverage.CoveragePct != nil {
+			percent = fmt.Sprintf("%.4f%%", *coverage.CoveragePct)
+		}
+		fmt.Fprintf(&out, "Record coverage **%s** (%d parsed, %d unreadable, %s, floor %g%%).\n\n",
+			coverage.Verdict, coverage.ParsedRecords, coverage.RefusedRecords, percent, coverage.FloorPct)
+	}
 	fmt.Fprintf(&out, "Broad efficiency conclusions: **%s** (refusals: %d).\n\n", status, result.ConclusionStatus.RefusalCount)
 	fmt.Fprintf(&out, "Transcript schema drift: %d change(s), %d breaking.\n\n", result.ConclusionStatus.SchemaDriftCount, result.ConclusionStatus.BreakingSchemaDrift)
 	fmt.Fprintf(&out, "Schema: `%s`\n\n", AuditSchema)

@@ -1,0 +1,22 @@
+{
+  "rows": [
+    {
+      "id": "trajectory-audit-record-coverage",
+      "canonical": "Trajectory audit record coverage",
+      "family": "support-maturity",
+      "kind": "symbol",
+      "definition": "The percentage of scanned transcript records decoded by a live trajectory audit.",
+      "distinction": "The record coverage floor governs acceptance of malformed records already encountered by a live audit. A present source with no supported parser still produces the unsupported_coverage refusal.",
+      "distinct_from": [
+        "unsupportedcoverage"
+      ],
+      "aliases": [],
+      "grounding": "RecordCoverage",
+      "grounding_kind": "symbol",
+      "glossary_anchor": "docs/fak/concept-glossary.md",
+      "parent": "",
+      "verdict": "crystal",
+      "gaps": []
+    }
+  ]
+}

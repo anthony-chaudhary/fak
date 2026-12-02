@@ -80,6 +80,8 @@ type AuditOptions struct {
 	Now            time.Time
 	Baseline       *AuditSummaryRow
 	SchemaBaseline *AuditSchemaBaseline
+	// MinRecordCoveragePct enables quarantine of undecodable records. Zero is strict.
+	MinRecordCoveragePct float64
 	// UserContains keeps only transcripts whose user-authored prompts contain this case-insensitive literal. Tool output, system text, and injected context never select a transcript; there is no raw-byte fallback.
 	UserContains string
 	Context      context.Context
@@ -222,6 +224,7 @@ type AuditSummaryRow struct {
 	Records                             int                           `json:"records"`
 	UsageRecordsExact                   int                           `json:"usage_records_exact"`
 	RefusedRecords                      int                           `json:"refused_records"`
+	RecordCoverage                      *AuditRecordCoverage          `json:"record_coverage,omitempty"`
 	Tokens                              AuditTokens                   `json:"tokens"`
 	InputOutputRatio                    *float64                      `json:"input_output_ratio"`
 	PromptWriteFraction                 *float64                      `json:"prompt_write_fraction"`
@@ -370,8 +373,27 @@ func DefaultAuditSources() []AuditSource {
 	}
 }
 
+const (
+	AuditRecordCoverageComplete  = "COMPLETE"
+	AuditRecordCoverageDegraded  = "DEGRADED_COVERAGE"
+	AuditRecordCoverageNoVerdict = "NO_VERDICT"
+)
+
+// AuditRecordCoverage accounts for scanned records and their decoding outcomes.
+// Schema or aggregate refusals block a verdict independently of decoding coverage.
+type AuditRecordCoverage struct {
+	ParsedRecords  int      `json:"parsed_records"`
+	RefusedRecords int      `json:"refused_records"`
+	CoveragePct    *float64 `json:"coverage_pct"`
+	FloorPct       float64  `json:"coverage_floor_pct"`
+	Verdict        string   `json:"coverage_verdict"`
+}
+
 // RunAudit returns a deterministic rollup over the selected transcript roots.
 func RunAudit(opts AuditOptions) (AuditResult, error) {
+	if !(opts.MinRecordCoveragePct >= 0 && opts.MinRecordCoveragePct <= 100) {
+		return AuditResult{}, errors.New("trajectory audit: minimum record coverage must be between 0 and 100 percent")
+	}
 	if len(opts.Sources) == 0 {
 		opts.Sources = DefaultAuditSources()
 	}
@@ -457,6 +479,9 @@ func RunAudit(opts AuditOptions) (AuditResult, error) {
 	addAuditCanonicalRefusalDenominators(result.Denominators, canonicalRefusals)
 	result.Summary = summarizeAudit(result.Denominators, canonical, allHookDurations)
 	result.Summary.RefusedRecords = len(result.Refusals)
+	if opts.MinRecordCoveragePct > 0 {
+		result.Summary.RecordCoverage = auditRecordCoverage(result.Summary.Records, result.Refusals, opts.MinRecordCoveragePct, cancelErr != nil)
+	}
 	result.Summary.RawFragments = len(result.Transcripts)
 	result.Summary.CanonicalTranscripts = len(canonical)
 	result.Bottlenecks = rankAuditBottlenecks(canonical)
@@ -484,7 +509,7 @@ func RunAudit(opts AuditOptions) (AuditResult, error) {
 		}
 	}
 	result.ConclusionStatus = AuditConclusionStatus{
-		BroadEfficiencySupported: len(result.Refusals) == 0,
+		BroadEfficiencySupported: len(result.Refusals) == 0 && (result.Summary.RecordCoverage == nil || result.Summary.RecordCoverage.Verdict == AuditRecordCoverageComplete),
 		RefusalCount:             len(result.Refusals),
 		SchemaDriftCount:         len(result.SchemaDrift),
 		BreakingSchemaDrift:      breakingSchemaDrift,
@@ -495,6 +520,36 @@ func RunAudit(opts AuditOptions) (AuditResult, error) {
 		return result, cancelErr
 	}
 	return result, nil
+}
+
+func auditRecordCoverage(records int, refusals []AuditRefusalRow, floorPct float64, partial bool) *AuditRecordCoverage {
+	coverage := &AuditRecordCoverage{FloorPct: floorPct, Verdict: AuditRecordCoverageNoVerdict}
+	blocked := partial
+	for _, refusal := range refusals {
+		switch refusal.Code {
+		case "malformed_json":
+			coverage.RefusedRecords++
+		case "line_too_large":
+			coverage.RefusedRecords++
+			blocked = true
+		default:
+			blocked = true
+		}
+	}
+	coverage.ParsedRecords = records - coverage.RefusedRecords
+	if records == 0 {
+		return coverage
+	}
+	percent := 100 * float64(coverage.ParsedRecords) / float64(records)
+	coverage.CoveragePct = &percent
+	if blocked || coverage.ParsedRecords == 0 || percent < floorPct {
+		return coverage
+	}
+	coverage.Verdict = AuditRecordCoverageComplete
+	if coverage.RefusedRecords > 0 {
+		coverage.Verdict = AuditRecordCoverageDegraded
+	}
+	return coverage
 }
 
 // RunAuditWithContext returns a deterministic rollup over the selected transcript roots respecting ctx.
