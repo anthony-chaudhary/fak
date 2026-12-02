@@ -267,6 +267,41 @@ static void check_mmid(int fmt, int T, int hidden, int ff, int E, int K, int avx
     cudaFree(dHr); cudaFree(dHQDr); cudaFree(dHQQr); cudaFree(dOutr);
   }
 
+  // Pointer-table path (ds41-q8c-expert-ptrs-20261202). Every expert gets its own allocation, so
+  // the tables address non-contiguous residents as the ring holds them. Output must match the
+  // fixed-stride path bit for bit.
+  int pt_mis = 0;
+  {
+    std::vector<uint8_t *> pg(E), pu(E), pd(E);
+    for (int e = 0; e < E; ++e) {
+      CK(cudaMalloc(&pg[e], gu_stride)); CK(cudaMalloc(&pu[e], gu_stride)); CK(cudaMalloc(&pd[e], d_stride));
+      CK(cudaMemcpy(pg[e], Wg.data() + (size_t)e * gu_stride, gu_stride, cudaMemcpyHostToDevice));
+      CK(cudaMemcpy(pu[e], Wu.data() + (size_t)e * gu_stride, gu_stride, cudaMemcpyHostToDevice));
+      CK(cudaMemcpy(pd[e], Wd.data() + (size_t)e * d_stride, d_stride, cudaMemcpyHostToDevice));
+    }
+    uint8_t **tg, **tu, **td;
+    CK(cudaMalloc((void **)&tg, E * sizeof(uint8_t *))); CK(cudaMalloc((void **)&tu, E * sizeof(uint8_t *)));
+    CK(cudaMalloc((void **)&td, E * sizeof(uint8_t *)));
+    CK(cudaMemcpy(tg, pg.data(), E * sizeof(uint8_t *), cudaMemcpyHostToDevice));
+    CK(cudaMemcpy(tu, pu.data(), E * sizeof(uint8_t *), cudaMemcpyHostToDevice));
+    CK(cudaMemcpy(td, pd.data(), E * sizeof(uint8_t *), cudaMemcpyHostToDevice));
+    float *dHp, *dHQDp, *dOutp; signed char *dHQQp;
+    CK(cudaMalloc(&dHp, H.size() * 4)); CK(cudaMalloc(&dHQDp, (size_t)T * K * nbf * 4));
+    CK(cudaMalloc(&dHQQp, (size_t)T * K * ff)); CK(cudaMalloc(&dOutp, (size_t)T * hidden * 4));
+    int rp = fcuda_v41q8c_mmid_pt(fmt, tg, tu, td, hidden, ff, K, T, E, dX, dIds, dPW, 0.f,
+                                  dScQD, dScQQ, dHp, dHQDp, dHQQp, dOutp);
+    CK(cudaDeviceSynchronize());
+    if (rp) { fprintf(stderr, "mmid_pt rc=%d\n", rp); exit(2); }
+    std::vector<float> Hp(H.size()), Outp(Out.size());
+    CK(cudaMemcpy(Hp.data(), dHp, H.size() * 4, cudaMemcpyDeviceToHost));
+    CK(cudaMemcpy(Outp.data(), dOutp, Out.size() * 4, cudaMemcpyDeviceToHost));
+    for (size_t i = 0; i < H.size(); ++i) pt_mis += !bits_eq(Hp[i], H[i]);
+    for (size_t i = 0; i < Out.size(); ++i) pt_mis += !bits_eq(Outp[i], Out[i]);
+    for (int e = 0; e < E; ++e) { cudaFree(pg[e]); cudaFree(pu[e]); cudaFree(pd[e]); }
+    cudaFree(tg); cudaFree(tu); cudaFree(td);
+    cudaFree(dHp); cudaFree(dHQDp); cudaFree(dHQQp); cudaFree(dOutp);
+  }
+
   // Host: q8 of X per token, gate/up dots, SwiGLU (host expf, ULP reported only).
   std::vector<float> Dx((size_t)T * nb); std::vector<int8_t> Qx((size_t)T * hidden);
   host_quant(X.data(), T * nb, Dx.data(), Qx.data());
@@ -320,9 +355,9 @@ static void check_mmid(int fmt, int T, int hidden, int ff, int E, int K, int avx
   double oabs = 0.0, habs = 0.0;
   for (float v : Out) oabs += fabs((double)v);
   for (float v : H) habs += fabs((double)v);
-  printf("mmid[fmt=%d T=%d K=%d hidden=%d ff=%d E=%d] h_swiglu_bit_mismatch=%d h_quant_mismatch=%d out_bit_mismatch=%d fast_vs_ref_mismatch=%d out_max_abs=%g sum_abs_H=%.6g sum_abs_out=%.6g\n",
-         fmt, T, K, hidden, ff, E, h_mis, hq_mis, out_mis, ref_mis, (double)maxerr, habs, oabs);
-  g_fail += h_mis + hq_mis + out_mis + ref_mis;
+  printf("mmid[fmt=%d T=%d K=%d hidden=%d ff=%d E=%d] h_swiglu_bit_mismatch=%d h_quant_mismatch=%d out_bit_mismatch=%d fast_vs_ref_mismatch=%d ptr_vs_stride_mismatch=%d out_max_abs=%g sum_abs_H=%.6g sum_abs_out=%.6g\n",
+         fmt, T, K, hidden, ff, E, h_mis, hq_mis, out_mis, ref_mis, pt_mis, (double)maxerr, habs, oabs);
+  g_fail += h_mis + hq_mis + out_mis + ref_mis + pt_mis;
   cudaFree(dWg); cudaFree(dWu); cudaFree(dWd); cudaFree(dX); cudaFree(dPW); cudaFree(dIds);
   cudaFree(dScQD); cudaFree(dScQQ); cudaFree(dH); cudaFree(dHQD); cudaFree(dHQQ); cudaFree(dOut);
 }

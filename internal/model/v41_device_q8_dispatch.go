@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"sync"
 	"unsafe"
 )
 
@@ -79,12 +80,15 @@ type v41DeviceQ8Args struct {
 	Fmt                 int
 	Wg, Wu, Wd          unsafe.Pointer
 	EstrideGU, EstrideD uintptr
-	FF, NExpert         int
-	SwigluLimit         float32
-	X, Ids, PW          unsafe.Pointer
-	ScratchQD           unsafe.Pointer
-	ScratchQQ           unsafe.Pointer
-	H, HQD, HQQ, Out    unsafe.Pointer
+	// PtrTables marks Wg/Wu/Wd as device arrays of NExpert per-expert base pointers
+	// (fcuda_v41q8c_mmid_pt) instead of fixed-stride expert stacks. Strides are then unused.
+	PtrTables        bool
+	FF, NExpert      int
+	SwigluLimit      float32
+	X, Ids, PW       unsafe.Pointer
+	ScratchQD        unsafe.Pointer
+	ScratchQQ        unsafe.Pointer
+	H, HQD, HQQ, Out unsafe.Pointer
 }
 
 // v41DeviceQ8Stager supplies device buffers for one call and reads the sums back. Stage
@@ -93,6 +97,46 @@ type v41DeviceQ8Args struct {
 type v41DeviceQ8Stager interface {
 	Stage(call v41DeviceQ8Call) (v41DeviceQ8Args, error)
 	Read(out unsafe.Pointer, n int) ([]float32, error)
+	// release frees the device tables and arenas. It runs at re-install and weight teardown,
+	// before the pinned residents the tables address are released.
+	release()
+}
+
+// v41DeviceQ8Launch runs one staged layer call on the device. Production passes the CUDA launch;
+// tests pass a fake.
+type v41DeviceQ8Launch func(a v41DeviceQ8Args, call v41DeviceQ8Call) error
+
+// v41DeviceQ8RunStaged stages call, launches it and reads the Rows*Hidden sums back. mu is held
+// across the whole sequence: a layer's arena is shared, so a second call must not overwrite the
+// uploads between Stage and the launch or the read-back.
+func v41DeviceQ8RunStaged(mu *sync.Mutex, stage v41DeviceQ8Stager, call v41DeviceQ8Call, launch v41DeviceQ8Launch) ([]float32, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	a, err := stage.Stage(call)
+	if err != nil {
+		return nil, err
+	}
+	if a.Out == nil {
+		return nil, fmt.Errorf("%w: device q8 stager returned no output buffer", ErrV41HybridRouting)
+	}
+	if err := launch(a, call); err != nil {
+		return nil, fmt.Errorf("%w: device q8 layer %d: %v", ErrV41HybridRouting, call.Layer, err)
+	}
+	return stage.Read(a.Out, call.Rows*call.Hidden)
+}
+
+// v41ReleaseDeviceQ8 frees the device stager of the hybrid state and unbinds its dispatcher, so
+// no device layer can launch against freed tables. It is safe on a nil or unbound state.
+func (m *Model) v41ReleaseDeviceQ8() {
+	if m == nil || m.v41Hybrid == nil {
+		return
+	}
+	hs := m.v41Hybrid
+	hs.device = nil
+	if hs.stager != nil {
+		hs.stager.release()
+		hs.stager = nil
+	}
 }
 
 // bindV41DeviceQ8 installs the device q8 dispatcher on the model's hybrid state. A nil

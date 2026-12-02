@@ -85,7 +85,14 @@ func (m *Model) InstallV41StaticPlacement(be compute.Backend, checkpointBytes, f
 	if err != nil {
 		return V41StaticPlacementSummary{}, false, err
 	}
+	// Free the previous install's device tables before its state is dropped; they address pinned residents.
+	m.v41ReleaseDeviceQ8()
 	m.v41Hybrid = newV41HybridServeState(placement, m.v41HybridHostKernel())
+	if err := m.v41InstallDeviceQ8(be, sh.ring, placement); err != nil {
+		m.v41ReleaseDeviceQ8()
+		m.v41Hybrid = nil
+		return V41StaticPlacementSummary{}, false, err
+	}
 	summary = V41StaticPlacementSummary{Placement: placement, Preload: preload, Pin: pin, Seconds: time.Since(start).Seconds()}
 	fmt.Fprintf(log, "v41 static placement: device_layers=%d host_layers=%d device_bytes=%d host_bytes=%d preload_s=%.3f pinned=%d\n",
 		len(placement.DeviceLayers), len(placement.HostLayers), placement.DeviceRoutedBytes, placement.HostRoutedBytes, preload.Seconds, pin.Pinned)

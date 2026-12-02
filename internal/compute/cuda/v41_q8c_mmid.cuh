@@ -444,12 +444,24 @@ __device__ static __forceinline__ void v41f_load_tables(unsigned long long *g64,
     for (int i = tid; i < 128; i += blockDim.x) smask[i] = v41f_signmask(fcuda_ksigns_iq2xs[i]);
 }
 
+// Expert base address. PT=false: the contiguous stack W + e*estride (fixed-stride layout).
+// PT=true: T[e], the device base pointer of expert e's own allocation (pointer-table layout,
+// ds41-q8c-expert-ptrs-20261202). Only the address source differs; every product and sum is the same.
+template <bool PT>
+__device__ static __forceinline__ const unsigned char *v41f_expert_base(const unsigned char *W,
+                                                                        const unsigned char *const *T, size_t e,
+                                                                        size_t estride) {
+  return PT ? T[e] : W + e * estride;
+}
+
 // Gate and up for all K picks and T rows in one launch, fused with SwiGLU.
 // grid = (ceil(ff/32), K, T), block = 256 (8 warps). Warp w owns rows (bx*RPW + r)*8 + w.
-template <int FMT>
+template <int FMT, bool PT>
 __global__ void __launch_bounds__(256) k_v41f_gate_up(const unsigned char *__restrict__ Wg,
-                                                      const unsigned char *__restrict__ Wu, size_t estride, int ff,
-                                                      int nb, int K, int n_expert, const int *__restrict__ ids,
+                                                      const unsigned char *__restrict__ Wu,
+                                                      const unsigned char *const *__restrict__ TG,
+                                                      const unsigned char *const *__restrict__ TU, size_t estride,
+                                                      int ff, int nb, int K, int n_expert, const int *__restrict__ ids,
                                                       const float *__restrict__ QD, const signed char *__restrict__ QQ,
                                                       float swiglu_limit, float *__restrict__ H) {
   __shared__ unsigned long long s_g64[FMT == V41Q8C_IQ2XS ? 512 : (FMT == V41Q8C_IQ2XXS ? 256 : 1)];
@@ -475,11 +487,11 @@ __global__ void __launch_bounds__(256) k_v41f_gate_up(const unsigned char *__res
       if (lane == 0) H[(size_t)tk * ff + o] = 0.f;
       continue;
     }
-    v41f_stage_row(Wg + e * estride + (size_t)o * row_bytes, (int)row_bytes, s_row[warp], lane);
+    v41f_stage_row(v41f_expert_base<PT>(Wg, TG, e, estride) + (size_t)o * row_bytes, (int)row_bytes, s_row[warp], lane);
     __syncwarp();
     float g = v41f_row_dot<FMT>(s_row[warp], nb, s_qd, s_q, s_g64, s_smask, s_g32);
     __syncwarp();
-    v41f_stage_row(Wu + e * estride + (size_t)o * row_bytes, (int)row_bytes, s_row[warp], lane);
+    v41f_stage_row(v41f_expert_base<PT>(Wu, TU, e, estride) + (size_t)o * row_bytes, (int)row_bytes, s_row[warp], lane);
     __syncwarp();
     float u = v41f_row_dot<FMT>(s_row[warp], nb, s_qd, s_q, s_g64, s_smask, s_g32);
     __syncwarp();
@@ -493,9 +505,10 @@ __global__ void __launch_bounds__(256) k_v41f_gate_up(const unsigned char *__res
 
 // Down projection for all K picks with the k-ordered weighted sum, one launch per layer.
 // grid = (ceil(hidden/32), T), block = 256. Picks are staged one at a time into shared memory.
-template <int FMT>
-__global__ void __launch_bounds__(256) k_v41f_down(const unsigned char *__restrict__ Wd, size_t estride, int hidden,
-                                                   int nbf, int K, int n_expert, const int *__restrict__ ids,
+template <int FMT, bool PT>
+__global__ void __launch_bounds__(256) k_v41f_down(const unsigned char *__restrict__ Wd,
+                                                   const unsigned char *const *__restrict__ TD, size_t estride,
+                                                   int hidden, int nbf, int K, int n_expert, const int *__restrict__ ids,
                                                    const float *__restrict__ pw, const float *__restrict__ HQD,
                                                    const signed char *__restrict__ HQQ, float *__restrict__ out) {
   __shared__ unsigned long long s_g64[FMT == V41Q8C_IQ2XS ? 512 : (FMT == V41Q8C_IQ2XXS ? 256 : 1)];
@@ -522,7 +535,7 @@ __global__ void __launch_bounds__(256) k_v41f_down(const unsigned char *__restri
     for (int r = 0; r < V41F_RPW; ++r) {
       const int o = (blockIdx.x * V41F_RPW + r) * 8 + warp;
       if (o >= hidden) continue;
-      v41f_stage_row(Wd + e * estride + (size_t)o * row_bytes, (int)row_bytes, s_row[warp], lane);
+      v41f_stage_row(v41f_expert_base<PT>(Wd, TD, e, estride) + (size_t)o * row_bytes, (int)row_bytes, s_row[warp], lane);
       __syncwarp();
       const float dot = v41f_row_dot<FMT>(s_row[warp], nbf, s_qd, s_q, s_g64, s_smask, s_g32);
       __syncwarp();
@@ -583,43 +596,75 @@ extern "C" int fcuda_v41q8c_mmid_ref(int fmt, const uint8_t *dWg, const uint8_t 
   return (int)cudaGetLastError();
 }
 
-// Fast batched routed layer (default entry, same contract and arguments as fcuda_v41q8c_mmid_ref).
-extern "C" int fcuda_v41q8c_mmid(int fmt, const uint8_t *dWg, const uint8_t *dWu, const uint8_t *dWd,
-                                 size_t estride_gu, size_t estride_d, int hidden, int ff, int K, int T, int n_expert,
-                                 const float *dX, const int *dIds, const float *dPW, float swiglu_limit,
-                                 float *dScratchQD, signed char *dScratchQQ, float *dH, float *dHQD,
-                                 signed char *dHQQ, float *dOut) {
+// Shared body of the fast batched routed layer. PT=false takes the fixed-stride expert stacks
+// (Wg/Wu/Wd + e*estride); PT=true takes the per-expert device pointer tables (TG/TU/TD[e]).
+// Both run the same kernels with the same float order, so their outputs agree bit for bit.
+template <bool PT>
+static int v41f_mmid_launch(int fmt, const uint8_t *dWg, const uint8_t *dWu, const uint8_t *dWd,
+                            const uint8_t *const *dTg, const uint8_t *const *dTu, const uint8_t *const *dTd,
+                            size_t estride_gu, size_t estride_d, int hidden, int ff, int K, int T, int n_expert,
+                            const float *dX, const int *dIds, const float *dPW, float swiglu_limit,
+                            float *dScratchQD, signed char *dScratchQQ, float *dH, float *dHQD, signed char *dHQQ,
+                            float *dOut) {
   if (fmt < 0 || fmt > V41Q8C_IQ1M || hidden <= 0 || ff <= 0 || (hidden % 256) || (ff % 256)) return 1;
   if (K < 1 || K > V41Q8C_MAX_K || T < 1 || T > 65535 || n_expert < 1) return 1;
   // Stage-row fallback copies 2-byte units, so expert strides must keep 2-byte alignment.
-  if ((estride_gu & 1) || (estride_d & 1)) return 1;
+  if (!PT && ((estride_gu & 1) || (estride_d & 1))) return 1;
   const int nb = hidden / 256, nbf = ff / 256;
   if (nb > V41F_MAXNB || nbf > V41F_MAXNB) return 1;
   int rc = fcuda_v41q8c_quantize(dX, T * nb, dScratchQD, dScratchQQ);
   if (rc) return rc;
   const dim3 gu_grid((ff + V41F_RPW * 8 - 1) / (V41F_RPW * 8), K, T);
+  const unsigned char *const *tg = reinterpret_cast<const unsigned char *const *>(dTg);
+  const unsigned char *const *tu = reinterpret_cast<const unsigned char *const *>(dTu);
+  const unsigned char *const *td = reinterpret_cast<const unsigned char *const *>(dTd);
   if (fmt == V41Q8C_IQ2XXS)
-    FCUDA_TS("k_v41f_gate_up", gu_grid, k_v41f_gate_up<V41Q8C_IQ2XXS><<<gu_grid, 256, 0, g_stream>>>(dWg, dWu, estride_gu, ff, nb, K, n_expert, dIds,
-                                                                 dScratchQD, dScratchQQ, swiglu_limit, dH));
+    FCUDA_TS("k_v41f_gate_up", gu_grid, k_v41f_gate_up<V41Q8C_IQ2XXS, PT><<<gu_grid, 256, 0, g_stream>>>(dWg, dWu, tg, tu, estride_gu, ff, nb, K, n_expert,
+                                                                     dIds, dScratchQD, dScratchQQ, swiglu_limit, dH));
   else if (fmt == V41Q8C_IQ2XS)
-    FCUDA_TS("k_v41f_gate_up", gu_grid, k_v41f_gate_up<V41Q8C_IQ2XS><<<gu_grid, 256, 0, g_stream>>>(dWg, dWu, estride_gu, ff, nb, K, n_expert, dIds,
-                                                                dScratchQD, dScratchQQ, swiglu_limit, dH));
+    FCUDA_TS("k_v41f_gate_up", gu_grid, k_v41f_gate_up<V41Q8C_IQ2XS, PT><<<gu_grid, 256, 0, g_stream>>>(dWg, dWu, tg, tu, estride_gu, ff, nb, K, n_expert,
+                                                                    dIds, dScratchQD, dScratchQQ, swiglu_limit, dH));
   else
-    FCUDA_TS("k_v41f_gate_up", gu_grid, k_v41f_gate_up<V41Q8C_IQ1M><<<gu_grid, 256, 0, g_stream>>>(dWg, dWu, estride_gu, ff, nb, K, n_expert, dIds,
-                                                               dScratchQD, dScratchQQ, swiglu_limit, dH));
+    FCUDA_TS("k_v41f_gate_up", gu_grid, k_v41f_gate_up<V41Q8C_IQ1M, PT><<<gu_grid, 256, 0, g_stream>>>(dWg, dWu, tg, tu, estride_gu, ff, nb, K, n_expert,
+                                                                   dIds, dScratchQD, dScratchQQ, swiglu_limit, dH));
   rc = (int)cudaGetLastError();
   if (rc) return rc;
   rc = fcuda_v41q8c_quantize(dH, T * K * nbf, dHQD, dHQQ);
   if (rc) return rc;
   const dim3 d_grid((hidden + V41F_RPW * 8 - 1) / (V41F_RPW * 8), T);
   if (fmt == V41Q8C_IQ2XXS)
-    FCUDA_TS("k_v41f_down", d_grid, k_v41f_down<V41Q8C_IQ2XXS><<<d_grid, 256, 0, g_stream>>>(dWd, estride_d, hidden, nbf, K, n_expert, dIds, dPW,
-                                                             dHQD, dHQQ, dOut));
+    FCUDA_TS("k_v41f_down", d_grid, k_v41f_down<V41Q8C_IQ2XXS, PT><<<d_grid, 256, 0, g_stream>>>(dWd, td, estride_d, hidden, nbf, K, n_expert, dIds,
+                                                                 dPW, dHQD, dHQQ, dOut));
   else if (fmt == V41Q8C_IQ2XS)
-    FCUDA_TS("k_v41f_down", d_grid, k_v41f_down<V41Q8C_IQ2XS><<<d_grid, 256, 0, g_stream>>>(dWd, estride_d, hidden, nbf, K, n_expert, dIds, dPW,
-                                                            dHQD, dHQQ, dOut));
+    FCUDA_TS("k_v41f_down", d_grid, k_v41f_down<V41Q8C_IQ2XS, PT><<<d_grid, 256, 0, g_stream>>>(dWd, td, estride_d, hidden, nbf, K, n_expert, dIds,
+                                                                dPW, dHQD, dHQQ, dOut));
   else
-    FCUDA_TS("k_v41f_down", d_grid, k_v41f_down<V41Q8C_IQ1M><<<d_grid, 256, 0, g_stream>>>(dWd, estride_d, hidden, nbf, K, n_expert, dIds, dPW,
-                                                           dHQD, dHQQ, dOut));
+    FCUDA_TS("k_v41f_down", d_grid, k_v41f_down<V41Q8C_IQ1M, PT><<<d_grid, 256, 0, g_stream>>>(dWd, td, estride_d, hidden, nbf, K, n_expert, dIds,
+                                                               dPW, dHQD, dHQQ, dOut));
   return (int)cudaGetLastError();
+}
+
+// Fast batched routed layer (default entry, same contract and arguments as fcuda_v41q8c_mmid_ref).
+extern "C" int fcuda_v41q8c_mmid(int fmt, const uint8_t *dWg, const uint8_t *dWu, const uint8_t *dWd,
+                                 size_t estride_gu, size_t estride_d, int hidden, int ff, int K, int T, int n_expert,
+                                 const float *dX, const int *dIds, const float *dPW, float swiglu_limit,
+                                 float *dScratchQD, signed char *dScratchQQ, float *dH, float *dHQD,
+                                 signed char *dHQQ, float *dOut) {
+  return v41f_mmid_launch<false>(fmt, dWg, dWu, dWd, nullptr, nullptr, nullptr, estride_gu, estride_d, hidden, ff, K,
+                                 T, n_expert, dX, dIds, dPW, swiglu_limit, dScratchQD, dScratchQQ, dH, dHQD, dHQQ,
+                                 dOut);
+}
+
+// Pointer-table routed layer (ds41-q8c-expert-ptrs-20261202). Same contract as fcuda_v41q8c_mmid, but
+// expert e's gate, up and down weights are read from dTg[e], dTu[e], dTd[e]: device pointers to the
+// expert's own rows, held in device arrays of n_expert entries that the caller uploads once per layer.
+// Each table entry must address a whole expert projection of the same format and shape.
+extern "C" int fcuda_v41q8c_mmid_pt(int fmt, const uint8_t *const *dTg, const uint8_t *const *dTu,
+                                    const uint8_t *const *dTd, int hidden, int ff, int K, int T, int n_expert,
+                                    const float *dX, const int *dIds, const float *dPW, float swiglu_limit,
+                                    float *dScratchQD, signed char *dScratchQQ, float *dH, float *dHQD,
+                                    signed char *dHQQ, float *dOut) {
+  if (!dTg || !dTu || !dTd) return 1;
+  return v41f_mmid_launch<true>(fmt, nullptr, nullptr, nullptr, dTg, dTu, dTd, 0, 0, hidden, ff, K, T, n_expert, dX,
+                                dIds, dPW, swiglu_limit, dScratchQD, dScratchQQ, dH, dHQD, dHQQ, dOut);
 }

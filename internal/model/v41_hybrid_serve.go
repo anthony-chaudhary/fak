@@ -52,6 +52,8 @@ type v41HybridServeState struct {
 	kernel    v41HostQ8ExpertKernel
 	// device runs device-placed layers under FAK_V41_Q8_CONTRACT=1; nil counts a fallback.
 	device v41DeviceQ8Dispatcher
+	// stager owns the device tables and arenas behind device; released with the hybrid state.
+	stager v41DeviceQ8Stager
 	// deviceSkip marks device layers with a non-resident projection; they keep the existing route.
 	deviceSkip map[int]bool
 }

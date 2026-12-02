@@ -3,7 +3,7 @@
 package model
 
 import (
-	"fmt"
+	"sync"
 
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
@@ -16,18 +16,19 @@ import (
 // cudaV41DeviceQ8Dispatcher runs one device layer through a backend stager.
 type cudaV41DeviceQ8Dispatcher struct {
 	stage v41DeviceQ8Stager
+	// mu serializes stage, launch and read-back. Decode calls may arrive concurrently on one model.
+	mu sync.Mutex
 }
 
 // DispatchRoutedQ8 stages the call, runs the layer in one device call, and reads the Rows*Hidden
 // sums back. The output is read back once per layer, not per pick.
 func (d *cudaV41DeviceQ8Dispatcher) DispatchRoutedQ8(call v41DeviceQ8Call) ([]float32, error) {
-	a, err := d.stage.Stage(call)
-	if err != nil {
-		return nil, err
-	}
-	if a.Out == nil {
-		return nil, fmt.Errorf("%w: device q8 stager returned no output buffer", ErrV41HybridRouting)
-	}
+	return v41DeviceQ8RunStaged(&d.mu, d.stage, call, v41DeviceQ8LaunchCUDA)
+}
+
+// v41DeviceQ8LaunchCUDA runs one staged layer on the device through the pointer-table or
+// fixed-stride entry, as the stager reported.
+func v41DeviceQ8LaunchCUDA(a v41DeviceQ8Args, call v41DeviceQ8Call) error {
 	args := compute.V41Q8CLayerArgs{
 		Fmt:         compute.V41Q8CFormat(a.Fmt),
 		Wg:          a.Wg,
@@ -51,10 +52,10 @@ func (d *cudaV41DeviceQ8Dispatcher) DispatchRoutedQ8(call v41DeviceQ8Call) ([]fl
 		HQQ:         a.HQQ,
 		Out:         a.Out,
 	}
-	if err := compute.V41Q8CMMIDLayer(args); err != nil {
-		return nil, fmt.Errorf("%w: device q8 layer %d: %v", ErrV41HybridRouting, call.Layer, err)
+	if a.PtrTables {
+		return compute.V41Q8CMMIDLayerPtrs(args)
 	}
-	return d.stage.Read(a.Out, call.Rows*call.Hidden)
+	return compute.V41Q8CMMIDLayer(args)
 }
 
 // v41NewDeviceQ8Dispatcher returns the CUDA dispatcher over stage, or nil when stage is nil.

@@ -513,6 +513,13 @@ func (r *pagedRing) isResident(name string) bool {
 	return ok
 }
 
+// residentTensor returns the device handle of a resident weight by ring key, without touching its
+// recency. A pinned resident stays valid until it is unpinned, which the device q8 stager relies on.
+func (r *pagedRing) residentTensor(name string) (compute.Tensor, bool) {
+	t, ok := r.resident[polymodel.ModelID(name)]
+	return t, ok
+}
+
 // residentCount is the number of weights holding a device handle (== the pool's resident count).
 func (r *pagedRing) residentCount() int { return len(r.resident) }
 
