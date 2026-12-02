@@ -90,6 +90,9 @@ type armRunner struct {
 	log                     *[]traceEvent
 	stopTerminated          func() bool
 	repeatedFailures        attemptbudget.RepeatedFailureTracker
+	repeatedFailureTrips    int    // guard trips this run (finish protocol only)
+	repeatedFailureNudge    string // directive queued for the next model request
+	repeatedFailureTool     string // the tool whose identical failure earned the redirect
 	consecutiveDenyAll      int
 	consecutiveSameIssue    int
 	lastDeniedTool          string
@@ -211,11 +214,23 @@ func (r *armRunner) hardStop(err error, terminalWrap func(error) error) (armTurn
 
 func (r *armRunner) run(ctx context.Context, maxTurns int) error {
 	r.maxTurns = maxTurns
+	repeatedStop := false
 	for turn := 0; turn < maxTurns; turn++ {
 		if note, ok := r.finish.budgetNote(turn, maxTurns); ok {
 			r.messages = append(r.messages, Message{Role: RoleUser, Content: note})
 		}
+		if r.repeatedFailureNudge != "" {
+			r.messages = append(r.messages, Message{Role: RoleUser, Content: r.repeatedFailureNudge})
+			r.repeatedFailureNudge = ""
+		}
 		stop, err := r.runTurn(ctx, turn)
+		if errors.Is(err, errRepeatedFailureFinish) {
+			// The identical-failure guard tripped a second time: end the run here and let the
+			// synthesis below produce the final answer, so the run exits with a non-empty answer.
+			r.metrics.EndedBy = EndedByRepeatedToolFailure
+			repeatedStop = true
+			break
+		}
 		// A recoverable infrastructure failure with budget left re-prompts instead of
 		// hard-stopping the arm: decrement the bound, publish the typed event, splice a
 		// closed-token continuation, and squash any speculation (it was never confirmed by
@@ -245,7 +260,9 @@ func (r *armRunner) run(ctx context.Context, maxTurns int) error {
 			return nil
 		}
 	}
-	r.metrics.HitTurnCap = true
+	if !repeatedStop {
+		r.metrics.HitTurnCap = true
+	}
 	// The loop hit the turn cap with a speculation still pending: squash it (it was never
 	// confirmed by an authoritative call), so no provisional effect leaks past the run.
 	r.speculation.resolve(ctx, nil, r.metrics)
@@ -1034,6 +1051,8 @@ func (r *armRunner) dispatchToolCalls(ctx context.Context, turn int, asst Messag
 		return toolExecResult{tc: tc, content: content, ev: ev, isErr: isErr, abiCall: abiCall, abiRes: abiRes, verdict: verdict}
 	}
 
+	// repeatedEndRun records an identical-failure end trip; it is honored after the batch completes.
+	repeatedEndRun := false
 	commitOne := func(res toolExecResult) error {
 		tc := res.tc
 		tool := tc.Function.Name
@@ -1212,8 +1231,12 @@ func (r *armRunner) dispatchToolCalls(ctx context.Context, turn int, asst Messag
 		// A refusal for a tool outside the catalog is bounded by the turn budget, not the
 		// identical-failure guard: the refusal lists the catalog so the model can correct.
 		catalogRefusal := res.verdict != nil && res.verdict.By == "tool-catalog"
+		endRun := false
 		if !catalogRefusal && recordRepeatedFailure(&r.repeatedFailures, tool, rawArgs, content) {
-			return fmt.Errorf("REPEATED_IDENTICAL_TOOL_FAILURE: tool %s failed three consecutive times", tool)
+			if r.finish == nil {
+				return fmt.Errorf("REPEATED_IDENTICAL_TOOL_FAILURE: tool %s failed three consecutive times", tool)
+			}
+			endRun = r.noteRepeatedFailureTrip(tool, content)
 		}
 		r.messages = append(r.messages, Message{Role: RoleTool, ToolCallID: tc.ID, Name: tool, Content: r.settleToolResultContent(content)})
 		r.cfg.emitProgress(ProgressEvent{
@@ -1244,6 +1267,11 @@ func (r *armRunner) dispatchToolCalls(ctx context.Context, turn int, asst Messag
 				Payload: abi.Ref{Kind: abi.RefInline, Inline: []byte(content), Len: int64(len(content))},
 				Status:  abi.StatusOK,
 			})
+		}
+		if endRun {
+			// Keep committing the rest of the batch: every tool_call id needs its tool
+			// result before the synthesis request, or the provider rejects the history.
+			repeatedEndRun = true
 		}
 		return nil
 	}
@@ -1341,6 +1369,9 @@ func (r *armRunner) dispatchToolCalls(ctx context.Context, turn int, asst Messag
 	if stopped {
 		r.finalizeFak()
 		return true, nil
+	}
+	if repeatedEndRun {
+		return false, errRepeatedFailureFinish
 	}
 
 	if len(allResults) > 0 {
@@ -1443,7 +1474,10 @@ func (r *armRunner) dispatchToolCalls(ctx context.Context, turn int, asst Messag
 				}
 			}
 
-			if r.consecutiveSameIssue >= thresh {
+			// While the identical-failure redirect is outstanding for this same tool, the
+			// breaker only guides: the guard's second trip is what ends the run (finish protocol).
+			redirectPending := r.finish != nil && r.repeatedFailureTrips == 1 && lastTool == r.repeatedFailureTool
+			if r.consecutiveSameIssue >= thresh && !redirectPending {
 				r.metrics.CircuitBreakerTripped = true
 				r.metrics.CircuitBreakerReason = fmt.Sprintf("tool %q repeatedly failed or was refused with reason %q (%d consecutive occurrences)", lastTool, lastReason, r.consecutiveSameIssue)
 				if r.metrics.FinalAnswer == "" {

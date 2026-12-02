@@ -40,6 +40,11 @@ type testAuthorshipKey struct {
 type testAuthorship struct {
 	dir     os.FileInfo
 	digests [2][sha256.Size]byte
+
+	// bound marks a file named as the surviving copy of a test moved out of another
+	// file. That copy is now the only one left to run, so it is no longer in-progress
+	// authorship and the session may not edit it under the exemption.
+	bound bool
 }
 
 // testAuthorshipPathKey spells a resolved path for the ledger. The spelling is
@@ -100,6 +105,35 @@ func (a *Adjudicator) retireTestAuthorship(key testAuthorshipKey) {
 	}
 }
 
+// bindRelocationCopies marks each surviving copy that a test move just named as bound. The move
+// deleted the committed original on the strength of those copies, so a copy that any session
+// authored may not be edited or gutted afterwards, by its author or by any other trace. The
+// binding is keyed by path, not by the moving trace: the author of a copy may be a different
+// trace from the one that moved the original. A nil call, a missing trace, or a copy path that
+// cannot be keyed binds nothing, which leaves the copy under the ordinary gate.
+func (a *Adjudicator) bindRelocationCopies(c *abi.ToolCall, copies []string) {
+	if a == nil || c == nil || c.TraceID == "" {
+		return
+	}
+	wanted := make(map[string]bool, len(copies))
+	for _, copyPath := range copies {
+		wanted[testAuthorshipPathKey(copyPath)] = true
+	}
+	a.testAuthored.Range(func(k, v any) bool {
+		key, keyOK := k.(testAuthorshipKey)
+		if !keyOK || !wanted[key.path] {
+			return true
+		}
+		entry, typed := v.(testAuthorship)
+		if !typed {
+			return true
+		}
+		entry.bound = true
+		a.testAuthored.Store(key, entry)
+		return true
+	})
+}
+
 func (a *Adjudicator) resetTestAuthorship() {
 	a.testAuthored.Range(func(k, _ any) bool {
 		if key, ok := k.(testAuthorshipKey); ok {
@@ -131,6 +165,7 @@ func (a *Adjudicator) resetTestAuthorship() {
 //     committed, and the entry is retired for good. Objects outlive index and
 //     ref rewrites, so removing the file from the index afterwards does not
 //     bring the exemption back;
+//   - a file bound as the surviving copy of a moved test is never edited here;
 //   - the post-edit content must be reconstructable from unambiguous arguments
 //     and must not carry a vacuous-pass vector.
 func (a *Adjudicator) sessionAuthoredTestEditExempt(c *abi.ToolCall, lowerTool string, args map[string]any, target string) bool {
@@ -158,7 +193,7 @@ func (a *Adjudicator) sessionAuthoredTestEditExempt(c *abi.ToolCall, lowerTool s
 		return false
 	}
 	entry, typed := v.(testAuthorship)
-	if !typed {
+	if !typed || entry.bound {
 		return false
 	}
 	parent := filepath.Dir(resolved)

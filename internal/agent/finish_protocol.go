@@ -15,7 +15,7 @@ import (
 //
 // A coding run that spends its turn budget on tool calls must still end with a usable
 // answer, and the model must not end a run it has not verified. The protocol adds:
-//   - a turn-budget note, once, when the remaining turns reach max(3, maxTurns/10);
+//   - a turn-budget note, once, when the remaining turns reach max(3, maxTurns*15/100);
 //   - a one-shot verify-before-finish continuation after a successful edit with no
 //     verification and at least two turns left;
 //   - a no-tools synthesis turn for an empty final (and at the turn cap), with a
@@ -65,9 +65,10 @@ func newFinishState(enabled bool) *finishState {
 	return &finishState{readOnly: make(map[string]string)}
 }
 
-// finishBudgetThreshold is the remaining-turn count that triggers the budget note.
+// finishBudgetThreshold is the remaining-turn count that triggers the budget note: 15% of
+// the cap, never fewer than finishMinBudgetNote turns, so a finish-and-verify fits in it.
 func finishBudgetThreshold(maxTurns int) int {
-	if t := maxTurns / 10; t > finishMinBudgetNote {
+	if t := maxTurns * 15 / 100; t > finishMinBudgetNote {
 		return t
 	}
 	return finishMinBudgetNote
@@ -84,7 +85,7 @@ func (f *finishState) budgetNote(turn, maxTurns int) (string, bool) {
 		return "", false
 	}
 	f.budgetNoted = true
-	return fmt.Sprintf("Turn budget: %d model turns remain. Finish the current edit, run one verification, then reply with the final answer and no tool calls.", remaining), true
+	return fmt.Sprintf("Turn budget: %d model turns remain. Stop starting new work, verify what you changed, and give the final answer now with no tool calls.", remaining), true
 }
 
 // verifyNote returns the one-shot verify-before-finish continuation when the run mutated

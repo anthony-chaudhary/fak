@@ -40,6 +40,9 @@ const (
 	// EndedByToolCallTruncated: a tool call was cut off at the output limit again after
 	// one corrective turn.
 	EndedByToolCallTruncated = "tool_call_truncated"
+	// EndedByRepeatedToolFailure: the same tool call failed three times, was redirected once,
+	// and failed again. The run ends and the final answer is synthesized from what it did.
+	EndedByRepeatedToolFailure = "repeated_tool_failure"
 )
 
 // ArmMetrics is one arm's witnessed outcome. The counts are kernel-measured on the

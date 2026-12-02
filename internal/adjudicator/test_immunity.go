@@ -447,6 +447,14 @@ func (a *Adjudicator) testImmunityVerdict(ctx context.Context, p Policy, c *abi.
 				// stale lease falls back to the refusal below.
 				continue
 			}
+			if copies, moved := relocatedTestCopies(lowerTool, args, target); moved {
+				// Deleting a test whose copy already sits, with a body, in another _test.go
+				// file of the same directory is the second step of a move, not tampering.
+				// The surviving copies become the only running copy of that test, so they
+				// are bound against later edits by the session that authored them.
+				a.bindRelocationCopies(c, copies)
+				continue
+			}
 			lane := resolveLane(ctx, p, c, args, a)
 			if lane == "" {
 				lane = "implementation"
@@ -461,6 +469,7 @@ func (a *Adjudicator) testImmunityVerdict(ctx context.Context, p Policy, c *abi.
 					"target":      target,
 					"lane":        lane,
 					"description": desc,
+					"fix":         testTamperRollbackFix,
 				},
 			}, nil), true
 		}
