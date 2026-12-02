@@ -117,6 +117,17 @@ func runSync(stdout, stderr io.Writer, argv []string) int {
 	sessionFlag := fs.String("session", "", "reconcile: session id for suspended paths")
 	var suspendPaths pathList
 	fs.Var(&suspendPaths, "suspend-paths", "reconcile: paths to suspend and reapply across integration (repeatable)")
+	var conceptFlags conceptUnionFlags
+	fs.BoolVar(&conceptFlags.enabled, "concept-union", false, "execute: explicit opt-in to the review-only concept union planner before any write (fail-closed)")
+	fs.StringVar(&conceptFlags.baseRef, "concept-base-ref", "", "execute --concept-union: base ref, resolved natively")
+	fs.StringVar(&conceptFlags.oursRef, "concept-ours-ref", "", "execute --concept-union: ours ref, resolved natively")
+	fs.StringVar(&conceptFlags.theirsRef, "concept-theirs-ref", "", "execute --concept-union: theirs ref, resolved natively")
+	fs.StringVar(&conceptFlags.observedBase, "concept-observed-base", "", "execute --concept-union: base tree the packet was read against")
+	fs.StringVar(&conceptFlags.observedOurs, "concept-observed-ours", "", "execute --concept-union: ours tree the packet was read against")
+	fs.StringVar(&conceptFlags.observedTheirs, "concept-observed-theirs", "", "execute --concept-union: theirs tree the packet was read against")
+	fs.StringVar(&conceptFlags.observedIndex, "concept-observed-index", "", "execute --concept-union: index tree the packet was read against")
+	fs.StringVar(&conceptFlags.generatorPath, "concept-generator-path", "", "execute --concept-union: generator source path, must match on ours and theirs")
+	fs.Var(&conceptFlags.paths, "concept-path", "execute --concept-union: kind:path registration, kind = generated|append-only|source (repeatable)")
 	var recheckPaths pathList
 	fs.Var(&recheckPaths, "recheck-path", "check: recheck PUBLIC_LEAK only for this repo-relative repair path (repeatable)")
 	if err := fs.Parse(argv); err != nil {
@@ -405,6 +416,7 @@ func runSync(stdout, stderr io.Writer, argv []string) int {
 			WriterLeaseTTL:     safesync.DefaultWriterLeaseTTL,
 			PushVelocityBudget: *budget,
 			SuspendPaths:       suspendPaths,
+			ConceptUnion:       conceptFlags.input(repoPath),
 		}
 		receipt, err := syncExecutePacket(context.Background(), pkt, execOpts)
 		if *asJSON {

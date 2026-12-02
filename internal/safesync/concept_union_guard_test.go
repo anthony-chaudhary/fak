@@ -82,3 +82,30 @@ func TestConceptUnionExecutorRefusesStaleRef(t *testing.T) {
 		t.Fatalf("want STALE_REF refusal, got receipt=%+v err=%v", receipt, err)
 	}
 }
+
+// Regression: the union planner is review-only and has no apply step. A clean
+// plan must not fall through to packet writes; the executor refuses with the typed
+// apply-unsupported code and reports no write.
+func TestConceptUnionExecutorRefusesCleanPlanWithoutApply(t *testing.T) {
+	in := conceptInput(conceptFixture{
+		Path: "src/keep.go", Kind: ConceptSource,
+		Base: conceptBlob("package keep\n"), Ours: conceptBlob("package keep\n"), Theirs: conceptBlob("package keep\n"),
+	})
+	if _, err := PlanConceptUnion(in); err != nil {
+		t.Fatalf("fixture must plan cleanly: %v", err)
+	}
+	receipt, err := NewPacketExecutor(ExecuteOptions{Repo: t.TempDir(), ConceptUnion: &in}).
+		Execute(context.Background(), &ReconciliationPacket{})
+	if err == nil {
+		t.Fatal("expected apply-unsupported refusal, got nil error")
+	}
+	if receipt == nil || receipt.Status != ExecuteStatusRefused {
+		t.Fatalf("want REFUSED receipt, got %+v", receipt)
+	}
+	if receipt.Reason != string(RefuseApplyUnsupported) {
+		t.Fatalf("want reason %s, got %s", RefuseApplyUnsupported, receipt.Reason)
+	}
+	if receipt.Pushed || receipt.NewHEAD != "" || receipt.LocalCommitsContained {
+		t.Fatalf("refused execution must not report a write: %+v", receipt)
+	}
+}

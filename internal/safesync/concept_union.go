@@ -36,6 +36,8 @@ const (
 	RefuseAppendPrefix     ConceptRefusalCode = "APPEND_PREFIX_MISMATCH"
 	RefuseAnchorAmbiguous  ConceptRefusalCode = "AMBIGUOUS_GLOSSARY_ANCHOR"
 	RefuseGeneratorDrift   ConceptRefusalCode = "GENERATOR_DRIFT"
+	// RefuseApplyUnsupported: the planner is review-only; no union apply step exists yet.
+	RefuseApplyUnsupported ConceptRefusalCode = "CONCEPT_APPLY_UNSUPPORTED"
 )
 
 // ConceptRefusal is the typed error returned for every refused union.
