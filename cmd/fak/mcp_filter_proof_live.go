@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/gateway"
+	"github.com/anthony-chaudhary/fak/internal/openaibase"
 )
 
 type mcpFilterLiveProof struct {
@@ -94,7 +95,11 @@ func runLiveMCPFilterProof(ctx context.Context, srv *gateway.Server, endpoint, a
 	if model == "" {
 		model = "gpt-4.1-mini"
 	}
-	c := &openAIProofClient{endpoint: endpoint + "/chat/completions", apiKey: apiKey, model: model, client: &http.Client{Timeout: 90 * time.Second}, minInterval: 25 * time.Second}
+	chatURL, err := openaibase.Endpoint(endpoint, "chat/completions")
+	if err != nil {
+		return mcpFilterLiveProof{}, err
+	}
+	c := &openAIProofClient{endpoint: chatURL, apiKey: apiKey, model: model, client: &http.Client{Timeout: 90 * time.Second}, minInterval: 25 * time.Second}
 	if strings.Contains(endpoint, "127.0.0.1") || strings.Contains(endpoint, "localhost") {
 		c.minInterval = 0
 	}
@@ -106,7 +111,6 @@ func runLiveMCPFilterProof(ctx context.Context, srv *gateway.Server, endpoint, a
 		Rollback: "FAK_ABLATE_MCP_TOOL_FILTER=1",
 		Note:     "Held synthetic tool-selection tasks; success means the model selected the required real MCP route, not that a side-effecting tool was executed.",
 	}
-	var err error
 	proof.Active, err = runMCPFilterLiveArm(ctx, srv, c, false)
 	if err != nil {
 		return proof, fmt.Errorf("active arm: %w", err)

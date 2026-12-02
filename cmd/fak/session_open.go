@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/gateway"
+	"github.com/anthony-chaudhary/fak/internal/openaibase"
 )
 
 // runSessionOpen is the reference terminal client for the same session-client protocol used
@@ -40,7 +41,12 @@ func runSessionOpen(stdout, stderr io.Writer, argv []string) int {
 		return 2
 	}
 	sessionID := strings.TrimSpace(fs.Arg(0))
-	endpoint := strings.TrimRight(*base, "/") + "/v1/fak/session/" + url.PathEscape(sessionID)
+	v1Base, err := openaibase.V1Base(*base)
+	if err != nil {
+		fmt.Fprintf(stderr, "fak session open: --url: %v\n", err)
+		return 2
+	}
+	endpoint := v1Base + "/fak/session/" + url.PathEscape(sessionID)
 	client := &sessionOpenClient{http: &http.Client{Timeout: 30 * time.Second}, bearer: strings.TrimSpace(*bearer), localToken: strings.TrimSpace(*localToken)}
 	var desc gateway.SessionClientDescriptor
 	if err := client.call(http.MethodGet, endpoint+"/client", nil, &desc); err != nil {

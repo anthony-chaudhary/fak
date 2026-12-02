@@ -14,6 +14,7 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/dropin"
 	"github.com/anthony-chaudhary/fak/internal/gateway"
 	"github.com/anthony-chaudhary/fak/internal/harnessprofile"
+	"github.com/anthony-chaudhary/fak/internal/openaibase"
 )
 
 // guard_provider.go — upstream provider + base-URL resolution and the child
@@ -178,6 +179,11 @@ func normalizeRemoteServe(operand string) (string, error) {
 // exclusive, this keeps the helper safe to reuse) is returned unchanged. A trailing slash
 // is trimmed first so "http://host:8080/" yields "http://host:8080/v1", not ".../v1".
 func guardOpenAIV1Base(base string) string {
+	if v, err := openaibase.V1Base(base); err == nil {
+		return v
+	}
+	// Invalid or scheme-less input (for example "127.0.0.1:9999") cannot be normalized by the
+	// owner, but it must still get the historical "/v1" append so the bare-base rule holds.
 	b := strings.TrimRight(strings.TrimSpace(base), "/")
 	if b == "" || strings.HasSuffix(b, "/v1") {
 		return b
@@ -203,7 +209,11 @@ func guardOpenAIV1Base(base string) string {
 //     (200, 401, 405) proves the route exists, so only a 404 — or a connection failure — is
 //     fatal.
 func guardPreflightRemoteServe(baseURL string) error {
-	base := strings.TrimRight(baseURL, "/")
+	base := openaibase.Origin(baseURL)
+	modelsURL, err := openaibase.Endpoint(baseURL, "models")
+	if err != nil {
+		return err
+	}
 	client := &http.Client{Timeout: 3 * time.Second}
 	resp, err := client.Get(base + "/healthz")
 	if err != nil {
@@ -211,7 +221,7 @@ func guardPreflightRemoteServe(baseURL string) error {
 	}
 	_ = resp.Body.Close()
 	// Confirm the /v1 surface the proxy hop will use is mounted, not just root health.
-	mresp, merr := client.Get(base + "/v1/models")
+	mresp, merr := client.Get(modelsURL)
 	if merr != nil {
 		return merr
 	}
@@ -269,7 +279,7 @@ func guardEnvValue(provider, gwURL string) string {
 	if provider == "anthropic" || provider == "gemini" {
 		return gwURL
 	}
-	return strings.TrimRight(gwURL, "/") + "/v1"
+	return guardOpenAIV1Base(gwURL)
 }
 
 // guardInjectedEnv lists the environment variables guard sets in the child to point it at

@@ -15,6 +15,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/anthony-chaudhary/fak/internal/openaibase"
 )
 
 type outcomeEntry struct {
@@ -100,7 +102,10 @@ type talkChatMsg struct {
 }
 
 func callTalkCompletion(ctx context.Context, client *http.Client, endpoint, apiKey, model string, msgs []talkChatMsg) (string, error) {
-	url := strings.TrimRight(endpoint, "/") + "/chat/completions"
+	url, err := openaibase.Endpoint(endpoint, "chat/completions")
+	if err != nil {
+		return "", err
+	}
 	reqBody, err := json.Marshal(map[string]any{
 		"model":    model,
 		"messages": msgs,

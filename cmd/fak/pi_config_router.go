@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/anthony-chaudhary/fak/internal/openaibase"
 	"github.com/anthony-chaudhary/fak/internal/projectassets"
 	"github.com/anthony-chaudhary/fak/pkg/fakclient"
 	"github.com/anthony-chaudhary/fak/pkg/harnesskit"
@@ -148,7 +149,10 @@ func fetchPiRouterCatalog(baseURL string, timeout time.Duration) ([]piRouterRow,
 }
 
 func fetchPiRouterCatalogOnce(client *http.Client, baseURL string) ([]piRouterRow, error) {
-	modelsURL := strings.TrimRight(baseURL, "/") + "/models"
+	modelsURL, err := openaibase.Endpoint(baseURL, "models")
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", errPiRouterCatalog, err)
+	}
 	req, err := http.NewRequest(http.MethodGet, modelsURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", errPiRouterCatalog, err)
