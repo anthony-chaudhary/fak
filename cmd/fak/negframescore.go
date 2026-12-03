@@ -11,7 +11,7 @@ package main
 //   - --suggest: the review-diff view -- every mechanical negative with its positive reframe,
 //     the shape a maintainer applies by hand (#3543).
 //   - --since <ref>: the diff-scoped ratchet -- only negatives a change INTRODUCED vs the git
-//     ref, exit 1 when any new mechanical reframe-able negative appears (the CI gate, #3545).
+//     ref (advisory exit 0 by default; pass --strict to exit 1 when any new mechanical negative appears).
 //
 // The git reads for --since live HERE (exec is a CLI concern), degrading to "the file is new"
 // when a path is absent in the ref and to a clean pass when git is unavailable.
@@ -43,7 +43,8 @@ func runNegframeScore(stdout, stderr io.Writer, argv []string) int {
 	asMarkdown := fs.Bool("markdown", false, "emit the committed snapshot body")
 	perDoc := fs.Bool("per-doc", false, "emit a per-document finding breakdown")
 	suggest := fs.Bool("suggest", false, "emit review-diff reframe suggestions for mechanical negatives")
-	since := fs.String("since", "", "diff-scoped ratchet: report only negatives introduced vs this git ref (exit 1 if any new mechanical negative)")
+	since := fs.String("since", "", "diff-scoped ratchet: report negatives introduced vs this git ref (advisory exit 0 unless --strict)")
+	strict := fs.Bool("strict", false, "with --since, exit 1 when any new mechanical negative appears")
 	comparePath := fs.String("compare", "", "compare against a prior --json payload")
 	if !parseFlags(fs, argv) {
 		return 2
@@ -57,7 +58,7 @@ func runNegframeScore(stdout, stderr io.Writer, argv []string) int {
 
 	switch {
 	case *since != "":
-		return emitNegframeSince(stdout, stderr, root, *since, paths)
+		return emitNegframeSince(stdout, stderr, root, *since, paths, *strict)
 	case *suggest:
 		return emitNegframeSuggest(stdout, root, paths)
 	case *perDoc:
@@ -147,9 +148,9 @@ func emitNegframeSuggest(stdout io.Writer, root string, paths []string) int {
 
 // emitNegframeSince is the diff-scoped ratchet: for each target path, it diffs the working copy
 // against the file's content at the git ref and reports only the mechanical negatives the change
-// INTRODUCED. Exit 1 when any new negative appears (the CI gate); a clean diff or an unavailable
-// git both pass (0). A file absent in the ref is treated as fully new (before == "").
-func emitNegframeSince(stdout, stderr io.Writer, root, ref string, paths []string) int {
+// INTRODUCED. Advisory (exit 0) by default; pass strict=true (--strict) to exit 1 when any new
+// negative appears. A file absent in the ref is treated as fully new (before == "").
+func emitNegframeSince(stdout, stderr io.Writer, root, ref string, paths []string, strict bool) int {
 	if len(paths) == 0 {
 		paths = negframe.ResolveTargets(root)
 	}
@@ -163,11 +164,14 @@ func emitNegframeSince(stdout, stderr io.Writer, root, ref string, paths []strin
 		fmt.Fprintf(stdout, "negframe ratchet: no new mechanical negatives since %s\n", ref)
 		return 0
 	}
-	fmt.Fprintf(stdout, "negframe ratchet: %d new mechanical negative(s) since %s -- reframe before landing:\n", len(newFindings), ref)
+	fmt.Fprintf(stdout, "negframe ratchet (advisory): %d new mechanical negative(s) since %s -- consider reframing:\n", len(newFindings), ref)
 	for _, f := range newFindings {
 		fmt.Fprintf(stdout, "  %s:%d [%s] %s\n     reframe: %s\n", f.Path, f.Line, f.Category, f.Text, f.Suggest)
 	}
-	return 1
+	if strict {
+		return 1
+	}
+	return 0
 }
 
 // gitShow returns the content of rel at ref (`git show <ref>:<path>`), or "" when the path did

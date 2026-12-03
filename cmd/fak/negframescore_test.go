@@ -83,3 +83,23 @@ func TestNegframeSinceCleanFilePasses(t *testing.T) {
 		t.Errorf("--since clean output unexpected:\n%s", out.String())
 	}
 }
+
+// TestNegframeSinceAdvisoryByDefaultAndStrictGates proves --since reports new mechanical
+// negatives as advisory (exit 0) by default, while --strict exits 1.
+func TestNegframeSinceAdvisoryByDefaultAndStrictGates(t *testing.T) {
+	root := negframeTempRoot(t, "AGENTS.md", "Don't forget to sign off.\n")
+	var out, errb bytes.Buffer
+	code := runNegframeScore(&out, &errb, []string{"--workspace", root, "--since", "HEAD"})
+	if code != 0 {
+		t.Fatalf("advisory --since exit = %d, want 0; out=%s err=%s", code, out.String(), errb.String())
+	}
+	if !strings.Contains(out.String(), "remember to sign") {
+		t.Errorf("advisory --since output missing reframe suggestion:\n%s", out.String())
+	}
+	out.Reset()
+	errb.Reset()
+	strictCode := runNegframeScore(&out, &errb, []string{"--workspace", root, "--since", "HEAD", "--strict"})
+	if strictCode != 1 {
+		t.Fatalf("strict --since exit = %d, want 1; out=%s err=%s", strictCode, out.String(), errb.String())
+	}
+}

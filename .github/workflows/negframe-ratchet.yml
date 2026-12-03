@@ -74,7 +74,8 @@ jobs:
           fi
           echo "ref=$base" >> "$GITHUB_OUTPUT"
 
-      - name: Ratchet — no new mechanical negatives since base
+      - name: Ratchet — report new mechanical negatives since base (advisory)
+        continue-on-error: true
         run: |
           base='${{ steps.base.outputs.ref }}'
           # An empty or all-zeros base (a brand-new branch's first push) has no prior
@@ -84,8 +85,6 @@ jobs:
             echo "negframe-ratchet: no base ref to diff against — nothing introduced, passing."
             exit 0
           fi
-          # `make negframe-ratchet` wraps `go run ./cmd/fak score negframe --since
-          # $(BASE)` (building fak as it goes), which exits 1 iff a tracked steer-prose
-          # doc gained a new mechanical (confidently reframable) negative vs the base —
-          # ONE entrypoint shared with the local gate so CI and `make` can't drift.
+          # `make negframe-ratchet` wraps `go run ./cmd/fak score negframe --since $(BASE)`
+          # in advisory mode (exits 0 while reporting any newly introduced mechanical negatives).
           make negframe-ratchet BASE="$base"

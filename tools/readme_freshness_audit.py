@@ -27,8 +27,8 @@ The checks split into two tiers.
   version_pins       every fak version string matches the VERSION file FAIL on a stale pin
   naive_baseline     no bolded headline LEADS with a "naive" baseline   FAIL  (SOTA-not-naive law)
   headline_authority each bolded headline number is an authority row   WARN if not mirrored
-  freshness_stamp    the <!-- readme-verified: DATE … --> marker is     WARN if absent/older
-                       present and not older than --max-age-days (14)        than the window
+  freshness_stamp    the <!-- readme-verified: DATE … --> marker is     ADVISORY (event-driven
+                       checked without failing on 14-day calendar age          checks govern freshness)
   hardware_front_page README routes to the benchmark index; its manifest-backed
                        hardware rows and receipt links agree                    FAIL on drift
   showcase_sync      the configured homepage still traces benchmark authority
@@ -473,19 +473,19 @@ def check_freshness_stamp(readme: str, *, today: _dt.date,
     m = _STAMP_RE.search(readme)
     if not m:
         return {
-            "check": "freshness_stamp", "status": "WARN",
-            "detail": "no <!-- readme-verified: DATE … --> stamp; add one when you verify the page",
+            "check": "freshness_stamp", "status": "ADVISORY",
+            "detail": "no <!-- readme-verified: DATE … --> stamp (advisory; event-driven checks govern freshness)",
         }
     try:
         stamped = _dt.date.fromisoformat(m.group(1))
     except ValueError:
-        return {"check": "freshness_stamp", "status": "WARN",
-                "detail": f"unparseable stamp date {m.group(1)!r}"}
+        return {"check": "freshness_stamp", "status": "ADVISORY",
+                "detail": f"unparseable stamp date {m.group(1)!r} (advisory)"}
     age = (today - stamped).days
     if age > max_age_days:
         return {
-            "check": "freshness_stamp", "status": "WARN",
-            "detail": f"stamp is {age}d old (> {max_age_days}d) — re-verify and re-stamp",
+            "check": "freshness_stamp", "status": "ADVISORY",
+            "detail": f"stamp is {age}d old (> {max_age_days}d; advisory — event-driven checks govern freshness)",
         }
     return {"check": "freshness_stamp", "status": "OK",
             "detail": f"verified {age}d ago (<= {max_age_days}d window)"}

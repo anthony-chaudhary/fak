@@ -340,6 +340,26 @@ def test_live_collect_real_readme() -> None:
     assert "ok" in p and p.get("doc") and isinstance(p["doc"]["defects"], list), p
 
 
+def test_main_advisory_by_default_and_strict_gates() -> None:
+    import contextlib
+    import io
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / "DIRTY.md").write_text(
+            "# T\n\nWe leverage a seamless solution — robust — best-in-class — "
+            "world-class — cutting-edge — game-changer — turnkey.\n",
+            encoding="utf-8",
+        )
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            advisory_rc = das.main(["--workspace", str(root), "--target", "DIRTY.md"])
+            strict_rc = das.main(["--workspace", str(root), "--target", "DIRTY.md", "--strict"])
+        assert advisory_rc == 0, advisory_rc
+        assert strict_rc == 1, strict_rc
+
+
 # --- self-contained runner (mirrors readme_freshness_audit_test.py) --------
 
 def main() -> int:

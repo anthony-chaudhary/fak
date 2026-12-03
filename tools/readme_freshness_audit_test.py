@@ -91,6 +91,18 @@ def test_freshness_stamp_ok_when_recent() -> None:
     assert c["status"] == "OK", c
 
 
+def test_freshness_stamp_old_or_missing_is_advisory() -> None:
+    old = "<!-- readme-verified: 2026-05-01 vs VERSION 0.25.0 -->"
+    c_old = rfa.check_freshness_stamp(old, today=TODAY, max_age_days=14)
+    assert c_old["status"] == "ADVISORY", c_old
+
+    c_missing = rfa.check_freshness_stamp("# fak\n", today=TODAY, max_age_days=14)
+    assert c_missing["status"] == "ADVISORY", c_missing
+
+    p = rfa.build_payload(workspace=".", checks=[c_old])
+    assert p["ok"] is True and p["readme_debt"] == 0, p
+
+
 def _hardware_detail(date: str = TODAY.isoformat(), *, extra_row: str = "") -> str:
     return f"""## Latest hardware results — {date}
 

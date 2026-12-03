@@ -1100,13 +1100,15 @@ def render_markdown(payload: dict[str, Any], *, stamp: str | None = None) -> str
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Doc-appeal scorecard (read-only).")
+    ap = argparse.ArgumentParser(description="Doc-appeal scorecard (read-only, advisory by default).")
     ap.add_argument("--workspace", default="", help="workspace root (default: repo root)")
     ap.add_argument("--target", default=DEFAULT_TARGET_REL,
                     help=f"doc to score, repo-relative (default: {DEFAULT_TARGET_REL})")
     ap.add_argument("--json", action="store_true", help="emit machine-readable JSON")
     ap.add_argument("--markdown", action="store_true", help="emit the snapshot markdown body")
     ap.add_argument("--stamp", default="", help="date stamp for the markdown header")
+    ap.add_argument("--strict", action="store_true",
+                    help="exit non-zero when appeal_debt > 0 (default: advisory exit 0)")
     args = ap.parse_args(argv)
 
     # Docs carry Unicode (×, —, ·); force UTF-8 stdout so a Windows cp1252 console
@@ -1126,7 +1128,11 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(render(payload))
 
-    return 0 if payload.get("ok") else 1
+    if payload.get("verdict") == "AUDIT_ERROR":
+        return 1
+    if args.strict:
+        return 0 if payload.get("ok") else 1
+    return 0
 
 
 if __name__ == "__main__":

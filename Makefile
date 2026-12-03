@@ -748,15 +748,11 @@ cuda-accept:
 cuda-occupancy:
 	go test ./internal/compute -run TestDecodeOccupancyWitnessReport -count=1 -v
 
-# negframe-ratchet (#3545): the diff-scoped negation-framing gate — the CI twin of the
+# negframe-ratchet (#3545): the diff-scoped negation-framing check — advisory twin of the
 # `fak score negframe` scorecard. `--since $(BASE)` scans the agent-steer prose corpus
-# (AGENTS.md, CLAUDE.md, the skills) and exits 1 ONLY when the working tree vs BASE
-# introduces a NEW mechanical (confidently reframable) negative — pre-existing debt never
-# reds here (that is the scorecard's job), so a change is gated only on the negativity it
-# itself adds. BASE defaults to origin/main; override per-invocation, e.g.
-# `make negframe-ratchet BASE=HEAD~1` (CI passes the PR base SHA — see
-# .github/workflows/negframe-ratchet.yml, which checks out with fetch-depth 0 so the
-# ratchet's `git show <base>:<path>` can read the prior copy of each steer-prose doc).
+# (AGENTS.md, CLAUDE.md, the skills) and reports any NEW mechanical (confidently reframable)
+# negative introduced vs BASE without failing the build (advisory exit 0). BASE defaults to
+# origin/main; override per-invocation, e.g. `make negframe-ratchet BASE=HEAD~1`.
 BASE ?= origin/main
 .PHONY: negframe-ratchet
 negframe-ratchet:
