@@ -10,6 +10,8 @@ import (
 	"text/tabwriter"
 
 	"github.com/anthony-chaudhary/fak/internal/capindex"
+	"github.com/anthony-chaudhary/fak/internal/gateway"
+	"github.com/anthony-chaudhary/fak/internal/selfquery"
 )
 
 // cmdCapabilities is the installed product's outcome-first answer to "what can
@@ -22,6 +24,8 @@ func runCapabilities(stdout, stderr io.Writer, argv []string) int {
 	verbFlagUsage(fs, "capabilities")
 	limit := fs.Int("limit", 0, "cap the number of outcomes (0 = all)")
 	asJSON := fs.Bool("json", false, "emit stable JSON")
+	asMCP := fs.Bool("mcp", false, "emit MCP fak_capabilities JSON schema (selfquery.CapabilitiesResponse)")
+	root := fs.String("root", "", "optional repo root for --mcp")
 	if err := fs.Parse(normalizeCapabilitiesArgs(argv)); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -33,6 +37,25 @@ func runCapabilities(stdout, stderr io.Writer, argv []string) int {
 		return 2
 	}
 	query := strings.Join(fs.Args(), " ")
+	if *asMCP {
+		cat, err := selfquery.Load(*root, selfquery.Options{
+			Tools: selfquery.ToolDescriptorsFromMaps(gateway.ToolDescriptorsForResolver()),
+		})
+		if err != nil {
+			fmt.Fprintf(stderr, "fak capabilities: %v\n", err)
+			return 1
+		}
+		resp, err := cat.Capabilities(selfquery.CapabilitiesRequest{Query: query, Limit: *limit})
+		if err != nil {
+			fmt.Fprintf(stderr, "fak capabilities: %v\n", err)
+			return 1
+		}
+		if err := json.NewEncoder(stdout).Encode(resp); err != nil {
+			fmt.Fprintf(stderr, "fak capabilities: encode: %v\n", err)
+			return 1
+		}
+		return 0
+	}
 	outcomes := capindex.QueryProductOutcomes(query, *limit)
 	if *asJSON {
 		payload := struct {
@@ -71,15 +94,15 @@ func normalizeCapabilitiesArgs(argv []string) []string {
 	for i := 0; i < len(argv); i++ {
 		arg := argv[i]
 		switch {
-		case arg == "--json" || arg == "-json" || arg == "-h" || arg == "--help":
+		case arg == "--json" || arg == "-json" || arg == "--mcp" || arg == "-mcp" || arg == "-h" || arg == "--help":
 			flags = append(flags, arg)
-		case arg == "--limit" || arg == "-limit":
+		case arg == "--limit" || arg == "-limit" || arg == "--root" || arg == "-root":
 			flags = append(flags, arg)
 			if i+1 < len(argv) {
 				i++
 				flags = append(flags, argv[i])
 			}
-		case strings.HasPrefix(arg, "--limit=") || strings.HasPrefix(arg, "-limit="):
+		case strings.HasPrefix(arg, "--limit=") || strings.HasPrefix(arg, "-limit=") || strings.HasPrefix(arg, "--root=") || strings.HasPrefix(arg, "-root="):
 			flags = append(flags, arg)
 		default:
 			intent = append(intent, arg)

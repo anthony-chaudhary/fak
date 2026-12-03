@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -11,6 +12,9 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/anthony-chaudhary/fak/internal/gateway"
+	"github.com/anthony-chaudhary/fak/internal/selfquery"
 )
 
 const (
@@ -41,6 +45,14 @@ func runMCP(stdout, stderr io.Writer, argv []string) int {
 		return runMCPDoctor(stdout, stderr, rest)
 	case "uninstall":
 		return runMCPUninstall(stdout, stderr, rest)
+	case "call":
+		return runMCPCall(stdout, stderr, rest)
+	case "capabilities":
+		return runCapabilities(stdout, stderr, append([]string{"--mcp"}, rest...))
+	case "feature":
+		return runFeature(stdout, stderr, rest)
+	case "tools":
+		return runTools(stdout, stderr, rest)
 	case "-h", "--help", "help":
 		fmt.Fprintln(stdout, mcpUsage())
 		return 0
@@ -744,4 +756,176 @@ func mcpFail(stderr io.Writer, asJSON bool, op, code, msg string) int {
 		fmt.Fprintf(stderr, "fak mcp %s: %s (%s)\n", op, msg, code)
 	}
 	return 1
+}
+
+// runMCPCall provides 1:1 CLI-to-MCP parity for fak_capabilities, fak_feature_query,
+// and fak_tools_search using the exact same JSON request/response schemas.
+func runMCPCall(stdout, stderr io.Writer, argv []string) int {
+	if len(argv) == 0 {
+		fmt.Fprintln(stderr, "usage: fak mcp call <fak_capabilities|fak_feature_query|fak_tools_search> [--args <json>]")
+		return 2
+	}
+	toolName := strings.TrimSpace(argv[0])
+	fs := flag.NewFlagSet("mcp call", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	argsJSON := fs.String("args", "{}", "JSON arguments matching the MCP inputSchema")
+	if err := fs.Parse(argv[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	switch toolName {
+	case "fak_capabilities":
+		var req gateway.CapabilitiesRequest
+		if err := json.Unmarshal([]byte(*argsJSON), &req); err != nil {
+			fmt.Fprintf(stderr, "fak mcp call fak_capabilities: %v\n", err)
+			return 2
+		}
+		cat, err := selfquery.Load(req.Root, selfquery.Options{
+			Tools: selfquery.ToolDescriptorsFromMaps(gateway.ToolDescriptorsForResolver()),
+		})
+		if err != nil {
+			fmt.Fprintf(stderr, "fak mcp call fak_capabilities: %v\n", err)
+			return 1
+		}
+		resp, err := cat.Capabilities(selfquery.CapabilitiesRequest{Query: req.Query, Limit: req.Limit})
+		if err != nil {
+			fmt.Fprintf(stderr, "fak mcp call fak_capabilities: %v\n", err)
+			return 1
+		}
+		writeJSONOut(stdout, resp)
+		return 0
+	case "fak_feature_query":
+		var req gateway.FeatureQueryRequest
+		if err := json.Unmarshal([]byte(*argsJSON), &req); err != nil {
+			fmt.Fprintf(stderr, "fak mcp call fak_feature_query: %v\n", err)
+			return 2
+		}
+		if strings.TrimSpace(req.Query) == "" {
+			fmt.Fprintln(stderr, "fak mcp call fak_feature_query: query is required")
+			return 2
+		}
+		cat, err := selfquery.Load(req.Root, selfquery.Options{
+			Tools: selfquery.ToolDescriptorsFromMaps(gateway.ToolDescriptorsForResolver()),
+		})
+		if err != nil {
+			fmt.Fprintf(stderr, "fak mcp call fak_feature_query: %v\n", err)
+			return 1
+		}
+		resp, err := cat.Query(selfquery.Request{
+			Query:  req.Query,
+			Plane:  selfquery.Plane(req.Plane),
+			Limit:  req.Limit,
+			All:    req.All,
+			Detail: req.Detail,
+		})
+		if err != nil {
+			fmt.Fprintf(stderr, "fak mcp call fak_feature_query: %v\n", err)
+			return 1
+		}
+		writeJSONOut(stdout, resp)
+		return 0
+	case "fak_tools_search":
+		var req gateway.ToolsSearchRequest
+		if err := json.Unmarshal([]byte(*argsJSON), &req); err != nil {
+			fmt.Fprintf(stderr, "fak mcp call fak_tools_search: %v\n", err)
+			return 2
+		}
+		resp, err := gateway.SearchTools(gateway.ToolDescriptorsForResolver(), req)
+		if err != nil {
+			fmt.Fprintf(stderr, "fak mcp call fak_tools_search: %v\n", err)
+			return 2
+		}
+		writeJSONOut(stdout, resp)
+		return 0
+	default:
+		fmt.Fprintf(stderr, "fak mcp call: unknown parity tool %q\n", toolName)
+		return 2
+	}
+}
+
+func runFeature(stdout, stderr io.Writer, argv []string) int {
+	if len(argv) == 0 || argv[0] == "-h" || argv[0] == "--help" || argv[0] == "help" {
+		fmt.Fprintln(stdout, "usage: fak feature query [<intent>] [--plane dev|live|all] [--limit N] [--all] [--detail <name>] [--root <dir>] [--json]")
+		return 0
+	}
+	if argv[0] != "query" {
+		fmt.Fprintf(stderr, "fak feature: unknown subcommand %q (want query)\n", argv[0])
+		return 2
+	}
+	fs := flag.NewFlagSet("feature query", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	plane := fs.String("plane", "all", "catalog plane: dev, live, or all")
+	limit := fs.Int("limit", 0, "maximum result count")
+	all := fs.Bool("all", false, "return every match")
+	detail := fs.String("detail", "", "optional card name/detail_ref")
+	root := fs.String("root", "", "optional repo root")
+	_ = fs.Bool("json", true, "emit MCP-parity JSON (selfquery.Response)")
+	if err := fs.Parse(argv[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	query := strings.Join(fs.Args(), " ")
+	if strings.TrimSpace(query) == "" {
+		fmt.Fprintln(stderr, "fak feature query: query is required")
+		return 2
+	}
+	cat, err := selfquery.Load(*root, selfquery.Options{
+		Tools: selfquery.ToolDescriptorsFromMaps(gateway.ToolDescriptorsForResolver()),
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "fak feature query: %v\n", err)
+		return 1
+	}
+	resp, err := cat.Query(selfquery.Request{
+		Query:  query,
+		Plane:  selfquery.Plane(*plane),
+		Limit:  *limit,
+		All:    *all,
+		Detail: *detail,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "fak feature query: %v\n", err)
+		return 1
+	}
+	writeJSONOut(stdout, resp)
+	return 0
+}
+
+func runTools(stdout, stderr io.Writer, argv []string) int {
+	if len(argv) == 0 || argv[0] == "-h" || argv[0] == "--help" || argv[0] == "help" {
+		fmt.Fprintln(stdout, "usage: fak tools search [<query>] [--tool <name>] [--detail-level name|description|full] [--limit N] [--json]")
+		return 0
+	}
+	if argv[0] != "search" {
+		fmt.Fprintf(stderr, "fak tools: unknown subcommand %q (want search)\n", argv[0])
+		return 2
+	}
+	fs := flag.NewFlagSet("tools search", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	toolName := fs.String("tool", "", "exact tool name lookup")
+	detailLevel := fs.String("detail-level", "description", "detail level: name, description, or full")
+	limit := fs.Int("limit", 0, "maximum result count")
+	_ = fs.Bool("json", true, "emit MCP-parity JSON (gateway.ToolsSearchResponse)")
+	if err := fs.Parse(argv[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	resp, err := gateway.SearchTools(gateway.ToolDescriptorsForResolver(), gateway.ToolsSearchRequest{
+		Query:       strings.Join(fs.Args(), " "),
+		Tool:        *toolName,
+		DetailLevel: *detailLevel,
+		Limit:       *limit,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "fak tools search: %v\n", err)
+		return 2
+	}
+	writeJSONOut(stdout, resp)
+	return 0
 }

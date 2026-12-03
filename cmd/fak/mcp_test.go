@@ -227,3 +227,62 @@ func TestDetectWorkspaceMode(t *testing.T) {
 		t.Fatalf("expected public_repo mode, got %+v", got)
 	}
 }
+
+func TestMCPParityCapabilitiesFeatureQueryAndToolsSearch(t *testing.T) {
+	// 1. fak capabilities --mcp --json vs fak mcp call fak_capabilities
+	var capOut, capErr, mcpCapOut, mcpCapErr bytes.Buffer
+	if code := runCapabilities(&capOut, &capErr, []string{"--mcp", "--limit", "2", "memory"}); code != 0 {
+		t.Fatalf("runCapabilities --mcp = %d, stderr=%s", code, capErr.String())
+	}
+	if code := runMCP(&mcpCapOut, &mcpCapErr, []string{"call", "fak_capabilities", "--args", `{"query":"memory","limit":2}`}); code != 0 {
+		t.Fatalf("runMCP call fak_capabilities = %d, stderr=%s", code, mcpCapErr.String())
+	}
+	var capCLI, capMCP map[string]any
+	if err := json.Unmarshal(capOut.Bytes(), &capCLI); err != nil {
+		t.Fatalf("unmarshal capabilities CLI: %v\n%s", err, capOut.String())
+	}
+	if err := json.Unmarshal(mcpCapOut.Bytes(), &capMCP); err != nil {
+		t.Fatalf("unmarshal capabilities MCP: %v\n%s", err, mcpCapOut.String())
+	}
+	if len(capCLI) == 0 || len(capCLI) != len(capMCP) {
+		t.Fatalf("capabilities parity schema mismatch: cli=%v mcp=%v", capCLI, capMCP)
+	}
+
+	// 2. fak feature query vs fak mcp call fak_feature_query
+	var featOut, featErr, mcpFeatOut, mcpFeatErr bytes.Buffer
+	if code := runFeature(&featOut, &featErr, []string{"query", "--limit", "2", "memory"}); code != 0 {
+		t.Fatalf("runFeature query = %d, stderr=%s", code, featErr.String())
+	}
+	if code := runMCP(&mcpFeatOut, &mcpFeatErr, []string{"call", "fak_feature_query", "--args", `{"query":"memory","limit":2}`}); code != 0 {
+		t.Fatalf("runMCP call fak_feature_query = %d, stderr=%s", code, mcpFeatErr.String())
+	}
+	var featCLI, featMCP map[string]any
+	if err := json.Unmarshal(featOut.Bytes(), &featCLI); err != nil {
+		t.Fatalf("unmarshal feature CLI: %v\n%s", err, featOut.String())
+	}
+	if err := json.Unmarshal(mcpFeatOut.Bytes(), &featMCP); err != nil {
+		t.Fatalf("unmarshal feature MCP: %v\n%s", err, mcpFeatOut.String())
+	}
+	if len(featCLI) == 0 || len(featCLI) != len(featMCP) {
+		t.Fatalf("feature query parity schema mismatch: cli=%v mcp=%v", featCLI, featMCP)
+	}
+
+	// 3. fak tools search vs fak mcp call fak_tools_search
+	var toolsOut, toolsErr, mcpToolsOut, mcpToolsErr bytes.Buffer
+	if code := runTools(&toolsOut, &toolsErr, []string{"search", "--detail-level", "name", "--limit", "3", "memory"}); code != 0 {
+		t.Fatalf("runTools search = %d, stderr=%s", code, toolsErr.String())
+	}
+	if code := runMCP(&mcpToolsOut, &mcpToolsErr, []string{"call", "fak_tools_search", "--args", `{"query":"memory","detail_level":"name","limit":3}`}); code != 0 {
+		t.Fatalf("runMCP call fak_tools_search = %d, stderr=%s", code, mcpToolsErr.String())
+	}
+	var toolsCLI, toolsMCP map[string]any
+	if err := json.Unmarshal(toolsOut.Bytes(), &toolsCLI); err != nil {
+		t.Fatalf("unmarshal tools CLI: %v\n%s", err, toolsOut.String())
+	}
+	if err := json.Unmarshal(mcpToolsOut.Bytes(), &toolsMCP); err != nil {
+		t.Fatalf("unmarshal tools MCP: %v\n%s", err, mcpToolsOut.String())
+	}
+	if toolsCLI["tools"] == nil || toolsMCP["tools"] == nil || len(toolsCLI) != len(toolsMCP) {
+		t.Fatalf("tools search parity schema mismatch: cli=%v mcp=%v", toolsCLI, toolsMCP)
+	}
+}
