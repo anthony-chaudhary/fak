@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/anthony-chaudhary/fak/internal/compute"
 	"github.com/anthony-chaudhary/fak/internal/metalgemm"
 	"github.com/anthony-chaudhary/fak/internal/model"
 	"github.com/anthony-chaudhary/fak/internal/modelperfobs"
@@ -331,6 +332,21 @@ func captureNativeHost() (nativeHostIdentity, error) {
 
 func captureNativeHostForSession(s *model.Session) (nativeHostIdentity, error) {
 	return captureNativeHostWith(defaultNativeHostProbe(), s)
+}
+
+// captureNativeHostForProbe captures the mbgen-06 host identity for a model-free
+// capability probe. Non-Metal lanes suppress the macOS Metal probes so off-Metal
+// and CPU-lane reports neither require Metal symbols nor advertise Metal state.
+func captureNativeHostForProbe(probe nativeHostProbe, be compute.Backend, includeMetal bool) (nativeHostIdentity, error) {
+	if !includeMetal {
+		probe.metalDevice = nil
+		probe.metalMemoryTotal = nil
+	}
+	var s *model.Session
+	if be != nil {
+		s = &model.Session{Backend: be}
+	}
+	return captureNativeHostWith(probe, s)
 }
 
 func captureNativeHostWith(probe nativeHostProbe, s *model.Session) (nativeHostIdentity, error) {

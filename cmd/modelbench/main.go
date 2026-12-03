@@ -28,6 +28,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -38,6 +39,7 @@ import (
 
 	"github.com/anthony-chaudhary/fak/internal/appversion"
 	"github.com/anthony-chaudhary/fak/internal/benchckpt"
+	"github.com/anthony-chaudhary/fak/internal/benchcli"
 	"github.com/anthony-chaudhary/fak/internal/compute"
 	"github.com/anthony-chaudhary/fak/internal/ggufload"
 	"github.com/anthony-chaudhary/fak/internal/mathx"
@@ -1016,12 +1018,88 @@ var (
 	macbenchMTPDryRunAlt   = flag.Bool("mtp-comparison-dry-run", false, "alias for -macbench-mtp-dry-run")
 )
 
+func validateDeviceReportFlags(f *benchFlags) error {
+	if *wholeTokenOut != "" {
+		return fmt.Errorf("device-report mode is exclusive with whole-token witness")
+	}
+	if rawDecodeEnabled() || *f.preflight || *f.smoke || *f.loadOnly || *f.verify || *f.workloadPath != "" || *f.checkpoint != "" || *f.resume != "" {
+		return fmt.Errorf("device-report mode is model-free and exclusive with model load, benchmark, and checkpoint modes")
+	}
+	if *f.nativeProfileOut != "" || *f.nativeProfileReadback != "" || *f.nativeProfileCompare != "" || (f.qwenSwapOut != nil && *f.qwenSwapOut != "") || (f.qwenSwapReadback != nil && *f.qwenSwapReadback != "") {
+		return fmt.Errorf("device-report mode is exclusive with native profile and qwen38 paged-swap modes")
+	}
+	if *macbenchMTP || *macbenchMTPAlt || *macbenchMTPDryRun || *macbenchMTPDryRunAlt || *macbenchMTPReadback != "" || *macbenchMTPReadbackAlt != "" {
+		return fmt.Errorf("device-report mode is exclusive with MTP comparison modes")
+	}
+	return nil
+}
+
+func runDeviceReport(f *benchFlags, stdout, stderr io.Writer, deps deviceProbeDeps) int {
+	if err := validateFlagCombinations(f); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
+	if err := validateDeviceReportFlags(f); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
+	report, err := probeDeviceCapability(*f.backendName, *f.metal, deps)
+	if err != nil {
+		fmt.Fprintln(stderr, "device report:", err)
+		return 2
+	}
+	if f.requireNonReference != nil && *f.requireNonReference {
+		if !report.Available {
+			fmt.Fprintf(stderr, "backend: resolved lane %q (%s); non-reference accelerator required\n", report.ResolvedLane, report.Reason)
+			return 2
+		}
+		if *f.backendName != "legacy" && deps.lookupBackend != nil {
+			if be, ok := deps.lookupBackend(*f.backendName); !ok || be == nil || be.Class() == compute.Reference {
+				fmt.Fprintf(stderr, "backend: %q is reference; non-reference accelerator required\n", report.SelectedBackend)
+				return 2
+			}
+		}
+	}
+	b, err := json.MarshalIndent(report, "", "  ")
+	if err != nil {
+		fmt.Fprintln(stderr, "marshal device report:", err)
+		return 1
+	}
+	b = append(b, '\n')
+	if f.out != nil && *f.out != "" {
+		if err := benchcli.WriteFile(*f.out, b); err != nil {
+			fmt.Fprintln(stderr, "write:", err)
+			return 1
+		}
+		fmt.Fprintln(stderr, "wrote", *f.out)
+		return 0
+	}
+	if _, err := stdout.Write(b); err != nil {
+		fmt.Fprintln(stderr, "write:", err)
+		return 1
+	}
+	return 0
+}
+
+func maybeRunDeviceReport(f *benchFlags) bool {
+	if !deviceReportEnabled() {
+		return false
+	}
+	if code := runDeviceReport(f, os.Stdout, os.Stderr, defaultDeviceProbeDeps()); code != 0 {
+		f.exit(code)
+	}
+	return true
+}
+
 func main() {
 	f := parseFlags()
 	validateFlags(f)
 	if err := validateWholeTokenFlags(f); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		f.exit(2)
+		return
+	}
+	if maybeRunDeviceReport(f) {
 		return
 	}
 	suffixWorkload, suffixErr := prepareSuffixPrefill(f)

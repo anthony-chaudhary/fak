@@ -45,7 +45,14 @@ var (
 	wholeTokenRoute    = flag.String("whole-token-expect", "whole-token", "required executed route: whole-token or per-layer (source-control arm)")
 	wholeTokenPrompt   = flag.String("whole-token-prompt-ids", "", "comma-separated prompt token IDs for the witness (1..512 tokens)")
 	wholeTokenMaxSteps = flag.Int("whole-token-max-steps", wholeTokenMaxDecodeSteps, "upper bound on -decode-steps for the whole-token witness (1..512; default 64)")
+
+	deviceReportMode = flag.Bool("device-report", false, "print the model-free resolved neutral device capability report and host identity, then exit")
+	deviceProbeMode  = flag.Bool("device-probe", false, "alias for -device-report")
 )
+
+func deviceReportEnabled() bool {
+	return (deviceReportMode != nil && *deviceReportMode) || (deviceProbeMode != nil && *deviceProbeMode)
+}
 
 func wholeTokenStepBudget() (int, error) {
 	limit := wholeTokenMaxDecodeSteps
@@ -161,6 +168,10 @@ func validateWholeTokenFlags(f *benchFlags) error {
 	if *macbenchMTP || *macbenchMTPAlt || *macbenchMTPDryRun || *macbenchMTPDryRunAlt || *macbenchMTPReadback != "" || *macbenchMTPReadbackAlt != "" {
 		return errors.New("whole-token witness is exclusive with MTP comparison modes")
 	}
+	// 6. Model-free device-report mode: exits before loading any model.
+	if deviceReportEnabled() {
+		return errors.New("whole-token witness is exclusive with device-report mode")
+	}
 	return nil
 }
 
@@ -170,8 +181,15 @@ func validateWholeTokenFlags(f *benchFlags) error {
 // byte-identical). A nil session, or a session with no selected backend, is the
 // legacy direct path and MUST fall back to keep its report byte-identical.
 func wholeTokenDeviceIdentity(s *model.Session) string {
+	return wholeTokenDeviceIdentityWith(s, metalgemm.DeviceName)
+}
+
+func wholeTokenDeviceIdentityWith(s *model.Session, metalFallback func() string) string {
 	if s == nil || s.Backend == nil {
-		return metalgemm.DeviceName()
+		if metalFallback == nil {
+			return ""
+		}
+		return metalFallback()
 	}
 	name := s.Backend.Name()
 	tier := s.Backend.Tier()
@@ -179,6 +197,168 @@ func wholeTokenDeviceIdentity(s *model.Session) string {
 		return name
 	}
 	return name + "/" + tier
+}
+
+const deviceProbeReportSchema = "fak.modelbench.device-report/1"
+
+// deviceProbeReason is the closed vocabulary explaining why no accelerator lane
+// was resolved by the model-free capability probe.
+type deviceProbeReason string
+
+const (
+	deviceProbeReasonNone                  deviceProbeReason = ""
+	deviceProbeReasonNoAcceleratorSelected deviceProbeReason = "no-accelerator-selected"
+	deviceProbeReasonMetalNotCompiled      deviceProbeReason = "metal-not-compiled"
+	deviceProbeReasonMetalNoDevice         deviceProbeReason = "metal-no-device"
+	deviceProbeReasonBackendNotRegistered  deviceProbeReason = "backend-not-registered"
+)
+
+type deviceProbeReport struct {
+	Schema             string             `json:"schema"`
+	Engine             string             `json:"engine"`
+	SelectedBackend    string             `json:"selected_backend"`
+	ResolvedLane       string             `json:"resolved_lane"`
+	Device             string             `json:"device"`
+	Name               string             `json:"name"`
+	Tier               string             `json:"tier"`
+	Available          bool               `json:"available"`
+	Reason             deviceProbeReason  `json:"reason,omitempty"`
+	RegisteredBackends []string           `json:"registered_backends"`
+	Host               nativeHostIdentity `json:"host"`
+}
+
+type deviceProbeDeps struct {
+	lookupBackend      func(string) (compute.Backend, bool)
+	registeredBackends func() []string
+	metalCompiled      func() bool
+	metalAvailable     func() bool
+	metalDevice        func() string
+	hostProbe          nativeHostProbe
+}
+
+func defaultDeviceProbeDeps() deviceProbeDeps {
+	return deviceProbeDeps{
+		lookupBackend:      compute.Lookup,
+		registeredBackends: compute.Registered,
+		metalCompiled:      metalgemm.Compiled,
+		metalAvailable:     metalgemm.Available,
+		metalDevice:        metalgemm.DeviceName,
+		hostProbe:          defaultNativeHostProbe(),
+	}
+}
+
+// probeDeviceCapability resolves the neutral device identity (name, tier,
+// availability, and resolved lane) plus the mbgen-06 host identity without
+// loading a model. Non-Metal lanes never invoke Metal probe functions.
+func probeDeviceCapability(backendName string, metal bool, deps deviceProbeDeps) (deviceProbeReport, error) {
+	if backendName == "" {
+		backendName = "legacy"
+	}
+	if backendName != "legacy" && metal {
+		return deviceProbeReport{}, errors.New("-metal selects the legacy Metal path; omit it when naming -backend")
+	}
+	var registered []string
+	if deps.registeredBackends != nil {
+		registered = append([]string(nil), deps.registeredBackends()...)
+	}
+	if registered == nil {
+		registered = []string{}
+	}
+	report := deviceProbeReport{
+		Schema:             deviceProbeReportSchema,
+		Engine:             "fak-native",
+		SelectedBackend:    backendName,
+		RegisteredBackends: registered,
+	}
+
+	switch {
+	case backendName != "legacy":
+		var be compute.Backend
+		var ok bool
+		if deps.lookupBackend != nil {
+			be, ok = deps.lookupBackend(backendName)
+		}
+		if !ok || be == nil {
+			host, err := captureNativeHostForProbe(deps.hostProbe, nil, false)
+			if err != nil {
+				return deviceProbeReport{}, err
+			}
+			report.ResolvedLane = "none"
+			report.Available = false
+			report.Reason = deviceProbeReasonBackendNotRegistered
+			report.Host = host
+			return report, nil
+		}
+		name := be.Name()
+		tier := be.Tier()
+		host, err := captureNativeHostForProbe(deps.hostProbe, be, name == "metal")
+		if err != nil {
+			return deviceProbeReport{}, err
+		}
+		report.SelectedBackend = name
+		report.ResolvedLane = name
+		report.Device = wholeTokenDeviceIdentityWith(&model.Session{Backend: be}, nil)
+		report.Name = name
+		report.Tier = tier
+		report.Available = true
+		report.Host = host
+		return report, nil
+
+	case metal:
+		compiled := deps.metalCompiled != nil && deps.metalCompiled()
+		available := compiled && deps.metalAvailable != nil && deps.metalAvailable()
+		device := ""
+		if available {
+			device = wholeTokenDeviceIdentityWith(nil, deps.metalDevice)
+		}
+		report.SelectedBackend = "metal"
+		if !compiled {
+			host, err := captureNativeHostForProbe(deps.hostProbe, nil, false)
+			if err != nil {
+				return deviceProbeReport{}, err
+			}
+			report.ResolvedLane = "cpu"
+			report.Available = false
+			report.Reason = deviceProbeReasonMetalNotCompiled
+			report.Host = host
+			return report, nil
+		}
+		if !available || device == "" {
+			host, err := captureNativeHostForProbe(deps.hostProbe, nil, false)
+			if err != nil {
+				return deviceProbeReport{}, err
+			}
+			report.ResolvedLane = "cpu"
+			report.Available = false
+			report.Reason = deviceProbeReasonMetalNoDevice
+			report.Host = host
+			return report, nil
+		}
+		hostProbe := deps.hostProbe
+		hostProbe.metalDevice = func() string { return device }
+		host, err := captureNativeHostForProbe(hostProbe, nil, true)
+		if err != nil {
+			return deviceProbeReport{}, err
+		}
+		report.ResolvedLane = "metal"
+		report.Device = device
+		report.Name = "metal"
+		report.Tier = device
+		report.Available = true
+		report.Host = host
+		return report, nil
+
+	default:
+		host, err := captureNativeHostForProbe(deps.hostProbe, nil, false)
+		if err != nil {
+			return deviceProbeReport{}, err
+		}
+		report.ResolvedLane = "cpu"
+		report.Available = false
+		report.Reason = deviceProbeReasonNoAcceleratorSelected
+		report.Host = host
+		return report, nil
+	}
 }
 
 // wholeTokenHostDeviceIdentity resolves the host block's neutral accelerator

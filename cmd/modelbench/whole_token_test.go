@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -910,5 +913,219 @@ func TestWholeTokenHostIdentityDeviceNeutral(t *testing.T) {
 	}
 	if degradedMacHost.GOOS != "darwin" || degradedMacHost.GOARCH != "arm64" || degradedMacHost.Device != "linux-cpu-fixture/fixture" {
 		t.Fatalf("degraded darwin host = %+v", degradedMacHost)
+	}
+}
+
+func TestDeviceProbeReportsNeutralDevice(t *testing.T) {
+	fixtures := map[string]compute.Backend{
+		"rocm-fixture":   deviceIdentitySeamBackend{name: "rocm-fixture", tier: "gfx1100"},
+		"vulkan-fixture": deviceIdentitySeamBackend{name: "vulkan-fixture", tier: ""},
+	}
+	noMetalDeps := deviceProbeDeps{
+		lookupBackend: func(name string) (compute.Backend, bool) {
+			be, ok := fixtures[name]
+			return be, ok
+		},
+		registeredBackends: func() []string {
+			return []string{"cpu-ref", "rocm-fixture", "vulkan-fixture"}
+		},
+		metalCompiled: func() bool {
+			t.Fatal("Metal Compiled probe called on neutral backend path")
+			return false
+		},
+		metalAvailable: func() bool {
+			t.Fatal("Metal Available probe called on neutral backend path")
+			return false
+		},
+		metalDevice: func() string {
+			t.Fatal("Metal DeviceName probe called on neutral backend path")
+			return ""
+		},
+		hostProbe: nativeHostProbe{
+			goos:   "linux",
+			goarch: "amd64",
+			metalDevice: func() string {
+				t.Fatal("host Metal DeviceName probe called on neutral backend path")
+				return ""
+			},
+			metalMemoryTotal: func() (uint64, bool) {
+				t.Fatal("host Metal memory probe called on neutral backend path")
+				return 0, false
+			},
+			commandOutput: func(name string, args ...string) (string, error) {
+				t.Fatalf("non-darwin host probe invoked command %s %v", name, args)
+				return "", nil
+			},
+		},
+	}
+
+	runJSON := func(edit func(*benchFlags), deps deviceProbeDeps) (deviceProbeReport, int, string) {
+		t.Helper()
+		f := testCompleteBenchFlags()
+		edit(f)
+		var stdout, stderr bytes.Buffer
+		code := runDeviceReport(f, &stdout, &stderr, deps)
+		var got deviceProbeReport
+		if code == 0 && *f.out == "" {
+			if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+				t.Fatalf("json.Unmarshal(%q): %v", stdout.String(), err)
+			}
+		}
+		return got, code, stderr.String()
+	}
+
+	// 1. Fixture backend with neutral name + tier: zero Metal symbols required.
+	rocmReport, code, stderr := runJSON(func(f *benchFlags) {
+		*f.backendName = "rocm-fixture"
+	}, noMetalDeps)
+	if code != 0 || stderr != "" {
+		t.Fatalf("rocm-fixture exit=%d stderr=%q", code, stderr)
+	}
+	if rocmReport.Schema != deviceProbeReportSchema ||
+		rocmReport.SelectedBackend != "rocm-fixture" ||
+		rocmReport.ResolvedLane != "rocm-fixture" ||
+		rocmReport.Name != "rocm-fixture" ||
+		rocmReport.Tier != "gfx1100" ||
+		rocmReport.Device != "rocm-fixture/gfx1100" ||
+		!rocmReport.Available ||
+		rocmReport.Reason != "" {
+		t.Fatalf("unexpected rocm-fixture report: %+v", rocmReport)
+	}
+	if rocmReport.Host.GOOS != "linux" ||
+		rocmReport.Host.GOARCH != "amd64" ||
+		rocmReport.Host.Device != "rocm-fixture/gfx1100" ||
+		rocmReport.Host.MetalDevice != "" {
+		t.Fatalf("unexpected rocm-fixture host: %+v", rocmReport.Host)
+	}
+
+	// Tierless fixture backend omits the slash while keeping neutral identity.
+	vkReport, code, _ := runJSON(func(f *benchFlags) {
+		*f.backendName = "vulkan-fixture"
+	}, noMetalDeps)
+	if code != 0 || vkReport.Name != "vulkan-fixture" || vkReport.Tier != "" || vkReport.Device != "vulkan-fixture" || !vkReport.Available || vkReport.Host.Device != "vulkan-fixture" {
+		t.Fatalf("unexpected tierless fixture report: code=%d report=%+v", code, vkReport)
+	}
+
+	// Even on a darwin host, probing a non-Metal backend never calls Metal symbols.
+	darwinNeutralDeps := noMetalDeps
+	darwinNeutralDeps.hostProbe.goos = "darwin"
+	darwinNeutralDeps.hostProbe.goarch = "arm64"
+	darwinNeutralDeps.hostProbe.commandOutput = func(name string, args ...string) (string, error) {
+		if name == "system_profiler" {
+			t.Fatal("darwin neutral backend probe queried SPDisplaysDataType")
+		}
+		return "", errors.New("sysctl stub")
+	}
+	darwinNeutralReport, code, _ := runJSON(func(f *benchFlags) {
+		*f.backendName = "rocm-fixture"
+	}, darwinNeutralDeps)
+	if code != 0 || darwinNeutralReport.Device != "rocm-fixture/gfx1100" || darwinNeutralReport.Host.MetalDevice != "" || darwinNeutralReport.Host.Device != "rocm-fixture/gfx1100" {
+		t.Fatalf("darwin neutral backend report leaked Metal state: code=%d report=%+v", code, darwinNeutralReport)
+	}
+
+	// 2. No accelerator selected (-backend=legacy, -metal=false): CPU lane + typed reason, exit 0.
+	cpuReport, code, _ := runJSON(func(f *benchFlags) {}, noMetalDeps)
+	if code != 0 ||
+		cpuReport.SelectedBackend != "legacy" ||
+		cpuReport.ResolvedLane != "cpu" ||
+		cpuReport.Available ||
+		cpuReport.Device != "" ||
+		cpuReport.Name != "" ||
+		cpuReport.Tier != "" ||
+		cpuReport.Reason != deviceProbeReasonNoAcceleratorSelected {
+		t.Fatalf("unexpected default CPU-lane report: code=%d report=%+v", code, cpuReport)
+	}
+
+	// 3. Unregistered backend: resolved_lane="none" + typed reason, never fabricated.
+	missingReport, code, _ := runJSON(func(f *benchFlags) {
+		*f.backendName = "cuda-missing"
+	}, noMetalDeps)
+	if code != 0 ||
+		missingReport.SelectedBackend != "cuda-missing" ||
+		missingReport.ResolvedLane != "none" ||
+		missingReport.Available ||
+		missingReport.Device != "" ||
+		missingReport.Name != "" ||
+		missingReport.Tier != "" ||
+		missingReport.Reason != deviceProbeReasonBackendNotRegistered {
+		t.Fatalf("unexpected unregistered-backend report: code=%d report=%+v", code, missingReport)
+	}
+
+	// 4. Legacy -metal arms: not-compiled, no-device, and live Metal.
+	metalDeps := func(compiled, available bool, dev string) deviceProbeDeps {
+		return deviceProbeDeps{
+			lookupBackend:      func(string) (compute.Backend, bool) { return nil, false },
+			registeredBackends: func() []string { return []string{"cpu-ref"} },
+			metalCompiled:      func() bool { return compiled },
+			metalAvailable:     func() bool { return available },
+			metalDevice:        func() string { return dev },
+			hostProbe: nativeHostProbe{
+				goos:             "darwin",
+				goarch:           "arm64",
+				metalDevice:      func() string { return dev },
+				metalMemoryTotal: func() (uint64, bool) { return 0, false },
+				commandOutput:    func(string, ...string) (string, error) { return "", errors.New("stub") },
+			},
+		}
+	}
+	notCompiled, code, _ := runJSON(func(f *benchFlags) { *f.metal = true }, metalDeps(false, false, ""))
+	if code != 0 || notCompiled.ResolvedLane != "cpu" || notCompiled.Available || notCompiled.Device != "" || notCompiled.Reason != deviceProbeReasonMetalNotCompiled {
+		t.Fatalf("unexpected metal-not-compiled report: code=%d report=%+v", code, notCompiled)
+	}
+	noDevice, code, _ := runJSON(func(f *benchFlags) { *f.metal = true }, metalDeps(true, false, ""))
+	if code != 0 || noDevice.ResolvedLane != "cpu" || noDevice.Available || noDevice.Device != "" || noDevice.Reason != deviceProbeReasonMetalNoDevice {
+		t.Fatalf("unexpected metal-no-device report: code=%d report=%+v", code, noDevice)
+	}
+	liveMetal, code, _ := runJSON(func(f *benchFlags) { *f.metal = true }, metalDeps(true, true, "Apple M3 Pro"))
+	if code != 0 || !liveMetal.Available || liveMetal.ResolvedLane != "metal" || liveMetal.Name != "metal" || liveMetal.Tier != "Apple M3 Pro" || liveMetal.Device != "Apple M3 Pro" || liveMetal.Reason != "" || liveMetal.Host.Device != "Apple M3 Pro" {
+		t.Fatalf("unexpected live-metal report: code=%d report=%+v", code, liveMetal)
+	}
+
+	// 5. -out file path writes valid JSON, live default deps succeed, and conflicting modes fail.
+	outPath := filepath.Join(t.TempDir(), "device-report.json")
+	_, code, _ = runJSON(func(f *benchFlags) {
+		*f.backendName = "rocm-fixture"
+		*f.out = outPath
+	}, noMetalDeps)
+	if code != 0 {
+		t.Fatalf("-out exit=%d, want 0", code)
+	}
+	rawOut, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("os.ReadFile(%s): %v", outPath, err)
+	}
+	var fromFile deviceProbeReport
+	if err := json.Unmarshal(rawOut, &fromFile); err != nil || fromFile.Device != "rocm-fixture/gfx1100" {
+		t.Fatalf("-out report=%+v err=%v", fromFile, err)
+	}
+
+	liveRef, err := probeDeviceCapability("cpu-ref", false, defaultDeviceProbeDeps())
+	if err != nil || !liveRef.Available || liveRef.Name != "cpu-ref" || liveRef.Host.GOOS != runtime.GOOS {
+		t.Fatalf("live cpu-ref probe = %+v, err=%v", liveRef, err)
+	}
+
+	if _, code, _ := runJSON(func(f *benchFlags) {
+		*f.backendName = "rocm-fixture"
+		*f.metal = true
+	}, noMetalDeps); code != 2 {
+		t.Fatalf("-metal + -backend exit=%d, want 2", code)
+	}
+	if _, code, _ := runJSON(func(f *benchFlags) {
+		*f.smoke = true
+	}, noMetalDeps); code != 2 {
+		t.Fatalf("-device-report + -smoke exit=%d, want 2", code)
+	}
+
+	origReport, origOut, origPrompt := *deviceReportMode, *wholeTokenOut, *wholeTokenPrompt
+	t.Cleanup(func() {
+		*deviceReportMode, *wholeTokenOut, *wholeTokenPrompt = origReport, origOut, origPrompt
+	})
+	*deviceReportMode = true
+	*wholeTokenOut = "witness.json"
+	*wholeTokenPrompt = makeWholeTokenPromptCSV(32)
+	wtFlags := testCompleteBenchFlags()
+	*wtFlags.gguf, *wtFlags.q4k, *wtFlags.backendName, *wtFlags.decodeSteps = "model.gguf", true, "vulkan", 2
+	if err := validateWholeTokenFlags(wtFlags); err == nil {
+		t.Fatal("validateWholeTokenFlags admitted -whole-token-witness alongside -device-report")
 	}
 }
