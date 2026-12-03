@@ -23,12 +23,16 @@ func (t *Tokenizer) bpe(encoded string) ([]string, error) {
 	if len(encoded) == 0 {
 		return nil, nil
 	}
-	nodeCapacity := len(encoded)
 	// The old rune-to-string nodes replaced each invalid UTF-8 byte with RuneError.
 	// Normalize only that uncommon input so span boundaries preserve those symbols.
 	if !utf8.ValidString(encoded) {
 		encoded = string([]rune(encoded))
 	}
+	// A single normalized symbol has no adjacent pairs, so skip node/heap allocation.
+	if _, width := utf8.DecodeRuneInString(encoded); width == len(encoded) {
+		return []string{encoded}, nil
+	}
+	nodeCapacity := len(encoded)
 
 	// Every live symbol is a contiguous span of encoded. Merges extend the left
 	// span instead of allocating a new concatenated string. Node storage is unchanged.

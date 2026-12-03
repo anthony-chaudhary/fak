@@ -170,3 +170,98 @@ func sizeLabel(n int) string {
 	}
 	return "n" + strconv.Itoa(n)
 }
+
+// fak-test:runtime fast est=50ms lane=default
+func TestBPESingleSymbol(t *testing.T) {
+	tok := &Tokenizer{mergeRank: doublingMergeRank()}
+	cases := []struct {
+		name    string
+		encoded string
+		want    []string
+	}{
+		{"empty", "", nil},
+		{"ascii", "H", []string{"H"}},
+		{"multibyte", "▁", []string{"▁"}},
+		{"emoji", "😀", []string{"😀"}},
+		{"literal-rune-error", "\ufffd", []string{"\ufffd"}},
+		{"single-invalid-byte", "\xff", []string{"\ufffd"}},
+		{"two-invalid-bytes", "\xff\xfe", []string{"\ufffd", "\ufffd"}},
+		{"two-unmerged", "xz", []string{"x", "z"}},
+		{"two-merged", "de", []string{"de"}},
+		{"metaspace-merged", "▁▁", []string{"▁▁"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tok.bpe(tc.encoded)
+			if err != nil {
+				t.Fatalf("bpe(%q): %v", tc.encoded, err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("bpe(%q) = %v, want %v", tc.encoded, got, tc.want)
+			}
+			naive := bpeNaive(tok.mergeRank, tc.encoded)
+			if !reflect.DeepEqual(got, naive) {
+				t.Fatalf("bpe(%q) = %v, bpeNaive = %v", tc.encoded, got, naive)
+			}
+		})
+	}
+
+	t.Run("ownership", func(t *testing.T) {
+		first, err := tok.bpe("H")
+		if err != nil {
+			t.Fatalf("bpe: %v", err)
+		}
+		first[0] = "MUTATED"
+		second, err := tok.bpe("H")
+		if err != nil {
+			t.Fatalf("bpe: %v", err)
+		}
+		if !reflect.DeepEqual(second, []string{"H"}) {
+			t.Fatalf("mutated caller slice leaked into subsequent call: %v", second)
+		}
+	})
+
+	t.Run("encode-entry-points", func(t *testing.T) {
+		digitTok, err := ParseJSON([]byte(`{
+		  "model": {
+		    "type": "BPE",
+		    "vocab": {"0": 1, "1": 2},
+		    "merges": []
+		  },
+		  "decoder": {"type": "ByteLevel"}
+		}`))
+		if err != nil {
+			t.Fatalf("ParseJSON: %v", err)
+		}
+		ids, err := digitTok.Encode("0")
+		if err != nil || !reflect.DeepEqual(ids, []int{1}) {
+			t.Fatalf("Encode(\"0\") = %v, %v; want [1]", ids, err)
+		}
+		segIDs, err := digitTok.EncodeSegments([]Segment{{Text: "0"}})
+		if err != nil || !reflect.DeepEqual(segIDs, []int{1}) {
+			t.Fatalf("EncodeSegments([\"0\"]) = %v, %v; want [1]", segIDs, err)
+		}
+	})
+
+	for _, fixture := range []struct{ name, input string }{
+		{"alloc-ascii", "H"},
+		{"alloc-multibyte", "▁"},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			measure := func(fn func(*Tokenizer, string) ([]string, error)) float64 {
+				return testing.AllocsPerRun(16, func() {
+					got, err := fn(tok, fixture.input)
+					if err != nil || len(got) != 1 {
+						t.Fatalf("unexpected bpe result: %v, %v", got, err)
+					}
+				})
+			}
+			refAllocs := measure(allocatingBPEReference)
+			gotAllocs := measure((*Tokenizer).bpe)
+			t.Logf("single-symbol allocations: ref=%.0f got=%.0f", refAllocs, gotAllocs)
+			if gotAllocs >= refAllocs {
+				t.Fatalf("expected fewer allocations than reference: got=%v ref=%v", gotAllocs, refAllocs)
+			}
+		})
+	}
+}
