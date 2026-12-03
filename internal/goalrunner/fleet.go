@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/anthony-chaudhary/fak/pkg/sysproc"
 )
 
 // RankHostTractability ranks host execution ability:
@@ -109,6 +111,7 @@ func WitnessIssue(workspace string, issue int, preSha string, workerLog string, 
 		gitRange := fmt.Sprintf("%s..HEAD", preSha)
 		grepPattern := fmt.Sprintf("(#%d)", issue)
 		cmd := exec.Command("git", "-C", workspace, "log", gitRange, "-E", "--grep", grepPattern, "--format=%H\x1f%s")
+		sysproc.ConfigureBackground(cmd)
 		out, err := cmd.Output()
 		if err == nil {
 			lines := strings.Split(strings.TrimSpace(string(out)), "\n")
@@ -137,6 +140,7 @@ func WitnessIssue(workspace string, issue int, preSha string, workerLog string, 
 	// 2. Swept-WIP guard: did shipped commit touch pre-existing dirty files?
 	if res.ShippedSHA != "" && len(preDirty) > 0 && workspace != "" {
 		showCmd := exec.Command("git", "-C", workspace, "show", "--name-only", "--format=", res.ShippedSHA)
+		sysproc.ConfigureBackground(showCmd)
 		showOut, err := showCmd.Output()
 		if err == nil {
 			touchedFiles := strings.Split(strings.TrimSpace(string(showOut)), "\n")
@@ -165,6 +169,7 @@ func WitnessIssue(workspace string, issue int, preSha string, workerLog string, 
 	// 3. Inspect issue state via gh if available
 	if issue > 0 {
 		ghCmd := exec.Command("gh", "issue", "view", strconv.Itoa(issue), "--json", "state")
+		sysproc.ConfigureBackground(ghCmd)
 		ghOut, err := ghCmd.Output()
 		if err == nil {
 			var iv struct {
@@ -318,12 +323,16 @@ func RunFleetPlan(ctx context.Context, plan *FleetPlan, launcher Launcher) ([]*W
 		}
 
 		var preSha string
-		if shaOut, err := exec.Command("git", "-C", plan.Workspace, "rev-parse", "HEAD").Output(); err == nil {
+		shaCmd := exec.Command("git", "-C", plan.Workspace, "rev-parse", "HEAD")
+		sysproc.ConfigureBackground(shaCmd)
+		if shaOut, err := shaCmd.Output(); err == nil {
 			preSha = strings.TrimSpace(string(shaOut))
 		}
 
 		var preDirty []string
-		if statusOut, err := exec.Command("git", "-C", plan.Workspace, "status", "--porcelain").Output(); err == nil {
+		statusCmd := exec.Command("git", "-C", plan.Workspace, "status", "--porcelain")
+		sysproc.ConfigureBackground(statusCmd)
+		if statusOut, err := statusCmd.Output(); err == nil {
 			for _, line := range strings.Split(strings.TrimSpace(string(statusOut)), "\n") {
 				if len(line) > 3 {
 					preDirty = append(preDirty, strings.TrimSpace(line[3:]))

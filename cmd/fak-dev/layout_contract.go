@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"github.com/anthony-chaudhary/fak/internal/compute/layoutcontract"
+	"github.com/anthony-chaudhary/fak/pkg/sysproc"
 )
 
 const (
@@ -524,7 +525,9 @@ func scanLayoutContractCallSites(root string) (map[string][]string, int, error) 
 // layoutContractHeadSHA best-effort resolves the HEAD short SHA of root (""
 // outside a git tree — fixtures audit cleanly without one).
 func layoutContractHeadSHA(root string) string {
-	out, err := exec.Command("git", "-C", root, "rev-parse", "HEAD").Output()
+	cmd := exec.Command("git", "-C", root, "rev-parse", "HEAD")
+	sysproc.ConfigureBackground(cmd)
+	out, err := cmd.Output()
 	if err != nil {
 		return ""
 	}

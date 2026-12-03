@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/flock"
+	"github.com/anthony-chaudhary/fak/pkg/sysproc"
 )
 
 // Schema identifies the canonical JSON persistence format for goal registry storage.
@@ -427,7 +428,9 @@ func (s Store) resolveCommit(id string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := exec.CommandContext(ctx, "git", "rev-parse", "--verify", "--quiet", id+"^{commit}").Output(); err != nil {
+	revCmd := exec.CommandContext(ctx, "git", "rev-parse", "--verify", "--quiet", id+"^{commit}")
+	sysproc.ConfigureBackground(revCmd)
+	if _, err := revCmd.Output(); err != nil {
 		return fmt.Errorf("evidence reference %q does not resolve: no such commit", ref)
 	}
 	return nil

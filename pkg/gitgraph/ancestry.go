@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/anthony-chaudhary/fak/pkg/sysproc"
 )
 
 // CommonDir resolves the shared git dir for a path inside a checkout: the
@@ -299,6 +301,7 @@ func IsAncestor(ctx context.Context, dir, ancestor, descendant string) bool {
 
 func isAncestorGit(ctx context.Context, dir, ancestor, descendant string) bool {
 	cmd := exec.CommandContext(ctx, "git", "merge-base", "--is-ancestor", ancestor, descendant)
+	sysproc.ConfigureBackground(cmd)
 	cmd.Dir = dir
 	return cmd.Run() == nil
 }
@@ -310,6 +313,7 @@ func AheadBehind(ctx context.Context, dir, a, b string) (ahead, behind int, err 
 		return ah, bh, nil
 	}
 	cmd := exec.CommandContext(ctx, "git", "rev-list", "--left-right", "--count", a+"..."+b)
+	sysproc.ConfigureBackground(cmd)
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	if err != nil {

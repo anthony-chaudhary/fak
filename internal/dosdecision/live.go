@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+
+	"github.com/anthony-chaudhary/fak/pkg/sysproc"
 )
 
 // LiveRow is one live lane row as reported by `dos lease-lane live`: the lane
@@ -25,6 +27,7 @@ type LiveRow struct {
 // Adjudicator packages can stay os/exec-free (TestEveryAdjudicatorIsExecFree).
 func ReadLiveRows(ctx context.Context, dir string) ([]LiveRow, error) {
 	cmd := exec.CommandContext(ctx, "dos", "lease-lane", "live")
+	sysproc.ConfigureBackground(cmd)
 	cmd.Dir = dir
 	raw, err := cmd.Output()
 	if err != nil {

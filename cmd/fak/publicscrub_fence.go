@@ -15,6 +15,7 @@ import (
 
 	"github.com/anthony-chaudhary/fak/internal/hooks"
 	"github.com/anthony-chaudhary/fak/internal/hooks/alphafence"
+	"github.com/anthony-chaudhary/fak/pkg/sysproc"
 )
 
 // fenceMaxFileBytes bounds one fenced or baseline file; larger files are generated artifacts,
@@ -214,7 +215,9 @@ func fenceTrackedState(root string) (tracked map[string]string, changed map[stri
 		path := filepath.Join(root, filepath.FromSlash(rel))
 		tracked[fenceKey(path)] = path
 	}
-	out, err := exec.Command("git", "-C", root, "diff", "--name-only", "-z", "HEAD").Output()
+	diffCmd := exec.Command("git", "-C", root, "diff", "--name-only", "-z", "HEAD")
+	sysproc.ConfigureBackground(diffCmd)
+	out, err := diffCmd.Output()
 	if err != nil {
 		// No readable last commit: nothing is known to be published yet.
 		for key := range tracked {
@@ -251,12 +254,16 @@ func fencePublicBaseline(tracked map[string]string, changed map[string]bool) [][
 // ignores the fence afterwards.
 func fenceEnsureIgnored(root string) bool {
 	isIgnored := func() bool {
-		return exec.Command("git", "-C", root, "check-ignore", "-q", alphafence.DefaultRel).Run() == nil
+		ciCmd := exec.Command("git", "-C", root, "check-ignore", "-q", alphafence.DefaultRel)
+		sysproc.ConfigureBackground(ciCmd)
+		return ciCmd.Run() == nil
 	}
 	if isIgnored() {
 		return true
 	}
-	out, err := exec.Command("git", "-C", root, "rev-parse", "--git-path", "info/exclude").Output()
+	gpCmd := exec.Command("git", "-C", root, "rev-parse", "--git-path", "info/exclude")
+	sysproc.ConfigureBackground(gpCmd)
+	out, err := gpCmd.Output()
 	if err != nil {
 		return false
 	}

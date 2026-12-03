@@ -14,6 +14,7 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/processalive"
 	"github.com/anthony-chaudhary/fak/internal/treedoctor"
 	"github.com/anthony-chaudhary/fak/internal/workerworktree"
+	"github.com/anthony-chaudhary/fak/pkg/sysproc"
 )
 
 // worktreePreservingGate performs only reads against an already admitted lease.
@@ -64,6 +65,7 @@ func worktreePreservingGate(root, target string, owner workerworktree.OwnerStamp
 		// Estimate tracked checkout bytes from the pinned object, without extracting
 		// source. Leave the caller policy reserve after twice its bytes for checkout overhead.
 		cmd := exec.CommandContext(ctx, "git", "ls-tree", "-rl", base)
+		sysproc.ConfigureBackground(cmd)
 		cmd.Dir = root
 		data, err := cmd.Output()
 		if err != nil {

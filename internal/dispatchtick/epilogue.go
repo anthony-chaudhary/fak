@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/anthony-chaudhary/fak/pkg/sysproc"
 )
 
 // EpilogueSchema is the canonical schema for dispatch epilogues.
@@ -243,6 +245,7 @@ func UpdateEpilogueStatus(runsDir, id string, status EpilogueStatus, landedSHA s
 
 func defaultGitRunner(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	sysproc.ConfigureBackground(cmd)
 	cmd.Env = append(os.Environ(),
 		"GIT_AUTHOR_NAME=fak-epilogue",
 		"GIT_AUTHOR_EMAIL=fak@localhost",

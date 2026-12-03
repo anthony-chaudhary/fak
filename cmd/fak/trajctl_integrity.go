@@ -8,6 +8,7 @@ import (
 	"os/exec"
 
 	"github.com/anthony-chaudhary/fak/internal/trajctl"
+	"github.com/anthony-chaudhary/fak/pkg/sysproc"
 )
 
 func runTrajctlWatermark(stdout, stderr io.Writer, argv []string) int {
@@ -110,6 +111,7 @@ func runTrajctlTamperCheck(stdout, stderr io.Writer, argv []string) int {
 			args = append(args, "--cached")
 		}
 		cmd := exec.Command("git", args...)
+		sysproc.ConfigureBackground(cmd)
 		diffBytes, err = cmd.Output()
 	}
 	if err != nil {

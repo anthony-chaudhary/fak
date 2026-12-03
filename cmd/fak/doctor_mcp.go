@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/session"
+	"github.com/anthony-chaudhary/fak/pkg/sysproc"
 )
 
 const (
@@ -119,6 +120,7 @@ func diagnoseMCP(server, configPath, explicit string, explicitArgs []string, tim
 	rep.Command = resolved
 	versionDetail := resolved
 	versionCmd := exec.Command(resolved, "--version")
+	sysproc.ConfigureBackground(versionCmd)
 	if out, err := versionCmd.CombinedOutput(); err == nil {
 		if line := strings.TrimSpace(strings.SplitN(string(out), "\n", 2)[0]); line != "" {
 			versionDetail += " version=" + line
@@ -143,6 +145,7 @@ func diagnoseMCP(server, configPath, explicit string, explicitArgs []string, tim
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, resolved, args...)
+	sysproc.ConfigureBackground(cmd)
 	// A diagnosis must not touch the operator's production descriptor store. The served
 	// child gets an isolated scratch registry; a corrupt production file therefore remains
 	// byte-identical and cannot be quarantined merely by probing initialize.
@@ -390,6 +393,7 @@ func resolveCodexMCPEntry(path, name string) (string, []string, string, error) {
 
 var runCodexMCPGet = func(ctx context.Context, configPath, name string) ([]byte, []byte, error) {
 	cmd := exec.CommandContext(ctx, "codex", "mcp", "get", name, "--json")
+	sysproc.ConfigureBackground(cmd)
 	// Plugin registrations are folded by CODEX_HOME rather than serialized into
 	// config.toml. Point Codex at the same home the operator asked us to inspect.
 	cmd.Env = append(os.Environ(), "CODEX_HOME="+filepath.Dir(configPath))

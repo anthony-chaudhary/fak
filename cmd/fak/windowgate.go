@@ -20,23 +20,24 @@ import (
 const windowgateSchema = "fak-windowgate/1"
 
 type windowgatePayload struct {
-	Schema      string              `json:"schema"`
-	OK          bool                `json:"ok"`
-	Verdict     string              `json:"verdict"`
-	Finding     string              `json:"finding"`
-	Reason      string              `json:"reason"`
-	NextAction  string              `json:"next_action"`
-	Workspace   string              `json:"workspace"`
-	Counts      map[string]int      `json:"counts"`
-	Suppression map[string]int      `json:"suppression,omitempty"`
-	Violations  []string            `json:"violations"`
-	Watchlist   []string            `json:"watchlist,omitempty"`
-	Tools       map[string]int      `json:"watchlist_tools,omitempty"`
-	Files       map[string]int      `json:"watchlist_files,omitempty"`
-	Dirs        map[string]int      `json:"watchlist_dirs,omitempty"`
-	LiveTasks   *liveTaskPayload    `json:"live_tasks,omitempty"`
-	Windows     *liveWindowPayload  `json:"visible_windows,omitempty"`
-	Processes   *liveProcessPayload `json:"live_processes,omitempty"`
+	Schema          string                                 `json:"schema"`
+	OK              bool                                   `json:"ok"`
+	Verdict         string                                 `json:"verdict"`
+	Finding         string                                 `json:"finding"`
+	Reason          string                                 `json:"reason"`
+	NextAction      string                                 `json:"next_action"`
+	Workspace       string                                 `json:"workspace"`
+	Counts          map[string]int                         `json:"counts"`
+	Suppression     map[string]int                         `json:"suppression,omitempty"`
+	Violations      []string                               `json:"violations"`
+	Watchlist       []string                               `json:"watchlist,omitempty"`
+	Tools           map[string]int                         `json:"watchlist_tools,omitempty"`
+	Files           map[string]int                         `json:"watchlist_files,omitempty"`
+	Dirs            map[string]int                         `json:"watchlist_dirs,omitempty"`
+	LiveTasks       *liveTaskPayload                       `json:"live_tasks,omitempty"`
+	DefaultTerminal *windowgate.DefaultTerminalDriftReport `json:"default_terminal,omitempty"`
+	Windows         *liveWindowPayload                     `json:"visible_windows,omitempty"`
+	Processes       *liveProcessPayload                    `json:"live_processes,omitempty"`
 }
 
 type liveTaskPayload struct {
@@ -136,6 +137,7 @@ func runWindowgate(stdout, stderr io.Writer, argv []string) int {
 			return 1
 		}
 		attachLiveTaskPayload(&payload, live, *failCandidates)
+		attachDefaultTerminalPayload(&payload, windowgate.CheckDefaultTerminalDelegation())
 	}
 	if *visibleWindows {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -399,6 +401,21 @@ func attachLiveTaskPayload(p *windowgatePayload, live windowgate.LiveTaskReport,
 	}
 }
 
+func attachDefaultTerminalPayload(p *windowgatePayload, dt windowgate.DefaultTerminalDriftReport) {
+	if !dt.Checked {
+		return
+	}
+	cp := dt
+	p.DefaultTerminal = &cp
+	if !dt.Healthy {
+		p.OK = false
+		p.Verdict = "ACTION"
+		p.Finding = "no_desktop_popup_default_terminal_drift"
+		p.Reason = dt.Reason
+		p.NextAction = dt.Remediation
+	}
+}
+
 func attachVisibleWindowPayload(p *windowgatePayload, visible windowgate.VisibleWindowReport, failWatchlist bool) {
 	p.Windows = &liveWindowPayload{
 		OK:         visible.OK(),
@@ -500,6 +517,13 @@ func renderWindowgate(p windowgatePayload) string {
 			for _, row := range p.LiveTasks.Watchlist {
 				fmt.Fprintf(&b, "  - %s\n", row)
 			}
+		}
+	}
+	if p.DefaultTerminal != nil && p.DefaultTerminal.Checked {
+		fmt.Fprintf(&b, "\ndefault terminal: healthy=%v console=%q terminal=%q\n",
+			p.DefaultTerminal.Healthy, p.DefaultTerminal.DelegationConsole, p.DefaultTerminal.DelegationTerminal)
+		if !p.DefaultTerminal.Healthy && p.DefaultTerminal.Reason != "" {
+			fmt.Fprintf(&b, "  - %s\n", p.DefaultTerminal.Reason)
 		}
 	}
 	if p.Windows != nil {

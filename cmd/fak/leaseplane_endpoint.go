@@ -12,6 +12,7 @@ import (
 
 	"github.com/anthony-chaudhary/fak/internal/gateway"
 	"github.com/anthony-chaudhary/fak/internal/leaseref"
+	"github.com/anthony-chaudhary/fak/pkg/sysproc"
 )
 
 // init wires the multi-node dev-server READ plane (#2297, epic #2254 plane 1) —
@@ -54,6 +55,7 @@ func serveWorkspaceLeaseAdmission(ctx context.Context) (gateway.WorkspaceLeaseAd
 	dosReadDeadline, cancel := context.WithTimeout(ctx, workspaceLeaseAdmissionTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(dosReadDeadline, "dos", "lease-lane", "live")
+	sysproc.ConfigureBackground(cmd)
 	cmd.Env, err = dosLeaseAuthorityEnvironment(os.Environ())
 	if err != nil {
 		return gateway.WorkspaceLeaseAdmissionView{}, fmt.Errorf("prepare DOS authority runtime: %w", err)

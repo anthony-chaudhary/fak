@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/safecommit"
+	"github.com/anthony-chaudhary/fak/pkg/sysproc"
 )
 
 const (
@@ -102,7 +103,9 @@ func gitConfigWaiverHook(root string) (string, error) {
 	if root != "" {
 		args = append([]string{"-C", root}, args...)
 	}
-	out, err := exec.CommandContext(ctx, "git", args...).Output()
+	cmd := exec.CommandContext(ctx, "git", args...)
+	sysproc.ConfigureBackground(cmd)
+	out, err := cmd.Output()
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) && ctx.Err() == nil {
 		return "", nil
@@ -115,6 +118,7 @@ func gitConfigWaiverHook(root string) (string, error) {
 
 var commitWaiverHookRun = func(ctx context.Context, dir string, argv []string, out io.Writer) error {
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	sysproc.ConfigureBackground(cmd)
 	cmd.Dir = dir
 	cmd.Stdout = out
 	cmd.Stderr = out

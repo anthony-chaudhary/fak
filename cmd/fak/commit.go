@@ -252,10 +252,12 @@ func runCommit(stdout, stderr io.Writer, argv []string) int {
 		if *queueOnBusy || os.Getenv("FAK_COMMIT_QUEUE") == "1" {
 			var patch string
 			cmdDiff := exec.Command("git", append([]string{"-C", root, "diff", "HEAD", "--"}, paths...)...)
+			windowgate.ConfigureBackgroundCommand(cmdDiff)
 			if out, err := cmdDiff.CombinedOutput(); err == nil && len(out) > 0 {
 				patch = string(out)
 			} else {
 				cmdCached := exec.Command("git", append([]string{"-C", root, "diff", "--cached", "--"}, paths...)...)
+				windowgate.ConfigureBackgroundCommand(cmdCached)
 				if out, err := cmdCached.CombinedOutput(); err == nil && len(out) > 0 {
 					patch = string(out)
 				}

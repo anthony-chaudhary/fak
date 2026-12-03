@@ -209,6 +209,35 @@ func TestClassifyLiveScheduledTasks(t *testing.T) {
 	}
 }
 
+func TestClassifyLiveScheduledTasksTestExe(t *testing.T) {
+	rep := ClassifyLiveScheduledTasks([]LiveScheduledTask{
+		{
+			TaskPath:  "\\",
+			TaskName:  "FleetStaleWorkGarden",
+			State:     "Ready",
+			LogonType: "InteractiveToken",
+			Execute:   `C:\Users\example\AppData\Local\Temp\fak.test.exe`,
+			Arguments: `-test.run TestStale`,
+		},
+	})
+	if len(rep.Violations) != 1 || !strings.Contains(rep.Violations[0], "FleetStaleWorkGarden") {
+		t.Fatalf("expected *.test.exe interactive task to be flagged as violation, got violations=%v watchlist=%v", rep.Violations, rep.Watchlist)
+	}
+}
+
+func TestEvaluateDefaultTerminalDelegation(t *testing.T) {
+	if got := EvaluateDefaultTerminalDelegation("", ""); !got.Healthy {
+		t.Fatalf("empty CLSIDs should be healthy, got %+v", got)
+	}
+	if got := EvaluateDefaultTerminalDelegation(WindowsConhostDelegationCLSID, WindowsConhostDelegationCLSID); !got.Healthy {
+		t.Fatalf("conhost CLSIDs should be healthy, got %+v", got)
+	}
+	wt := EvaluateDefaultTerminalDelegation("{2EACA947-7F5F-4CFA-BA87-8F7FBEEFBE69}", "{E12CFF52-A866-4C77-9A90-F570A7AA2C6B}")
+	if wt.Healthy || wt.Reason == "" || wt.Remediation == "" {
+		t.Fatalf("Windows Terminal CLSIDs should be reported unhealthy with reason and remediation, got %+v", wt)
+	}
+}
+
 func TestClassifyVisibleWindows(t *testing.T) {
 	rep := ClassifyVisibleWindows([]VisibleWindow{
 		{

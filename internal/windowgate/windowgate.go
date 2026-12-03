@@ -747,6 +747,7 @@ func liveTaskConsoleProne(task LiveScheduledTask) bool {
 		exe == "conhost.exe" || exe == "powershell_ise.exe" || exe == "fak.exe" || exe == "fak-dev.exe" ||
 		exe == "ssh.exe" || exe == "ssh" ||
 		strings.HasPrefix(exe, "fak-") ||
+		strings.HasSuffix(exe, ".test.exe") ||
 		strings.HasSuffix(exe, ".cmd") || strings.HasSuffix(exe, ".bat") {
 		return true
 	}
