@@ -55,7 +55,7 @@ func classifyMutation(out string, code int, rerr error) (reason, detail string, 
 	if isGitLockContention(out) {
 		return ReasonLockBusy, trimDetail(out), nil
 	}
-	return ReasonHookRefused, trimDetail(out), nil
+	return ReasonHookRefused, formatHookRefusedDetail(out), nil
 }
 
 func pushVerifiedCommit(ctx context.Context, run Runner, dir, trunk, sha string) (safesync.PushResult, error) {
