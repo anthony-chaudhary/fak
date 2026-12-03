@@ -68,12 +68,38 @@ const (
 	// starts with: wide enough for a small repair, small enough that
 	// DETOUR_OVERRUN (curve.go) fires before a lost afternoon.
 	defaultDetourBudgetTurns = 5
+	// DefaultDetourMaxTokenBudgetShare caps detour token spend at 20% of the
+	// session/parent token budget so off-objective churn surfaces early.
+	DefaultDetourMaxTokenBudgetShare = 0.20
 )
 
 // DefaultDetourBudget is the budget a detector-opened detour child objective
 // is declared with ("the default budget", #2546 in-scope clause).
 func DefaultDetourBudget() Budget {
 	return Budget{Turns: defaultDetourBudgetTurns}
+}
+
+// DetourBudgetForParent derives a detour child budget from the parent/session
+// budget, capping detour tokens at 20% of parent.Tokens when specified.
+func DetourBudgetForParent(parent Budget) Budget {
+	b := DefaultDetourBudget()
+	if parent.Tokens > 0 {
+		tokens := (parent.Tokens * 20) / 100
+		if tokens < 1 {
+			tokens = 1
+		}
+		b.Tokens = tokens
+	}
+	return b
+}
+
+// DetourTokenOverrun reports whether detourTokens has reached >=20% of
+// sessionTokenBudget, surfacing off-objective churn before >20% is burned.
+func DetourTokenOverrun(detourTokens, sessionTokenBudget int) bool {
+	if sessionTokenBudget <= 0 || detourTokens <= 0 {
+		return false
+	}
+	return detourTokens*5 >= sessionTokenBudget
 }
 
 // ToolEvent is one tool call in stream order: the minimal slice of a recorded
@@ -332,7 +358,7 @@ func detourSpanRows(parent Objective, sp DetourSpan, k int, streamRef string, un
 		ParentID: parent.ID,
 		Statement: fmt.Sprintf("detour: repair the %d-error burst at tool call %d (topics: %s)",
 			sp.Errors, sp.BurstIndex, strings.Join(sp.Topics, ", ")),
-		Budget: DefaultDetourBudget(),
+		Budget: DetourBudgetForParent(parent.Budget),
 		Status: StatusActive,
 	}
 	paused := parent

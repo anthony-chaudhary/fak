@@ -582,3 +582,31 @@ func TestDetourOverrun_RecoveryRearms(t *testing.T) {
 		t.Fatalf("recovered episode did not re-arm to ActionNudge: %+v", d)
 	}
 }
+
+func TestDetourTokenBudgetThreshold(t *testing.T) {
+	parentBudget := Budget{Turns: 20, Tokens: 10000}
+	detourBudget := DetourBudgetForParent(parentBudget)
+	if detourBudget.Tokens != 2000 {
+		t.Fatalf("detourBudget.Tokens = %d, want 2000 (20%% of 10000)", detourBudget.Tokens)
+	}
+	if DetourTokenOverrun(1999, 10000) {
+		t.Fatal("1999/10000 (<20%) must not overrun")
+	}
+	if !DetourTokenOverrun(2000, 10000) {
+		t.Fatal("2000/10000 (20%) must overrun before >20% is burned")
+	}
+
+	st := State{
+		Objectives: map[string]Objective{
+			"p": {ID: "p", Statement: "parent", Budget: parentBudget, Status: StatusPaused},
+			"d": {ID: "d", ParentID: "p", Statement: "detour", Budget: detourBudget, Status: StatusActive},
+		},
+		Scores: []ScoreRow{
+			{ObjectiveID: "d", Value: 0.1, Method: CommitScorerMethod, Version: "1", Witness: W3, Evidence: []EvidenceRef{{Kind: "tokens", Ref: "tokens=2000"}}},
+		},
+	}
+	oc, ok := st.CurveFor("d")
+	if !ok || oc.Signal != SignalDetourOverrun {
+		t.Fatalf("curve = %+v, ok = %v; want DETOUR_OVERRUN at 20%% token budget", oc, ok)
+	}
+}
