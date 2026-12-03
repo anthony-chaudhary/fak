@@ -67,8 +67,8 @@ func TestFirstSentenceTruncatesAtRuneBoundary(t *testing.T) {
 }
 
 func TestVerbSurfaceMarkdownHasNoTrailingWhitespace(t *testing.T) {
-	rendered := string((&VerbSurface{Files: 1}).Markdown())
-	wantCounts := "parsed files: 1<br>\nrows: 0<br>\nunverified rows: 0 / 0<br>\nsource-only rows absent from help: 0\n"
+	rendered := string((&VerbSurface{}).Markdown())
+	wantCounts := "rows: 0<br>\nunverified rows: 0 / 0<br>\nsource-only rows absent from help: 0\n"
 	if !strings.Contains(rendered, wantCounts) {
 		t.Fatalf("count block lost its rendered line breaks:\n%s", rendered)
 	}

@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/anthony-chaudhary/fak/internal/devindex"
 )
 
 func TestRenderPagePreservesGeneratedDocumentShell(t *testing.T) {
@@ -50,6 +52,23 @@ func TestPrintDoesNotTouchDiskAndCheckDetectsDrift(t *testing.T) {
 	// A non-repository root must fail rather than blessing an empty source tree.
 	if code := run([]string{"-root", scratch}); code == 0 {
 		t.Fatal("check accepted an empty source tree")
+	}
+}
+
+// A verb-surface change must move the page, or the freshness check would pass
+// a stale page. Mutating one derived row stands in for adding or renaming a verb.
+func TestVerbSurfaceChangeMovesPage(t *testing.T) {
+	surface, err := devindex.ExtractVerbSurface(repoRoot(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(surface.Leaves) == 0 {
+		t.Fatal("no verb rows to mutate")
+	}
+	before := surface.Markdown()
+	surface.Leaves[0].Fn += "Mutated"
+	if bytes.Equal(before, surface.Markdown()) {
+		t.Fatal("changing a verb row left the generated page byte-identical")
 	}
 }
 

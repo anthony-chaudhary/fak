@@ -338,9 +338,6 @@ type VerbSurface struct {
 	// Lexicon is the closed refusal vocabulary the REFUSES column is resolved
 	// against, with each code's declaring site. It is derived, never hand-listed.
 	Lexicon *ReasonLexicon `json:"-"`
-	// Files is the count of cmd/fak non-test files parsed — printed on the page so
-	// a shrunken surface is attributable to a shrunken input rather than mysterious.
-	Files int `json:"files"`
 }
 
 // vsRow is one derived dispatch arm before it becomes a leaf.
@@ -379,7 +376,7 @@ func ExtractVerbSurface(root string) (*VerbSurface, error) {
 			"bigger, so the reader no longer matches the dispatch shape", len(top), vsCmdDir+"/main.go")
 	}
 
-	s := &VerbSurface{Lexicon: lex, Files: len(p.files)}
+	s := &VerbSurface{Lexicon: lex}
 	seen := map[string]bool{}
 	var add func(prefix []string, r vsRow, avoid map[string]bool)
 	add = func(prefix []string, r vsRow, avoid map[string]bool) {
@@ -1057,7 +1054,7 @@ func (s *VerbSurface) Markdown() []byte {
 			missingHelp++
 		}
 	}
-	fmt.Fprintf(&b, "parsed files: %d<br>\nrows: %d<br>\nunverified rows: %d / %d<br>\nsource-only rows absent from help: %d\n\n", s.Files, len(s.Leaves), unverified, len(s.Leaves), missingHelp)
+	fmt.Fprintf(&b, "rows: %d<br>\nunverified rows: %d / %d<br>\nsource-only rows absent from help: %d\n\n", len(s.Leaves), unverified, len(s.Leaves), missingHelp)
 	b.WriteString("| VERB | PURPOSE | IMPLEMENTS | DOC | PRECONDITION | REFUSES | HELP |\n")
 	b.WriteString("|---|---|---|---|---|---|---|\n")
 	for _, l := range s.Leaves {
