@@ -36,6 +36,7 @@ import (
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand"
@@ -52,6 +53,10 @@ import (
 )
 
 const (
+	// PrepareBudgetEnv overrides the default 2m prepare wall-clock budget.
+	PrepareBudgetEnv = "FAK_WORKER_PREPARE_BUDGET"
+	// DefaultPrepareBudgetDuration is the default prepare wall-clock budget.
+	DefaultPrepareBudgetDuration = 2 * time.Minute
 	// WorktreeRootEnv overrides where per-worker worktrees are created.
 	WorktreeRootEnv = "FLEET_WORKER_WORKTREE_ROOT"
 	// WorktreeMarker is the dir-name segment that identifies OUR worktrees, so an
@@ -518,12 +523,23 @@ func PrepareOwned(root, lane, key, baseSHA, wtRoot string, git GitRunner, owner 
 	return PrepareOwnedWithBackend(root, lane, key, baseSHA, wtRoot, git, defaultIsolationBackend, owner)
 }
 
+// DefaultPrepareBudget returns the configured prepare budget from
+// FAK_WORKER_PREPARE_BUDGET when valid and positive, else DefaultPrepareBudgetDuration.
+func DefaultPrepareBudget() time.Duration {
+	if raw := strings.TrimSpace(os.Getenv(PrepareBudgetEnv)); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			return d
+		}
+	}
+	return DefaultPrepareBudgetDuration
+}
+
 // PrepareOwnedBounded is the launch-facing prepare path. One total budget bounds
 // materialization and readiness checks, and metadata is withheld until the detached
 // checkout is proven complete and clean.
 func PrepareOwnedBounded(root, lane, key, baseSHA, wtRoot string, owner OwnerStamp, budget time.Duration) Result {
 	if budget <= 0 {
-		budget = 2 * time.Minute
+		budget = DefaultPrepareBudget()
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
@@ -535,14 +551,14 @@ func PrepareOwnedBounded(root, lane, key, baseSHA, wtRoot string, owner OwnerSta
 	}
 	rc, out := run(git, root, []string{"rev-parse", revision})
 	if rc == ReapTimeoutExitCode || ctx.Err() != nil {
-		return prepareTimeoutResult(Path(lane, key, wtRoot), baseSHA, "resolving base", ctx.Err())
+		return prepareTimeoutResult(Path(lane, key, wtRoot), baseSHA, "resolving base", budget, ctx.Err())
 	}
 	if rc == 0 {
 		base = strings.TrimSpace(out)
 	}
 	res := prepareOwnedLocked(ctx, root, lane, key, base, wtRoot, git, defaultIsolationBackend, owner, true)
 	if ctx.Err() != nil && !res.OK && res.Code != PrepareCodeBusy {
-		out := prepareTimeoutResult(res.Path, base, "materialization/readiness", ctx.Err())
+		out := prepareTimeoutResult(res.Path, base, "materialization/readiness", budget, ctx.Err())
 		out.Reused = res.Reused
 		out.Preserved = res.Reused
 		return out
@@ -550,13 +566,18 @@ func PrepareOwnedBounded(root, lane, key, baseSHA, wtRoot string, owner OwnerSta
 	return res
 }
 
-func prepareTimeoutResult(path, base, phase string, err error) Result {
+func prepareTimeoutResult(path, base, phase string, budget time.Duration, err error) Result {
 	detail := "prepare deadline exceeded"
 	if err != nil {
 		detail = err.Error()
 	}
+	reason := "worker worktree prepare timed out during " + phase
+	if budget > 0 {
+		reason += " after " + budget.String()
+	}
+	reason += " - no ready receipt emitted"
 	return Result{OK: false, Code: "PREPARE_TIMEOUT", Path: path, BaseSHA: base,
-		Reason: "worker worktree prepare timed out during " + phase + " - no ready receipt emitted",
+		Reason: reason,
 		Detail: detail}
 }
 
@@ -600,6 +621,9 @@ func prepareOwnedLocked(ctx context.Context, root, lane, key, baseSHA, wtRoot st
 			// The bounded runner is spent; give removal of this attempt's own
 			// partial tree a fresh budget.
 			cleanupPartialPrepareBounded(root, res.Path)
+			if _, statErr := os.Stat(res.Path); statErr == nil {
+				writePartialPrepareMarker(res.Path, owner)
+			}
 		}
 	})
 	if lockErr == nil {
@@ -629,7 +653,7 @@ func prepareTarget(root, lane, key, baseSHA, wtRoot string, git GitRunner, backe
 			if !res.Reused {
 				cleanupPartialPrepare(root, res.Path, git)
 			}
-			out := prepareTimeoutResult(res.Path, res.BaseSHA, "materialization", fmt.Errorf("%s", res.Detail))
+			out := prepareTimeoutResult(res.Path, res.BaseSHA, "materialization", 0, fmt.Errorf("%s", res.Detail))
 			out.Reused = res.Reused
 			out.Preserved = res.Reused
 			return out
@@ -796,6 +820,47 @@ func cleanupPartialPrepare(root, path string, git GitRunner) {
 	if !hasForeignPlatformRegistration(commonGitDirFor(root)) {
 		_, _ = run(git, root, []string{"worktree", "prune"})
 	}
+	if _, err := os.Stat(path); err == nil {
+		_ = safeRemoveAll(path)
+	}
+}
+
+func partialPrepareMarkerPath(wtPath string) string {
+	return OwnerStampPath(wtPath) + ".partial"
+}
+
+func writePartialPrepareMarker(wtPath string, owner OwnerStamp) {
+	if wtPath == "" || !IsWorkerWorktree(wtPath) {
+		return
+	}
+	p := partialPrepareMarkerPath(wtPath)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return
+	}
+	b, err := json.Marshal(normalizeOwnerStamp(owner))
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(p, append(b, '\n'), 0o600)
+}
+
+func isOwnedTimedOutPartial(wtPath string, owner OwnerStamp) bool {
+	if wtPath == "" || !IsWorkerWorktree(wtPath) {
+		return false
+	}
+	b, err := os.ReadFile(partialPrepareMarkerPath(wtPath))
+	if err != nil {
+		return false
+	}
+	var marked OwnerStamp
+	if err := json.Unmarshal(b, &marked); err != nil {
+		return false
+	}
+	norm := normalizeOwnerStamp(owner)
+	if norm.LeaseID != "" && marked.LeaseID != "" {
+		return norm.LeaseID == marked.LeaseID
+	}
+	return norm.PID > 0 && marked.PID == norm.PID
 }
 
 func isGitWorktreeBackend(backend IsolationBackend) bool {
@@ -839,15 +904,21 @@ func (gitWorktree) MaterializeOwned(root, lane, key, baseSHA, wtRoot string, git
 			}
 			return Result{OK: true, Path: wt, BaseSHA: base, Reused: true}
 		}
-		return Result{
-			OK:             false,
-			Code:           PrepareCodeOrphanTargetRefused,
-			Path:           wt,
-			BaseSHA:        base,
-			Preserved:      true,
-			Reason:         "orphan target refused: target exists on disk but is not registered in git worktree list",
-			Detail:         "managed ownership/liveness adjudication required before reap and retry; common git state preserved without mutation",
-			RecoveryAction: RecoveryActionOrphanTarget,
+		if isOwnedTimedOutPartial(wt, owner) {
+			ForceReap(root, wt, git)
+			_ = safeRemoveAll(wt)
+			_ = os.Remove(partialPrepareMarkerPath(wt))
+		} else {
+			return Result{
+				OK:             false,
+				Code:           PrepareCodeOrphanTargetRefused,
+				Path:           wt,
+				BaseSHA:        base,
+				Preserved:      true,
+				Reason:         "orphan target refused: target exists on disk but is not registered in git worktree list",
+				Detail:         "managed ownership/liveness adjudication required before reap and retry; common git state preserved without mutation",
+				RecoveryAction: RecoveryActionOrphanTarget,
+			}
 		}
 	}
 	// #3572 warm pool: hand this worker an ALREADY-materialized idle worktree of its

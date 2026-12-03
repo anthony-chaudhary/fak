@@ -1,6 +1,7 @@
 package workerworktree
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -176,4 +177,56 @@ func TestSweepKeepsDeadOwnerTreeWhenStatusProbeFails(t *testing.T) {
 		t.Fatalf("worker edit lost: %q, %v", got, err)
 	}
 	assertPreparedTreeLive(t, fixture.repo, prep.Path)
+}
+
+func TestPrepareTimeoutRetryAdjudicatesOwnPartial(t *testing.T) {
+	fixture := newReapProofFixture(t)
+	wtRoot := t.TempDir()
+	const lane, key = "workerworktree", "timeout-retry-partial"
+	owner := OwnerStamp{PID: os.Getpid(), LeaseID: "resolve-workerworktree"}
+
+	// 1. Timeout receipt names the configured budget and phase.
+	t.Setenv(PrepareBudgetEnv, "15ms")
+	if got := DefaultPrepareBudget(); got != 15*time.Millisecond {
+		t.Fatalf("DefaultPrepareBudget() = %s, want 15ms", got)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Millisecond)
+	defer cancel()
+	<-ctx.Done()
+	timeoutRes := prepareTimeoutResult(Path(lane, key, wtRoot), fixture.base, "materialization/readiness", 15*time.Millisecond, ctx.Err())
+	if timeoutRes.OK || timeoutRes.Code != "PREPARE_TIMEOUT" ||
+		!strings.Contains(timeoutRes.Reason, "materialization/readiness") ||
+		!strings.Contains(timeoutRes.Reason, "15ms") {
+		t.Fatalf("timeout receipt must name phase and budget: %+v", timeoutRes)
+	}
+
+	// 2. Same-lane/key retry adjudicates and reaps its own timed-out partial.
+	wtPath := Path(lane, key, wtRoot)
+	if err := os.MkdirAll(wtPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wtPath, "partial.tmp"), []byte("partial"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writePartialPrepareMarker(wtPath, owner)
+
+	retry := PrepareOwnedBounded(fixture.repo, lane, key, fixture.base, wtRoot, owner, 30*time.Second)
+	if !retry.OK || retry.Code == PrepareCodeOrphanTargetRefused {
+		t.Fatalf("same-key retry must adjudicate own timed-out partial, got: %+v", retry)
+	}
+	assertPreparedTreeLive(t, fixture.repo, retry.Path)
+
+	// 3. Control: unknown pre-existing orphan without partial marker still returns ORPHAN_TARGET_REFUSED.
+	const unknownKey = "unknown-orphan-control"
+	unknownPath := Path(lane, unknownKey, wtRoot)
+	if err := os.MkdirAll(unknownPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(unknownPath, "foreign.txt"), []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	control := PrepareOwnedBounded(fixture.repo, lane, unknownKey, fixture.base, wtRoot, owner, 30*time.Second)
+	if control.OK || control.Code != PrepareCodeOrphanTargetRefused {
+		t.Fatalf("unknown pre-existing orphan must still return ORPHAN_TARGET_REFUSED, got: %+v", control)
+	}
 }

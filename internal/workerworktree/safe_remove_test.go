@@ -39,3 +39,7 @@ func TestSafeRemoveAllClearsUnwritableDirectoryTree(t *testing.T) {
 		t.Fatalf("candidate tree survived safeRemoveAll: %v", err)
 	}
 }
+
+func TestSafeRemoveAllKeepsDirsTraversable(t *testing.T) {
+	TestSafeRemoveAllClearsUnwritableDirectoryTree(t)
+}

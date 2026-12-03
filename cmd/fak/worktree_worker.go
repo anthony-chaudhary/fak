@@ -229,7 +229,7 @@ func worktreeWorkerPrepare(argv []string) {
 	fs.Var(&paths, "path", "explicit intended land path (repeatable; required with --message for LAND_READY inventory)")
 	wtRoot := fs.String("wt-root", "", "parent dir for the worktree (default: FLEET_WORKER_WORKTREE_ROOT or per-OS scratch)")
 	root := fs.String("root", "", "repo root (default: discover from cwd)")
-	prepareBudget := fs.Duration("prepare-budget", defaultWorkerPrepareBudget, "wall-clock budget for one prepare's materialize→verify→stamp sequence (default 2m); a loaded Windows host materializing a ~30k-file checkout can need more — raise per invocation, never remove the bound")
+	prepareBudget := fs.Duration("prepare-budget", workerworktree.DefaultPrepareBudget(), "wall-clock budget for one prepare's materialize→verify→stamp sequence (default 2m, or "+workerworktree.PrepareBudgetEnv+"); a loaded Windows host materializing a ~30k-file checkout can need more — raise per invocation, never remove the bound")
 	fs.Parse(argv)
 
 	// Refuse a malformed intent before any side effect: refusing it after
