@@ -140,12 +140,15 @@ func (b *CacheBuffer) ByteSize() int64 {
 // PromptEntry represents a cached prompt sequence with associated role, tokens, and KV buffer.
 type PromptEntry struct {
 	ID          string       `json:"id"`
+	TenantRef   string       `json:"tenant_ref,omitempty"`
+	IdentityKey string       `json:"identity_key,omitempty"`
 	Role        PromptRole   `json:"role"`
 	Tokens      []int        `json:"tokens"`
 	Buffer      *CacheBuffer `json:"buffer,omitempty"`
 	CreatedAt   time.Time    `json:"created_at"`
 	LastAccess  time.Time    `json:"last_access"`
 	AccessCount int64        `json:"access_count"`
+	bytesPerTok int          `json:"-"`
 	node        *TrieNode    `json:"-"`
 	anchors     []int        `json:"-"` // lengths of resident strict-prefix entries (reusable-depth ladder)
 }
@@ -160,7 +163,11 @@ func (e *PromptEntry) ByteSize() int64 {
 	if e.Buffer != nil {
 		return e.Buffer.ByteSize()
 	}
-	return int64(len(e.Tokens) * 2)
+	bpt := e.bytesPerTok
+	if bpt <= 0 {
+		bpt = 2
+	}
+	return int64(len(e.Tokens)) * int64(bpt)
 }
 
 // Trim adjusts the entry's token sequence and underlying buffer in-place to targetLen.
@@ -194,6 +201,13 @@ type TieredCacheConfig struct {
 	// MinSlotTokens > 0 refuses a shorter prompt when the cache is full and every
 	// resident entry is at least 4x longer. 0 = no guard.
 	MinSlotTokens int `json:"min_slot_tokens,omitempty"`
+	// DefaultTenantQuotaBytes > 0 sets the default per-tenant KV byte quota when
+	// no explicit override is registered via SetTenantQuotaBytes.
+	DefaultTenantQuotaBytes int64 `json:"default_tenant_quota_bytes,omitempty"`
+	// TenantQuotaPolicy governs per-tenant quota breaches ("evict" default, or "refuse").
+	TenantQuotaPolicy TenantQuotaPolicy `json:"tenant_quota_policy,omitempty"`
+	// MaxReceipts bounds the retained neutral KV receipt ring buffer (0 = DefaultMaxKVReceipts).
+	MaxReceipts int `json:"max_receipts,omitempty"`
 }
 
 // TieredCacheSpillStats reports single-node NVMe spillover and integrity metrics
@@ -207,19 +221,23 @@ type TieredCacheSpillStats struct {
 }
 
 type spilledPromptMeta struct {
-	ID         string             `json:"id"`
-	Role       PromptRole         `json:"role"`
-	Tokens     []int              `json:"tokens"`
-	TokenHash  string             `json:"token_hash"`
-	Digest     string             `json:"digest"`
-	ByteSize   int64              `json:"byte_size"`
-	Checksum   KVTransferChecksum `json:"checksum"`
-	CreatedAt  time.Time          `json:"created_at"`
-	LastAccess time.Time          `json:"last_access"`
+	ID          string             `json:"id"`
+	TenantRef   string             `json:"tenant_ref,omitempty"`
+	IdentityKey string             `json:"identity_key,omitempty"`
+	Role        PromptRole         `json:"role"`
+	Tokens      []int              `json:"tokens"`
+	TokenHash   string             `json:"token_hash"`
+	Digest      string             `json:"digest"`
+	ByteSize    int64              `json:"byte_size"`
+	Checksum    KVTransferChecksum `json:"checksum"`
+	CreatedAt   time.Time          `json:"created_at"`
+	LastAccess  time.Time          `json:"last_access"`
 }
 
 type persistedPromptBlob struct {
 	ID          string             `json:"id"`
+	TenantRef   string             `json:"tenant_ref,omitempty"`
+	IdentityKey string             `json:"identity_key,omitempty"`
 	Role        PromptRole         `json:"role"`
 	Tokens      []int              `json:"tokens"`
 	HasBuffer   bool               `json:"has_buffer,omitempty"`
@@ -277,8 +295,12 @@ type TieredPromptCache struct {
 	hasTier         bool
 	enableChecksum  bool
 	spilled         map[string]*spilledPromptMeta
-	spilledByTokens map[string]string // tokenHash -> entry ID
+	spilledByTokens map[string]string // spillLookupKey(tenantRef, tokenHash) -> entry ID
 	spillStats      TieredCacheSpillStats
+	tenantTries     map[string]*PromptTrie
+	tenantBytes     map[string]int64
+	tenantQuotas    map[string]int64
+	receipts        *KVReceiptLedger
 }
 
 // NewTieredPromptCache constructs a new TieredPromptCache with the specified configuration.
@@ -301,6 +323,10 @@ func NewTieredPromptCache(cfg TieredCacheConfig) *TieredPromptCache {
 		enableChecksum:  cfg.EnableTransferChecksum,
 		spilled:         make(map[string]*spilledPromptMeta),
 		spilledByTokens: make(map[string]string),
+		tenantTries:     make(map[string]*PromptTrie),
+		tenantBytes:     make(map[string]int64),
+		tenantQuotas:    make(map[string]int64),
+		receipts:        NewKVReceiptLedger(cfg.MaxReceipts),
 	}
 }
 
@@ -452,10 +478,12 @@ func (c *TieredPromptCache) evictOne() bool {
 
 // deleteEntryLocked removes an entry from maps, LRU queues, and prefix trie.
 func (c *TieredPromptCache) deleteEntryLocked(entry *PromptEntry) {
-	c.trie.Delete(entry.Tokens)
+	c.deleteFromTrieLocked(entry)
 	delete(c.entries, entry.ID)
 	c.totalTokens -= len(entry.Tokens)
-	c.totalBytes -= entry.ByteSize()
+	byteSize := entry.ByteSize()
+	c.totalBytes -= byteSize
+	c.addTenantBytesLocked(entry.TenantRef, -byteSize)
 
 	switch entry.Role {
 	case RoleAssistant:
@@ -523,6 +551,12 @@ func (c *TieredPromptCache) PutWithID(id string, role PromptRole, tokens []int, 
 		return nil, ErrCacheCapacityExceeded
 	}
 
+	if id != "" {
+		if existing, found := c.entries[id]; found && existing.TenantRef != "" {
+			return nil, ErrCrossTenantReuseRefused
+		}
+	}
+
 	if id == "" {
 		c.nextID++
 		id = fmt.Sprintf("prompt-%d", c.nextID)
@@ -551,6 +585,7 @@ func (c *TieredPromptCache) PutWithID(id string, role PromptRole, tokens []int, 
 		CreatedAt:   time.Now(),
 		LastAccess:  time.Now(),
 		AccessCount: 1,
+		bytesPerTok: c.config.BytesPerTok,
 	}
 
 	entry.anchors = c.ladderAnchorsLocked(entry.Tokens)
@@ -611,12 +646,20 @@ func (c *TieredPromptCache) GetByID(id string) (*PromptEntry, bool) {
 
 	entry, found := c.entries[id]
 	if found {
+		if entry.TenantRef != "" {
+			c.misses++
+			return nil, false
+		}
 		c.touchEntryLocked(entry)
 		c.hits++
 		return entry, true
 	}
 	if c.diskStore != nil {
-		if _, isSpilled := c.spilled[id]; isSpilled {
+		if meta, isSpilled := c.spilled[id]; isSpilled {
+			if meta.TenantRef != "" {
+				c.misses++
+				return nil, false
+			}
 			if recovered, err := c.recoverEntryLocked(id); err == nil && recovered != nil {
 				c.touchEntryLocked(recovered)
 				c.hits++
@@ -634,7 +677,10 @@ func (c *TieredPromptCache) PeekByID(id string) (*PromptEntry, bool) {
 	defer c.mu.RUnlock()
 
 	entry, found := c.entries[id]
-	return entry, found
+	if !found || entry.TenantRef != "" {
+		return nil, false
+	}
+	return entry, true
 }
 
 // ContainsID reports whether an entry with the given ID exists in the cache without updating recency.
@@ -642,8 +688,8 @@ func (c *TieredPromptCache) ContainsID(id string) bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
-	_, found := c.entries[id]
-	return found
+	entry, found := c.entries[id]
+	return found && entry.TenantRef == ""
 }
 
 // GetLongestPrefix searches for the longest cached prefix matching the given tokens.
@@ -735,18 +781,21 @@ func (c *TieredPromptCache) trimEntryLocked(entry *PromptEntry, targetLen int) (
 	oldBytes := entry.ByteSize()
 
 	// Re-index in trie
-	c.trie.Delete(oldTokens)
+	tr := c.ensureTrieForTenantLocked(entry.TenantRef)
+	tr.Delete(oldTokens)
 	if err := entry.Trim(targetLen); err != nil {
 		// Attempt rollback into trie
-		c.trie.Insert(oldTokens, entry)
+		tr.Insert(oldTokens, entry)
 		return nil, err
 	}
-	c.trie.Insert(entry.Tokens, entry)
+	tr.Insert(entry.Tokens, entry)
 
 	// Update accounting
 	c.totalTokens -= deltaTokens
 	newBytes := entry.ByteSize()
-	c.totalBytes -= (oldBytes - newBytes)
+	deltaBytes := oldBytes - newBytes
+	c.totalBytes -= deltaBytes
+	c.addTenantBytesLocked(entry.TenantRef, -deltaBytes)
 
 	c.touchEntryLocked(entry)
 	return entry, nil
@@ -771,7 +820,7 @@ func (c *TieredPromptCache) DeleteByID(id string) bool {
 	defer c.mu.Unlock()
 
 	entry, found := c.entries[id]
-	if !found {
+	if !found || entry.TenantRef != "" {
 		return false
 	}
 	c.deleteEntryLocked(entry)
@@ -885,6 +934,8 @@ func (c *TieredPromptCache) Clear() {
 	defer c.mu.Unlock()
 
 	c.trie = NewPromptTrie()
+	c.tenantTries = make(map[string]*PromptTrie)
+	c.tenantBytes = make(map[string]int64)
 	c.entries = make(map[string]*PromptEntry)
 	c.assistantLRU = make([]string, 0)
 	c.userLRU = make([]string, 0)
@@ -968,10 +1019,12 @@ func (c *TieredPromptCache) spillEntryLocked(entry *PromptEntry) error {
 		chk = NewKVTransferChecksum(tokensToUint64(entry.Tokens))
 	}
 	payload := persistedPromptBlob{
-		ID:       entry.ID,
-		Role:     entry.Role,
-		Tokens:   append([]int(nil), entry.Tokens...),
-		Checksum: chk,
+		ID:          entry.ID,
+		TenantRef:   entry.TenantRef,
+		IdentityKey: entry.IdentityKey,
+		Role:        entry.Role,
+		Tokens:      append([]int(nil), entry.Tokens...),
+		Checksum:    chk,
 	}
 	if entry.Buffer != nil {
 		entry.Buffer.mu.RLock()
@@ -1002,17 +1055,19 @@ func (c *TieredPromptCache) spillEntryLocked(entry *PromptEntry) error {
 		c.spillStats.SpilledBytes += entry.ByteSize()
 	}
 	c.spilled[entry.ID] = &spilledPromptMeta{
-		ID:         entry.ID,
-		Role:       entry.Role,
-		Tokens:     append([]int(nil), entry.Tokens...),
-		TokenHash:  tokHash,
-		Digest:     digest,
-		ByteSize:   entry.ByteSize(),
-		Checksum:   chk,
-		CreatedAt:  entry.CreatedAt,
-		LastAccess: entry.LastAccess,
+		ID:          entry.ID,
+		TenantRef:   entry.TenantRef,
+		IdentityKey: entry.IdentityKey,
+		Role:        entry.Role,
+		Tokens:      append([]int(nil), entry.Tokens...),
+		TokenHash:   tokHash,
+		Digest:      digest,
+		ByteSize:    entry.ByteSize(),
+		Checksum:    chk,
+		CreatedAt:   entry.CreatedAt,
+		LastAccess:  entry.LastAccess,
 	}
-	c.spilledByTokens[tokHash] = entry.ID
+	c.spilledByTokens[spillLookupKey(entry.TenantRef, tokHash)] = entry.ID
 	return nil
 }
 
@@ -1038,7 +1093,7 @@ func (c *TieredPromptCache) recoverEntryLocked(id string) (*PromptEntry, error) 
 		c.spillStats.CorruptionFailures++
 		return nil, err
 	}
-	if payload.ID != meta.ID || tokensHashKey(payload.Tokens) != meta.TokenHash {
+	if payload.ID != meta.ID || payload.TenantRef != meta.TenantRef || tokensHashKey(payload.Tokens) != meta.TokenHash {
 		c.spillStats.CorruptionFailures++
 		return nil, fmt.Errorf("%w: prompt payload identity mismatch for %s", ErrCorruptSpillover, id)
 	}
@@ -1065,21 +1120,30 @@ func (c *TieredPromptCache) recoverEntryLocked(id string) (*PromptEntry, error) 
 	if (c.config.MaxTokens > 0 && tokenCount > c.config.MaxTokens) || (c.config.MaxBytes > 0 && byteSize > c.config.MaxBytes) {
 		return nil, ErrCacheCapacityExceeded
 	}
+	if payload.TenantRef != "" {
+		if _, err := c.enforceTenantQuotaLocked(payload.TenantRef, payload.IdentityKey, byteSize, 0); err != nil {
+			return nil, err
+		}
+	}
 	c.evictUnderPressure(tokenCount, byteSize)
 
 	entry := &PromptEntry{
 		ID:          payload.ID,
+		TenantRef:   payload.TenantRef,
+		IdentityKey: payload.IdentityKey,
 		Role:        payload.Role,
 		Tokens:      payload.Tokens,
 		Buffer:      buf,
 		CreatedAt:   meta.CreatedAt,
 		LastAccess:  time.Now(),
 		AccessCount: 1,
+		bytesPerTok: c.config.BytesPerTok,
 	}
 	c.entries[entry.ID] = entry
-	c.trie.Insert(entry.Tokens, entry)
+	c.ensureTrieForTenantLocked(entry.TenantRef).Insert(entry.Tokens, entry)
 	c.totalTokens += tokenCount
 	c.totalBytes += byteSize
+	c.addTenantBytesLocked(entry.TenantRef, byteSize)
 	switch entry.Role {
 	case RoleAssistant:
 		c.assistantLRU = append(c.assistantLRU, entry.ID)
@@ -1089,7 +1153,7 @@ func (c *TieredPromptCache) recoverEntryLocked(id string) (*PromptEntry, error) 
 		c.systemLRU = append(c.systemLRU, entry.ID)
 	}
 	delete(c.spilled, id)
-	delete(c.spilledByTokens, meta.TokenHash)
+	delete(c.spilledByTokens, spillLookupKey(meta.TenantRef, meta.TokenHash))
 	c.spillStats.DiskRecoveries++
 	return entry, nil
 }
@@ -1101,9 +1165,15 @@ func (c *TieredPromptCache) RestoreByID(id string) (*PromptEntry, error) {
 	defer c.mu.Unlock()
 
 	if entry, found := c.entries[id]; found {
+		if entry.TenantRef != "" {
+			return nil, ErrCrossTenantReuseRefused
+		}
 		c.touchEntryLocked(entry)
 		c.hits++
 		return entry, nil
+	}
+	if meta, isSpilled := c.spilled[id]; isSpilled && meta.TenantRef != "" {
+		return nil, ErrCrossTenantReuseRefused
 	}
 	return c.recoverEntryLocked(id)
 }
@@ -1200,7 +1270,7 @@ func RecoverTieredPromptCacheFromDisk(ctx context.Context, store *blobfs.Store, 
 		metaCopy := m
 		metaCopy.Tokens = append([]int(nil), m.Tokens...)
 		cache.spilled[m.ID] = &metaCopy
-		cache.spilledByTokens[m.TokenHash] = m.ID
+		cache.spilledByTokens[spillLookupKey(m.TenantRef, m.TokenHash)] = m.ID
 	}
 	return cache, nil
 }

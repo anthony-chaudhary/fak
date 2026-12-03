@@ -143,6 +143,10 @@ func ResetActiveMMUsForTest() {
 	mmuKVPoolMu.Lock()
 	clear(mmuKVPools)
 	mmuKVPoolMu.Unlock()
+
+	mmuTenantCacheMu.Lock()
+	clear(mmuTenantCaches)
+	mmuTenantCacheMu.Unlock()
 }
 
 // Close detaches m from the package-global MMU registry and associated
@@ -174,6 +178,10 @@ func (m *MMU) Close() {
 	mmuKVPoolMu.Lock()
 	delete(mmuKVPools, m)
 	mmuKVPoolMu.Unlock()
+
+	mmuTenantCacheMu.Lock()
+	delete(mmuTenantCaches, m)
+	mmuTenantCacheMu.Unlock()
 }
 
 // NewWithLimit builds a gate whose quarantine ledger holds at most maxHeld entries

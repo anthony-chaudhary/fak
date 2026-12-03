@@ -26,9 +26,13 @@ func isTokenPrefix(prefix, full []int) bool {
 // ladderAnchorsLocked returns the lengths of resident entries that are strict
 // prefixes of tokens, ascending. Caller holds c.mu.
 func (c *TieredPromptCache) ladderAnchorsLocked(tokens []int) []int {
+	return c.ladderAnchorsForTenantLocked("", tokens)
+}
+
+func (c *TieredPromptCache) ladderAnchorsForTenantLocked(tenantRef string, tokens []int) []int {
 	var out []int
 	for _, e := range c.entries {
-		if len(e.Tokens) < len(tokens) && isTokenPrefix(e.Tokens, tokens) {
+		if e.TenantRef == tenantRef && len(e.Tokens) < len(tokens) && isTokenPrefix(e.Tokens, tokens) {
 			out = append(out, len(e.Tokens))
 		}
 	}
@@ -63,7 +67,7 @@ func (c *TieredPromptCache) Ladder(entry *PromptEntry, restoreLen int) []int {
 func (c *TieredPromptCache) extensionsAtLeastLocked(entry *PromptEntry, n int) bool {
 	count := 0
 	for _, e := range c.entries {
-		if e != entry && len(e.Tokens) > len(entry.Tokens) && isTokenPrefix(entry.Tokens, e.Tokens) {
+		if e != entry && e.TenantRef == entry.TenantRef && len(e.Tokens) > len(entry.Tokens) && isTokenPrefix(entry.Tokens, e.Tokens) {
 			if count++; count >= n {
 				return true
 			}
