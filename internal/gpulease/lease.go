@@ -16,6 +16,8 @@
 package gpulease
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -86,6 +88,28 @@ func (m Mode) String() string {
 	}
 }
 
+// Reservation records the byte-level memory and storage reservations carried
+// by a GPU lease so concurrent local launches can account for co-tenant usage.
+type Reservation struct {
+	VRAMBytes    int64 `json:"vram_bytes,omitempty"`
+	HostRAMBytes int64 `json:"host_ram_bytes,omitempty"`
+	NVMeBytes    int64 `json:"nvme_bytes,omitempty"`
+}
+
+// Add returns the sum of r and other, clamping negative values to zero.
+func (r Reservation) Add(other Reservation) Reservation {
+	return Reservation{
+		VRAMBytes:    max(r.VRAMBytes, 0) + max(other.VRAMBytes, 0),
+		HostRAMBytes: max(r.HostRAMBytes, 0) + max(other.HostRAMBytes, 0),
+		NVMeBytes:    max(r.NVMeBytes, 0) + max(other.NVMeBytes, 0),
+	}
+}
+
+// IsZero reports whether all reservation fields are zero.
+func (r Reservation) IsZero() bool {
+	return r.VRAMBytes <= 0 && r.HostRAMBytes <= 0 && r.NVMeBytes <= 0
+}
+
 // Lease is a held machine-wide GPU lease. Release frees it; the OS also drops the
 // underlying flock if the process exits without calling Release.
 type Lease struct {
@@ -96,6 +120,33 @@ type Lease struct {
 	// reservations (in bytes) associated with this lease. Zero means unspecified.
 	DeviceBytes int64
 	HostBytes   int64
+	// VRAMBytes, HostRAMBytes, and NVMeBytes record the byte-carrying
+	// reservations associated with this lease. Zero means unspecified.
+	VRAMBytes    int64
+	HostRAMBytes int64
+	NVMeBytes    int64
+}
+
+// ReservedBytes returns the normalized byte reservations carried by this lease.
+// Legacy DeviceBytes and HostBytes fields are honored when VRAMBytes or
+// HostRAMBytes are zero.
+func (l *Lease) ReservedBytes() Reservation {
+	if l == nil {
+		return Reservation{}
+	}
+	vram := max(l.VRAMBytes, 0)
+	if vram == 0 && l.DeviceBytes > 0 {
+		vram = l.DeviceBytes
+	}
+	hostRAM := max(l.HostRAMBytes, 0)
+	if hostRAM == 0 && l.HostBytes > 0 {
+		hostRAM = l.HostBytes
+	}
+	return Reservation{
+		VRAMBytes:    vram,
+		HostRAMBytes: hostRAM,
+		NVMeBytes:    max(l.NVMeBytes, 0),
+	}
 }
 
 // Mode returns the lease admission mode (ModeExclusive or ModeShared).
@@ -136,6 +187,15 @@ type Options struct {
 	// HostBytes optionally records the host memory reservation (in bytes)
 	// associated with this lease. Zero means unspecified.
 	HostBytes int64
+	// VRAMBytes optionally records the device VRAM reservation (in bytes)
+	// associated with this lease. Zero means unspecified; falls back to DeviceBytes.
+	VRAMBytes int64
+	// HostRAMBytes optionally records the host RAM reservation (in bytes)
+	// associated with this lease. Zero means unspecified; falls back to HostBytes.
+	HostRAMBytes int64
+	// NVMeBytes optionally records the NVMe/disk reservation (in bytes)
+	// associated with this lease. Zero means unspecified.
+	NVMeBytes int64
 	// Logf receives a one-line notice the first time Acquire has to wait, so a
 	// queued process is never silent. Nil logs to stderr.
 	Logf func(format string, args ...any)
@@ -203,6 +263,29 @@ func Acquire(opts Options) (*Lease, error) {
 	for {
 		err := lock(f)
 		if err == nil {
+			vram := max(opts.VRAMBytes, 0)
+			device := max(opts.DeviceBytes, 0)
+			if vram == 0 && device > 0 {
+				vram = device
+			}
+			if device == 0 && vram > 0 {
+				device = vram
+			}
+			hostRAM := max(opts.HostRAMBytes, 0)
+			host := max(opts.HostBytes, 0)
+			if hostRAM == 0 && host > 0 {
+				hostRAM = host
+			}
+			if host == 0 && hostRAM > 0 {
+				host = hostRAM
+			}
+			nvme := max(opts.NVMeBytes, 0)
+			res := Reservation{
+				VRAMBytes:    vram,
+				HostRAMBytes: hostRAM,
+				NVMeBytes:    nvme,
+			}
+
 			// Record our pid so a future waiter can name the holder (best-effort).
 			// Write-THEN-truncate (not truncate-then-write): a concurrent waiter's
 			// holderPID read must never catch a zero-length window between the two.
@@ -212,18 +295,21 @@ func Acquire(opts Options) (*Lease, error) {
 				if _, werr := f.WriteAt(rec, 0); werr == nil {
 					_ = f.Truncate(int64(len(rec)))
 				}
-				// Record the bounded progress witness beside the lockfile so a
-				// refused peer can tell a progressing holder from a wedged one
-				// (#13131). Best-effort metadata only: the flock above is the
-				// lease, and a failed write just fails a later probe closed.
-				writeHolderMeta(path, os.Getpid(), time.Now())
+				// Record the bounded progress witness and byte reservation beside the
+				// lockfile so a refused or co-tenant peer can inspect holder identity
+				// and reserved capacity (#13131). Best-effort metadata only: the flock
+				// above is the lease, and a failed write just fails a later probe closed.
+				writeHolderMetaWithReservation(path, os.Getpid(), time.Now(), res)
 			}
 			return &Lease{
-				f:           f,
-				path:        path,
-				shared:      isShared,
-				DeviceBytes: max(opts.DeviceBytes, 0),
-				HostBytes:   max(opts.HostBytes, 0),
+				f:            f,
+				path:         path,
+				shared:       isShared,
+				DeviceBytes:  device,
+				HostBytes:    host,
+				VRAMBytes:    vram,
+				HostRAMBytes: hostRAM,
+				NVMeBytes:    nvme,
 			}, nil
 		}
 		if !errors.Is(err, flock.ErrLockBusy) {
@@ -360,4 +446,86 @@ func formatHolderPID(pid int) string {
 	default:
 		return "pid " + strconv.Itoa(pid)
 	}
+}
+
+// AggregateReservedBytes sums the byte reservations across all non-nil leases
+// so concurrent local launches can subtract real co-tenant reservations.
+func AggregateReservedBytes(leases ...*Lease) Reservation {
+	var total Reservation
+	for _, l := range leases {
+		if l == nil {
+			continue
+		}
+		total = total.Add(l.ReservedBytes())
+	}
+	return total
+}
+
+// ParseReservation decodes persisted lock or holder metadata into a Reservation.
+// Empty inputs, bare PID lockfiles, legacy key=value sidecars, and legacy JSON
+// records without reservation fields all return a zero Reservation and nil error.
+func ParseReservation(data []byte) (Reservation, error) {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return Reservation{}, nil
+	}
+	var rec struct {
+		VRAMBytes    int64 `json:"vram_bytes"`
+		HostRAMBytes int64 `json:"host_ram_bytes"`
+		NVMeBytes    int64 `json:"nvme_bytes"`
+		DeviceBytes  int64 `json:"device_bytes"`
+		HostBytes    int64 `json:"host_bytes"`
+	}
+	if err := json.Unmarshal(trimmed, &rec); err != nil {
+		return Reservation{}, err
+	}
+	vram := max(rec.VRAMBytes, 0)
+	if vram == 0 && rec.DeviceBytes > 0 {
+		vram = rec.DeviceBytes
+	}
+	hostRAM := max(rec.HostRAMBytes, 0)
+	if hostRAM == 0 && rec.HostBytes > 0 {
+		hostRAM = rec.HostBytes
+	}
+	return Reservation{
+		VRAMBytes:    vram,
+		HostRAMBytes: hostRAM,
+		NVMeBytes:    max(rec.NVMeBytes, 0),
+	}, nil
+}
+
+// ReadReservation reads the persisted byte reservation for the lockfile at path.
+// It checks the holder metadata sidecar first and falls back to path itself.
+// Missing files return a zero Reservation and nil error.
+func ReadReservation(path string) (Reservation, error) {
+	if path == "" {
+		path = DefaultPath()
+	}
+	if data, err := os.ReadFile(HolderMetaPath(path)); err == nil {
+		return ParseReservation(data)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return Reservation{}, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return Reservation{}, nil
+		}
+		return Reservation{}, err
+	}
+	return ParseReservation(data)
+}
+
+// AggregateReservedBytesFromPaths sums the persisted byte reservations across
+// the given lockfile paths.
+func AggregateReservedBytesFromPaths(paths ...string) (Reservation, error) {
+	var total Reservation
+	for _, p := range paths {
+		res, err := ReadReservation(p)
+		if err != nil {
+			return Reservation{}, err
+		}
+		total = total.Add(res)
+	}
+	return total, nil
 }

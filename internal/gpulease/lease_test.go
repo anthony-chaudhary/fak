@@ -916,3 +916,201 @@ func TestAcquireCarriesOptionalByteReservations(t *testing.T) {
 		t.Fatalf("shared reservations = (device=%d, host=%d), want (0, 0)", shared.DeviceBytes, shared.HostBytes)
 	}
 }
+
+// fak-test:runtime fast est=2ms lane=default
+func TestLeaseReservedBytesAndPersistence(t *testing.T) {
+	const gib = int64(1 << 30)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "vram.lease")
+
+	l, err := Acquire(Options{
+		Path:         path,
+		NoWait:       true,
+		VRAMBytes:    12 * gib,
+		HostRAMBytes: 8 * gib,
+		NVMeBytes:    40 * gib,
+	})
+	if err != nil {
+		t.Fatalf("acquire with VRAM/HostRAM/NVMe reservations: %v", err)
+	}
+	want := Reservation{VRAMBytes: 12 * gib, HostRAMBytes: 8 * gib, NVMeBytes: 40 * gib}
+	if got := l.ReservedBytes(); got != want {
+		l.Release()
+		t.Fatalf("ReservedBytes() = %+v, want %+v", got, want)
+	}
+	if l.DeviceBytes != 12*gib || l.HostBytes != 8*gib {
+		l.Release()
+		t.Fatalf("legacy mirror fields = (device=%d, host=%d), want (%d, %d)", l.DeviceBytes, l.HostBytes, 12*gib, 8*gib)
+	}
+
+	persisted, err := ReadReservation(path)
+	if err != nil {
+		l.Release()
+		t.Fatalf("ReadReservation while held: %v", err)
+	}
+	if persisted != want {
+		l.Release()
+		t.Fatalf("ReadReservation while held = %+v, want %+v", persisted, want)
+	}
+
+	l.Release()
+
+	afterRelease, err := ReadReservation(path)
+	if err != nil {
+		t.Fatalf("ReadReservation after release: %v", err)
+	}
+	if !afterRelease.IsZero() {
+		t.Fatalf("ReadReservation after release = %+v, want zero", afterRelease)
+	}
+
+	var nilLease *Lease
+	if got := nilLease.ReservedBytes(); !got.IsZero() {
+		t.Fatalf("nil.ReservedBytes() = %+v, want zero", got)
+	}
+}
+
+// fak-test:runtime fast est=2ms lane=default
+func TestReservationBackwardCompatibility(t *testing.T) {
+	const gib = int64(1 << 30)
+
+	cases := []struct {
+		name    string
+		content string
+		want    Reservation
+	}{
+		{
+			name:    "empty",
+			content: "",
+			want:    Reservation{},
+		},
+		{
+			name:    "bare_pid",
+			content: "12345\n",
+			want:    Reservation{},
+		},
+		{
+			name:    "legacy_kv_sidecar",
+			content: "pid=12345\nstarted_unix=1700000000\n",
+			want:    Reservation{},
+		},
+		{
+			name:    "legacy_json_no_bytes",
+			content: `{"pid":12345,"started_unix":1700000000}`,
+			want:    Reservation{},
+		},
+		{
+			name:    "empty_json_object",
+			content: `{}`,
+			want:    Reservation{},
+		},
+		{
+			name:    "legacy_json_device_host_bytes",
+			content: fmt.Sprintf(`{"pid":12345,"device_bytes":%d,"host_bytes":%d}`, 16*gib, 32*gib),
+			want:    Reservation{VRAMBytes: 16 * gib, HostRAMBytes: 32 * gib},
+		},
+		{
+			name:    "negative_bytes_clamped",
+			content: `{"vram_bytes":-10,"host_ram_bytes":-5,"nvme_bytes":1024}`,
+			want:    Reservation{NVMeBytes: 1024},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseReservation([]byte(tc.content))
+			if err != nil {
+				t.Fatalf("ParseReservation(%q): %v", tc.content, err)
+			}
+			if got != tc.want {
+				t.Fatalf("ParseReservation(%q) = %+v, want %+v", tc.content, got, tc.want)
+			}
+		})
+	}
+
+	// Verify ReadReservation handles legacy lock JSON on disk and missing paths.
+	dir := t.TempDir()
+	legacyPath := filepath.Join(dir, "legacy.lease")
+	if err := os.WriteFile(legacyPath, []byte(`{"pid":999,"started_unix":1700000000}`), 0o644); err != nil {
+		t.Fatalf("write legacy lock json: %v", err)
+	}
+	got, err := ReadReservation(legacyPath)
+	if err != nil {
+		t.Fatalf("ReadReservation(legacy): %v", err)
+	}
+	if !got.IsZero() {
+		t.Fatalf("ReadReservation(legacy) = %+v, want zero", got)
+	}
+
+	missing, err := ReadReservation(filepath.Join(dir, "does-not-exist.lease"))
+	if err != nil {
+		t.Fatalf("ReadReservation(missing): %v", err)
+	}
+	if !missing.IsZero() {
+		t.Fatalf("ReadReservation(missing) = %+v, want zero", missing)
+	}
+}
+
+// fak-test:runtime fast est=5ms lane=default
+func TestAggregateReservedBytesMultiLease(t *testing.T) {
+	const gib = int64(1 << 30)
+	dir := t.TempDir()
+
+	p1 := filepath.Join(dir, "tenant1.lease")
+	l1, err := Acquire(Options{
+		Path:         p1,
+		NoWait:       true,
+		VRAMBytes:    10 * gib,
+		HostRAMBytes: 4 * gib,
+		NVMeBytes:    20 * gib,
+	})
+	if err != nil {
+		t.Fatalf("acquire tenant1: %v", err)
+	}
+	defer l1.Release()
+
+	p2 := filepath.Join(dir, "tenant2.lease")
+	l2, err := Acquire(Options{
+		Path:        p2,
+		NoWait:      true,
+		DeviceBytes: 6 * gib,
+		HostBytes:   12 * gib,
+	})
+	if err != nil {
+		t.Fatalf("acquire tenant2: %v", err)
+	}
+	defer l2.Release()
+
+	p3 := filepath.Join(dir, "tenant3-zero.lease")
+	l3, err := Acquire(Options{
+		Path:   p3,
+		NoWait: true,
+	})
+	if err != nil {
+		t.Fatalf("acquire tenant3: %v", err)
+	}
+	defer l3.Release()
+
+	want := Reservation{
+		VRAMBytes:    16 * gib,
+		HostRAMBytes: 16 * gib,
+		NVMeBytes:    20 * gib,
+	}
+
+	if got := AggregateReservedBytes(nil, l1, l2, l3); got != want {
+		t.Fatalf("AggregateReservedBytes() = %+v, want %+v", got, want)
+	}
+
+	legacyPath := filepath.Join(dir, "legacy.lease")
+	if err := os.WriteFile(legacyPath, []byte(`{"pid":42}`), 0o644); err != nil {
+		t.Fatalf("write legacy lock: %v", err)
+	}
+	missingPath := filepath.Join(dir, "missing.lease")
+
+	gotFromPaths, err := AggregateReservedBytesFromPaths(p1, p2, p3, legacyPath, missingPath)
+	if err != nil {
+		t.Fatalf("AggregateReservedBytesFromPaths: %v", err)
+	}
+	if gotFromPaths != want {
+		t.Fatalf("AggregateReservedBytesFromPaths() = %+v, want %+v", gotFromPaths, want)
+	}
+}

@@ -2,6 +2,7 @@ package gpulease
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -304,9 +305,32 @@ func parsePSDuration(s string) (time.Duration, bool) {
 // beside the lockfile. Best-effort: a caller that fails to write it still holds
 // the flock, and a later probe simply fails closed to UNKNOWN.
 func writeHolderMeta(lockPath string, pid int, now time.Time) {
-	rec := "pid=" + strconv.Itoa(pid) + "\nstarted_unix=" + strconv.FormatInt(now.Unix(), 10) + "\n"
-	// 0o644 matches the lockfile; the record is identity, not a secret.
-	_ = os.WriteFile(HolderMetaPath(lockPath), []byte(rec), 0o644)
+	writeHolderMetaWithReservation(lockPath, pid, now, Reservation{})
+}
+
+// writeHolderMetaWithReservation records the exclusive holder identity and its
+// optional byte reservations in the sidecar beside the lockfile.
+func writeHolderMetaWithReservation(lockPath string, pid int, now time.Time, res Reservation) {
+	rec := struct {
+		PID          int   `json:"pid"`
+		StartedUnix  int64 `json:"started_unix"`
+		VRAMBytes    int64 `json:"vram_bytes,omitempty"`
+		HostRAMBytes int64 `json:"host_ram_bytes,omitempty"`
+		NVMeBytes    int64 `json:"nvme_bytes,omitempty"`
+	}{
+		PID:          pid,
+		StartedUnix:  now.Unix(),
+		VRAMBytes:    max(res.VRAMBytes, 0),
+		HostRAMBytes: max(res.HostRAMBytes, 0),
+		NVMeBytes:    max(res.NVMeBytes, 0),
+	}
+	b, err := json.Marshal(rec)
+	if err != nil {
+		return
+	}
+	b = append(b, '\n')
+	// 0o644 matches the lockfile; the record is identity/reservation metadata, not a secret.
+	_ = os.WriteFile(HolderMetaPath(lockPath), b, 0o644)
 }
 
 // clearHolderMeta removes the sidecar on release so a freed lease never carries a
