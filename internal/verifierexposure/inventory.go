@@ -182,6 +182,12 @@ func Markdown(r Report) string {
 	for i, g := range r.Worklist {
 		fmt.Fprintf(&b, "| %d | `%s` | `%s` | %.2f | %v |\n", i+1, g.Name, g.Kind, g.Exposure, g.Exposure >= r.DebtThreshold)
 	}
-	fmt.Fprintln(&b, "\nExposure is a declared-signal heuristic, not an empirical exploit probability. Higher is hardened first; missing inventory sources fail the grade closed.")
+	fmt.Fprintln(&b, "\nExposure is a declared-signal heuristic, not an empirical exploit probability. Higher is hardened first; missing inventory sources or surviving fire-drill mutants fail the grade closed.")
+	if len(r.FireDrillFailures) > 0 {
+		fmt.Fprintln(&b, "\n## Fire-drill failures")
+		for _, f := range r.FireDrillFailures {
+			fmt.Fprintf(&b, "- %s\n", f)
+		}
+	}
 	return b.String()
 }

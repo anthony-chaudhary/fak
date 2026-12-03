@@ -54,6 +54,7 @@ type Report struct {
 	Grade                string         `json:"grade"`
 	Worklist             []GateExposure `json:"worklist"`
 	InventoryErrors      []string       `json:"inventory_errors,omitempty"`
+	FireDrillFailures    []string       `json:"fire_drill_failures,omitempty"`
 }
 
 // Score applies a deliberately small, pinned heuristic. Kind establishes the
@@ -156,6 +157,9 @@ func Render(r Report) string {
 	}
 	for _, e := range r.InventoryErrors {
 		out += "\n  INVENTORY_ERROR " + e
+	}
+	for _, f := range r.FireDrillFailures {
+		out += "\n  FIRE_DRILL_FAILURE " + f
 	}
 	return out
 }

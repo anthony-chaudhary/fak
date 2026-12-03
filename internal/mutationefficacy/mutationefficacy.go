@@ -262,3 +262,74 @@ func GoTestRunner(timeout time.Duration) TestRunner {
 		return cmd.Run() == nil
 	}
 }
+
+// GateEnforcementResult is the fail-closed outcome of mutation-testing gate packages.
+// Unlike the SOFT Fold mode, gate packages fail closed when any mutant survives,
+// when a package fails to probe, or when zero mutants are applied (0/0 vacuous).
+type GateEnforcementResult struct {
+	Passed   bool            `json:"passed"`
+	Applied  int             `json:"applied"`
+	Killed   int             `json:"killed"`
+	Survived int             `json:"survived"`
+	Failures []string        `json:"failures,omitempty"`
+	Results  []PackageResult `json:"results,omitempty"`
+}
+
+// EnforceGatePackages evaluates per-package mutation probe results under strict
+// fail-closed gate semantics: empty inputs, unprobed packages, 0-mutant packages,
+// and any surviving mutant all produce Passed == false with explicit Failures.
+func EnforceGatePackages(results []PackageResult) GateEnforcementResult {
+	out := GateEnforcementResult{
+		Results: append([]PackageResult(nil), results...),
+	}
+	if len(results) == 0 {
+		out.Failures = []string{"GATE_MUTATION_EMPTY: no gate packages probed (fail-closed)"}
+		return out
+	}
+	for _, r := range results {
+		out.Applied += r.Applied
+		out.Survived += r.Survived
+		if r.Err != "" {
+			out.Failures = append(out.Failures, fmt.Sprintf("GATE_MUTATION_ERROR %s: %s", r.Pkg, r.Err))
+		} else if r.Applied == 0 {
+			out.Failures = append(out.Failures, fmt.Sprintf("GATE_MUTATION_VACUOUS %s: 0 mutants applied (fail-closed)", r.Pkg))
+		}
+		for _, s := range r.Survivors {
+			out.Failures = append(out.Failures, fmt.Sprintf("GATE_MUTATION_SURVIVOR %s %s: mutant survived", r.Pkg, s))
+		}
+	}
+	out.Killed = out.Applied - out.Survived
+	out.Passed = len(out.Failures) == 0 && out.Applied > 0 && out.Survived == 0
+	return out
+}
+
+// ProbeGatePackages probes each gate package directory and enforces fail-closed
+// gate semantics across the results.
+func ProbeGatePackages(pkgDirs []string, run TestRunner, capPerPkg int) GateEnforcementResult {
+	results := make([]PackageResult, 0, len(pkgDirs))
+	for _, dir := range pkgDirs {
+		results = append(results, ProbePackage(dir, run, capPerPkg))
+	}
+	return EnforceGatePackages(results)
+}
+
+// FoldGatePackages folds gate-package mutation results into a HARD scorecard.KPI
+// where surviving mutants, probe errors, and 0/0 vacuous runs emit HARD Defects
+// and score 0 when no mutants were applied.
+func FoldGatePackages(results []PackageResult) scorecard.KPI {
+	enf := EnforceGatePackages(results)
+	score := 0.0
+	detail := "0 mutants applied across gate packages (fail-closed)"
+	if enf.Applied > 0 {
+		score = scorecard.Round1(100 * float64(enf.Killed) / float64(enf.Applied))
+		detail = fmt.Sprintf("%d/%d mutants killed; %d survived (FAIL-CLOSED) across %d gate package(s)",
+			enf.Killed, enf.Applied, enf.Survived, len(results))
+	}
+	return scorecard.KPI{
+		Key:     KPIKey,
+		Group:   "mutation",
+		Score:   score,
+		Detail:  detail,
+		Defects: enf.Failures,
+	}
+}

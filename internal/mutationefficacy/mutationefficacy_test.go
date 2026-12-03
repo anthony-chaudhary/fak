@@ -156,3 +156,79 @@ func readFile(t *testing.T, p string) string {
 	}
 	return string(b)
 }
+
+func TestEnforceGatePackages_FailClosedOnEmptyAndVacuous(t *testing.T) {
+	if got := EnforceGatePackages(nil); got.Passed || len(got.Failures) == 0 {
+		t.Fatalf("empty gate packages must fail closed, got %+v", got)
+	}
+	if got := EnforceGatePackages([]PackageResult{{Pkg: "gate/empty", Applied: 0}}); got.Passed || len(got.Failures) == 0 {
+		t.Fatalf("0-mutant gate package must fail closed, got %+v", got)
+	}
+	if got := EnforceGatePackages([]PackageResult{{Pkg: "gate/err", Err: "unreadable"}}); got.Passed || len(got.Failures) == 0 {
+		t.Fatalf("errored gate package must fail closed, got %+v", got)
+	}
+	kpi := FoldGatePackages([]PackageResult{{Pkg: "gate/vacuous", Applied: 0}})
+	if kpi.Score != 0 || len(kpi.Defects) == 0 {
+		t.Fatalf("FoldGatePackages on 0/0 must score 0 with HARD defects, got score=%v defects=%v", kpi.Score, kpi.Defects)
+	}
+}
+
+func TestProbeGatePackages_VacuousTestFailsClosed_RealAssertionKillsMutant(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go toolchain not on PATH; skipping real-runner gate enforcement test")
+	}
+	writeGatePkg := func(t *testing.T, name, testSrc string) string {
+		t.Helper()
+		dir := filepath.Join(t.TempDir(), name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		files := map[string]string{
+			"go.mod":       "module example.com/" + name + "\n\ngo 1.21\n",
+			"gate.go":      "package " + name + "\n\nfunc Allow(x, limit int) bool {\n\treturn x < limit\n}\n",
+			"gate_test.go": testSrc,
+		}
+		for rel, content := range files {
+			if err := os.WriteFile(filepath.Join(dir, rel), []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+
+	run := GoTestRunner(60 * time.Second)
+
+	vacuousDir := writeGatePkg(t, "vacuousgate", `package vacuousgate
+
+import "testing"
+
+func TestAllow(t *testing.T) {
+	_ = Allow(1, 2)
+}
+`)
+	vacuousRes := ProbeGatePackages([]string{vacuousDir}, run, 4)
+	if vacuousRes.Passed {
+		t.Fatalf("vacuous test must NOT pass gate enforcement: %+v", vacuousRes)
+	}
+	if vacuousRes.Survived == 0 || len(vacuousRes.Failures) == 0 {
+		t.Fatalf("expected comparator mutant to survive vacuous test and fail closed, got %+v", vacuousRes)
+	}
+
+	strongDir := writeGatePkg(t, "stronggate", `package stronggate
+
+import "testing"
+
+func TestAllow(t *testing.T) {
+	if !Allow(1, 2) {
+		t.Fatal("expected Allow(1, 2) == true")
+	}
+	if Allow(2, 2) {
+		t.Fatal("expected Allow(2, 2) == false")
+	}
+}
+`)
+	strongRes := ProbeGatePackages([]string{strongDir}, run, 4)
+	if !strongRes.Passed || strongRes.Applied == 0 || strongRes.Survived != 0 || len(strongRes.Failures) != 0 {
+		t.Fatalf("real assertion must kill comparator mutant and pass gate enforcement, got %+v", strongRes)
+	}
+}
