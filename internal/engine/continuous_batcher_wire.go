@@ -47,6 +47,10 @@ type BatchingEngineConfig struct {
 	// until a new request wakes it; 0 or negative disables the bound. It does not
 	// limit total work — progress resets the counter.
 	MaxSteps int
+	// EnableZOS enables the one-step deferred post-processing protocol for
+	// decode steps (forward-current / postprocess-previous / sample-current),
+	// with explicit flush on prefill, idle, Flush, and Close.
+	EnableZOS bool
 
 	// recorder is the per-engine step recorder. Nil means enginestep.Default.
 	// Unexported so production callers cannot accidentally redirect the process
@@ -84,7 +88,12 @@ type BatchingEngine struct {
 	cancel    context.CancelFunc
 	done      chan struct{}
 	wake      chan struct{}
+	flushCh   chan chan struct{}
 	closeOnce sync.Once
+
+	pendingZOS     *zosStepState
+	zosDeferredCnt int64
+	zosFlushedCnt  int64
 
 	// recorder receives one observation per scheduler step and per admission.
 	// It defaults to enginestep.Default in NewBatchingEngine; a zero-value
@@ -125,6 +134,7 @@ func NewBatchingEngine(cfg ...BatchingEngineConfig) (*BatchingEngine, error) {
 		cancel:   cancel,
 		done:     make(chan struct{}),
 		wake:     make(chan struct{}, 1),
+		flushCh:  make(chan chan struct{}),
 		recorder: recorder,
 	}
 	go e.run()
@@ -260,6 +270,54 @@ func (e *BatchingEngine) Close() error {
 	return err
 }
 
+type zosStepState struct {
+	res *BatchStepResult
+	dur time.Duration
+}
+
+// Flush synchronously flushes any deferred prior-step ZOS post-processing on
+// the scheduler loop, returning ErrBatcherClosed if the engine is closed.
+func (e *BatchingEngine) Flush(ctx context.Context) error {
+	if e.ctx.Err() != nil {
+		return ErrBatcherClosed
+	}
+	ack := make(chan struct{})
+	select {
+	case e.flushCh <- ack:
+	case <-e.done:
+		return ErrBatcherClosed
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case <-ack:
+		return nil
+	case <-e.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (e *BatchingEngine) flushPendingZOS() {
+	if e.pendingZOS == nil {
+		return
+	}
+	e.postprocessStep(e.pendingZOS)
+	e.pendingZOS = nil
+	e.mu.Lock()
+	e.zosFlushedCnt++
+	e.mu.Unlock()
+}
+
+func (e *BatchingEngine) postprocessStep(st *zosStepState) {
+	if st == nil {
+		return
+	}
+	e.observeStep(st.res, st.dur)
+	e.pumpAll()
+}
+
 // run is the single scheduler loop: it steps the batcher, drains produced tokens
 // to each request, and finishes requests whose slot completed. It parks when there
 // is no outstanding work and wakes on the next Admit.
@@ -267,14 +325,29 @@ func (e *BatchingEngine) run() {
 	defer close(e.done)
 	idle := 0
 	for {
+		// Service explicit flush requests before parking or stepping.
+		select {
+		case ack := <-e.flushCh:
+			e.flushPendingZOS()
+			close(ack)
+			continue
+		default:
+		}
+
 		if e.ctx.Err() != nil {
+			e.flushPendingZOS()
 			e.finishAll(ErrBatcherClosed)
 			return
 		}
 		if e.outstanding() == 0 {
+			e.flushPendingZOS()
 			select {
+			case ack := <-e.flushCh:
+				e.flushPendingZOS()
+				close(ack)
 			case <-e.wake:
 			case <-e.ctx.Done():
+				e.flushPendingZOS()
 				e.finishAll(ErrBatcherClosed)
 				return
 			}
@@ -283,18 +356,45 @@ func (e *BatchingEngine) run() {
 
 		stepStart := time.Now()
 		res, err := e.cb.StepPhase(e.ctx)
+		stepDur := time.Since(stepStart)
 		if err != nil {
 			if e.ctx.Err() != nil {
+				e.flushPendingZOS()
 				e.finishAll(ErrBatcherClosed)
 				return
 			}
 			if errors.Is(err, ErrBatcherClosed) || errors.Is(err, ErrNoModelLoaded) {
+				e.flushPendingZOS()
 				e.finishAll(err)
 				return
 			}
 		}
-		e.observeStep(res, time.Since(stepStart))
-		e.pumpAll()
+
+		// ZOS step protocol:
+		// 1. StepPhase above ran forward + sample for the current step.
+		// 2. Post-process the previous deferred step (if any).
+		if e.pendingZOS != nil {
+			e.postprocessStep(e.pendingZOS)
+			e.pendingZOS = nil
+		}
+
+		// 3. Prompt steps, non-ZOS mode, or terminal steps (no active/yielded work
+		// left to overlap with) post-process in place; ZOS decode steps defer
+		// post-processing to overlap with the next StepPhase.
+		shouldDefer := e.cfg.EnableZOS &&
+			res != nil &&
+			res.Phase == PhaseDecode &&
+			res.PrefillTokens == 0 &&
+			res.DecodeTokens > 0 &&
+			(e.cb.ActiveSlotCount() > 0 || e.cb.YieldedSlotCount() > 0)
+		if shouldDefer {
+			e.pendingZOS = &zosStepState{res: res, dur: stepDur}
+			e.mu.Lock()
+			e.zosDeferredCnt++
+			e.mu.Unlock()
+		} else {
+			e.postprocessStep(&zosStepState{res: res, dur: stepDur})
+		}
 
 		if res != nil && (res.PrefillTokens > 0 || res.DecodeTokens > 0 ||
 			len(res.PromotedSessionIDs) > 0 || len(res.RetiredSessionIDs) > 0) {
@@ -303,12 +403,17 @@ func (e *BatchingEngine) run() {
 			idle++
 		}
 		if e.cfg.MaxSteps > 0 && idle >= e.cfg.MaxSteps {
+			e.flushPendingZOS()
 			// No progress for MaxSteps steps while work is outstanding: park the
 			// loop rather than spin. A new Admit resets the bound.
 			select {
+			case ack := <-e.flushCh:
+				e.flushPendingZOS()
+				close(ack)
 			case <-e.wake:
 				idle = 0
 			case <-e.ctx.Done():
+				e.flushPendingZOS()
 				e.finishAll(ErrBatcherClosed)
 				return
 			}
@@ -317,7 +422,11 @@ func (e *BatchingEngine) run() {
 
 		if e.cfg.StepInterval > 0 {
 			select {
+			case ack := <-e.flushCh:
+				e.flushPendingZOS()
+				close(ack)
 			case <-e.ctx.Done():
+				e.flushPendingZOS()
 				e.finishAll(ErrBatcherClosed)
 				return
 			case <-time.After(e.cfg.StepInterval):

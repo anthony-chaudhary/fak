@@ -902,3 +902,110 @@ func TestContinuousBatcher_WireDefaultEngineFailsClosedOnNilModel(t *testing.T) 
 		t.Fatalf("DefaultBatchingEngine.Admit = %v, want ErrNoModelLoaded", err)
 	}
 }
+
+func TestContinuousBatcher_ZOSProtocolAndFlush(t *testing.T) {
+	const target = 5
+	runTokens := func(enableZOS bool, flushMid bool) ([]int, int64) {
+		cfg := DefaultBatchingEngineConfig()
+		cfg.Batcher.Model = testBatcherModel()
+		cfg.EnableZOS = enableZOS
+		eng, err := NewBatchingEngine(cfg)
+		if err != nil {
+			t.Fatalf("NewBatchingEngine(zos=%v) failed: %v", enableZOS, err)
+		}
+		defer func() { _ = eng.Close() }()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		args, err := json.Marshal(map[string]any{
+			"session_id":    "zos-seq",
+			"prompt_tokens": []int{1, 2, 3},
+			"target_tokens": target,
+		})
+		if err != nil {
+			t.Fatalf("marshal args: %v", err)
+		}
+		req, err := eng.Admit(ctx, &abi.ToolCall{
+			Tool: "t",
+			Args: abi.Ref{Kind: abi.RefInline, Inline: args},
+		})
+		if err != nil {
+			t.Fatalf("Admit failed: %v", err)
+		}
+		if flushMid {
+			if err := eng.Flush(ctx); err != nil {
+				t.Fatalf("Flush failed: %v", err)
+			}
+		}
+		res, err := req.Result()
+		if err != nil {
+			t.Fatalf("Result failed: %v", err)
+		}
+		var body struct {
+			GeneratedTokens []int `json:"generated_tokens"`
+		}
+		if err := json.Unmarshal(refutil.Bytes(ctx, res.Payload), &body); err != nil {
+			t.Fatalf("unmarshal payload: %v", err)
+		}
+		eng.mu.Lock()
+		deferred := eng.zosDeferredCnt
+		eng.mu.Unlock()
+		return body.GeneratedTokens, deferred
+	}
+
+	baseline, baseDeferred := runTokens(false, false)
+	if baseDeferred != 0 {
+		t.Fatalf("non-ZOS deferred count = %d, want 0", baseDeferred)
+	}
+	zosTokens, zosDeferred := runTokens(true, false)
+	if zosDeferred == 0 {
+		t.Fatalf("expected ZOS decode steps to defer postprocessing, got 0")
+	}
+	if len(zosTokens) != target || len(zosTokens) != len(baseline) {
+		t.Fatalf("ZOS tokens len=%d baseline=%d want=%d", len(zosTokens), len(baseline), target)
+	}
+	for i := range baseline {
+		if zosTokens[i] != baseline[i] {
+			t.Fatalf("ZOS token[%d] = %d, want %d (output parity mismatch)", i, zosTokens[i], baseline[i])
+		}
+	}
+
+	flushedTokens, _ := runTokens(true, true)
+	if len(flushedTokens) != target {
+		t.Fatalf("flushed ZOS tokens len=%d, want %d", len(flushedTokens), target)
+	}
+}
+
+func TestContinuousBatcher_ZOSCancelAndCloseFlush(t *testing.T) {
+	cfg := DefaultBatchingEngineConfig()
+	cfg.Batcher.Model = testBatcherModel()
+	cfg.EnableZOS = true
+	eng, err := NewBatchingEngine(cfg)
+	if err != nil {
+		t.Fatalf("NewBatchingEngine failed: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	args, _ := json.Marshal(map[string]any{
+		"session_id":    "zos-cancel",
+		"prompt_tokens": []int{1, 2, 3},
+		"target_tokens": 32,
+	})
+	req, err := eng.Admit(ctx, &abi.ToolCall{
+		Tool: "t",
+		Args: abi.Ref{Kind: abi.RefInline, Inline: args},
+	})
+	if err != nil {
+		t.Fatalf("Admit failed: %v", err)
+	}
+	cancel()
+	_, _ = req.Result()
+
+	if err := eng.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+	if err := eng.Flush(context.Background()); !errors.Is(err, ErrBatcherClosed) {
+		t.Fatalf("Flush after Close = %v, want ErrBatcherClosed", err)
+	}
+}
