@@ -1,7 +1,6 @@
 package bench
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -61,7 +60,7 @@ func TestTurnUseBaselineGolden(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read golden (run with UPDATE_GOLDEN=1 to create): %v", err)
 	}
-	if !bytes.Equal(bytes.TrimRight(want, "\n"), bytes.TrimRight(got, "\n")) {
+	if !goldenEqual(got, want) {
 		t.Errorf("turn-use projection drifted from golden %s — the loop's turn accounting, "+
 			"tool sequence, or context threading changed; re-run with UPDATE_GOLDEN=1 ONLY if intended:\n got: %s\nwant: %s",
 			golden, got, want)

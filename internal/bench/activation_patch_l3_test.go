@@ -1,7 +1,6 @@
 package bench
 
 import (
-	"bytes"
 	"encoding/json"
 	"os"
 	"testing"
@@ -28,7 +27,7 @@ func TestActivationPatchL3(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(got, want) {
+	if !goldenEqual(got, want) {
 		t.Fatalf("witness drift\ngot:\n%s\nwant:\n%s", got, want)
 	}
 	t.Logf("%s", got)

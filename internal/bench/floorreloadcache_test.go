@@ -30,7 +30,7 @@ func TestFloorReloadCacheGolden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(got) != string(want) {
+	if !goldenEqual(got, want) {
 		t.Fatalf("golden mismatch; run UPDATE_GOLDEN=1 go test ./internal/bench -run TestFloorReloadCacheGolden")
 	}
 }

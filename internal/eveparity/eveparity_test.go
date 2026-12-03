@@ -166,7 +166,7 @@ func TestEveParityGoldenWitness(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read golden (run `go test -run Golden -update` to create it): %v", err)
 	}
-	if !bytes.Equal(bytes.TrimSpace(got), bytes.TrimSpace(want)) {
+	if !goldenEqual(got, want) {
 		t.Errorf("witness artifact drifted from golden %s.\n--- got ---\n%s", goldenPath, got)
 	}
 }
@@ -236,6 +236,26 @@ func mustJSON(t *testing.T, v any) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+func normalizeGoldenEOL(b []byte) []byte {
+	return bytes.TrimSpace(bytes.ReplaceAll(b, []byte("\r\n"), []byte("\n")))
+}
+
+func goldenEqual(got, want []byte) bool {
+	return bytes.Equal(normalizeGoldenEOL(got), normalizeGoldenEOL(want))
+}
+
+// fak-test:runtime fast est=10ms lane=default
+func TestGoldenEqualNormalizesCRLF(t *testing.T) {
+	lf := []byte("{\n  \"parity_verdict\": \"pass\"\n}\n")
+	crlf := []byte("{\r\n  \"parity_verdict\": \"pass\"\r\n}\r\n")
+	if !goldenEqual(lf, crlf) {
+		t.Fatal("expected LF and CRLF witness goldens to compare equal")
+	}
+	if goldenEqual(lf, []byte("{\r\n  \"parity_verdict\": \"divergent\"\r\n}\r\n")) {
+		t.Fatal("expected content drift to fail goldenEqual")
+	}
 }
 
 func testIsSubstantiveContractComment(cg *ast.CommentGroup) bool {
