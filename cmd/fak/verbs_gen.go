@@ -276,6 +276,7 @@ var generatedVerbIndex = []generatedVerb{
 	{Name: "propagation-debt-dispatch", Synopsis: "propagation-scorecard -> backlog: file one deduped issue per HARD un-propagated convention gap", Tier: "dev"},
 	{Name: "propagation-scorecard", Synopsis: "score how far each proven scorecard convention has fanned out across the family (propagation debt)", Tier: "dev"},
 	{Name: "provider-cost", Synopsis: "import, report, and reconcile provider cost ledgers against registered sessions", Tier: "dev"},
+	{Name: "providerjobaccounting", Synopsis: "validate a provider-job-accounting ledger JSONL against the #9575 contract (internal/providerjobaccounting)", Tier: "dev"},
 	{Name: "ps", Synopsis: "the read-only process table: one aligned row per live served session", Tier: "frontdoor"},
 	{Name: "public-scrub", Synopsis: "public-release safety audit over staged/range/tree/message content (the PUBLIC_LEAK gate family)", Tier: "dev"},
 	{Name: "pull", Synopsis: "alias for 'fak model pull': the Ollama-style run-by-name model download", Tier: "frontdoor"},

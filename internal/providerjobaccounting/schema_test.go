@@ -3,27 +3,10 @@ package providerjobaccounting
 import (
 	"bufio"
 	"encoding/json"
-	"fmt"
-	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
-)
-
-const (
-	schemaName = "fak-provider-job-accounting/1"
-	issueID    = "#9575"
-)
-
-var (
-	contextBuckets = []int{35000, 64000, 128000, 200000}
-	workloadRatios = []int{200, 300}
-	rawCounterKeys = []string{
-		"input_tokens", "cached_input_tokens", "cache_write_tokens", "output_tokens",
-		"reasoning_tokens", "tool_calls", "search_calls", "container_sessions",
-		"request_attempts", "provider_reported_cost_usd",
-	}
 )
 
 func TestSchemaDeclaresClosedIssue9575Contract(t *testing.T) {
@@ -34,21 +17,21 @@ func TestSchemaDeclaresClosedIssue9575Contract(t *testing.T) {
 	defs := object(t, schema, "$defs")
 	common := object(t, defs, "common")
 	properties := object(t, common, "properties")
-	if got := object(t, properties, "schema")["const"]; got != schemaName {
+	if got := object(t, properties, "schema")["const"]; got != SchemaName {
 		t.Fatalf("schema const = %v", got)
 	}
-	if got := object(t, properties, "issue")["const"]; got != issueID {
+	if got := object(t, properties, "issue")["const"]; got != IssueID {
 		t.Fatalf("issue const = %v", got)
 	}
 
 	envelope := object(t, defs, "workload_envelope")
 	envelopeProperties := object(t, envelope, "properties")
-	assertNumberEnum(t, object(t, envelopeProperties, "context_bucket_tokens"), "enum", contextBuckets)
-	assertNumberEnum(t, object(t, envelopeProperties, "input_to_output_ratio"), "enum", workloadRatios)
+	assertNumberEnum(t, object(t, envelopeProperties, "context_bucket_tokens"), "enum", ContextBuckets)
+	assertNumberEnum(t, object(t, envelopeProperties, "input_to_output_ratio"), "enum", WorkloadRatios)
 
 	raw := object(t, defs, "raw_provider_counters")
 	required := stringSlice(t, raw["required"])
-	for _, key := range rawCounterKeys {
+	for _, key := range RawCounterKeys {
 		if !slices.Contains(required, key) {
 			t.Errorf("raw provider counters do not require %q", key)
 		}
@@ -68,7 +51,7 @@ func TestRepresentativeLedgersValidate(t *testing.T) {
 	for _, path := range paths {
 		t.Run(filepath.Base(path), func(t *testing.T) {
 			records := readJSONL(t, path)
-			if err := validateLedger(records); err != nil {
+			if err := ValidateLedger(records); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -105,7 +88,7 @@ func TestGPT56SolOfficialTermsFixture(t *testing.T) {
 func TestAbsentProviderCountersStayNull(t *testing.T) {
 	records := readJSONL(t, docsPath("standards", "fixtures", "provider-job-accounting-local.jsonl"))
 	raw := object(t, records[0], "raw_provider_counters")
-	for _, key := range rawCounterKeys {
+	for _, key := range RawCounterKeys {
 		value, ok := raw[key]
 		if !ok {
 			t.Errorf("raw counter %q absent; want explicit null", key)
@@ -211,140 +194,11 @@ func TestValidationRejectsDishonestOrIncompleteRecords(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			record := clone(t, base)
 			tc.mutate(record)
-			if err := validateLedger([]map[string]any{record}); err == nil {
+			if err := ValidateLedger([]map[string]any{record}); err == nil {
 				t.Fatal("validation unexpectedly accepted mutated record")
 			}
 		})
 	}
-}
-
-func validateLedger(records []map[string]any) error {
-	seen := make(map[string]struct{}, len(records))
-	for i, record := range records {
-		if record["schema"] != schemaName || record["issue"] != issueID {
-			return fmt.Errorf("record %d has wrong schema or issue", i+1)
-		}
-		id, ok := record["record_id"].(string)
-		if !ok || id == "" {
-			return fmt.Errorf("record %d has no record_id", i+1)
-		}
-		if _, duplicate := seen[id]; duplicate {
-			return fmt.Errorf("record %d duplicates record_id %q", i+1, id)
-		}
-		if correction := record["corrects_record_id"]; correction != nil {
-			corrects, ok := correction.(string)
-			if !ok {
-				return fmt.Errorf("record %q has invalid correction reference", id)
-			}
-			if _, earlier := seen[corrects]; !earlier {
-				return fmt.Errorf("record %q correction does not reference an earlier record", id)
-			}
-		}
-		seen[id] = struct{}{}
-
-		switch record["record_kind"] {
-		case "official_commercial_terms":
-			if _, ok := record["official_commercial_terms"].(map[string]any); !ok {
-				return fmt.Errorf("terms record %q lacks official terms", id)
-			}
-		case "job_receipt":
-			if err := validateJob(record); err != nil {
-				return fmt.Errorf("job %q: %w", id, err)
-			}
-		case "provider_counter_observation":
-			if err := validateCounterObservation(record); err != nil {
-				return fmt.Errorf("provider counter observation %q: %w", id, err)
-			}
-		default:
-			return fmt.Errorf("record %q has unsupported kind", id)
-		}
-	}
-	return nil
-}
-
-func validateCounterObservation(record map[string]any) error {
-	if record["observation_scope"] != "counter_only_not_a_quality_qualified_job_receipt" {
-		return fmt.Errorf("wrong observation scope")
-	}
-	turns, ok := record["turns"].([]any)
-	if !ok || len(turns) == 0 {
-		return fmt.Errorf("missing observed turns")
-	}
-	for i, value := range turns {
-		turn, ok := value.(map[string]any)
-		if !ok {
-			return fmt.Errorf("turn %d is not an object", i+1)
-		}
-		for _, key := range []string{"input_tokens", "cached_input_tokens", "cache_write_input_tokens"} {
-			if _, ok := number(turn[key]); !ok {
-				return fmt.Errorf("turn %d lacks observed %s", i+1, key)
-			}
-		}
-		for _, key := range []string{"output_tokens", "reasoning_tokens", "outcome", "quality_result", "elapsed_seconds", "cost_usd"} {
-			if value, present := turn[key]; !present || value != nil {
-				return fmt.Errorf("turn %d %s must be explicit null", i+1, key)
-			}
-		}
-	}
-	for _, forbidden := range []string{"workload_envelope", "local_job_outcome", "derived_accounting"} {
-		if _, present := record[forbidden]; present {
-			return fmt.Errorf("must not contain %s", forbidden)
-		}
-	}
-	return nil
-}
-
-func validateJob(record map[string]any) error {
-	envelope, ok := record["workload_envelope"].(map[string]any)
-	if !ok {
-		return fmt.Errorf("missing workload envelope")
-	}
-	if !containsJSONNumber(contextBuckets, envelope["context_bucket_tokens"]) {
-		return fmt.Errorf("unsupported context bucket")
-	}
-	if !containsJSONNumber(workloadRatios, envelope["input_to_output_ratio"]) {
-		return fmt.Errorf("unsupported workload ratio")
-	}
-	raw, ok := record["raw_provider_counters"].(map[string]any)
-	if !ok {
-		return fmt.Errorf("missing raw provider counters")
-	}
-	for _, key := range rawCounterKeys {
-		if _, present := raw[key]; !present {
-			return fmt.Errorf("raw provider counter %q must be present (null when unavailable)", key)
-		}
-	}
-	outcome, ok := record["local_job_outcome"].(map[string]any)
-	if !ok {
-		return fmt.Errorf("missing local job outcome")
-	}
-	quality, ok := outcome["quality_gate"].(map[string]any)
-	if !ok {
-		return fmt.Errorf("missing quality gate")
-	}
-	derived, ok := record["derived_accounting"].(map[string]any)
-	if !ok {
-		return fmt.Errorf("missing derived accounting")
-	}
-	qualified := outcome["status"] == "completed" && quality["status"] == "pass"
-	if qualified != (derived["quality_qualified_completed_job_cost_usd"] != nil && derived["qualified_wall_time_seconds"] != nil) {
-		return fmt.Errorf("qualified cost and wall time must exist iff completion passes quality")
-	}
-	attempted, ok := number(derived["attempted_job_cost_usd"])
-	if !ok {
-		return fmt.Errorf("attempted job cost must be numeric")
-	}
-	for _, key := range []string{"meter_cost_usd", "phase_cost_attribution_usd"} {
-		partition, ok := derived[key].(map[string]any)
-		if !ok {
-			return fmt.Errorf("missing %s", key)
-		}
-		total, complete := sumNumbers(partition)
-		if complete && math.Abs(total-attempted) > 1e-9 {
-			return fmt.Errorf("%s total %.12g != attempted job cost %.12g", key, total, attempted)
-		}
-	}
-	return nil
 }
 
 func assertRates(t *testing.T, rates map[string]any, want []float64) {
@@ -432,34 +286,6 @@ func stringSlice(t *testing.T, value any) []string {
 		}
 	}
 	return result
-}
-
-func containsJSONNumber(values []int, value any) bool {
-	n, ok := number(value)
-	if !ok {
-		return false
-	}
-	return slices.Contains(values, int(n)) && n == float64(int(n))
-}
-
-func number(value any) (float64, bool) {
-	n, ok := value.(float64)
-	return n, ok && n >= 0
-}
-
-func sumNumbers(values map[string]any) (float64, bool) {
-	var total float64
-	for _, value := range values {
-		if value == nil {
-			return 0, false
-		}
-		n, ok := number(value)
-		if !ok {
-			return 0, false
-		}
-		total += n
-	}
-	return total, true
 }
 
 func clone(t *testing.T, value map[string]any) map[string]any {

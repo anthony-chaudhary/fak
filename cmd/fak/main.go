@@ -551,6 +551,8 @@ func dispatchExtendedVerbA(name string, args []string) bool {
 		cmdUsage(args)
 	case "provider-cost":
 		cmdProviderCost(args)
+	case "providerjobaccounting":
+		cmdProviderJobAccounting(args)
 	case "goal":
 		cmdGoal(args)
 	case "headroom":

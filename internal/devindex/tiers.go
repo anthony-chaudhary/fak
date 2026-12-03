@@ -144,6 +144,7 @@ var verbTiers = map[string]VerbTier{
 	"org":                   TierDev,
 	"progress":              TierDev,
 	"provider-cost":         TierDev,
+	"providerjobaccounting": TierDev,
 	"quantbench":            TierDev,
 	"quantwatch":            TierDev,
 	"schedule-held":         TierDev,

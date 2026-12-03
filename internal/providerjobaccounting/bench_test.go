@@ -1,9 +1,7 @@
 package providerjobaccounting
 
 import (
-	"bufio"
 	"bytes"
-	"encoding/json"
 	"os"
 	"testing"
 )
@@ -14,19 +12,11 @@ func TestBenchmarkProviderJobAccountingSanity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read fixture: %v", err)
 	}
-	scanner := bufio.NewScanner(bytes.NewReader(data))
-	var records []map[string]any
-	for scanner.Scan() {
-		var record map[string]any
-		if err := json.Unmarshal(scanner.Bytes(), &record); err != nil {
-			t.Fatalf("unmarshal: %v", err)
-		}
-		records = append(records, record)
+	records, err := ReadLedger(bytes.NewReader(data))
+	if err != nil {
+		t.Fatalf("read ledger: %v", err)
 	}
-	if err := scanner.Err(); err != nil {
-		t.Fatalf("scanner error: %v", err)
-	}
-	if err := validateLedger(records); err != nil {
+	if err := ValidateLedger(records); err != nil {
 		t.Fatalf("validate ledger error: %v", err)
 	}
 }
@@ -42,19 +32,11 @@ func BenchmarkProviderJobAccounting(b *testing.B) {
 	b.ResetTimer()
 
 	for i := 0; i < b.N; i++ {
-		scanner := bufio.NewScanner(bytes.NewReader(data))
-		var records []map[string]any
-		for scanner.Scan() {
-			var record map[string]any
-			if err := json.Unmarshal(scanner.Bytes(), &record); err != nil {
-				b.Fatalf("unmarshal: %v", err)
-			}
-			records = append(records, record)
+		records, err := ReadLedger(bytes.NewReader(data))
+		if err != nil {
+			b.Fatalf("read ledger: %v", err)
 		}
-		if err := scanner.Err(); err != nil {
-			b.Fatalf("scanner error: %v", err)
-		}
-		if err := validateLedger(records); err != nil {
+		if err := ValidateLedger(records); err != nil {
 			b.Fatalf("validate ledger error: %v", err)
 		}
 	}

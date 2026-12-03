@@ -333,6 +333,7 @@ var maintainerDevCommands = []string{
 	"propagation-debt-dispatch",
 	"propagation-scorecard",
 	"provider-cost",
+	"providerjobaccounting",
 	"public-scrub",
 	"qa-process-debt-dispatch",
 	"queue",

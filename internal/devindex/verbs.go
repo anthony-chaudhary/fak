@@ -376,6 +376,7 @@ var verbManifest = []Verb{
 	{Name: "propagation-debt-dispatch", Synopsis: "propagation-scorecard -> backlog: file one deduped issue per HARD un-propagated convention gap", Lane: "cmd"},
 	{Name: "propagation-scorecard", Synopsis: "score how far each proven scorecard convention has fanned out across the family (propagation debt)", Lane: "cmd"},
 	{Name: "provider-cost", Synopsis: "import, report, and reconcile provider cost ledgers against registered sessions", Lane: "cmd"},
+	{Name: "providerjobaccounting", Synopsis: "validate a provider-job-accounting ledger JSONL against the #9575 contract (internal/providerjobaccounting)", Lane: "cmd"},
 	{Name: "ps", Synopsis: "the read-only process table: one aligned row per live served session", Lane: "cmd", Doc: "docs/operator-control-plane.md"},
 	{Name: "public-scrub", Synopsis: "public-release safety audit over staged/range/tree/message content (the PUBLIC_LEAK gate family)", Lane: "cmd"},
 	{Name: "perf", Synopsis: "per-request serving perf: TTFT/prefill/decode/e2e quantiles and cache share from the durable ledger", Lane: "cmd"},
