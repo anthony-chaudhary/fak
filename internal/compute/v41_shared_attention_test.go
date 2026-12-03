@@ -242,7 +242,8 @@ func TestV41SharedAttentionShaderSourceContract(t *testing.T) {
 		"precise float score = dot * pc.scale;", "precise float shift = score - maximum;",
 		"precise float nextDenominator = denominator + term;", "precise float weight = term / denominator;",
 		"precise float product = sWeight[i] * KV[uint(base + i) * uint(pc.headDim) + uint(d)];", "precise float nextValue = value + product;",
-		"fault(head, 1u, base + i, -1, score)", "fault(head, 2u, -1, -1, term)", "fault(head, 2u, base + i, -1, term)",
+		"fault(head, 1u, base + bestFaultSlot, -1, bestFaultScore)", "fault(head, 2u, -1, -1, term)", "fault(head, 2u, base + i, -1, term)",
+		"subgroupShuffleXor(localMax, s)", "subgroupAny(faultSlot != NONE)",
 		"fault(head, 3u, -1, -1, denominator)", "fault(head, 4u, base + limit, -1, sWeight[limit])",
 		"publishFirstLaneFault(head, 5u, base)", "publishFirstLaneFault(head, 6u, 0)",
 		"Status[statusBase] = 0u;", "Status[statusBase + 1u] = 0u;", "Status[statusBase + 2u] = 0u;", "Status[statusBase + 3u] = 0u;",
@@ -251,7 +252,7 @@ func TestV41SharedAttentionShaderSourceContract(t *testing.T) {
 			t.Errorf("missing shader contract %q", token)
 		}
 	}
-	for _, forbidden := range []string{"fma(", "float16_t", "atomic", "subgroup", "finiteValue(shift)"} {
+	for _, forbidden := range []string{"fma(", "float16_t", "atomic", "finiteValue(shift)"} {
 		if strings.Contains(s, forbidden) {
 			t.Errorf("unreviewed shader behavior %q", forbidden)
 		}

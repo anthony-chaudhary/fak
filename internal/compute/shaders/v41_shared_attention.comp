@@ -1,9 +1,16 @@
 #version 450
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_KHR_shader_subgroup_ballot : require
+#extension GL_KHR_shader_subgroup_vote : require
 layout(local_size_x = 128) in;
 
 // One workgroup owns one head. Each score and each output element is still one
-// lane's serial sum in slot/element order; lane 0 keeps the ordered maximum,
-// denominator and first-fault scans, so every value and status bit is unchanged.
+// lane's serial sum in slot/element order; row-max uses a two-level subgroup
+// reduction and ordered shared-memory fold (MIT License, Copyright (c) 2023-2026
+// The ggml authors), while denominator and output scans stay on lane 0 / serial
+// per-element so every value and status bit is unchanged.
 const int LANES = 128;
 const int CHUNK = 2048;
 const int NONE = 0x7fffffff;
@@ -35,6 +42,7 @@ shared int sLimit;
 shared int sFaultSlot[LANES];
 shared int sFaultElement[LANES];
 shared float sFaultValue[LANES];
+shared float sWaveMax[LANES];
 
 bool finiteValue(float x) {
     return !isnan(x) && !isinf(x);
@@ -105,22 +113,61 @@ void main() {
     for (int base = 0; base < pc.selectedRows; base += CHUNK) {
         int count = pc.selectedRows - base < CHUNK ? pc.selectedRows - base : CHUNK;
         int k = 0;
+        int faultSlot = NONE;
+        float faultScore = 0.0;
+        float localMax = maximum;
         for (int i = lane; i < count; i += LANES) {
             float score = scaledScore(head, base + i);
             sScore[i] = score;
             reg[k] = score;
             ++k;
+            if (!finiteValue(score)) {
+                if (faultSlot == NONE) { faultSlot = i; faultScore = score; }
+            } else if (score > localMax) {
+                localMax = score;
+            }
+        }
+        bool anyFault = subgroupAny(faultSlot != NONE);
+        int sgFaultSlot = anyFault ? subgroupMin(faultSlot) : NONE;
+        float sgFaultScore = 0.0;
+        if (sgFaultSlot != NONE) {
+            uint owner = subgroupBallotFindLSB(subgroupBallot(faultSlot == sgFaultSlot));
+            sgFaultScore = subgroupShuffle(faultScore, owner);
+        }
+        for (uint s = 1u; s < gl_SubgroupSize; s <<= 1u) {
+            float other = subgroupShuffleXor(localMax, s);
+            localMax = max(localMax, other);
+        }
+        if (subgroupElect()) {
+            uint sg = gl_SubgroupID;
+            sWaveMax[sg] = localMax;
+            sFaultSlot[sg] = sgFaultSlot;
+            sFaultValue[sg] = sgFaultScore;
         }
         sync();
         if (lane == 0) {
-            for (int i = 0; i < count; ++i) {
-                float score = sScore[i];
-                if (!finiteValue(score)) { fault(head, 1u, base + i, -1, score); sStop = 1u; break; }
-                if (score > maximum) maximum = score;
+            int bestFaultSlot = NONE;
+            float bestFaultScore = 0.0;
+            for (uint sg = 0u; sg < gl_NumSubgroups; ++sg) {
+                int fs = sFaultSlot[sg];
+                if (fs < bestFaultSlot) {
+                    bestFaultSlot = fs;
+                    bestFaultScore = sFaultValue[sg];
+                }
+            }
+            if (bestFaultSlot != NONE) {
+                fault(head, 1u, base + bestFaultSlot, -1, bestFaultScore);
+                sStop = 1u;
+            } else {
+                for (uint sg = 0u; sg < gl_NumSubgroups; ++sg) {
+                    if (sWaveMax[sg] > maximum) maximum = sWaveMax[sg];
+                }
+                sMaximum = maximum;
             }
         }
         sync();
         if (sStop != 0u) return;
+        maximum = sMaximum;
     }
     // Score validation precedes the compressed finite-sentinel skip.
     if (lane == 0) {
