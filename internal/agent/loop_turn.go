@@ -21,6 +21,8 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/attemptbudget"
 	"github.com/anthony-chaudhary/fak/internal/codetools"
 	"github.com/anthony-chaudhary/fak/internal/kernel"
+	"github.com/anthony-chaudhary/fak/internal/radixkv"
+	"github.com/anthony-chaudhary/fak/internal/session"
 	"github.com/anthony-chaudhary/fak/internal/sessionctl"
 	"github.com/anthony-chaudhary/fak/internal/stopgate"
 	"github.com/anthony-chaudhary/fak/internal/toolbound"
@@ -131,6 +133,8 @@ type armRunner struct {
 	finish *finishState
 	// maxTurns is the turn budget of the current run, set by run().
 	maxTurns int
+	// cont holds the per-run measured tool waits and the latest admitted native continuation (fak#13387).
+	cont continuationHints
 }
 
 // maxReasoningOnlyRetries bounds consecutive reasoning-only turns that are nudged rather
@@ -567,7 +571,7 @@ func (r *armRunner) requestModel(ctx context.Context, turn, perTurnCap int) (Mes
 			}
 		}
 	}
-	comp, err := r.complete(ctx, planned, r.tools, turnSink, sampleOpts...)
+	comp, err := r.completeObservingContinuation(ctx, planned, turnSink, sampleOpts)
 	if err != nil {
 		completionErr := err
 		err = releaseClaim("MODEL_DISPATCH_FAILED", err)
@@ -907,6 +911,7 @@ func (r *armRunner) dispatchToolCalls(ctx context.Context, turn int, asst Messag
 	r.speculation.resolve(ctx, authoritativeCall(asst.ToolCalls[0]), r.metrics)
 	if intent := r.toolIntent(); intent != nil {
 		defer intent.publish(ctx, r.streamingFSM != nil && r.streamingFSM.IsDispatched())()
+		defer r.publishContinuation(ctx, intent, asst.ToolCalls)()
 	}
 	var turnResults []*abi.Result
 
@@ -1335,7 +1340,11 @@ func (r *armRunner) dispatchToolCalls(ctx context.Context, turn int, asst Messag
 			run: func(context.Context) (string, error) {
 				boundCall := call
 				boundCall.Function.Arguments = r.codeReads.bind(boundCall.Function.Name, boundCall.Function.Arguments)
+				execStart := time.Now()
 				res := execOne(boundCall)
+				if len(asst.ToolCalls) == 1 && ctx.Err() == nil && continuationWaitMeasurable(res.isErr, res.verdict, res.ev, res.content) {
+					r.cont.recordWait(boundCall.Function.Name, time.Since(execStart))
+				}
 				executed[index] = res
 				return res.content, nil
 			},
@@ -1635,5 +1644,175 @@ func (m *ArmMetrics) recordNativeGoEdit(tool, rawArgs, content string, result *a
 			m.GoWholeDeclRewrites++
 		}
 		return
+	}
+}
+
+// ---- measured continuation intent (fak#13387) ----
+
+const (
+	continuationMaxTools   = 64    // bound on distinct tool identities remembered per run
+	continuationMinWaitMS  = 1     // published ArrivingInMillis lower bound
+	continuationMaxWaitMS  = 30000 // published ArrivingInMillis upper bound
+	continuationMaxReceipt = 1     // a request with more receipts has an ambiguous owner
+)
+
+// continuationLifecycle is the retention seam of *radixkv.ScopedTree: the only
+// authority that can activate or release a dormant native continuation handle.
+type continuationLifecycle interface {
+	ActivateContinuation(*radixkv.ContinuationHandle) error
+	ReleaseContinuation(*radixkv.ContinuationHandle) error
+}
+
+type continuationTreeKey struct{}
+
+// WithNativeContinuationTree binds the scoped tree that minted a request's
+// native continuation handles to ctx. Without it the runner never observes
+// admissions and publishes no continuation hint.
+func WithNativeContinuationTree(ctx context.Context, tree continuationLifecycle) context.Context {
+	if tree == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, continuationTreeKey{}, tree)
+}
+
+func continuationTreeFromContext(ctx context.Context) continuationLifecycle {
+	tree, _ := ctx.Value(continuationTreeKey{}).(continuationLifecycle)
+	return tree
+}
+
+// continuationHints is the bounded per-run join of measured tool waits (by tool
+// name; arguments are never kept) and the latest witnessed native admission.
+type continuationHints struct {
+	mu      sync.Mutex
+	waits   map[string]time.Duration
+	receipt *NativeContinuationReceipt
+}
+
+// continuationWaitMeasurable reports whether one executed call is a successful,
+// really-run tool whose monotonic duration is a wait measurement. Speculative
+// commits and dedupe answers did not wait, and failures/denials are excluded.
+func continuationWaitMeasurable(isErr bool, verdict *abi.Verdict, ev traceEvent, content string) bool {
+	if isErr || isToolResultFailure(isErr, ev.Verdict, content) {
+		return false
+	}
+	if verdict != nil && verdict.Kind != abi.VerdictAllow {
+		return false
+	}
+	return ev.By != "streaming-fsm-speculative" && ev.By != "fak-dedupe"
+}
+
+func (c *continuationHints) recordWait(tool string, d time.Duration) {
+	if tool == "" {
+		return
+	}
+	if d <= 0 {
+		d = time.Nanosecond // a successful call took at least one clock tick
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, known := c.waits[tool]; !known && len(c.waits) >= continuationMaxTools {
+		return
+	}
+	if c.waits == nil {
+		c.waits = make(map[string]time.Duration)
+	}
+	c.waits[tool] = d
+}
+
+// waitMillis is the clamped last measured wait for tool; false on first use.
+func (c *continuationHints) waitMillis(tool string) (int64, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	d, ok := c.waits[tool]
+	if !ok {
+		return 0, false
+	}
+	ms := (d + time.Millisecond - 1).Milliseconds()
+	return min(max(ms, continuationMinWaitMS), continuationMaxWaitMS), true
+}
+
+func (c *continuationHints) setReceipt(r *NativeContinuationReceipt) {
+	c.mu.Lock()
+	c.receipt = r
+	c.mu.Unlock()
+}
+
+func (c *continuationHints) takeReceipt() *NativeContinuationReceipt {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	r := c.receipt
+	c.receipt = nil
+	return r
+}
+
+// completeObservingContinuation runs one model request. A resumed request first
+// clears any prior receipt; when ctx carries a scoped owner and a continuation
+// tree it installs the #13386 observer, and keeps the receipt only when exactly
+// one same-owner admission was witnessed and the request succeeded.
+func (r *armRunner) completeObservingContinuation(ctx context.Context, planned []Message, sink StreamSink, opts []SampleOpt) (*Completion, error) {
+	r.cont.setReceipt(nil)
+	owner, scoped := prefixCacheIdentityFromContext(ctx)
+	if !scoped || continuationTreeFromContext(ctx) == nil {
+		return r.complete(ctx, planned, r.tools, sink, opts...)
+	}
+	var mu sync.Mutex
+	var seen []NativeContinuationReceipt
+	obsCtx := WithNativeContinuationObserver(ctx, func(rc NativeContinuationReceipt) {
+		mu.Lock()
+		seen = append(seen, rc)
+		mu.Unlock()
+	})
+	comp, err := r.complete(obsCtx, planned, r.tools, sink, opts...)
+	mu.Lock()
+	defer mu.Unlock()
+	if err == nil && ctx.Err() == nil && len(seen) == continuationMaxReceipt &&
+		seen[0].Handle != nil && seen[0].Opaque != "" && seen[0].Owner == owner {
+		rc := seen[0]
+		r.cont.setReceipt(&rc)
+	}
+	return comp, err
+}
+
+// publishContinuation joins the measured wait and the admitted continuation
+// identity into the turn's advisory intent for a single repeated tool, activates
+// the dormant handle immediately before dispatch, and returns the cleanup that
+// withdraws the hints and releases the handle on every exit. Anything short of
+// both pieces of evidence, or a failed activation, publishes nothing.
+func (r *armRunner) publishContinuation(ctx context.Context, ti *toolIntent, calls []ToolCall) func() {
+	noop := func() {}
+	rc := r.cont.takeReceipt()
+	tree := continuationTreeFromContext(ctx)
+	if ti == nil || tree == nil || rc == nil || len(calls) != 1 || ctx.Err() != nil {
+		return noop
+	}
+	if owner, scoped := prefixCacheIdentityFromContext(ctx); !scoped || owner != rc.Owner {
+		return noop
+	}
+	ms, measured := r.cont.waitMillis(calls[0].Function.Name)
+	if !measured {
+		return noop
+	}
+	if err := tree.ActivateContinuation(rc.Handle); err != nil {
+		return noop // advisory: the tool runs exactly as before
+	}
+	hint := session.TurnIntent{Prefix: rc.Opaque, ArrivingInMillis: ms}
+	owned := ti.swap(func(in *session.TurnIntent) bool {
+		if in.Prefix != "" || in.ArrivingInMillis > 0 {
+			return false
+		}
+		in.Prefix, in.ArrivingInMillis = hint.Prefix, hint.ArrivingInMillis
+		return true
+	})
+	return func() {
+		if owned {
+			ti.swap(func(in *session.TurnIntent) bool {
+				if in.Prefix != hint.Prefix || in.ArrivingInMillis != hint.ArrivingInMillis {
+					return false
+				}
+				in.Prefix, in.ArrivingInMillis = "", 0
+				return true
+			})
+		}
+		_ = tree.ReleaseContinuation(rc.Handle)
 	}
 }
