@@ -1,6 +1,61 @@
 package vdso
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"path"
+	"strings"
+)
+
+// CanonicalizePath normalizes Windows/POSIX path separators, "."/".." segments,
+// and case (always for Windows drive paths, and for all paths when
+// isCaseInsensitiveOS is true) so equivalent paths produce identical tier-2 keys.
+func CanonicalizePath(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	s = strings.ReplaceAll(s, "\\", "/")
+	winDrive := isWindowsDrivePath(s)
+	s = path.Clean(s)
+	if winDrive || isCaseInsensitiveOS {
+		s = strings.ToLower(s)
+	}
+	return s
+}
+
+func normalizeSemanticPathFields(args []byte) ([]byte, bool) {
+	if len(args) == 0 {
+		return nil, false
+	}
+	var object map[string]any
+	if err := json.Unmarshal(args, &object); err != nil || object == nil {
+		return nil, false
+	}
+	changed := false
+	for _, field := range filePathArgKeys {
+		value, present := object[field]
+		if !present {
+			continue
+		}
+		str, ok := value.(string)
+		if !ok || str == "" {
+			continue
+		}
+		canon := CanonicalizePath(str)
+		if canon != str {
+			object[field] = canon
+			changed = true
+		}
+	}
+	if !changed {
+		return nil, false
+	}
+	normalized, err := json.Marshal(object)
+	if err != nil {
+		return nil, false
+	}
+	return normalized, true
+}
 
 // RegisterNonsemanticPathFields declares top-level string path fields that do not
 // affect a tool's result. Their values are omitted from that tool's tier-2 cache

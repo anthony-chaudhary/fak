@@ -65,7 +65,16 @@ func (v *VDSO) argHashFor(tool string, args []byte) string {
 		return rawArgHash(args)
 	}
 	if declared {
+		if canon, changed := normalizeSemanticPathFields(normalized); changed {
+			return rawArgHash(canon)
+		}
 		return rawArgHash(normalized)
+	}
+	if canon, changed := normalizeSemanticPathFields(args); changed {
+		if nearDup {
+			return nearDupArgHash(canon)
+		}
+		return rawArgHash(canon)
 	}
 	if nearDup {
 		return nearDupArgHash(args)
