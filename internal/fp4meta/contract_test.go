@@ -159,3 +159,35 @@ func allCapabilities() Capabilities {
 		Runtime:      true,
 	}
 }
+
+func TestAccuracyParityGate(t *testing.T) {
+	pass := EvaluateAccuracyParityGate(AccuracyParityReport{
+		Variant:             VariantNVFP4,
+		BaselinePerplexity:  10.0,
+		CandidatePerplexity: 10.04, // +0.4% <= 0.5%
+		KLDeltaPercent:      0.25,
+	})
+	if !pass.Promote || pass.Reason != ReasonSupported {
+		t.Fatalf("expected NVFP4 within 0.5%% gate to promote: %+v", pass)
+	}
+
+	failPPL := EvaluateAccuracyParityGate(AccuracyParityReport{
+		Variant:             VariantMXFP4,
+		BaselinePerplexity:  10.0,
+		CandidatePerplexity: 10.08, // +0.8% > 0.5%
+		KLDeltaPercent:      0.10,
+	})
+	if failPPL.Promote || failPPL.Reason != ReasonAccuracyParityFailed {
+		t.Fatalf("expected MXFP4 PPL regression to fail gate: %+v", failPPL)
+	}
+
+	failKL := EvaluateAccuracyParityGate(AccuracyParityReport{
+		Variant:             VariantNVFP4,
+		BaselinePerplexity:  10.0,
+		CandidatePerplexity: 10.01,
+		KLDeltaPercent:      0.65,
+	})
+	if failKL.Promote || failKL.Reason != ReasonAccuracyParityFailed {
+		t.Fatalf("expected KL regression to fail gate: %+v", failKL)
+	}
+}

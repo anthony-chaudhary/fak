@@ -53,6 +53,8 @@ const (
 	ReasonIncompatibleAccumulator ReasonCode = "incompatible_accumulator"
 	// ReasonHardwareUnverified indicates lack of a recognized witness for measured hardware.
 	ReasonHardwareUnverified ReasonCode = "hardware_unverified"
+	// ReasonAccuracyParityFailed indicates perplexity or KL delta exceeded the 0.5% promotion gate.
+	ReasonAccuracyParityFailed ReasonCode = "accuracy_parity_failed"
 )
 
 // Variant identifies the specific FP4 quantization and microscaling specification.
@@ -299,4 +301,60 @@ func contains[T comparable](values []T, target T) bool {
 
 func result(outcome Outcome, reason ReasonCode, detail string) Result {
 	return Result{Outcome: outcome, Reason: reason, Detail: detail}
+}
+
+// MaxAccuracyParityDeltaPercent is the maximum permitted perplexity or KL
+// divergence delta (<=0.5%) before promoting NVFP4/MXFP4 kernels to default.
+const MaxAccuracyParityDeltaPercent = 0.5
+
+// AccuracyParityReport records measured baseline vs candidate quality metrics.
+type AccuracyParityReport struct {
+	Variant             Variant `json:"variant"`
+	BaselinePerplexity  float64 `json:"baseline_perplexity"`
+	CandidatePerplexity float64 `json:"candidate_perplexity"`
+	KLDeltaPercent      float64 `json:"kl_delta_percent"`
+	MaxDeltaPercent     float64 `json:"max_delta_percent,omitempty"`
+}
+
+// AccuracyParityDecision captures the fail-closed promotion gate verdict.
+type AccuracyParityDecision struct {
+	Promote                bool       `json:"promote"`
+	Reason                 ReasonCode `json:"reason"`
+	PerplexityDeltaPercent float64    `json:"perplexity_delta_percent"`
+	KLDeltaPercent         float64    `json:"kl_delta_percent"`
+	Detail                 string     `json:"detail"`
+}
+
+// EvaluateAccuracyParityGate enforces perplexity and KL delta <= 0.5% before
+// promoting NVFP4, MXFP4, or E2M1 kernels to default.
+func EvaluateAccuracyParityGate(r AccuracyParityReport) AccuracyParityDecision {
+	limit := r.MaxDeltaPercent
+	if limit <= 0 {
+		limit = MaxAccuracyParityDeltaPercent
+	}
+	if !knownVariant(r.Variant) {
+		return AccuracyParityDecision{Reason: ReasonUnknownVariant, Detail: fmt.Sprintf("unknown FP4 variant %q", r.Variant)}
+	}
+	if math.IsNaN(r.BaselinePerplexity) || math.IsInf(r.BaselinePerplexity, 0) || r.BaselinePerplexity <= 0 ||
+		math.IsNaN(r.CandidatePerplexity) || math.IsInf(r.CandidatePerplexity, 0) || r.CandidatePerplexity <= 0 ||
+		math.IsNaN(r.KLDeltaPercent) || math.IsInf(r.KLDeltaPercent, 0) || r.KLDeltaPercent < 0 {
+		return AccuracyParityDecision{Reason: ReasonInvalidDescriptor, Detail: "invalid or non-finite perplexity/KL parity metrics"}
+	}
+	pplDeltaPct := 100.0 * (r.CandidatePerplexity - r.BaselinePerplexity) / r.BaselinePerplexity
+	if pplDeltaPct > limit || r.KLDeltaPercent > limit {
+		return AccuracyParityDecision{
+			Promote:                false,
+			Reason:                 ReasonAccuracyParityFailed,
+			PerplexityDeltaPercent: pplDeltaPct,
+			KLDeltaPercent:         r.KLDeltaPercent,
+			Detail:                 fmt.Sprintf("%s parity delta (ppl=%.3f%%, kl=%.3f%%) exceeds %.3f%% gate", r.Variant, pplDeltaPct, r.KLDeltaPercent, limit),
+		}
+	}
+	return AccuracyParityDecision{
+		Promote:                true,
+		Reason:                 ReasonSupported,
+		PerplexityDeltaPercent: pplDeltaPct,
+		KLDeltaPercent:         r.KLDeltaPercent,
+		Detail:                 fmt.Sprintf("%s within %.3f%% accuracy parity gate", r.Variant, limit),
+	}
 }

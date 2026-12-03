@@ -35,7 +35,27 @@ const (
 	ReasonProvenanceMismatch  ReasonCode = "PROVENANCE_MISMATCH"
 	ReasonQualityReroute      ReasonCode = "CUBICQUANT_QUALITY_REROUTE"
 	ReasonAcceleratorReroute  ReasonCode = "CUBICQUANT_ACCELERATOR_REROUTE"
+	ReasonParityGateFailed    ReasonCode = "CUBICQUANT_PARITY_GATE_FAILED"
 )
+
+// MaxCubicQuantParityDeltaPercent caps perplexity/KL delta (<=0.5%) before
+// promoting cubic-quant kernels to default.
+const MaxCubicQuantParityDeltaPercent = 0.5
+
+// EvaluatePromotionParityGate enforces perplexity and KL delta <= 0.5% before
+// promoting a cubic-quant kernel to default.
+func EvaluatePromotionParityGate(baselinePerplexity, candidatePerplexity, klDeltaPercent float64) (bool, ReasonCode, string) {
+	if math.IsNaN(baselinePerplexity) || math.IsInf(baselinePerplexity, 0) || baselinePerplexity <= 0 ||
+		math.IsNaN(candidatePerplexity) || math.IsInf(candidatePerplexity, 0) || candidatePerplexity <= 0 ||
+		math.IsNaN(klDeltaPercent) || math.IsInf(klDeltaPercent, 0) || klDeltaPercent < 0 {
+		return false, ReasonParityGateFailed, "invalid or non-finite perplexity/KL parity inputs"
+	}
+	pplDeltaPct := 100.0 * (candidatePerplexity - baselinePerplexity) / baselinePerplexity
+	if pplDeltaPct > MaxCubicQuantParityDeltaPercent || klDeltaPercent > MaxCubicQuantParityDeltaPercent {
+		return false, ReasonParityGateFailed, fmt.Sprintf("cubic-quant parity delta (ppl=%.3f%%, kl=%.3f%%) exceeds %.3f%% gate", pplDeltaPct, klDeltaPercent, MaxCubicQuantParityDeltaPercent)
+	}
+	return true, ReasonEvaluated, fmt.Sprintf("cubic-quant within %.3f%% parity gate", MaxCubicQuantParityDeltaPercent)
+}
 
 type Artifact struct{ ID, URI, SHA256 string }
 type Recipe struct {

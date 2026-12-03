@@ -101,3 +101,15 @@ func TestDeterministicIndependentFixtureRead(t *testing.T) {
 		t.Fatal("ledger is not deterministic")
 	}
 }
+
+func TestPromotionParityGate(t *testing.T) {
+	if ok, reason, detail := EvaluatePromotionParityGate(12.0, 12.05, 0.30); !ok || reason != ReasonEvaluated {
+		t.Fatalf("expected <=0.5%% parity gate pass, got ok=%v reason=%s detail=%s", ok, reason, detail)
+	}
+	if ok, reason, _ := EvaluatePromotionParityGate(12.0, 12.10, 0.10); ok || reason != ReasonParityGateFailed {
+		t.Fatalf("expected >0.5%% PPL delta to fail parity gate")
+	}
+	if ok, reason, _ := EvaluatePromotionParityGate(12.0, 12.01, 0.60); ok || reason != ReasonParityGateFailed {
+		t.Fatalf("expected >0.5%% KL delta to fail parity gate")
+	}
+}
