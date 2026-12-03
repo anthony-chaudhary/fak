@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 570" role="img" aria-labelledby="title desc">
+  <title id="title">Inkling-2-Mini split-attention live-key gate matched throughput changes</title>
+  <desc id="desc">Diverging bars show plus 7.7, plus 62.6, and plus 84.6 percent at short context for concurrency 1, 16, and 24; minus 0.3 percent at depth 512, minus 4.8 percent at depth 1024, and minus 0.3 percent at depth 1946. A separate profiled depth-1024 diagnostic is minus 0.25 percent.</desc>
+  <rect width="920" height="570" fill="#ffffff"/>
+  <style>
+    text { font-family: Inter, Arial, sans-serif; fill: #242424; }
+    .title { font-size: 23px; font-weight: 700; }
+    .sub { font-size: 13px; fill: #5f5e5a; }
+    .label { font-size: 14px; font-weight: 600; }
+    .pair { font-size: 12px; fill: #5f5e5a; }
+    .value { font-size: 13px; font-weight: 700; }
+    .tick { font-size: 11px; fill: #73726c; }
+  </style>
+
+  <text x="44" y="40" class="title">Split attention recovers short-context throughput</text>
+  <text x="44" y="65" class="sub">Matched native CUDA arms, one RTX 5080, Inkling-2-Mini UD-Q3_K_XL, 64 output tokens</text>
+
+  <!-- Plot maps -10%..90% to x=330..850; zero is x=382. -->
+  <line x1="330" y1="105" x2="850" y2="105" stroke="#d3d1c7"/>
+  <line x1="382" y1="96" x2="382" y2="478" stroke="#888780" stroke-width="1.5"/>
+  <g class="tick" text-anchor="middle">
+    <text x="330" y="92">-10%</text><text x="382" y="92">0</text><text x="538" y="92">+30%</text><text x="694" y="92">+60%</text><text x="850" y="92">+90%</text>
+  </g>
+  <g stroke="#e1e0d9">
+    <line x1="538" y1="105" x2="538" y2="478"/><line x1="694" y1="105" x2="694" y2="478"/><line x1="850" y1="105" x2="850" y2="478"/>
+  </g>
+
+  <g>
+    <text x="44" y="133" class="label">Short context · C1</text><text x="44" y="151" class="pair">96.37/96.27 → 103.67/103.80 tok/s</text>
+    <rect x="382" y="122" width="40" height="24" rx="4" fill="#1d9e75"/><text x="430" y="139" class="value">+7.7%</text>
+
+    <text x="44" y="193" class="label">Short context · C16</text><text x="44" y="211" class="pair">410.21/409.83 → 666.85/666.48 tok/s</text>
+    <rect x="382" y="182" width="326" height="24" rx="4" fill="#1d9e75"/><text x="716" y="199" class="value">+62.6%</text>
+
+    <text x="44" y="253" class="label">Short context · C24</text><text x="44" y="271" class="pair">491.86/491.79 → 907.77/908.23 tok/s</text>
+    <rect x="382" y="242" width="440" height="24" rx="4" fill="#1d9e75"/><text x="830" y="259" class="value">+84.6%</text>
+
+    <text x="44" y="323" class="label">Depth 512 · C1</text><text x="44" y="341" class="pair">116.44 → 116.06 tok/s</text>
+    <rect x="380.4" y="312" width="1.6" height="24" fill="#d85a30"/><text x="365" y="329" class="value" text-anchor="end">-0.3%</text>
+
+    <text x="44" y="383" class="label">Depth 1,024 · C1 · unprofiled</text><text x="44" y="401" class="pair">105.80 → 100.68 tok/s</text>
+    <rect x="357" y="372" width="25" height="24" rx="4" fill="#d85a30"/><text x="349" y="389" class="value" text-anchor="end">-4.8%</text>
+
+    <text x="44" y="443" class="label">Depth 1,946 · C1</text><text x="44" y="461" class="pair">112.86/112.96 → 112.52/112.67 tok/s</text>
+    <rect x="380.4" y="432" width="1.6" height="24" fill="#d85a30"/><text x="365" y="449" class="value" text-anchor="end">-0.3%</text>
+  </g>
+
+  <line x1="44" y1="496" x2="876" y2="496" stroke="#d3d1c7"/>
+  <rect x="48" y="517" width="20" height="4" fill="#d85a30" stroke="#993c1d" stroke-dasharray="4 3"/>
+  <text x="78" y="523" class="label">Profiled depth-1,024 diagnostic: 100.34 → 100.09 tok/s (-0.25%)</text>
+  <text x="78" y="544" class="sub">Separate execution envelope; shown for context, not averaged with the unprofiled pair.</text>
+</svg>
