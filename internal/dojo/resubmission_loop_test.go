@@ -27,3 +27,19 @@ func TestDetectResubmissionLoops_SessionIsolation(t *testing.T) {
 		t.Errorf("yieldLoops = %d, want 0 (cross-session false positive detected)", yieldLoops)
 	}
 }
+
+func TestResubmissionLoopUnclosedProposalScaffolds(t *testing.T) {
+	proposals := []ProposalScaffold{
+		{ProposalID: "p-closed-keep", OpenedTick: 1, ClosedTick: 2, Decision: "KEEP"},
+		{ProposalID: "p-closed-revert", OpenedTick: 2, ClosedTick: 4, Decision: "REVERT"},
+		{ProposalID: "p-recent-open", OpenedTick: 4, Decision: ""},
+		{ProposalID: "p-stale-open", OpenedTick: 1, Decision: ""},
+	}
+	flags := DetectUnclosedProposalScaffolds(proposals, 5, DefaultProposalMaxOpenTicks)
+	if len(flags) != 1 {
+		t.Fatalf("got %d flags, want 1 (%+v)", len(flags), flags)
+	}
+	if flags[0].ProposalID != "p-stale-open" || flags[0].TicksOpen != 4 {
+		t.Fatalf("unexpected flag: %+v", flags[0])
+	}
+}

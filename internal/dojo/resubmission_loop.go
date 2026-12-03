@@ -1,5 +1,64 @@
 package dojo
 
+import (
+	"fmt"
+	"strings"
+)
+
+// DefaultProposalMaxOpenTicks is the maximum number of ticks a dojo-rsi
+// proposal scaffold may remain open without emitting KEEP or REVERT.
+const DefaultProposalMaxOpenTicks = 2
+
+// ProposalScaffold tracks a dojo-rsi proposal's lifecycle across ticks.
+type ProposalScaffold struct {
+	ProposalID string
+	OpenedTick int
+	ClosedTick int
+	Decision   string // "KEEP", "REVERT", or "" if unclosed
+}
+
+// UnclosedProposalFlag records a proposal scaffold that failed to emit a KEEP
+// or REVERT ledger row within the allowed tick bound.
+type UnclosedProposalFlag struct {
+	ProposalID string `json:"proposal_id"`
+	OpenedTick int    `json:"opened_tick"`
+	TicksOpen  int    `json:"ticks_open"`
+	Reason     string `json:"reason"`
+}
+
+// DetectUnclosedProposalScaffolds flags dojo-rsi proposal scaffolds that fail
+// to emit a KEEP or REVERT ledger row within maxTicks (default 2) ticks.
+func DetectUnclosedProposalScaffolds(proposals []ProposalScaffold, currentTick int, maxTicks int) []UnclosedProposalFlag {
+	if maxTicks <= 0 {
+		maxTicks = DefaultProposalMaxOpenTicks
+	}
+	var flags []UnclosedProposalFlag
+	for _, p := range proposals {
+		dec := strings.ToUpper(strings.TrimSpace(p.Decision))
+		if dec == "KEEP" || dec == "REVERT" {
+			if p.ClosedTick > 0 && p.ClosedTick-p.OpenedTick > maxTicks {
+				flags = append(flags, UnclosedProposalFlag{
+					ProposalID: p.ProposalID,
+					OpenedTick: p.OpenedTick,
+					TicksOpen:  p.ClosedTick - p.OpenedTick,
+					Reason:     fmt.Sprintf("proposal %s closed late (%d ticks > %d) with %s", p.ProposalID, p.ClosedTick-p.OpenedTick, maxTicks, dec),
+				})
+			}
+			continue
+		}
+		ticksOpen := currentTick - p.OpenedTick
+		if ticksOpen >= maxTicks {
+			flags = append(flags, UnclosedProposalFlag{
+				ProposalID: p.ProposalID,
+				OpenedTick: p.OpenedTick,
+				TicksOpen:  ticksOpen,
+				Reason:     fmt.Sprintf("proposal %s unclosed after %d ticks (>= %d) without KEEP or REVERT", p.ProposalID, ticksOpen, maxTicks),
+			})
+		}
+	}
+	return flags
+}
+
 // ResubmissionLoopSample captures an observation slice for loop detection.
 type ResubmissionLoopSample struct {
 	SessionID     string
