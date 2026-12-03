@@ -180,6 +180,48 @@ func countHalfCheckoutDeleted(porcelain string) (int, bool) {
 	return deleted, deleted >= halfCheckoutDeletedThreshold
 }
 
+func countIndexDeletedOnly(porcelain string) (int, bool) {
+	deleted := 0
+	for _, raw := range strings.Split(porcelain, "\n") {
+		line := strings.TrimRight(raw, "\r")
+		if isIgnoredLeasePorcelainLine(line) {
+			continue
+		}
+		if len(line) >= 3 && line[0] == 'D' && line[1] == ' ' {
+			deleted++
+			continue
+		}
+		if strings.HasPrefix(line, "?? ") {
+			continue
+		}
+		return 0, false
+	}
+	return deleted, deleted >= halfCheckoutDeletedThreshold
+}
+
+func isEmptyIndexInitializingWorktree(wtPath string, git GitRunner) bool {
+	rc, out := run(git, wtPath, []string{"rev-parse", "--git-dir"})
+	if rc != 0 {
+		return false
+	}
+	gitDir := strings.TrimSpace(out)
+	if gitDir == "" {
+		return false
+	}
+	if !filepath.IsAbs(gitDir) {
+		gitDir = filepath.Join(wtPath, gitDir)
+	}
+	locked, err := os.ReadFile(filepath.Join(gitDir, "locked"))
+	if err != nil || strings.TrimSpace(string(locked)) != "initializing" {
+		return false
+	}
+	rc, lsOut := run(git, wtPath, []string{"ls-files"})
+	if rc != 0 || strings.TrimSpace(lsOut) != "" {
+		return false
+	}
+	return true
+}
+
 // IsHalfCheckoutStatus reports whether git status --porcelain output represents
 // a dead half-initialized checkout (e.g. `git worktree add` killed mid-checkout):
 // at least 100 worktree-deleted-only (` D`) entries and zero modified, added,
@@ -212,6 +254,9 @@ func unlandedCountWithHalfCheckout(wtPath string, git GitRunner) (unlanded int, 
 		return -1, 0
 	}
 	if deleted, half := countHalfCheckoutDeleted(out); half {
+		return 0, deleted
+	}
+	if deleted, ok := countIndexDeletedOnly(out); ok && isEmptyIndexInitializingWorktree(wtPath, git) {
 		return 0, deleted
 	}
 	n := 0

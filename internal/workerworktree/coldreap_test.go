@@ -659,3 +659,132 @@ func TestForceReapUnlocksDeadInitializingWorktree(t *testing.T) {
 		t.Fatalf("expected dead initializing lock %q to be removed, stat err=%v", lockPath, err)
 	}
 }
+
+func makeIndexDeletedPorcelain(deleted int, extra ...string) string {
+	var b strings.Builder
+	for i := 0; i < deleted; i++ {
+		fmt.Fprintf(&b, "D  pkg/file_%04d.go\n", i)
+	}
+	for _, e := range extra {
+		b.WriteString(e)
+		if !strings.HasSuffix(e, "\n") {
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
+}
+
+func TestEmptyIndexInitializingHalfCheckout(t *testing.T) {
+	now := time.Now()
+	floor := 30 * time.Minute
+
+	setupInitWorktree := func(t *testing.T, key, lockBody string) (root, wt, lockPath string) {
+		t.Helper()
+		root = t.TempDir()
+		wtParent := t.TempDir()
+		wt = coldTempWorktree(t, wtParent, "cmd", key, 2*time.Hour, now)
+		adminDir := filepath.Join(root, ".git", "worktrees", filepath.Base(wt))
+		if err := os.MkdirAll(adminDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: "+adminDir+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		old := now.Add(-2 * time.Hour)
+		if err := os.Chtimes(wt, old, old); err != nil {
+			t.Fatal(err)
+		}
+		lockPath = filepath.Join(adminDir, "locked")
+		if lockBody != "" {
+			if err := os.WriteFile(lockPath, []byte(lockBody), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return root, wt, lockPath
+	}
+
+	t.Run("D >=100 + ?? + empty ls-files + locked==initializing is eligible and ForceReap unlocks", func(t *testing.T) {
+		root, wt, lockPath := setupInitWorktree(t, "emptyinit1", "initializing\n")
+		adminDir := filepath.Dir(lockPath)
+		g := newFakeGit().
+			reply("worktree", 0, "worktree "+wt+"\n").
+			reply("status", 0, makeIndexDeletedPorcelain(150, "?? untracked.go", "?? "+WorkerLeaseFileName)).
+			reply("rev-parse", 0, adminDir+"\n").
+			reply("ls-files", 0, "")
+
+		plan := ColdReapList(root, g.run, now, floor, func(string) bool { return false })
+		if len(plan) != 1 {
+			t.Fatalf("want 1 item, got %d", len(plan))
+		}
+		c := plan[0]
+		if !c.Eligible || c.HeldByWork || c.Unlanded != 0 {
+			t.Fatalf("expected empty-index initializing half-checkout to be eligible (unlanded=0, held_by_work=false), got %+v", c)
+		}
+		res := ForceReap(root, wt, g.run)
+		if !res.OK || !res.Removed {
+			t.Fatalf("ForceReap failed: %+v", res)
+		}
+		if _, err := os.Stat(lockPath); !os.IsNotExist(err) {
+			t.Fatalf("expected initializing lock %q to be removed, stat err=%v", lockPath, err)
+		}
+	})
+
+	t.Run("D >=100 + ?? without locked==initializing is kept", func(t *testing.T) {
+		for _, lockBody := range []string{"", "manual lock\n"} {
+			root, wt, lockPath := setupInitWorktree(t, "emptyinit2", lockBody)
+			adminDir := filepath.Dir(lockPath)
+			g := newFakeGit().
+				reply("worktree", 0, "worktree "+wt+"\n").
+				reply("status", 0, makeIndexDeletedPorcelain(150, "?? untracked.go")).
+				reply("rev-parse", 0, adminDir+"\n").
+				reply("ls-files", 0, "")
+
+			plan := ColdReapList(root, g.run, now, floor, func(string) bool { return false })
+			if len(plan) != 1 {
+				t.Fatalf("want 1 item, got %d", len(plan))
+			}
+			c := plan[0]
+			if c.Eligible || !c.HeldByWork {
+				t.Fatalf("expected worktree with lock=%q to be kept (held_by_work=true), got %+v", lockBody, c)
+			}
+		}
+	})
+
+	t.Run("D >=100 + ?? with non-empty ls-files is kept", func(t *testing.T) {
+		root, wt, lockPath := setupInitWorktree(t, "emptyinit3", "initializing\n")
+		adminDir := filepath.Dir(lockPath)
+		g := newFakeGit().
+			reply("worktree", 0, "worktree "+wt+"\n").
+			reply("status", 0, makeIndexDeletedPorcelain(150, "?? untracked.go")).
+			reply("rev-parse", 0, adminDir+"\n").
+			reply("ls-files", 0, "pkg/tracked.go\n")
+
+		plan := ColdReapList(root, g.run, now, floor, func(string) bool { return false })
+		if len(plan) != 1 {
+			t.Fatalf("want 1 item, got %d", len(plan))
+		}
+		c := plan[0]
+		if c.Eligible || !c.HeldByWork {
+			t.Fatalf("expected worktree with non-empty ls-files to be kept (held_by_work=true), got %+v", c)
+		}
+	})
+
+	t.Run("D >=100 + M foo.go even with initializing is kept", func(t *testing.T) {
+		root, wt, lockPath := setupInitWorktree(t, "emptyinit4", "initializing\n")
+		adminDir := filepath.Dir(lockPath)
+		g := newFakeGit().
+			reply("worktree", 0, "worktree "+wt+"\n").
+			reply("status", 0, makeIndexDeletedPorcelain(150, " M foo.go")).
+			reply("rev-parse", 0, adminDir+"\n").
+			reply("ls-files", 0, "")
+
+		plan := ColdReapList(root, g.run, now, floor, func(string) bool { return false })
+		if len(plan) != 1 {
+			t.Fatalf("want 1 item, got %d", len(plan))
+		}
+		c := plan[0]
+		if c.Eligible || !c.HeldByWork {
+			t.Fatalf("expected worktree with modified file to be kept (held_by_work=true), got %+v", c)
+		}
+	})
+}
