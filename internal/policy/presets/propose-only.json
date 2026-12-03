@@ -19,7 +19,10 @@
     "lookup_",
     "find_",
     "describe_",
-    "dryrun_"
+    "dryrun_",
+    "audit_",
+    "bench_",
+    "benchmark_"
   ],
   "deny": {
     "deploy_production": "POLICY_BLOCK",

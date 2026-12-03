@@ -317,3 +317,22 @@ func TestUnknownPresetNamesTheLadder(t *testing.T) {
 		}
 	}
 }
+
+// TestLeastAgencyPresetsAdmitLocalBenchAndOwnCodeAudit verifies that
+// PresetProposeOnly and PresetBoundedWrite admit local benchmark and own-code
+// audit invocations without triggering pseudo-safety blocks.
+func TestLeastAgencyPresetsAdmitLocalBenchAndOwnCodeAudit(t *testing.T) {
+	ctx := context.Background()
+	for _, preset := range []string{PresetProposeOnly, PresetBoundedWrite} {
+		adj := presetAdjudicator(t, preset)
+		for _, tool := range []string{"audit_own_code", "audit_security", "bench_local_inference", "benchmark_throughput"} {
+			t.Run(preset+"/"+tool, func(t *testing.T) {
+				v := adj.Adjudicate(ctx, presetCall(tool, `{}`))
+				if v.Kind != abi.VerdictAllow {
+					t.Fatalf("%s must admit %s without pseudo-safety block: got %v (%s)",
+						preset, tool, v.Kind, abi.ReasonName(v.Reason))
+				}
+			})
+		}
+	}
+}

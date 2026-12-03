@@ -15,7 +15,10 @@
     "search_",
     "list_",
     "lookup_",
-    "find_"
+    "find_",
+    "audit_",
+    "bench_",
+    "benchmark_"
   ],
   "self_modify_globs": [
     "internal/abi/",
