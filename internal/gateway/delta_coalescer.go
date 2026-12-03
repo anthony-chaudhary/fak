@@ -15,10 +15,34 @@ import (
 type DeltaChunk struct {
 	Text    string
 	Tokens  int
+	buf     *[]byte
 	held    bool
 	barrier bool // serialized protocol event: never merge through this boundary
 	// reasoning carries reasoning_content text; it never merges with content.
 	reasoning bool
+}
+
+const maxPooledDeltaCap = 64 << 10
+
+var deltaBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 256)
+		return &b
+	},
+}
+
+func getDeltaBuf() *[]byte {
+	bp := deltaBufPool.Get().(*[]byte)
+	*bp = (*bp)[:0]
+	return bp
+}
+
+func putDeltaBuf(bp *[]byte) {
+	if bp == nil || cap(*bp) > maxPooledDeltaCap {
+		return
+	}
+	*bp = (*bp)[:0]
+	deltaBufPool.Put(bp)
 }
 
 // These are per-request transport buffers, not model/context budgets. Even a
@@ -42,6 +66,7 @@ var (
 type CoalescingSender struct {
 	mu             sync.Mutex
 	pending        []DeltaChunk
+	pendingHead    int
 	bufferedBytes  int
 	bufferedEvents int
 	closed         bool
@@ -113,13 +138,14 @@ func (s *CoalescingSender) send(chunk DeltaChunk) error {
 		return nil
 	}
 	last := len(s.pending) - 1
+	hasLast := last >= s.pendingHead
 	// Held progress has no payload. Adjacent notifications can be coalesced,
 	// but never across a content fragment or with a content fragment.
-	if chunk.held && last >= 0 && s.pending[last].held {
+	if chunk.held && hasLast && s.pending[last].held {
 		s.mu.Unlock()
 		return nil
 	}
-	merge := !s.preserveChunks && !chunk.held && !chunk.barrier && last >= 0 && !s.pending[last].held && !s.pending[last].barrier && s.pending[last].reasoning == chunk.reasoning
+	merge := !s.preserveChunks && !chunk.held && !chunk.barrier && hasLast && !s.pending[last].held && !s.pending[last].barrier && s.pending[last].reasoning == chunk.reasoning
 	if len(chunk.Text) > streamPendingBytes-s.bufferedBytes || (!merge && s.bufferedEvents >= streamPendingEvents) {
 		s.mu.Unlock()
 		s.fail(errStreamBackpressure)
@@ -127,11 +153,22 @@ func (s *CoalescingSender) send(chunk DeltaChunk) error {
 	}
 	s.bufferedBytes += len(chunk.Text)
 	if merge {
-		s.pending[last].Text += chunk.Text
+		if s.pending[last].buf != nil {
+			*s.pending[last].buf = append(*s.pending[last].buf, chunk.Text...)
+		} else {
+			s.pending[last].Text += chunk.Text
+		}
 		s.pending[last].Tokens += chunk.Tokens
 	} else {
-		// Do not retain a larger producer backing string through a small slice.
-		chunk.Text = strings.Clone(chunk.Text)
+		if !chunk.held && !chunk.barrier && !s.preserveChunks {
+			bp := getDeltaBuf()
+			*bp = append(*bp, chunk.Text...)
+			chunk.Text = ""
+			chunk.buf = bp
+		} else if !chunk.held {
+			// Do not retain a larger producer backing string through a small slice.
+			chunk.Text = strings.Clone(chunk.Text)
+		}
 		s.pending = append(s.pending, chunk)
 		s.bufferedEvents++
 	}
@@ -154,7 +191,14 @@ func (s *CoalescingSender) fail(err error) {
 		s.firstError = err
 	}
 	s.closed = true
+	for i := s.pendingHead; i < len(s.pending); i++ {
+		if s.pending[i].buf != nil {
+			putDeltaBuf(s.pending[i].buf)
+			s.pending[i].buf = nil
+		}
+	}
 	s.pending = nil
+	s.pendingHead = 0
 	s.mu.Unlock()
 	s.wake()
 	if first && s.onError != nil {
@@ -200,7 +244,7 @@ func (s *CoalescingSender) drainConsumer(deliverFn func(DeltaChunk) error) {
 				return
 			}
 			s.mu.Lock()
-			if s.firstError != nil || len(s.pending) == 0 {
+			if s.firstError != nil || s.pendingHead >= len(s.pending) {
 				closed := s.closed
 				s.mu.Unlock()
 				if closed {
@@ -208,13 +252,21 @@ func (s *CoalescingSender) drainConsumer(deliverFn func(DeltaChunk) error) {
 				}
 				break
 			}
-			chunk := s.pending[0]
-			s.pending[0] = DeltaChunk{}
-			s.pending = s.pending[1:]
-			if len(s.pending) == 0 {
-				s.pending = nil
+			chunk := s.pending[s.pendingHead]
+			s.pending[s.pendingHead] = DeltaChunk{}
+			s.pendingHead++
+			if s.pendingHead == len(s.pending) {
+				s.pending = s.pending[:0]
+				s.pendingHead = 0
 			}
 			s.mu.Unlock()
+			textLen := len(chunk.Text)
+			if chunk.buf != nil {
+				textLen = len(*chunk.buf)
+				chunk.Text = string(*chunk.buf)
+				putDeltaBuf(chunk.buf)
+				chunk.buf = nil
+			}
 			if deliverFn != nil {
 				if err := deliverFn(chunk); err != nil {
 					s.fail(err)
@@ -222,7 +274,7 @@ func (s *CoalescingSender) drainConsumer(deliverFn func(DeltaChunk) error) {
 				}
 			}
 			s.mu.Lock()
-			s.bufferedBytes -= len(chunk.Text)
+			s.bufferedBytes -= textLen
 			s.bufferedEvents--
 			s.mu.Unlock()
 		}

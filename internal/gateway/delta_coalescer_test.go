@@ -101,3 +101,17 @@ func TestCoalescingSenderFastConsumerDeliversAll(t *testing.T) {
 		t.Fatalf("fast delivery failed: text=%q tokens=%d", totalText.String(), totalTokens)
 	}
 }
+
+func BenchmarkDeltaCoalescer(b *testing.B) {
+	sender := NewCoalescingSender(func(DeltaChunk) error {
+		return nil
+	})
+	defer sender.Close()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if err := sender.Send("tok ", 1); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
