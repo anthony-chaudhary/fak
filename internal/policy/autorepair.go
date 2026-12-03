@@ -45,3 +45,35 @@ func autoRepairSidestepFromEnv(v string) (bool, error) {
 			AutoRepairEnv, v, autoRepairSidestepMode)
 	}
 }
+
+// DefaultSafeRepairHint is the fallback summary used when a proposed repair hint
+// would disclose policy allowlist or capability grants.
+const DefaultSafeRepairHint = "adjust or remove the blocked argument or target and retry within your granted scope"
+
+// GrantLeaksInFix reports whether hint mentions any granted tool or prefix from
+// grants (case-insensitive), preventing repair hints from disclosing the allowlist.
+func GrantLeaksInFix(hint string, grants []string) bool {
+	if strings.TrimSpace(hint) == "" || len(grants) == 0 {
+		return false
+	}
+	lowerHint := strings.ToLower(hint)
+	for _, g := range grants {
+		tok := strings.ToLower(strings.TrimSpace(g))
+		if len(tok) < 3 {
+			continue
+		}
+		if strings.Contains(lowerHint, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+// SanitizeRepairHint scrubs hint if it would leak any entry in grants, returning
+// the sanitized hint and whether a leak was redacted.
+func SanitizeRepairHint(hint string, grants []string) (string, bool) {
+	if GrantLeaksInFix(hint, grants) {
+		return DefaultSafeRepairHint, true
+	}
+	return hint, false
+}

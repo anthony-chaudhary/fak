@@ -20,6 +20,9 @@ package adjudicator
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -532,4 +535,242 @@ func init() {
 	abi.RegisterReason(ReasonMissionWriteSetViolation, ReasonMissionWriteSetViolationName)
 	abi.RegisterReason(ReasonDoomLoop, ReasonDoomLoopName)
 	abi.RegisterReason(ReasonCircuitBreakerTripped, ReasonCircuitBreakerTrippedName)
+}
+
+// WallDomain classifies a closed wall into its governance domain.
+type WallDomain string
+
+const (
+	WallDomainWriting    WallDomain = "writing"
+	WallDomainSecurity   WallDomain = "security"
+	WallDomainTemporal   WallDomain = "temporal"
+	WallDomainCapability WallDomain = "capability"
+	WallDomainPoison     WallDomain = "poison"
+	WallDomainStructural WallDomain = "structural"
+)
+
+// ClosedWall records a single wall that closed during a collect-all evaluation.
+type ClosedWall struct {
+	Wall   string         `json:"wall"`
+	Domain WallDomain     `json:"domain"`
+	Reason abi.ReasonCode `json:"reason"`
+	Rule   string         `json:"rule,omitempty"`
+	Detail string         `json:"detail,omitempty"`
+}
+
+// RepairHint provides a non-leaking mechanical suggestion for resolving a closed wall.
+type RepairHint struct {
+	Wall    string     `json:"wall"`
+	Domain  WallDomain `json:"domain"`
+	Action  string     `json:"action"`
+	Summary string     `json:"summary"`
+}
+
+// WallEvaluation holds the result of a collect-all wall pass.
+type WallEvaluation struct {
+	Allowed      bool         `json:"allowed"`
+	Walls        []ClosedWall `json:"walls,omitempty"`
+	ClosedSetKey string       `json:"closed_set_key,omitempty"`
+	Hints        []RepairHint `json:"hints,omitempty"`
+}
+
+// ClassifyWallDomain maps a refusal reason and rule token to a WallDomain.
+func ClassifyWallDomain(reason abi.ReasonCode, rule string) WallDomain {
+	lowerRule := strings.ToLower(rule)
+	switch {
+	case strings.Contains(lowerRule, "temporal") || strings.Contains(lowerRule, "drift") || strings.Contains(lowerRule, "stale") || strings.Contains(lowerRule, "causal"):
+		return WallDomainTemporal
+	case strings.Contains(lowerRule, "poison") || strings.Contains(lowerRule, "inject"):
+		return WallDomainPoison
+	case strings.Contains(lowerRule, "write") || strings.Contains(lowerRule, "test_immunity") || strings.Contains(lowerRule, "mission"):
+		return WallDomainWriting
+	}
+	switch reason {
+	case abi.ReasonSelfModify, abi.ReasonSecretExfil, abi.ReasonSecretDiscovered,
+		abi.ReasonPIIExfil, abi.ReasonTaintEgress, abi.ReasonTrustViolation,
+		egressfloor.ReasonEgressBlock:
+		return WallDomainSecurity
+	case abi.ReasonPromptInjection:
+		return WallDomainPoison
+	case abi.ReasonDefaultDeny, abi.ReasonPolicyBlock, abi.ReasonScopeCrossing, abi.ReasonUnknownTool:
+		return WallDomainCapability
+	case ReasonMissionWriteSetViolation:
+		return WallDomainWriting
+	case abi.ReasonMalformed, abi.ReasonMisroute, abi.ReasonOversize, abi.ReasonShellDialect:
+		return WallDomainStructural
+	default:
+		return WallDomainStructural
+	}
+}
+
+// ComputeClosedSetKey returns an order-independent, deterministic key for a set of closed walls.
+func ComputeClosedSetKey(walls []ClosedWall) string {
+	if len(walls) == 0 {
+		return ""
+	}
+	seen := make(map[string]struct{}, len(walls))
+	tokens := make([]string, 0, len(walls))
+	for _, w := range walls {
+		tok := fmt.Sprintf("%s:%s:%d", w.Domain, w.Wall, w.Reason)
+		if _, ok := seen[tok]; !ok {
+			seen[tok] = struct{}{}
+			tokens = append(tokens, tok)
+		}
+	}
+	sort.Strings(tokens)
+	h := sha256.Sum256([]byte(strings.Join(tokens, "|")))
+	return hex.EncodeToString(h[:16])
+}
+
+func hintLeaksPolicyGrant(hint string, p Policy) bool {
+	if hint == "" {
+		return false
+	}
+	lowerHint := strings.ToLower(hint)
+	for tool, allowed := range p.Allow {
+		if !allowed {
+			continue
+		}
+		tok := strings.ToLower(strings.TrimSpace(tool))
+		if len(tok) >= 3 && strings.Contains(lowerHint, tok) {
+			return true
+		}
+	}
+	for _, pref := range p.AllowPrefix {
+		tok := strings.ToLower(strings.TrimSpace(pref))
+		if len(tok) >= 3 && strings.Contains(lowerHint, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+func buildNonLeakingRepairHint(w ClosedWall, p Policy) RepairHint {
+	action := "adjust_call"
+	summary := "adjust arguments or target to satisfy policy constraints"
+	switch w.Domain {
+	case WallDomainCapability:
+		action = "remove_blocked_call"
+		summary = "tool is not permitted by the active capability floor"
+	case WallDomainSecurity:
+		action = "remove_sensitive_target"
+		summary = "target or argument crosses a protected security boundary"
+	case WallDomainWriting:
+		action = "restrict_write_scope"
+		summary = "write target falls outside the permitted workspace scope"
+	case WallDomainStructural:
+		action = "reshape_arguments"
+		summary = "arguments failed structural or schema validation"
+	case WallDomainTemporal:
+		action = "refresh_context"
+		summary = "temporal or causal precondition is out of bounds"
+	case WallDomainPoison:
+		action = "sanitize_payload"
+		summary = "untrusted or injection-shaped content was detected"
+	}
+	if hintLeaksPolicyGrant(summary, p) {
+		summary = "adjust arguments or target and retry within your granted scope"
+	}
+	return RepairHint{
+		Wall:    w.Wall,
+		Domain:  w.Domain,
+		Action:  action,
+		Summary: summary,
+	}
+}
+
+// EvaluateAllWalls runs all applicable policy walls in a single collect-all pass
+// without short-circuiting on the first closed wall, returning classified walls,
+// an order-independent ClosedSetKey, and non-leaking RepairHints.
+func (a *Adjudicator) EvaluateAllWalls(ctx context.Context, c *abi.ToolCall) WallEvaluation {
+	if a == nil || c == nil {
+		return WallEvaluation{Allowed: true}
+	}
+	lowerTool := strings.ToLower(c.Tool)
+	state := a.state.Load()
+	p := state.policy
+	args := decodeArgs(ctx, c)
+
+	var argPreds []ArgPredicate
+	if state.argByTool != nil {
+		argPreds = state.argByTool[lowerTool]
+	}
+
+	pr := p.Profile
+	var cl class
+	if pr != nil {
+		cl = riskClassLower(lowerTool, args)
+	}
+
+	var walls []ClosedWall
+	record := func(wall string, reason abi.ReasonCode, rule, detail string) {
+		walls = append(walls, ClosedWall{
+			Wall:   wall,
+			Domain: ClassifyWallDomain(reason, rule),
+			Reason: reason,
+			Rule:   rule,
+			Detail: detail,
+		})
+	}
+
+	if r, ok := p.Deny[lowerTool]; ok {
+		record("name_deny", r, "deny_map", "explicit tool deny")
+	}
+	if v, ok := a.selfModifyPathVerdict(ctx, p, c, lowerTool, args, cl, pr); ok && v.Kind == abi.VerdictDeny {
+		record("self_modify_path", v.Reason, abi.ReasonName(v.Reason), v.Disposition)
+	}
+	if pr.runs(cl, rungCmdSelfModify) {
+		if g := commandSelfModifyWithSpecs(args, p.BlockedPathGlobs, p.InlineEval); g != "" {
+			record("cmd_credential_block", abi.ReasonSecretExfil, "blocked_path_glob", g)
+		}
+		if g := commandSelfModifyWithSpecs(args, p.SelfModifyGlobs, p.InlineEval); g != "" {
+			record("cmd_self_modify", abi.ReasonSelfModify, string(abi.DenyRuleSelfModifyCommand), g)
+		}
+	}
+	if pr.runs(cl, rungSynthTool) {
+		if g := synthToolSelfModify(args, &a.authored, p.SelfModifyGlobs); g != "" {
+			record("synth_tool_self_modify", abi.ReasonSelfModify, string(abi.DenyRuleSelfModifySynthTool), g)
+		}
+	}
+	if v, ok := a.testImmunityVerdict(ctx, p, c, lowerTool, args); ok && v.Kind == abi.VerdictDeny {
+		record("test_immunity", v.Reason, "test_immunity", v.Disposition)
+	}
+	if v, ok := a.missionWriteSetVerdict(ctx, p, c, lowerTool, args); ok && v.Kind == abi.VerdictDeny {
+		record("mission_write_set", v.Reason, "mission_write_set", v.Disposition)
+	}
+	if pr.runs(cl, rungArgPredicate) && len(argPreds) > 0 {
+		if v, denied, _ := evalArgPredicates(argPreds, c.Tool, args); denied {
+			record("arg_predicate", v.Reason, "arg_predicate", v.Disposition)
+		}
+	}
+	if v, ok := preAdmitVerdict(p, state.egressList, c, args, nil, cl, pr); ok && v.Kind == abi.VerdictDeny {
+		record("pre_admit", v.Reason, "pre_admit", v.Disposition)
+	}
+
+	if !p.Allow[lowerTool] {
+		matchedPrefix := false
+		for _, pref := range p.AllowPrefix {
+			if strings.HasPrefix(lowerTool, strings.ToLower(pref)) {
+				matchedPrefix = true
+				break
+			}
+		}
+		if !matchedPrefix && p.Posture == PostureFailClosed {
+			record("default_deny", abi.ReasonDefaultDeny, "default_deny", "tool not in allowlist")
+		}
+	}
+
+	if len(walls) == 0 {
+		return WallEvaluation{Allowed: true}
+	}
+	hints := make([]RepairHint, 0, len(walls))
+	for _, w := range walls {
+		hints = append(hints, buildNonLeakingRepairHint(w, p))
+	}
+	return WallEvaluation{
+		Allowed:      false,
+		Walls:        walls,
+		ClosedSetKey: ComputeClosedSetKey(walls),
+		Hints:        hints,
+	}
 }
