@@ -196,6 +196,8 @@ type cudaPagedKV struct {
 	dTable       unsafe.Pointer // device copy of table
 	dTableCap    int
 	dirty        bool
+	dirtyFrom    int
+	dirtyTo      int
 	dSeqLen      unsafe.Pointer // device int read by the kernel as seq_lens[0]
 	seqLenDev    int
 	scratch      unsafe.Pointer // v2 partition scratch
@@ -309,6 +311,24 @@ func (k *cudaPagedKV) SharedBytes() int64 {
 	return n * k.pool.bytesPerBlock()
 }
 
+func (k *cudaPagedKV) markDirtyRangeLocked(from, to int) {
+	if from >= to {
+		return
+	}
+	if !k.dirty {
+		k.dirty = true
+		k.dirtyFrom = from
+		k.dirtyTo = to
+		return
+	}
+	if from < k.dirtyFrom {
+		k.dirtyFrom = from
+	}
+	if to > k.dirtyTo {
+		k.dirtyTo = to
+	}
+}
+
 // writablePageLocked returns logical page blk ready for a write: allocated if new, or a
 // private copy if it is still shared with a clone.
 func (k *cudaPagedKV) writablePageLocked(blk int) int32 {
@@ -328,7 +348,7 @@ func (k *cudaPagedKV) writablePageLocked(blk int) int32 {
 	switch {
 	case blk == len(k.table):
 		k.table = append(k.table, k.pool.allocLocked())
-		k.dirty = true
+		k.markDirtyRangeLocked(blk, blk+1)
 	case blk > len(k.table):
 		panic("cuda: paged KV append skipped a page")
 	case k.pool.blocks.shared(k.table[blk]):
@@ -341,7 +361,7 @@ func (k *cudaPagedKV) writablePageLocked(blk int) int32 {
 		}
 		k.pool.blocks.release(k.table[blk])
 		k.table[blk] = fresh
-		k.dirty = true
+		k.markDirtyRangeLocked(blk, blk+1)
 	}
 	return k.table[blk]
 }
@@ -410,6 +430,7 @@ func (k *cudaPagedKV) AppendKV(layer int, kRaw, kRoPE, v Tensor, pos int) {
 func (k *cudaPagedKV) syncDeviceTableLocked(seqLen int) {
 	k.requireCopyHealthyLocked()
 	if k.dirty || k.dTable == nil {
+		realloced := false
 		if len(k.table) > k.dTableCap || k.dTable == nil {
 			if k.dTable != nil {
 				C.fcuda_free(k.dTable)
@@ -417,12 +438,23 @@ func (k *cudaPagedKV) syncDeviceTableLocked(seqLen int) {
 			n := pagedKVGrowBlocks(k.dTableCap, len(k.table))
 			k.dTable = k.pool.be.dallocKV(n*4, "kv-paged-block-table").ptr
 			k.dTableCap = n
+			realloced = true
 		}
 		if len(k.table) > 0 {
-			C.fcuda_h2d(k.dTable, unsafe.Pointer(&k.table[0]), C.size_t(len(k.table)*4))
-			H2DCensusRecord("paged-kv-block-table", int64(len(k.table))*4) // FAK_H2D_CENSUS=1
+			from, to := k.dirtyFrom, k.dirtyTo
+			if realloced || !k.dirty || from < 0 || to > len(k.table) || from >= to {
+				from, to = 0, len(k.table)
+			}
+			if from == 0 {
+				C.fcuda_h2d(k.dTable, unsafe.Pointer(&k.table[0]), C.size_t(to*4))
+			} else {
+				C.fcuda_h2d(unsafe.Add(k.dTable, from*4), unsafe.Pointer(&k.table[from]), C.size_t((to-from)*4))
+			}
+			H2DCensusRecord("paged-kv-block-table", int64(to-from)*4) // FAK_H2D_CENSUS=1
 		}
 		k.dirty = false
+		k.dirtyFrom = 0
+		k.dirtyTo = 0
 	}
 	if k.dSeqLen == nil {
 		k.dSeqLen = k.pool.be.dallocKV(4, "kv-paged-seq-len").ptr
@@ -522,7 +554,7 @@ func (k *cudaPagedKV) Clone() KVStore {
 	defer cudaMu.Unlock()
 	k.requireCopyHealthyLocked()
 	n := &cudaPagedKV{pool: k.pool, cfg: cloneKVConfig(k.cfg), table: append([]int32(nil), k.table...),
-		lens: append([]int(nil), k.lens...), pos: append([]int(nil), k.pos...), dirty: true, seqLenDev: -1}
+		lens: append([]int(nil), k.lens...), pos: append([]int(nil), k.pos...), dirty: true, dirtyFrom: 0, dirtyTo: len(k.table), seqLenDev: -1}
 	for _, id := range n.table {
 		k.pool.blocks.retain(id)
 	}
@@ -543,6 +575,7 @@ func (k *cudaPagedKV) releaseLocked() {
 		}
 	}
 	k.dTableCap, k.scratchF, k.gKF, k.gVF, k.seqLenDev = 0, 0, 0, 0, -1
+	k.dirty, k.dirtyFrom, k.dirtyTo = false, 0, 0
 	for l := range k.lens {
 		k.lens[l] = 0
 	}

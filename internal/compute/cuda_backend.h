@@ -792,6 +792,8 @@ int fcuda_paged_kv_write_pages_f32(float *k_cache, float *v_cache, float *k2_cac
 int fcuda_paged_kv_gather_f32(float *dst, const float *cache, const int *block_table, int tokens,
                               int num_kv_heads, int head_size, int block_size, int key_layout);
 int fcuda_paged_store_int(int *dst, int value);
+int fcuda_paged_rebuild_block_table(int *dst, const int *spans, const int *live_values,
+                                    const int *live_offsets, int rows, int total_cols);
 int fcuda_paged_chunked_prefill_attention_f32(
     const float *dQ, const float *dKCache, const float *dVCache,
     const int *dBlockTable, int maxBlocksPerSeq,

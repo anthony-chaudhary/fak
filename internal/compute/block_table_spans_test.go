@@ -72,5 +72,47 @@ func TestBlockTableSpanRebuild(t *testing.T) {
 		if _, _, err := ExportBlockTableSpan([]int32{5, -1, 6}); err == nil {
 			t.Error("expected error for a non-(-1) entry in the padding tail")
 		}
+		if _, _, _, _, err := ExportBlockTableSpans([][]int32{{1, 2}, {3}}); err == nil {
+			t.Error("expected error for ragged rows")
+		}
+		if _, err := RebuildBlockTableRows([]BlockTableSpan{{Released: 0, Pages: 1}}, []int32{1}, []int32{0, 1}, 2); err == nil {
+			t.Error("expected error for mismatched spans and liveOffsets lengths")
+		}
+		if _, err := RebuildBlockTableRows([]BlockTableSpan{{Released: 0, Pages: 2}}, []int32{1}, []int32{0}, 2); err == nil {
+			t.Error("expected error for out-of-range live offset slice")
+		}
+	})
+
+	t.Run("batch_export_and_zero_copy_pairs", func(t *testing.T) {
+		rows := [][]int32{
+			{0, 0, 10, 11, -1, -1, -1, -1},
+			{0, 0, 0, 0, 0, 0, 0, 0},
+			{-1, -1, -1, -1, -1, -1, -1, -1},
+			{1, 2, 3, 4, 5, 6, 7, 8},
+		}
+		spans, live, offsets, cols, err := ExportBlockTableSpans(rows)
+		if err != nil {
+			t.Fatalf("ExportBlockTableSpans: %v", err)
+		}
+		if cols != 8 {
+			t.Fatalf("totalCols = %d, want 8", cols)
+		}
+		pairs := BlockTableSpanPairs(spans)
+		wantPairs := []int32{2, 2, 8, 0, 0, 0, 0, 8}
+		if !reflect.DeepEqual(pairs, wantPairs) {
+			t.Fatalf("BlockTableSpanPairs = %v, want %v", pairs, wantPairs)
+		}
+		rebuilt, err := RebuildBlockTableRows(spans, live, offsets, cols)
+		if err != nil {
+			t.Fatalf("RebuildBlockTableRows: %v", err)
+		}
+		if !reflect.DeepEqual(rebuilt, rows) {
+			t.Fatalf("batch rebuild mismatch:\n got  %v\n want %v", rebuilt, rows)
+		}
+		fullBytes := int64(len(rows)) * int64(cols) * 4
+		spanBytes := BlockTableSpanPayloadBytes(spans, live)
+		if spanBytes >= fullBytes {
+			t.Fatalf("expected span payload (%d B) < full table (%d B)", spanBytes, fullBytes)
+		}
 	})
 }

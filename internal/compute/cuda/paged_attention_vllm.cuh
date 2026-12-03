@@ -640,6 +640,33 @@ __global__ void paged_gather_rows_kernel(float* __restrict__ dst,
 
 __global__ void paged_store_int_kernel(int* dst, int value) { *dst = value; }
 
+__global__ void paged_rebuild_block_table_kernel(
+    int* __restrict__ dst,
+    const int* __restrict__ spans,
+    const int* __restrict__ live_values,
+    const int* __restrict__ live_offsets,
+    int rows,
+    int total_cols) {
+  int idx = blockIdx.x * blockDim.x + threadIdx.x;
+  int total = rows * total_cols;
+  if (idx >= total) return;
+  int r = idx / total_cols;
+  int c = idx % total_cols;
+  int released = spans[r * 2];
+  int pages = spans[r * 2 + 1];
+  if (released < 0 || pages < 0 || released > total_cols || pages > total_cols - released) {
+    dst[idx] = -1;
+    return;
+  }
+  if (c < released) {
+    dst[idx] = 0;
+  } else if (c < released + pages) {
+    dst[idx] = live_values[live_offsets[r] + (c - released)];
+  } else {
+    dst[idx] = -1;
+  }
+}
+
 }  // namespace fak_vllm_pa
 
 #define FAK_PA_PARTITION_SIZE 512
@@ -819,6 +846,22 @@ extern "C" int fcuda_paged_kv_gather_f32(float* dst, const float* cache, const i
 extern "C" int fcuda_paged_store_int(int* dst, int value) {
   FCUDA_TS("paged_store_int_kernel", 1,
            fak_vllm_pa::paged_store_int_kernel<<<1, 1, 0, g_stream>>>(dst, value));
+  return cudaGetLastError() == cudaSuccess ? 0 : 4;
+}
+
+extern "C" int fcuda_paged_rebuild_block_table(
+    int* dst, const int* spans, const int* live_values, const int* live_offsets,
+    int rows, int total_cols) {
+  if (rows < 0 || total_cols < 0) return 1;
+  if (rows == 0 || total_cols == 0) return 0;
+  if (!dst || !spans || !live_offsets) return 1;
+  long long total = static_cast<long long>(rows) * static_cast<long long>(total_cols);
+  if (total > 0x7fffffffLL) return 1;
+  const int threads = 256;
+  const int blocks = static_cast<int>((total + threads - 1) / threads);
+  FCUDA_TS("paged_rebuild_block_table_kernel", blocks,
+           fak_vllm_pa::paged_rebuild_block_table_kernel<<<blocks, threads, 0, g_stream>>>(
+               dst, spans, live_values, live_offsets, rows, total_cols));
   return cudaGetLastError() == cudaSuccess ? 0 : 4;
 }
 

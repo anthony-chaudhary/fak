@@ -2,6 +2,7 @@ package compute
 
 import (
 	"fmt"
+	"unsafe"
 )
 
 // BlockTableSpanInt32Bound is the explicit int32 bound on block-table span counts and
@@ -100,4 +101,90 @@ func RebuildBlockTableRow(span BlockTableSpan, live []int32, totalCols int32) ([
 		row[i] = -1
 	}
 	return row, nil
+}
+
+// BlockTableSpanPairs returns a zero-copy [rows, 2] int32 view over spans.
+// Each row r occupies [2*r, 2*r+1] = (Released, Pages).
+func BlockTableSpanPairs(spans []BlockTableSpan) []int32 {
+	if len(spans) == 0 {
+		return nil
+	}
+	return unsafe.Slice((*int32)(unsafe.Pointer(&spans[0])), len(spans)*2)
+}
+
+// ExportBlockTableSpans exports a rectangular block table into per-row (released, pages)
+// spans, a packed live-values buffer, per-row offsets into liveValues, and the row width.
+// It fails closed on ragged rows, malformed row entries, or counts exceeding int32 bounds.
+func ExportBlockTableSpans(rows [][]int32) (spans []BlockTableSpan, liveValues []int32, liveOffsets []int32, totalCols int32, err error) {
+	if len(rows) == 0 {
+		return nil, nil, nil, 0, nil
+	}
+	if len(rows) > int(BlockTableSpanInt32Bound) {
+		return nil, nil, nil, 0, fmt.Errorf("compute: block-table span: row count %d exceeds int32 bound", len(rows))
+	}
+	if len(rows[0]) > int(BlockTableSpanInt32Bound) {
+		return nil, nil, nil, 0, fmt.Errorf("compute: block-table span: column count %d exceeds int32 bound", len(rows[0]))
+	}
+	totalCols = int32(len(rows[0]))
+	if int64(len(rows))*int64(totalCols) > int64(BlockTableSpanInt32Bound) {
+		return nil, nil, nil, 0, fmt.Errorf("compute: block-table span: table element count %dx%d exceeds int32 bound", len(rows), totalCols)
+	}
+	spans = make([]BlockTableSpan, len(rows))
+	liveOffsets = make([]int32, len(rows))
+	for r, row := range rows {
+		if int32(len(row)) != totalCols {
+			return nil, nil, nil, 0, fmt.Errorf("compute: block-table span: row %d has width %d, want %d", r, len(row), totalCols)
+		}
+		sp, live, rowErr := ExportBlockTableSpan(row)
+		if rowErr != nil {
+			return nil, nil, nil, 0, fmt.Errorf("row %d: %w", r, rowErr)
+		}
+		spans[r] = sp
+		if len(liveValues) > int(BlockTableSpanInt32Bound)-len(live) {
+			return nil, nil, nil, 0, fmt.Errorf("compute: block-table span: packed live values exceed int32 bound")
+		}
+		liveOffsets[r] = int32(len(liveValues))
+		liveValues = append(liveValues, live...)
+	}
+	return spans, liveValues, liveOffsets, totalCols, nil
+}
+
+// RebuildBlockTableRows reconstructs a full [rows, totalCols] block table from exported
+// spans, packed live values, and per-row offsets. It fails closed on malformed spans,
+// out-of-range offsets, or invalid live values.
+func RebuildBlockTableRows(spans []BlockTableSpan, liveValues, liveOffsets []int32, totalCols int32) ([][]int32, error) {
+	if totalCols < 0 {
+		return nil, fmt.Errorf("compute: block-table span: row width %d is negative", totalCols)
+	}
+	if len(spans) != len(liveOffsets) {
+		return nil, fmt.Errorf("compute: block-table span: spans length %d disagrees with liveOffsets length %d", len(spans), len(liveOffsets))
+	}
+	if len(spans) == 0 {
+		return nil, nil
+	}
+	if int64(len(spans))*int64(totalCols) > int64(BlockTableSpanInt32Bound) {
+		return nil, fmt.Errorf("compute: block-table span: table element count %dx%d exceeds int32 bound", len(spans), totalCols)
+	}
+	out := make([][]int32, len(spans))
+	for r, sp := range spans {
+		if err := sp.Validate(totalCols); err != nil {
+			return nil, fmt.Errorf("row %d: %w", r, err)
+		}
+		off := liveOffsets[r]
+		if off < 0 || int64(off)+int64(sp.Pages) > int64(len(liveValues)) {
+			return nil, fmt.Errorf("compute: block-table span: row %d live slice [%d:%d+%d] out of range (len=%d)", r, off, off, sp.Pages, len(liveValues))
+		}
+		row, err := RebuildBlockTableRow(sp, liveValues[off:off+sp.Pages], totalCols)
+		if err != nil {
+			return nil, fmt.Errorf("row %d: %w", r, err)
+		}
+		out[r] = row
+	}
+	return out, nil
+}
+
+// BlockTableSpanPayloadBytes returns the host-to-device payload byte count for uploading
+// spans ([rows, 2] int32), liveOffsets ([rows] int32), and packed liveValues.
+func BlockTableSpanPayloadBytes(spans []BlockTableSpan, liveValues []int32) int64 {
+	return int64(len(spans))*8 + int64(len(spans))*4 + int64(len(liveValues))*4
 }

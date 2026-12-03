@@ -257,6 +257,7 @@ internal/compute/cuda/nvfp4_w4a4_gemm.cuh	ink2_w4a4::k_ink2_w4a4_probe	32	32	lit
 internal/compute/cuda/nvfp4_warp_gemv.cuh	k_nvfp4_w4a16_warp_f32	256	256	literal	grid	0
 internal/compute/cuda/paged_attention_vllm.cuh	fak_paged_kv_copy_blocks_kernel	256	256	literal	planes	0
 internal/compute/cuda/paged_attention_vllm.cuh	fak_vllm_pa::paged_gather_rows_kernel	threads	0	runtime	tokens	0
+internal/compute/cuda/paged_attention_vllm.cuh	fak_vllm_pa::paged_rebuild_block_table_kernel	256	256	literal	blocks	0
 internal/compute/cuda/paged_attention_vllm.cuh	fak_vllm_pa::paged_store_int_kernel	1	1	literal	1	0
 internal/compute/cuda/paged_attention_vllm.cuh	fak_vllm_pa::reshape_and_cache_pages_kernel	threads	0	runtime	tokens	0
 internal/compute/cuda/paged_attention_vllm.cuh	fak_vllm_pa::reshape_and_cache_run_kernel	threads	0	runtime	tokens	0
