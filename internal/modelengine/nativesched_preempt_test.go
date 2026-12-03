@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"reflect"
 	"strings"
@@ -1061,8 +1062,8 @@ func TestNativePreemptSpillsBeforeDropWhenTierPriced(t *testing.T) {
 		MaxBlocks:              1,
 		BlockTokens:            128,
 		DemoteBeforeDrop:       true,
-		TierRestoreCostPerByte: 0.001, // cheap tier restore
-		RecomputeCostPerToken:  1.0,   // expensive recompute
+		TierRestoreCostPerByte: 1,
+		RecomputeCostPerToken:  1 << 30,
 	})
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("demote-before-drop changed output: got %v, want %v", got, want)
@@ -1071,4 +1072,126 @@ func TestNativePreemptSpillsBeforeDropWhenTierPriced(t *testing.T) {
 		t.Fatalf("tier-priced spill: swapPreemptions=%d swapBytes=%d, want 1/>0 (must spill-before-drop)",
 			statsSpill.SwapPreemptions, statsSpill.SwapBytes)
 	}
+}
+
+// fak-test:runtime fast est=1s lane=default
+func TestNativeSwapBeatsRecomputeExactCrossover(t *testing.T) {
+	if nativeSwapBeatsRecompute(600, 6, 1, 100) {
+		t.Fatal("equal byte cost selected swap, want recompute")
+	}
+	if !nativeSwapBeatsRecompute(599, 6, 1, 100) {
+		t.Fatal("lower byte cost selected recompute, want swap")
+	}
+	for _, tc := range []struct {
+		name       string
+		tier, redo float64
+	}{
+		{name: "zero tier", tier: 0, redo: 1},
+		{name: "negative recompute", tier: 1, redo: -1},
+		{name: "nan tier", tier: math.NaN(), redo: 1},
+		{name: "infinite recompute", tier: 1, redo: math.Inf(1)},
+		{name: "cost overflow", tier: math.MaxFloat64, redo: math.MaxFloat64},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if nativeSwapBeatsRecompute(math.MaxInt, 1, tc.tier, tc.redo) {
+				t.Fatal("invalid or overflowing price selected swap")
+			}
+		})
+	}
+}
+
+// fak-test:runtime fast est=1s lane=default
+func TestNativeAdaptivePreemptionUsesExactExtentAndReplayHistory(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		factor   float64
+		wantMode NativePreemptionMode
+	}{
+		{name: "below", factor: 0.5, wantMode: NativePreemptRecompute},
+		{name: "equal", factor: 1, wantMode: NativePreemptRecompute},
+		{name: "above", factor: 2, wantMode: NativePreemptSwap},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewNativeScheduler(nativeSchedulerQwenSwapModel())
+			ln := nativeSchedulerQwenReadmitLane(t, s, []int{3, 7, 11, 5}, 2)
+			defer ln.cancel()
+			// These counters intentionally disagree with the replay slices. Pricing
+			// must use the history restore/readmit actually consumes.
+			ln.promptLen, ln.emitted = 1, 0
+			extent, err := model.KVCacheHostSwapBytes(ln.sess.Cache, 4)
+			if err != nil {
+				t.Fatal(err)
+			}
+			replay := len(ln.prompt) + len(ln.gen)
+			s.SetKVPreemptionPolicy(NativePreemptionPolicy{
+				Mode: NativePreemptRecompute, BlockTokens: 4, DemoteBeforeDrop: true,
+				TierRestoreCostPerByte: 1,
+				RecomputeCostPerToken:  tc.factor * float64(extent) / float64(replay),
+			})
+			if err := s.preemptLaneLocked(ln); err != nil {
+				t.Fatalf("preempt: %v", err)
+			}
+			if ln.preemptMode != tc.wantMode {
+				t.Fatalf("preempt mode = %v, want %v (extent=%d replay=%d)", ln.preemptMode, tc.wantMode, extent, replay)
+			}
+		})
+	}
+}
+
+// fak-test:runtime fast est=1s lane=default
+func TestNativeAdaptivePreemptionCapacityAndUnsupportedCodec(t *testing.T) {
+	t.Run("fixed capacity falls back to same-output recompute", func(t *testing.T) {
+		s := NewNativeScheduler(nativeSchedulerQwenSwapModel())
+		ln := nativeSchedulerQwenReadmitLane(t, s, []int{3, 7, 11, 5}, 2)
+		defer ln.cancel()
+		wantLogits := copyF32(ln.logits)
+		extent, err := model.KVCacheHostSwapBytes(ln.sess.Cache, 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.SetKVPreemptionPolicy(NativePreemptionPolicy{
+			Mode: NativePreemptRecompute, MaxBlocks: 128, BlockTokens: 4,
+			DemoteBeforeDrop: true, TierRestoreCostPerByte: 1, RecomputeCostPerToken: 1 << 30,
+		})
+		if err := s.SetKVHostSwapByteLimit(int64(extent - 1)); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.preemptLaneLocked(ln); err != nil {
+			t.Fatal(err)
+		}
+		if ln.preemptMode != NativePreemptRecompute || ln.hostKV != nil || s.KVPreemptionStats().HostSwapRefusals != 1 {
+			t.Fatalf("capacity fallback mode=%v host bytes=%d refusals=%d", ln.preemptMode, len(ln.hostKV), s.KVPreemptionStats().HostSwapRefusals)
+		}
+		s.readmitPreemptedLocked()
+		if ln.sess == nil || !reflect.DeepEqual(ln.logits, wantLogits) {
+			t.Fatal("capacity fallback did not reproduce the preempted continuation")
+		}
+		next := argmax(ln.logits)
+		control := s.m.NewSession()
+		defer control.Close()
+		history := append(append([]int(nil), ln.prompt...), ln.gen...)
+		controlLogits := control.Prefill(history)
+		if next != argmax(controlLogits) || !reflect.DeepEqual(ln.sess.Step(next), control.Step(next)) {
+			t.Fatal("capacity fallback continuation diverged from a fresh replay")
+		}
+	})
+
+	t.Run("unsupported codec keeps recompute", func(t *testing.T) {
+		s := NewNativeScheduler(nativeSchedulerQwenSwapModel())
+		ln := nativeSchedulerQwenReadmitLane(t, s, []int{3, 7, 11, 5}, 2)
+		defer ln.cancel()
+		cfg := SyntheticConfig()
+		cfg.ModelType = "deepseek2"
+		ln.sess.Cache = model.NewKVCache(cfg)
+		s.SetKVPreemptionPolicy(NativePreemptionPolicy{
+			Mode: NativePreemptRecompute, BlockTokens: 4, DemoteBeforeDrop: true,
+			TierRestoreCostPerByte: 1, RecomputeCostPerToken: 1 << 30,
+		})
+		if err := s.preemptLaneLocked(ln); err != nil {
+			t.Fatalf("preempt: %v", err)
+		}
+		if ln.preemptMode != NativePreemptRecompute || ln.hostKV != nil {
+			t.Fatalf("unsupported codec mode=%v host bytes=%d, want recompute/0", ln.preemptMode, len(ln.hostKV))
+		}
+	})
 }

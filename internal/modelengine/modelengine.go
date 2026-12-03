@@ -546,7 +546,11 @@ type NativeKVEnvError struct {
 }
 
 func (e *NativeKVEnvError) Error() string {
-	return fmt.Sprintf("%v: %s=%q (want a non-negative integer; ignored, %s)", ErrNativeKVEnvInvalid, e.Name, e.Value, nativeKVEnvFallback(e.Name))
+	want := "a non-negative integer"
+	if e.Name == "FAK_NATIVE_KV_PREEMPT_MODE" {
+		want = "recompute-or-swap:<positive finite bytes-per-token>"
+	}
+	return fmt.Sprintf("%v: %s=%q (want %s; ignored, %s)", ErrNativeKVEnvInvalid, e.Name, e.Value, want, nativeKVEnvFallback(e.Name))
 }
 
 func (e *NativeKVEnvError) Unwrap() error { return ErrNativeKVEnvInvalid }
@@ -557,6 +561,8 @@ func nativeKVEnvFallback(name string) string {
 		return "KV preemption stays off"
 	case "FAK_NATIVE_KV_BLOCK_TOKENS":
 		return fmt.Sprintf("blocks stay %d tokens", nativeKVDefaultBlockTokens)
+	case "FAK_NATIVE_KV_PREEMPT_MODE":
+		return "recompute is selected"
 	}
 	return "default kept"
 }
@@ -586,7 +592,7 @@ func nativeKVEnvCount(name, raw string) (int, error) {
 
 func nativePreemptionPolicyFromEnvChecked(probe func() (uint64, bool), kvBytesPerToken uint64) (NativePreemptionPolicy, error) {
 	p := NativePreemptionPolicy{Mode: NativePreemptSwap}
-	var blockErr, maxErr error
+	var blockErr, maxErr, modeErr error
 	p.BlockTokens, blockErr = nativeKVEnvCount("FAK_NATIVE_KV_BLOCK_TOKENS", os.Getenv("FAK_NATIVE_KV_BLOCK_TOKENS"))
 	rawMax := os.Getenv("FAK_NATIVE_KV_MAX_BLOCKS")
 	p.MaxBlocks, maxErr = nativeKVEnvCount("FAK_NATIVE_KV_MAX_BLOCKS", rawMax)
@@ -601,11 +607,28 @@ func nativePreemptionPolicyFromEnvChecked(probe func() (uint64, bool), kvBytesPe
 			}
 		}
 	}
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("FAK_NATIVE_KV_PREEMPT_MODE"))) {
+	rawMode := os.Getenv("FAK_NATIVE_KV_PREEMPT_MODE")
+	mode := strings.ToLower(strings.TrimSpace(rawMode))
+	switch mode {
 	case "", "swap", "swap-to-host":
 		p.Mode = NativePreemptSwap
 	case "recompute":
 		p.Mode = NativePreemptRecompute
+	default:
+		if strings.HasPrefix(mode, "recompute-or-swap") {
+			// The threshold is the maximum exact serialized bytes acceptable per
+			// token that recompute would replay. One byte-cost unit makes the
+			// policy's comparison read directly in bytes/token.
+			p.Mode = NativePreemptRecompute
+			v, err := strconv.ParseFloat(strings.TrimPrefix(mode, "recompute-or-swap:"), 64)
+			if !strings.HasPrefix(mode, "recompute-or-swap:") || err != nil || !nativePositiveFinite(v) {
+				modeErr = &NativeKVEnvError{Name: "FAK_NATIVE_KV_PREEMPT_MODE", Value: rawMode}
+				break
+			}
+			p.DemoteBeforeDrop = true
+			p.TierRestoreCostPerByte = 1
+			p.RecomputeCostPerToken = v
+		}
 	}
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("FAK_NATIVE_KV_VICTIM_RULE"))) {
 	case "", "most-recent", "newest":
@@ -615,7 +638,7 @@ func nativePreemptionPolicyFromEnvChecked(probe func() (uint64, bool), kvBytesPe
 	case "lowest-priority", "priority":
 		p.VictimRule = NativePreemptVictimLowestPriority
 	}
-	return p, errors.Join(blockErr, maxErr)
+	return p, errors.Join(blockErr, maxErr, modeErr)
 }
 
 // buildPrompt turns a tool name + argument bytes into a bounded prompt of token ids,

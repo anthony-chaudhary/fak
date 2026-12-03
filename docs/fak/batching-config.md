@@ -119,7 +119,7 @@ sources in [`docs/model-engine-env.md`](../model-engine-env.md); the batching-re
 | `FAK_NATIVE_MAX_RUNNING` | unset (unbounded) | Caps the registered `inkernel` native scheduler's running set; extra admitted requests wait FIFO and join between decode steps. |
 | `FAK_NATIVE_KV_MAX_BLOCKS` | unset (off) | Enables the native scheduler's KV pressure path and sets the live paged-KV block budget. |
 | `FAK_NATIVE_KV_BLOCK_TOKENS` | `16` | Tokens per block for the scheduler's KV budget estimator and swap pool. |
-| `FAK_NATIVE_KV_PREEMPT_MODE` | `swap` | Selects scheduler preemption recovery: `swap`/`swap-to-host` or `recompute`. |
+| `FAK_NATIVE_KV_PREEMPT_MODE` | `swap` | Select `swap`/`swap-to-host`, `recompute`, or `recompute-or-swap:<bytes-per-token>` for measured host retention. See the [native scheduler settings](../model-engine-env.md). |
 | `FAK_NATIVE_KV_VICTIM_RULE` | `most-recent` | Selects the native KV-pressure victim rule; `cost-aware`/`kvbm` uses KVBM reuse and TTL-bounded pin hints, exposes candidate/active-pin/expired-pin/victim-cost metrics, and also drives planner radix eviction under `FAK_INKERNEL_RADIX_BUDGET`. |
 | `FAK_QPROFILE` | off | Print coarse phase timing (quantize / GEMM / attention) for batched-Q and Metal prefill. |
 

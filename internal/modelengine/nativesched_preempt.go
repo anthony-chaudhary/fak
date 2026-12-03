@@ -660,17 +660,45 @@ func blocksFromStats(stats compute.KVSpanStats, blockTokens int) int {
 	return (stats.Tokens + blockTokens - 1) / blockTokens
 }
 
+// nativeSwapBeatsRecompute compares the exact serialized CPU-swap extent with
+// the work the recompute arm would actually replay. Comparing per replay token
+// avoids overflowing a total-cost multiplication. Unknown, empty, non-finite,
+// or non-positive inputs keep recompute; equality also keeps recompute.
+func nativeSwapBeatsRecompute(serializedBytes, replayTokens int, tierRestoreCostPerByte, recomputeCostPerToken float64) bool {
+	if serializedBytes < 0 || replayTokens <= 0 ||
+		!nativePositiveFinite(tierRestoreCostPerByte) || !nativePositiveFinite(recomputeCostPerToken) {
+		return false
+	}
+	restoreCostPerToken := float64(serializedBytes) / float64(replayTokens) * tierRestoreCostPerByte
+	return nativePositiveFinite(restoreCostPerToken) && restoreCostPerToken < recomputeCostPerToken
+}
+
+func nativePositiveFinite(v float64) bool {
+	return v > 0 && !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
 func (s *NativeScheduler) preemptLaneLocked(ln *schedLane) error {
 	mode := s.preemption.Mode
-	if s.preemption.DemoteBeforeDrop && s.preemption.TierRestoreCostPerByte > 0 && s.preemption.RecomputeCostPerToken > 0 {
-		tokens := ln.promptLen + ln.emitted
-		if ln.sess != nil && ln.sess.Cache != nil && ln.sess.Cache.Len() > tokens {
-			tokens = ln.sess.Cache.Len()
+	adaptive := mode == NativePreemptRecompute && s.preemption.DemoteBeforeDrop && s.preemption.GPUDirectSwapper == nil &&
+		nativePositiveFinite(s.preemption.TierRestoreCostPerByte) && nativePositiveFinite(s.preemption.RecomputeCostPerToken)
+	boundedHostSwap := s.preemption.GPUDirectSwapper == nil && s.hostSwapLimitBytes > 0 && (mode == NativePreemptSwap || adaptive)
+	hostExtent := 0
+	var hostExtentErr error
+	if adaptive || boundedHostSwap {
+		if ln == nil || ln.sess == nil || ln.sess.Cache == nil {
+			hostExtentErr = fmt.Errorf("modelengine: cannot size preempt lane without resident KV")
+		} else {
+			hostExtent, hostExtentErr = model.KVCacheHostSwapBytes(ln.sess.Cache, s.blockTokensLocked())
 		}
-		bytes := int64(tokens * 4)
-		recomputeCost := float64(tokens) * s.preemption.RecomputeCostPerToken
-		restoreCost := float64(bytes) * s.preemption.TierRestoreCostPerByte
-		if restoreCost < recomputeCost {
+	}
+	// Adaptive policy starts from recompute. Explicit swap remains forced, and
+	// GPU Direct retains its existing descriptor path rather than being priced
+	// as the CPU host codec.
+	if adaptive && hostExtentErr == nil {
+		if nativeSwapBeatsRecompute(
+			hostExtent, len(ln.prompt)+len(ln.gen),
+			s.preemption.TierRestoreCostPerByte, s.preemption.RecomputeCostPerToken,
+		) {
 			mode = NativePreemptSwap
 		}
 	}
@@ -678,21 +706,19 @@ func (s *NativeScheduler) preemptLaneLocked(ln *schedLane) error {
 	// rule (bd5bbce6e45e09dbd07ac3e8c394626c059078f7, Apache-2.0).
 	// The existing scheduler mutex is the synchronous reservation. A refused
 	// store owns nothing and leaves this resident lane intact for error retirement.
-	hostExtent := 0
-	if mode == NativePreemptSwap && s.preemption.GPUDirectSwapper == nil && s.hostSwapLimitBytes > 0 {
-		if ln.sess == nil || ln.sess.Cache == nil {
-			return fmt.Errorf("modelengine: cannot swap preempt lane without resident KV")
-		}
-		var err error
-		hostExtent, err = model.KVCacheHostSwapBytes(ln.sess.Cache, s.blockTokensLocked())
-		if err != nil {
-			return err
+	if mode == NativePreemptSwap && boundedHostSwap {
+		if hostExtentErr != nil {
+			return hostExtentErr
 		}
 		held, _ := s.hostSwapUsageLocked()
 		want := int64(hostExtent)
 		if want > s.hostSwapLimitBytes || held > s.hostSwapLimitBytes-want {
 			s.preemptStats.HostSwapRefusals++
-			return fmt.Errorf("%w: retained=%d requested=%d limit=%d", ErrNativeHostSwapCapacity, held, want, s.hostSwapLimitBytes)
+			if adaptive {
+				mode = NativePreemptRecompute
+			} else {
+				return fmt.Errorf("%w: retained=%d requested=%d limit=%d", ErrNativeHostSwapCapacity, held, want, s.hostSwapLimitBytes)
+			}
 		}
 	}
 	ln.preemptMode = mode

@@ -139,6 +139,72 @@ func TestNativeKVCapacityEnvAcceptsDocumentedValues(t *testing.T) {
 }
 
 // fak-test:runtime fast est=1s lane=default
+func TestNativeKVPreemptModeAdaptiveThreshold(t *testing.T) {
+	setNativeKVEnv(t, "7", "16")
+	t.Setenv("FAK_NATIVE_KV_PREEMPT_MODE", "recompute-or-swap:1024.5")
+	p, err := nativePreemptionPolicyFromEnvChecked(countingKVProbe(new(int)), 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Mode != NativePreemptRecompute || !p.DemoteBeforeDrop || p.TierRestoreCostPerByte != 1 || p.RecomputeCostPerToken != 1024.5 {
+		t.Fatalf("adaptive policy mode=%v demote=%t tier=%g recompute=%g", p.Mode, p.DemoteBeforeDrop, p.TierRestoreCostPerByte, p.RecomputeCostPerToken)
+	}
+
+	for _, raw := range []string{
+		"recompute-or-swap", "recompute-or-swap:", "recompute-or-swap:0",
+		"recompute-or-swap:-1", "recompute-or-swap:NaN", "recompute-or-swap:+Inf",
+		"recompute-or-swap:1e999",
+	} {
+		t.Run(raw, func(t *testing.T) {
+			t.Setenv("FAK_NATIVE_KV_PREEMPT_MODE", raw)
+			got, err := nativePreemptionPolicyFromEnvChecked(countingKVProbe(new(int)), 1024)
+			if !errors.Is(err, ErrNativeKVEnvInvalid) {
+				t.Fatalf("error = %v, want ErrNativeKVEnvInvalid", err)
+			}
+			if names := nativeKVEnvErrorNames(err); names["FAK_NATIVE_KV_PREEMPT_MODE"] != raw {
+				t.Fatalf("offending vars = %v", names)
+			}
+			if got.Mode != NativePreemptRecompute || got.DemoteBeforeDrop {
+				t.Fatalf("fallback policy mode=%v demote=%t, want recompute/false", got.Mode, got.DemoteBeforeDrop)
+			}
+		})
+	}
+}
+
+// fak-test:runtime fast est=1s lane=default
+func TestEngineKVAdaptivePreemptionEnvWiring(t *testing.T) {
+	t.Run("accepted", func(t *testing.T) {
+		setNativeKVEnv(t, "7", "16")
+		t.Setenv("FAK_NATIVE_KV_PREEMPT_MODE", "recompute-or-swap:2048")
+		e := New()
+		p := e.nativeScheduler().preemption
+		if err := e.KVPreemptionEnvErr(); err != nil {
+			t.Fatal(err)
+		}
+		if p.Mode != NativePreemptRecompute || !p.DemoteBeforeDrop || p.TierRestoreCostPerByte != 1 || p.RecomputeCostPerToken != 2048 {
+			t.Fatalf("engine policy mode=%v demote=%t tier=%g recompute=%g", p.Mode, p.DemoteBeforeDrop, p.TierRestoreCostPerByte, p.RecomputeCostPerToken)
+		}
+	})
+
+	t.Run("malformed is visible and safe", func(t *testing.T) {
+		setNativeKVEnv(t, "7", "16")
+		t.Setenv("FAK_NATIVE_KV_PREEMPT_MODE", "recompute-or-swap:NaN")
+		e := New()
+		err := e.KVPreemptionEnvErr()
+		if !errors.Is(err, ErrNativeKVEnvInvalid) {
+			t.Fatalf("KVPreemptionEnvErr = %v, want ErrNativeKVEnvInvalid", err)
+		}
+		if names := nativeKVEnvErrorNames(err); names["FAK_NATIVE_KV_PREEMPT_MODE"] != "recompute-or-swap:NaN" {
+			t.Fatalf("offending vars = %v", names)
+		}
+		p := e.nativeScheduler().preemption
+		if p.Mode != NativePreemptRecompute || p.DemoteBeforeDrop {
+			t.Fatalf("fallback policy mode=%v demote=%t, want recompute/false", p.Mode, p.DemoteBeforeDrop)
+		}
+	})
+}
+
+// fak-test:runtime fast est=1s lane=default
 func TestEngineKVPreemptionEnvErrSurfacesMalformedCapacity(t *testing.T) {
 	const maxName, blockName = "FAK_NATIVE_KV_MAX_BLOCKS", "FAK_NATIVE_KV_BLOCK_TOKENS"
 	cases := []struct {
