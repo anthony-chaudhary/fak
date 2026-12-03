@@ -53,18 +53,19 @@ func DefaultTaskProfiles() map[TaskCategory]TaskProfile {
 
 // SweepConfig specifies parameters for the MTP speculative tuning sweep.
 type SweepConfig struct {
-	KMin               int            `json:"k_min"`
-	KMax               int            `json:"k_max"`
-	PMin               float64        `json:"p_min"`
-	PMax               float64        `json:"p_max"`
-	PStep              float64        `json:"p_step"`
-	Tasks              []TaskCategory `json:"tasks"`
-	BusBandwidthGBs    float64        `json:"bus_bandwidth_gbs"`     // e.g. 200.0 GB/s on 256-bit LPDDR5X
-	ModelWeightGB      float64        `json:"model_weight_gb"`       // e.g. 13.55 GB for Qwen 3.8 27B ROCmFP4
-	MTPHeadWeightGB    float64        `json:"mtp_head_weight_gb"`    // e.g. 0.45 GB
-	KVTrafficPerTokGB  float64        `json:"kv_traffic_per_tok_gb"` // e.g. 0.08 GB
-	BaseComputeMs      float64        `json:"base_compute_ms"`       // e.g. 4.0 ms
-	DraftStepComputeMs float64        `json:"draft_step_compute_ms"` // e.g. 1.5 ms
+	KMin               int              `json:"k_min"`
+	KMax               int              `json:"k_max"`
+	PMin               float64          `json:"p_min"`
+	PMax               float64          `json:"p_max"`
+	PStep              float64          `json:"p_step"`
+	Tasks              []TaskCategory   `json:"tasks"`
+	BusBandwidthGBs    float64          `json:"bus_bandwidth_gbs"`     // e.g. 200.0 GB/s on 256-bit LPDDR5X
+	ModelWeightGB      float64          `json:"model_weight_gb"`       // e.g. 13.55 GB for Qwen 3.8 27B ROCmFP4
+	MTPHeadWeightGB    float64          `json:"mtp_head_weight_gb"`    // e.g. 0.45 GB
+	KVTrafficPerTokGB  float64          `json:"kv_traffic_per_tok_gb"` // e.g. 0.08 GB
+	BaseComputeMs      float64          `json:"base_compute_ms"`       // e.g. 4.0 ms
+	DraftStepComputeMs float64          `json:"draft_step_compute_ms"` // e.g. 1.5 ms
+	VerifyCostTable    *VerifyCostTable `json:"verify_cost_table,omitempty"`
 }
 
 // DefaultSweepConfig returns standard configuration for sweeping K=1..8 and P=0.0..1.0.
@@ -203,8 +204,14 @@ func SimulateMTPStep(task TaskCategory, k int, p float64, cfg SweepConfig) Measu
 	// Memory bus streaming time (seconds)
 	tBusSec := totalMemoryGB / cfg.BusBandwidthGBs
 
-	// Compute time (seconds)
-	tComputeSec := (cfg.BaseComputeMs + float64(k)*cfg.DraftStepComputeMs) / 1000.0
+	// Compute time (seconds): prefer measured verify cost(M=k+1) when available.
+	tComputeMs := cfg.BaseComputeMs + float64(k)*cfg.DraftStepComputeMs
+	if cfg.VerifyCostTable != nil {
+		if measuredMs, ok := cfg.VerifyCostTable.LookupCostMs(k + 1); ok {
+			tComputeMs = measuredMs
+		}
+	}
+	tComputeSec := tComputeMs / 1000.0
 
 	// Step latency (seconds and ms)
 	tStepSec := tBusSec + tComputeSec
