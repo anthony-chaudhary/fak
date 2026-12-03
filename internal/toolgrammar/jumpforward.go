@@ -131,13 +131,14 @@ type JumpForwardState struct {
 	usedExtra    []bool
 
 	// Sub-cursors for literal matching & scalar/string parsing.
-	litCursor int
-	escaped   bool
-	pendingLT bool
-	numHasDot bool
-	numDigits int
-	valBuf    []byte
-	draftBuf  []byte
+	litCursor       int
+	escaped         bool
+	pendingLT       bool
+	pendingBPESpace bool
+	numHasDot       bool
+	numDigits       int
+	valBuf          []byte
+	draftBuf        []byte
 }
 
 // NewJumpForwardState initializes a JumpForwardState at the start of a compiled DialectJSON or DialectDSML tool grammar.
@@ -502,10 +503,17 @@ func (s *JumpForwardState) envelopeStepLiteral() string {
 }
 
 func (s *JumpForwardState) stepByte(b byte) error {
+	if s.pendingBPESpace {
+		if b == BPESpaceBytes[1] {
+			s.pendingBPESpace = false
+			return nil
+		}
+		return ErrGrammarMismatch
+	}
 	switch s.phase {
 	case jfPhaseEnvelope:
 		lit := s.envelopeStepLiteral()
-		if s.litCursor == 0 && isJSONWS(b) {
+		if s.litCursor == 0 && s.consumeWSStart(b) {
 			return nil
 		}
 		if s.litCursor < len(lit) && b == lit[s.litCursor] {
@@ -522,7 +530,7 @@ func (s *JumpForwardState) stepByte(b byte) error {
 		return ErrGrammarMismatch
 
 	case jfPhaseArgsOpen:
-		if isJSONWS(b) {
+		if s.consumeWSStart(b) {
 			return nil
 		}
 		if b != '{' {
@@ -547,7 +555,7 @@ func (s *JumpForwardState) stepByte(b byte) error {
 		return nil
 
 	case jfPhaseDiscKey:
-		if s.litCursor == 0 && isJSONWS(b) {
+		if s.litCursor == 0 && s.consumeWSStart(b) {
 			return nil
 		}
 		lit := appendJSONQuoted(nil, s.grammar.Discriminator)
@@ -562,7 +570,7 @@ func (s *JumpForwardState) stepByte(b byte) error {
 		return ErrGrammarMismatch
 
 	case jfPhaseDiscColon:
-		if isJSONWS(b) {
+		if s.consumeWSStart(b) {
 			return nil
 		}
 		if b != ':' {
@@ -572,7 +580,7 @@ func (s *JumpForwardState) stepByte(b byte) error {
 		return nil
 
 	case jfPhaseDiscValOpen:
-		if isJSONWS(b) {
+		if s.consumeWSStart(b) {
 			return nil
 		}
 		if b != '"' {
@@ -616,7 +624,7 @@ func (s *JumpForwardState) stepByte(b byte) error {
 		return nil
 
 	case jfPhaseParamKey:
-		if s.litCursor == 0 && isJSONWS(b) {
+		if s.litCursor == 0 && s.consumeWSStart(b) {
 			return nil
 		}
 		if p, ok := s.currentParam(); ok && p.Required {
@@ -690,7 +698,7 @@ func (s *JumpForwardState) stepByte(b byte) error {
 		return nil
 
 	case jfPhaseParamColon:
-		if isJSONWS(b) {
+		if s.consumeWSStart(b) {
 			return nil
 		}
 		if b != ':' {
@@ -706,7 +714,7 @@ func (s *JumpForwardState) stepByte(b byte) error {
 			return ErrGrammarMismatch
 		}
 		if p.ConstValue != "" {
-			if s.litCursor == 0 && isJSONWS(b) {
+			if s.litCursor == 0 && s.consumeWSStart(b) {
 				return nil
 			}
 			lit := appendJSONQuoted(nil, p.ConstValue)
@@ -720,7 +728,7 @@ func (s *JumpForwardState) stepByte(b byte) error {
 			}
 			return ErrGrammarMismatch
 		}
-		if isJSONWS(b) {
+		if s.consumeWSStart(b) {
 			return nil
 		}
 		switch p.Type {
@@ -773,7 +781,7 @@ func (s *JumpForwardState) stepByte(b byte) error {
 			s.numDigits++
 			return nil
 		}
-		if s.numDigits > 0 && (isJSONWS(b) || b == ',' || b == '}') {
+		if s.numDigits > 0 && (s.isJSONWSByte(b) || b == ',' || b == '}') {
 			s.valBuf = s.valBuf[:0]
 			s.finishCurrentParam()
 			return s.stepByte(b)
@@ -794,7 +802,7 @@ func (s *JumpForwardState) stepByte(b byte) error {
 			s.numDigits = 0 // require at least 1 digit after '.'
 			return nil
 		}
-		if s.numDigits > 0 && (isJSONWS(b) || b == ',' || b == '}') {
+		if s.numDigits > 0 && (s.isJSONWSByte(b) || b == ',' || b == '}') {
 			s.valBuf = s.valBuf[:0]
 			s.finishCurrentParam()
 			return s.stepByte(b)
@@ -815,7 +823,7 @@ func (s *JumpForwardState) stepByte(b byte) error {
 		return ErrGrammarMismatch
 
 	case jfPhaseAfterParam:
-		if isJSONWS(b) {
+		if s.consumeWSStart(b) {
 			return nil
 		}
 		if s.stepIdx == 1 {
@@ -860,7 +868,7 @@ func (s *JumpForwardState) stepByte(b byte) error {
 		return ErrGrammarMismatch
 
 	case jfPhaseArgsClose:
-		if isJSONWS(b) {
+		if s.consumeWSStart(b) {
 			return nil
 		}
 		if b != '}' {
@@ -870,7 +878,7 @@ func (s *JumpForwardState) stepByte(b byte) error {
 		return nil
 
 	case jfPhaseOuterClose:
-		if isJSONWS(b) {
+		if s.consumeWSStart(b) {
 			return nil
 		}
 		if b != '}' {
@@ -880,14 +888,14 @@ func (s *JumpForwardState) stepByte(b byte) error {
 		return nil
 
 	case jfPhaseDone:
-		if isJSONWS(b) {
+		if s.consumeWSStart(b) {
 			return nil
 		}
 		return ErrGrammarMismatch
 
 	case jfPhaseDSMLEnvelope:
 		lit := "<function=" + s.grammar.ToolName + ">"
-		if s.litCursor == 0 && isJSONWS(b) {
+		if s.litCursor == 0 && s.consumeWSStart(b) {
 			return nil
 		}
 		if s.litCursor < len(lit) && b == lit[s.litCursor] {
@@ -914,7 +922,7 @@ func (s *JumpForwardState) stepByte(b byte) error {
 		return ErrGrammarMismatch
 
 	case jfPhaseDSMLDiscOpen:
-		if s.litCursor == 0 && isJSONWS(b) {
+		if s.litCursor == 0 && s.consumeWSStart(b) {
 			return nil
 		}
 		lit := "<parameter=" + s.grammar.Discriminator + ">"
@@ -962,7 +970,7 @@ func (s *JumpForwardState) stepByte(b byte) error {
 		return nil
 
 	case jfPhaseDSMLParamOpen:
-		if s.litCursor == 0 && isJSONWS(b) {
+		if s.litCursor == 0 && s.consumeWSStart(b) {
 			return nil
 		}
 		if p, ok := s.currentParam(); ok && p.Required {
@@ -1151,7 +1159,7 @@ func (s *JumpForwardState) stepByte(b byte) error {
 		return ErrGrammarMismatch
 
 	case jfPhaseDSMLAfterParam:
-		if isJSONWS(b) {
+		if s.consumeWSStart(b) {
 			return nil
 		}
 		if optCnt, _ := s.remainingOptionalCount(); optCnt > 0 {
@@ -1183,7 +1191,7 @@ func (s *JumpForwardState) stepByte(b byte) error {
 		return ErrGrammarMismatch
 
 	case jfPhaseDSMLClose:
-		if s.litCursor == 0 && isJSONWS(b) {
+		if s.litCursor == 0 && s.consumeWSStart(b) {
 			return nil
 		}
 		const fnClose = "</function>"
@@ -1234,6 +1242,24 @@ func (s *JumpForwardState) advancePastArgsClose() {
 	} else {
 		s.phase = jfPhaseDone
 	}
+}
+
+func (s *JumpForwardState) isJSONWSByte(b byte) bool {
+	if s.consumeWSStart(b) {
+		return true
+	}
+	return s.grammar != nil && s.grammar.VocabType == VocabTypeByteLevel && b == BPESpaceBytes[0]
+}
+
+func (s *JumpForwardState) consumeWSStart(b byte) bool {
+	if isJSONWS(b) {
+		return true
+	}
+	if s.grammar != nil && s.grammar.VocabType == VocabTypeByteLevel && b == BPESpaceBytes[0] {
+		s.pendingBPESpace = true
+		return true
+	}
+	return false
 }
 
 func isJSONWS(b byte) bool {

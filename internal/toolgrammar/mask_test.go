@@ -486,3 +486,40 @@ func TestMaskCacheConcurrentMaskLogits(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestMaskByteLevelBPESpace(t *testing.T) {
+	schema := []byte(`{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}`)
+	tokens := append(buildMaskTestTokens(),
+		VocabToken{ID: int32(len(buildMaskTestTokens())), Text: "\xc4\xa0"},
+		VocabToken{ID: int32(len(buildMaskTestTokens()) + 1), Text: "\xc4\xa0{"},
+		VocabToken{ID: int32(len(buildMaskTestTokens()) + 2), Text: "\xc4"},
+		VocabToken{ID: int32(len(buildMaskTestTokens()) + 3), Text: "\xc4x"},
+	)
+	mc := NewMaskCache(tokens)
+
+	cgByte, err := Compile(schema, GrammarOptions{ToolName: "read_file", Dialect: DialectJSON, VocabType: VocabTypeByteLevel})
+	if err != nil {
+		t.Fatalf("Compile ByteLevel: %v", err)
+	}
+	stByte, err := NewJumpForwardState(cgByte)
+	if err != nil {
+		t.Fatalf("NewJumpForwardState ByteLevel: %v", err)
+	}
+	assertMaskParity(t, stByte, mc, tokens,
+		[]string{"\xc4\xa0", "\xc4\xa0{", "{", " "},
+		[]string{"\xc4", "\xc4x", "a", "}"},
+	)
+
+	cgStd, err := Compile(schema, GrammarOptions{ToolName: "read_file", Dialect: DialectJSON, VocabType: VocabTypeStandard})
+	if err != nil {
+		t.Fatalf("Compile Standard: %v", err)
+	}
+	stStd, err := NewJumpForwardState(cgStd)
+	if err != nil {
+		t.Fatalf("NewJumpForwardState Standard: %v", err)
+	}
+	assertMaskParity(t, stStd, mc, tokens,
+		[]string{"{", " "},
+		[]string{"\xc4\xa0", "\xc4\xa0{", "\xc4", "\xc4x", "a"},
+	)
+}

@@ -33,11 +33,14 @@ func (s *JumpForwardState) hasNextOptionalAfterCurrent() bool {
 	return false
 }
 
-func setJSONWSBytes(allowed *[256]bool) {
+func (s *JumpForwardState) setJSONWSBytes(allowed *[256]bool) {
 	allowed[' '] = true
 	allowed['\t'] = true
 	allowed['\n'] = true
 	allowed['\r'] = true
+	if s != nil && s.grammar != nil && s.grammar.VocabType == VocabTypeByteLevel {
+		allowed[BPESpaceBytes[0]] = true
+	}
 }
 
 func bytesHasPrefixString(s string, prefix []byte) bool {
@@ -160,24 +163,28 @@ func (s *JumpForwardState) AllowedNextBytes() [256]bool {
 	if s == nil {
 		return allowed
 	}
+	if s.pendingBPESpace {
+		allowed[BPESpaceBytes[1]] = true
+		return allowed
+	}
 
 	switch s.phase {
 	case jfPhaseEnvelope:
 		lit := s.envelopeStepLiteral()
 		if s.litCursor == 0 {
-			setJSONWSBytes(&allowed)
+			s.setJSONWSBytes(&allowed)
 		}
 		if s.litCursor < len(lit) {
 			allowed[lit[s.litCursor]] = true
 		}
 
 	case jfPhaseArgsOpen:
-		setJSONWSBytes(&allowed)
+		s.setJSONWSBytes(&allowed)
 		allowed['{'] = true
 
 	case jfPhaseDiscKey:
 		if s.litCursor == 0 {
-			setJSONWSBytes(&allowed)
+			s.setJSONWSBytes(&allowed)
 		}
 		var tmp [64]byte
 		lit := appendJSONQuoted(tmp[:0], s.grammar.Discriminator)
@@ -186,11 +193,11 @@ func (s *JumpForwardState) AllowedNextBytes() [256]bool {
 		}
 
 	case jfPhaseDiscColon:
-		setJSONWSBytes(&allowed)
+		s.setJSONWSBytes(&allowed)
 		allowed[':'] = true
 
 	case jfPhaseDiscValOpen:
-		setJSONWSBytes(&allowed)
+		s.setJSONWSBytes(&allowed)
 		allowed['"'] = true
 
 	case jfPhaseDiscValBody:
@@ -217,7 +224,7 @@ func (s *JumpForwardState) AllowedNextBytes() [256]bool {
 
 	case jfPhaseParamKey:
 		if s.litCursor == 0 {
-			setJSONWSBytes(&allowed)
+			s.setJSONWSBytes(&allowed)
 		}
 		if p, ok := s.currentParam(); ok && p.Required {
 			var tmp [64]byte
@@ -270,7 +277,7 @@ func (s *JumpForwardState) AllowedNextBytes() [256]bool {
 		}
 
 	case jfPhaseParamColon:
-		setJSONWSBytes(&allowed)
+		s.setJSONWSBytes(&allowed)
 		allowed[':'] = true
 
 	case jfPhaseParamValStart:
@@ -280,7 +287,7 @@ func (s *JumpForwardState) AllowedNextBytes() [256]bool {
 		}
 		if p.ConstValue != "" {
 			if s.litCursor == 0 {
-				setJSONWSBytes(&allowed)
+				s.setJSONWSBytes(&allowed)
 			}
 			var tmp [64]byte
 			lit := appendJSONQuoted(tmp[:0], p.ConstValue)
@@ -289,7 +296,7 @@ func (s *JumpForwardState) AllowedNextBytes() [256]bool {
 			}
 			return allowed
 		}
-		setJSONWSBytes(&allowed)
+		s.setJSONWSBytes(&allowed)
 		switch p.Type {
 		case "integer", "number":
 			allowed['-'] = true
@@ -316,7 +323,7 @@ func (s *JumpForwardState) AllowedNextBytes() [256]bool {
 			allowed[b] = true
 		}
 		if s.numDigits > 0 {
-			setJSONWSBytes(&allowed)
+			s.setJSONWSBytes(&allowed)
 			hasReq := s.hasNextRequiredAfterCurrent()
 			hasOpt := s.hasNextOptionalAfterCurrent()
 			if hasReq || hasOpt {
@@ -338,7 +345,7 @@ func (s *JumpForwardState) AllowedNextBytes() [256]bool {
 			allowed['.'] = true
 		}
 		if s.numDigits > 0 {
-			setJSONWSBytes(&allowed)
+			s.setJSONWSBytes(&allowed)
 			hasReq := s.hasNextRequiredAfterCurrent()
 			hasOpt := s.hasNextOptionalAfterCurrent()
 			if hasReq || hasOpt {
@@ -371,7 +378,7 @@ func (s *JumpForwardState) AllowedNextBytes() [256]bool {
 		}
 
 	case jfPhaseAfterParam:
-		setJSONWSBytes(&allowed)
+		s.setJSONWSBytes(&allowed)
 		if s.stepIdx == 1 {
 			allowed['}'] = true
 			allowed['"'] = true
@@ -389,11 +396,11 @@ func (s *JumpForwardState) AllowedNextBytes() [256]bool {
 		allowed['}'] = true
 
 	case jfPhaseArgsClose, jfPhaseOuterClose:
-		setJSONWSBytes(&allowed)
+		s.setJSONWSBytes(&allowed)
 		allowed['}'] = true
 
 	case jfPhaseDone:
-		setJSONWSBytes(&allowed)
+		s.setJSONWSBytes(&allowed)
 	}
 
 	return allowed
@@ -441,7 +448,7 @@ func (s *JumpForwardState) CanAcceptText(text string) bool {
 			return false
 		}
 	}
-	return true
+	return !cp.pendingBPESpace
 }
 
 // MaskLogits masks all invalid token IDs in logits to -Inf according to the current grammar state.
