@@ -1,5 +1,10 @@
 package callavoid
 
+import (
+	"fmt"
+	"sync"
+)
+
 // classgate.go — the in-lane half of #819: a per-tool-class economics gate over
 // ProveMemo, the admission predicate the vDSO tier-2 content cache should consult before
 // it admits a tool CLASS (Read / Grep / Glob / a custom tool) into the cache.
@@ -99,4 +104,80 @@ func AdmittedClasses(in []ClassMemoInput) []string {
 		}
 	}
 	return admitted
+}
+
+// RedirectFanoutDecision is the pre-execution guard verdict for a tool class's
+// futile variant fan-out. When VariantCount exceeds MaxFanout (defaulting to
+// DefaultMaxRedirectFanout), Block is true so guard pre-execution halts the
+// loop before another model round-trip.
+type RedirectFanoutDecision struct {
+	Class           string `json:"class"`
+	VariantCount    int    `json:"variant_count"`
+	MaxFanout       int    `json:"max_fanout"`
+	Block           bool   `json:"block"`
+	SavedRoundTrips int    `json:"saved_round_trips"`
+	Reason          string `json:"reason"`
+}
+
+// GateRedirectFanout evaluates whether a tool class's futile variant fan-out
+// exceeds maxFanout (<=0 defaults to DefaultMaxRedirectFanout). Blocking at
+// guard pre-execution saves >=1 model round-trip per loop.
+func GateRedirectFanout(class string, variantCount, maxFanout int) RedirectFanoutDecision {
+	capLimit := maxFanout
+	if capLimit <= 0 {
+		capLimit = DefaultMaxRedirectFanout
+	}
+	if variantCount > capLimit {
+		return RedirectFanoutDecision{
+			Class:           class,
+			VariantCount:    variantCount,
+			MaxFanout:       capLimit,
+			Block:           true,
+			SavedRoundTrips: 1,
+			Reason:          fmt.Sprintf("futile variant fan-out %d exceeds limit %d", variantCount, capLimit),
+		}
+	}
+	return RedirectFanoutDecision{
+		Class:           class,
+		VariantCount:    variantCount,
+		MaxFanout:       capLimit,
+		Block:           false,
+		SavedRoundTrips: 0,
+		Reason:          "within redirect fan-out budget",
+	}
+}
+
+// ClassRedirectLimiter tracks repeated futile call variants per tool class during
+// guard pre-execution and blocks fan-out beyond maxFanout (DefaultMaxRedirectFanout).
+type ClassRedirectLimiter struct {
+	mu        sync.Mutex
+	maxFanout int
+	counts    map[string]int
+}
+
+// NewClassRedirectLimiter creates a thread-safe pre-execution fan-out limiter.
+// maxFanout <= 0 defaults to DefaultMaxRedirectFanout.
+func NewClassRedirectLimiter(maxFanout int) *ClassRedirectLimiter {
+	if maxFanout <= 0 {
+		maxFanout = DefaultMaxRedirectFanout
+	}
+	return &ClassRedirectLimiter{
+		maxFanout: maxFanout,
+		counts:    make(map[string]int),
+	}
+}
+
+// CheckAndRecord increments the fan-out count for (class, canonicalKey) and
+// returns a blocking RedirectFanoutDecision once the count exceeds maxFanout.
+func (g *ClassRedirectLimiter) CheckAndRecord(class, canonicalKey string) RedirectFanoutDecision {
+	if g == nil {
+		return GateRedirectFanout(class, 0, DefaultMaxRedirectFanout)
+	}
+	key := class + "\x00" + canonicalKey
+	g.mu.Lock()
+	g.counts[key]++
+	count := g.counts[key]
+	maxFanout := g.maxFanout
+	g.mu.Unlock()
+	return GateRedirectFanout(class, count, maxFanout)
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/auditreceipt"
 	"github.com/anthony-chaudhary/fak/internal/bgloop"
 	"github.com/anthony-chaudhary/fak/internal/cachemeta"
+	"github.com/anthony-chaudhary/fak/internal/callavoid"
 	"github.com/anthony-chaudhary/fak/internal/ctxmmu"
 	"github.com/anthony-chaudhary/fak/internal/enginecache"
 	"github.com/anthony-chaudhary/fak/internal/guardrsi"
@@ -399,6 +400,7 @@ type Server struct {
 	// prefixReuse attributes in-kernel prefix reuse to same- vs cross-session origin
 	// (prefix_reuse_attribution.go). Zero value is ready.
 	prefixReuse                  prefixReuseAttribution
+	redirectLimiters             atomic.Pointer[callavoid.ClassRedirectLimiter]
 	workspaceAdmissionPermissive bool
 	// workspaceAdmissionMode is the resolved gateway lease-admission posture
 	// (open|permissive|strict; zero value resolves to the open default). It
@@ -1374,4 +1376,18 @@ func (s *Server) InflightRequests() int64 {
 		return 0
 	}
 	return atomic.LoadInt64(&s.metrics.inflight)
+}
+
+func (s *Server) redirectLimiter() *callavoid.ClassRedirectLimiter {
+	if s == nil {
+		return nil
+	}
+	if g := s.redirectLimiters.Load(); g != nil {
+		return g
+	}
+	fresh := callavoid.NewClassRedirectLimiter(0)
+	if s.redirectLimiters.CompareAndSwap(nil, fresh) {
+		return fresh
+	}
+	return s.redirectLimiters.Load()
 }

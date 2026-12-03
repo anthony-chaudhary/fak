@@ -163,6 +163,18 @@ func (s *Server) adjudicateWithSeqCore(ctx context.Context, tool, rawArgs string
 		}
 	}
 	if v.Kind == abi.VerdictAllow || v.Kind == abi.VerdictTransform {
+		if gateDec := s.redirectLimiter().CheckAndRecord(tc.Tool, effectiveArgs); gateDec.Block {
+			return WireVerdict{
+				Kind:        "DENY",
+				Reason:      abi.ReasonName(abi.ReasonPolicyBlock),
+				By:          "adjudicator",
+				Disposition: "TERMINAL",
+				Detail: map[string]string{
+					"class":  gateDec.Class,
+					"reason": gateDec.Reason,
+				},
+			}, "", nil
+		}
 		if leaseVerdict, refused := s.adjudicateLeaseAdmission(ctx, tc.Tool, effectiveArgs, readOnly); refused {
 			if operatorApprovedLeaseOverride(v, &wv, leaseVerdict) {
 				return wv, repaired, nil
