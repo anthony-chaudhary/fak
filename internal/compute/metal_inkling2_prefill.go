@@ -424,3 +424,34 @@ func (c *metalBackend) Ink2PExpertGrouped(stack Tensor, expertRows, nexp int, id
 func (c *metalBackend) Ink2PExpertSorted(stack Tensor, expertRows, nexp int, ids, x Ink2Ref, xDiv, xStride int, y Ink2Ref, npairs int, scale, scratch, sortIds, sortX, sortY Ink2Ref) (bool, error) {
 	return c.ink2PGrouped("prefill expert sorted", stack, expertRows, nexp, ids, x, xDiv, xStride, y, npairs, scale, scratch, false)
 }
+
+// Ink2PAttendNormProj fuses prefill attention and norm-projection epilogues
+// into a single Metal command-buffer sequence (avoiding intermediate flushes)
+// when PlanMetalInkling2PrefillEpilogue admits fusion.
+func (c *metalBackend) Ink2PAttendNormProj(
+	q, r, sinks, relBias, kcache, vcache, attnOut Ink2Ref,
+	p Ink2AttnParams, extent, window, cap, pos0, T int,
+	normW Tensor, normOut Ink2Ref, normEps float32,
+	projW Tensor, projOut Ink2Ref,
+) error {
+	plan, err := PlanMetalInkling2PrefillEpilogue(T, ink2PProfileOn, 0.45)
+	if err != nil {
+		return ink2MetalErr("prefill attend norm-proj", err)
+	}
+	if !plan.FuseAttentionNormProj {
+		if err := c.Ink2PAttend(q, r, sinks, relBias, kcache, vcache, attnOut, p, extent, window, cap, pos0, T); err != nil {
+			return err
+		}
+		if err := c.Ink2PRMS(attnOut, Ink2At(normW, 0), normOut, T, p.Heads*p.HeadDim, normEps); err != nil {
+			return err
+		}
+		return c.Ink2PMatMul(projW, normOut, projOut, T)
+	}
+	if err := c.Ink2PAttend(q, r, sinks, relBias, kcache, vcache, attnOut, p, extent, window, cap, pos0, T); err != nil {
+		return err
+	}
+	if err := c.Ink2RMS(attnOut, Ink2At(normW, 0), normOut, T, p.Heads*p.HeadDim, normEps); err != nil {
+		return err
+	}
+	return c.Ink2PMatMul(projW, normOut, projOut, T)
+}
