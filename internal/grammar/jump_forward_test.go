@@ -56,3 +56,45 @@ func TestMatcherFindJumpForwardTokens(t *testing.T) {
 		t.Fatalf("committing forced tokens: %v", err)
 	}
 }
+
+// fak-test:runtime fast est=5ms lane=default
+func TestJSONSchemaMaskFindJumpForwardTokens(t *testing.T) {
+	pieces := []string{
+		`{"color":"`,
+		`r`, `e`, `d`, `b`, `l`, `u`,
+		`"}`,
+	}
+	dec := make(byteTokenDecoder, len(pieces))
+	for i := range pieces {
+		dec[i] = []byte(pieces[i])
+	}
+	mask, err := CompileJSONSchema(
+		[]byte(`{"type":"object","properties":{"color":{"type":"string","enum":["red","blue"]}},"required":["color"]}`),
+		dec,
+		CompileOptions{EOS: -1},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Cursor forcedByte agrees on the opening literal prefix.
+	if got := mask.FindJumpForwardTokens(nil, len(dec), 0); got != nil {
+		t.Fatalf("maxTokens=0 = %v, want nil", got)
+	}
+	if got := mask.FindJumpForwardTokens(nil, len(dec), 8); !reflect.DeepEqual(got, []int{0}) {
+		t.Fatalf("jump from start = %v, want [0]", got)
+	}
+
+	// After "r", the remaining "ed\"}" tokens are forced and can be appended in one pass.
+	if got := mask.FindJumpForwardTokens([]int{0, 1}, len(dec), 8); !reflect.DeepEqual(got, []int{2, 3, 7}) {
+		t.Fatalf("jump after r = %v, want [2 3 7]", got)
+	}
+
+	// Direct cursor forcedByte matches the literal and enum-prefix states.
+	prog := mask.programs[0]
+	cur := prog.start()
+	b, ok := prog.forcedByte(&cur)
+	if !ok || b != '{' {
+		t.Fatalf("initial forcedByte = (%q, %v), want ('{', true)", b, ok)
+	}
+}

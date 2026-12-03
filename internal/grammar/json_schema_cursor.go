@@ -477,3 +477,111 @@ func (s *jsonMaskState) key() string {
 	}
 	return string(buf)
 }
+
+// forcedByte returns the unique legal next byte for c if and only if exactly
+// one byte can keep c alive and the shape is not already complete.
+func (p *jsonShapeProgram) forcedByte(c *jsonCursor) (byte, bool) {
+	if c.dead || int(c.seg) >= len(p.segs) {
+		return 0, false
+	}
+	fp := p.fields[c.seg]
+	if fp == nil {
+		lit := p.segs[c.seg].lit
+		if int(c.off) >= len(lit) {
+			return 0, false
+		}
+		return lit[c.off], true
+	}
+	if fp.kind == fieldArray {
+		return forcedArrayByte(c, c.arr, c.count, fp)
+	}
+	return forcedValueByte(c, fp)
+}
+
+func forcedValueByte(c *jsonCursor, fp *jsonFieldProgram) (byte, bool) {
+	switch fp.kind {
+	case fieldString:
+		if c.off == 0 {
+			return '"', true
+		}
+		return 0, false
+	case fieldStringEnum, fieldBool:
+		if c.hi <= c.lo {
+			return 0, false
+		}
+		off := int(c.off)
+		lo, hi := fp.cands[c.lo], fp.cands[c.hi-1]
+		if len(lo) > off && len(hi) > off && lo[off] == hi[off] {
+			return lo[off], true
+		}
+		return 0, false
+	case fieldObject:
+		return fp.object.forcedItemByte(c)
+	default:
+		return 0, false
+	}
+}
+
+func (p *jsonShapeProgram) forcedItemByte(c *jsonCursor) (byte, bool) {
+	if int(c.sub) >= len(p.segs) {
+		return 0, false
+	}
+	fp := p.fields[c.sub]
+	if fp == nil {
+		lit := p.segs[c.sub].lit
+		if int(c.off) >= len(lit) {
+			return 0, false
+		}
+		return lit[c.off], true
+	}
+	if fp.kind == fieldArray {
+		return forcedArrayByte(c, c.iarr, c.icount, fp)
+	}
+	return forcedValueByte(c, fp)
+}
+
+func forcedArrayByte(c *jsonCursor, arr int8, count int32, fp *jsonFieldProgram) (byte, bool) {
+	switch arr {
+	case arrOpen:
+		return '[', true
+	case arrFirst:
+		if fp.maxItems == 0 {
+			return ']', true
+		}
+		if fp.minItems > 0 {
+			if fp.item.kind == fieldArray {
+				return '[', true
+			}
+			var item jsonCursor
+			startValue(&item, fp.item)
+			return forcedValueByte(&item, fp.item)
+		}
+		return 0, false
+	case arrNext:
+		if fp.item.kind == fieldArray {
+			return '[', true
+		}
+		var item jsonCursor
+		startValue(&item, fp.item)
+		return forcedValueByte(&item, fp.item)
+	case arrAfter:
+		if fp.maxItems >= 0 && count >= fp.maxItems {
+			return ']', true
+		}
+		return 0, false
+	case arrItem:
+		if fp.item.kind == fieldArray {
+			return 0, false
+		}
+		return forcedValueByte(c, fp.item)
+	default:
+		return 0, false
+	}
+}
+
+// FindJumpForwardTokens returns the forced grammar-continuation token IDs from
+// history without mutating the mask, so the caller can append them and process
+// them in the same forward pass as the next sampled token.
+func (m *JSONSchemaMask) FindJumpForwardTokens(history []int, vocabSize, maxTokens int) []int {
+	return m.ForcedTokens(history, vocabSize, maxTokens)
+}
