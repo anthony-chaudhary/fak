@@ -408,3 +408,132 @@ func waitForQueue(t *testing.T, c *Coordinator, n int) {
 	}
 	t.Fatalf("timed out waiting for %d queued request(s); have %d", n, c.QueuedRequests())
 }
+
+// TestArmWaitQueueFIFOAndSingleWake pins FIFO admission order and single-waiter
+// wakeup on slot release (no thundering herd, no latecomer overtaking).
+func TestArmWaitQueueFIFOAndSingleWake(t *testing.T) {
+	c := NewCoordinator(1)
+	held := holdArm(t, c, "fifo")
+
+	type result struct {
+		lease *RequestLease
+		err   error
+	}
+	w1Ch := make(chan result, 1)
+	w2Ch := make(chan result, 1)
+
+	go func() {
+		l, err := c.AdmitWithWait(context.Background(), satReq("fifo"), "/v1/chat/completions", "w1", 2*time.Second)
+		w1Ch <- result{l, err}
+	}()
+	waitForQueue(t, c, 1)
+
+	go func() {
+		l, err := c.AdmitWithWait(context.Background(), satReq("fifo"), "/v1/chat/completions", "w2", 2*time.Second)
+		w2Ch <- result{l, err}
+	}()
+	waitForQueue(t, c, 2)
+
+	// Releasing the held slot must wake only W1 (not W2), and W1 must be admitted
+	// before W2 or any latecomer.
+	held.Done(0, nil)
+
+	var w1Res result
+	select {
+	case w1Res = <-w1Ch:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for W1 admission")
+	}
+	if w1Res.err != nil {
+		t.Fatalf("W1 err = %v, want nil", w1Res.err)
+	}
+	select {
+	case r := <-w2Ch:
+		t.Fatalf("W2 admitted while W1 still holds the slot (err=%v)", r.err)
+	default:
+	}
+
+	// A latecomer must not jump ahead of W2.
+	if _, err := c.Admit(context.Background(), satReq("fifo"), "/v1/chat/completions", "late"); !errors.Is(err, ErrArmConcurrencyExceeded) {
+		t.Fatalf("latecomer err = %v, want ErrArmConcurrencyExceeded", err)
+	}
+
+	w1Res.lease.Done(0, nil)
+	select {
+	case w2Res := <-w2Ch:
+		if w2Res.err != nil {
+			t.Fatalf("W2 err = %v, want nil", w2Res.err)
+		}
+		w2Res.lease.Done(0, nil)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for W2 admission")
+	}
+}
+
+// TestArmWaitQueueBatonPassOnCancel pins that if the front waiter is canceled
+// right as a slot frees, the next waiter is still woken and admitted.
+func TestArmWaitQueueBatonPassOnCancel(t *testing.T) {
+	c := NewCoordinator(1)
+	held := holdArm(t, c, "baton")
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	w1Done := make(chan error, 1)
+	w2Done := make(chan error, 1)
+
+	go func() {
+		_, err := c.AdmitWithWait(ctx1, satReq("baton"), "/v1/chat/completions", "w1", 2*time.Second)
+		w1Done <- err
+	}()
+	waitForQueue(t, c, 1)
+
+	go func() {
+		l, err := c.AdmitWithWait(context.Background(), satReq("baton"), "/v1/chat/completions", "w2", 2*time.Second)
+		if l != nil {
+			l.Done(0, nil)
+		}
+		w2Done <- err
+	}()
+	waitForQueue(t, c, 2)
+
+	cancel1()
+	if err := <-w1Done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("W1 err = %v, want context.Canceled", err)
+	}
+
+	held.Done(0, nil)
+	select {
+	case err := <-w2Done:
+		if err != nil {
+			t.Fatalf("W2 err = %v, want nil", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for W2 after W1 cancel")
+	}
+}
+
+// TestAdmitWithWaitCloseReturnsSentinel pins that closing the coordinator wakes
+// parked waiters and surfaces ErrCoordinatorClosed via errors.Is.
+func TestAdmitWithWaitCloseReturnsSentinel(t *testing.T) {
+	c := NewCoordinator(1)
+	held := holdArm(t, c, "close")
+	defer held.Done(0, nil)
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := c.AdmitWithWait(context.Background(), satReq("close"), "/v1/chat/completions", "w1", 5*time.Second)
+		errCh <- err
+	}()
+	waitForQueue(t, c, 1)
+
+	if err := c.Close(); err != nil {
+		t.Fatalf("Close err = %v", err)
+	}
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, ErrCoordinatorClosed) {
+			t.Fatalf("waiter err = %v, want ErrCoordinatorClosed", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for parked waiter to exit on Close")
+	}
+}

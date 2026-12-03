@@ -149,7 +149,11 @@ func (c *Coordinator) AdmitWithWait(ctx context.Context, r *http.Request, endpoi
 	var start time.Time // when this request entered the queue (for the measured wait)
 	for {
 		c.mu.Lock()
-		lease, err := c.tryAdmitLocked(origin, randomHex(8), time.Now(), endpoint, traceID)
+		var currentWaiter *armWaiter
+		if registered {
+			currentWaiter = waiter
+		}
+		lease, err := c.tryAdmitLocked(origin, randomHex(8), time.Now(), endpoint, traceID, currentWaiter)
 		if err == nil || !errors.Is(err, ErrArmConcurrencyExceeded) {
 			if registered {
 				c.removeWaiterLocked(origin.ArmID, waiter)
@@ -211,6 +215,7 @@ func (c *Coordinator) AdmitWithWait(ctx context.Context, r *http.Request, endpoi
 		case <-ctx.Done():
 			c.mu.Lock()
 			c.removeWaiterLocked(origin.ArmID, waiter)
+			c.passUnclaimedWakeLocked(origin.ArmID, waiter)
 			if arm, ok := c.arms[origin.ArmID]; ok {
 				arm.shedsTotal++
 			}
@@ -225,6 +230,7 @@ func (c *Coordinator) AdmitWithWait(ctx context.Context, r *http.Request, endpoi
 			}
 			c.mu.Lock()
 			c.removeWaiterLocked(origin.ArmID, waiter)
+			c.passUnclaimedWakeLocked(origin.ArmID, waiter)
 			if arm, ok := c.arms[origin.ArmID]; ok {
 				arm.shedsTotal++
 			}
@@ -242,15 +248,17 @@ func (c *Coordinator) admitNow(ctx context.Context, r *http.Request, endpoint st
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	return c.tryAdmitLocked(origin, randomHex(8), time.Now(), endpoint, traceID)
+	return c.tryAdmitLocked(origin, randomHex(8), time.Now(), endpoint, traceID, nil)
 }
 
 // tryAdmitLocked runs the full admission check and records the admission when
 // it passes. Callers hold c.mu. Capacity exhaustion is reported as
 // ErrArmConcurrencyExceeded so AdmitWithWait can distinguish "queue me" from
 // "refuse me"; every other error is operator state (closed, lease rules, store
-// unavailable) that waiting cannot cure.
-func (c *Coordinator) tryAdmitLocked(origin Origin, reqID string, now time.Time, endpoint, traceID string) (*RequestLease, error) {
+// unavailable) that waiting cannot cure. When waiter is non-nil, it represents
+// an already-queued admission whose FIFO position is respected alongside the
+// concurrency ceiling.
+func (c *Coordinator) tryAdmitLocked(origin Origin, reqID string, now time.Time, endpoint, traceID string, waiter *armWaiter) (*RequestLease, error) {
 	if err := c.availableLocked(); err != nil {
 		return nil, err
 	}
@@ -298,13 +306,16 @@ func (c *Coordinator) tryAdmitLocked(origin Origin, reqID string, now time.Time,
 		effectiveLimit = activeLease.Concurrency
 	}
 
-	// 5. Check concurrency limit.
-	if effectiveLimit > 0 && arm.activeRequests >= effectiveLimit {
-		return nil, &SaturationError{
-			ArmID:  origin.ArmID,
-			Active: arm.activeRequests,
-			Limit:  effectiveLimit,
-			Queued: len(arm.waiters),
+	// 5. Check concurrency limit and FIFO queue position.
+	if effectiveLimit > 0 {
+		avail := effectiveLimit - arm.activeRequests
+		if avail <= 0 || waiterPositionLocked(arm, waiter) >= avail {
+			return nil, &SaturationError{
+				ArmID:  origin.ArmID,
+				Active: arm.activeRequests,
+				Limit:  effectiveLimit,
+				Queued: len(arm.waiters),
+			}
 		}
 	}
 
@@ -356,8 +367,51 @@ func (c *Coordinator) finishRequest(reqID, armID string, tokens int, err error) 
 			arm.errorCount++
 		}
 		arm.lastSeen = time.Now()
-		c.wakeArmWaiters(armID) // a slot just freed; queued admissions re-check
+		c.wakeNextArmWaiterLocked(armID) // a single slot freed; wake the next queued waiter
 	}
+}
+
+// wakeNextArmWaiterLocked signals the earliest queued admission on armID whose
+// wakeup channel does not already hold a pending signal. Callers hold c.mu.
+func (c *Coordinator) wakeNextArmWaiterLocked(armID string) {
+	arm, ok := c.arms[armID]
+	if !ok {
+		return
+	}
+	for _, w := range arm.waiters {
+		select {
+		case w.ch <- struct{}{}:
+			return
+		default:
+			// Already has a pending wakeup signal; advance so rapid slot
+			// releases can wake multiple waiters without thundering-herd churn.
+		}
+	}
+}
+
+// passUnclaimedWakeLocked drains any pending wakeup signal on w (which just
+// gave up via cancellation or timeout without taking a slot) and passes it to
+// the next queued waiter so a freed slot is never stranded. Callers hold c.mu.
+func (c *Coordinator) passUnclaimedWakeLocked(armID string, w *armWaiter) {
+	select {
+	case <-w.ch:
+		c.wakeNextArmWaiterLocked(armID)
+	default:
+	}
+}
+
+// waiterPositionLocked returns w's 0-based index in arm.waiters, or
+// len(arm.waiters) when w is nil (a new arrival behind all queued waiters).
+func waiterPositionLocked(arm *armState, w *armWaiter) int {
+	if w == nil {
+		return len(arm.waiters)
+	}
+	for i, cand := range arm.waiters {
+		if cand == w {
+			return i
+		}
+	}
+	return len(arm.waiters)
 }
 
 // wakeArmWaiters signals every queued admission on armID to re-check. Callers
@@ -705,7 +759,7 @@ func (c *Coordinator) Close() error {
 
 func (c *Coordinator) availableLocked() error {
 	if c.closed {
-		return fmt.Errorf("researcharm: coordinator closed")
+		return ErrCoordinatorClosed
 	}
 	if c.storeErr != nil {
 		return fmt.Errorf("researcharm: lease store unavailable: %w", c.storeErr)

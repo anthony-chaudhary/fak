@@ -23,6 +23,9 @@ var (
 
 	// ErrArmNotFound is returned when an arm is not found in the registry.
 	ErrArmNotFound = errors.New("researcharm: arm not found")
+
+	// ErrCoordinatorClosed is returned when admission or lease operations target a closed coordinator.
+	ErrCoordinatorClosed = errors.New("researcharm: coordinator closed")
 )
 
 // Origin represents the caller attribution metadata derived from an HTTP request.
