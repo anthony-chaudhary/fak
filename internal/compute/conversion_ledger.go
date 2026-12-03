@@ -363,3 +363,66 @@ func PrefillBatchObserved(be Backend, args PrefillBatchArgs, ledger *ConversionL
 	metrics, merr := sess.Finish(res.Tokens, ConversionHostCounters{})
 	return res, metrics, merr
 }
+
+// DefaultW3HostConversionBudgetFraction is the hard W3 host-conversion ceiling:
+// host-side dequantization or layout transpose must not exceed 2% of wall time (tau).
+const DefaultW3HostConversionBudgetFraction = 0.02
+
+// ErrW3ConversionBudgetExceeded is returned when host-side dequant/transpose
+// overhead exceeds the W3 budget fraction of tau.
+var ErrW3ConversionBudgetExceeded = errors.New("compute: W3 host conversion overhead exceeded 2% tau budget")
+
+// W3BudgetAlarm describes a W3 host-conversion budget evaluation for one ledger row.
+type W3BudgetAlarm struct {
+	Exceeded             bool             `json:"exceeded"`
+	HostOverheadFraction float64          `json:"host_overhead_fraction"`
+	BudgetFraction       float64          `json:"budget_fraction"`
+	HostMSPerTok         float64          `json:"host_ms_per_tok"`
+	Regime               ConversionRegime `json:"regime"`
+	Reason               string           `json:"reason,omitempty"`
+}
+
+// CheckW3ConversionBudget evaluates m against maxFraction (defaulting to
+// DefaultW3HostConversionBudgetFraction = 0.02 when maxFraction <= 0).
+func CheckW3ConversionBudget(m ConversionMetrics, maxFraction float64) W3BudgetAlarm {
+	if maxFraction <= 0 {
+		maxFraction = DefaultW3HostConversionBudgetFraction
+	}
+	alarm := W3BudgetAlarm{
+		HostOverheadFraction: m.HostOverheadFraction,
+		BudgetFraction:       maxFraction,
+		HostMSPerTok:         m.HostMSPerTok,
+		Regime:               m.Meta.Regime,
+	}
+	if m.HostOverheadFraction > maxFraction {
+		alarm.Exceeded = true
+		alarm.Reason = fmt.Sprintf("host conversion overhead %.4f exceeds W3 budget %.4f of tau", m.HostOverheadFraction, maxFraction)
+	}
+	return alarm
+}
+
+// RecordGated records a conversion sample and gates it against the hard W3
+// host-conversion budget (default 2% of tau).
+func (l *ConversionLedger) RecordGated(in ConversionSampleInput, maxFraction float64) (ConversionMetrics, W3BudgetAlarm, error) {
+	m, err := l.Record(in)
+	if err != nil {
+		return m, W3BudgetAlarm{}, err
+	}
+	alarm := CheckW3ConversionBudget(m, maxFraction)
+	if alarm.Exceeded {
+		return m, alarm, fmt.Errorf("%w: %s", ErrW3ConversionBudgetExceeded, alarm.Reason)
+	}
+	return m, alarm, nil
+}
+
+// W3Alarms returns all recorded ledger entries that exceeded the W3 budget.
+func (l *ConversionLedger) W3Alarms(maxFraction float64) []W3BudgetAlarm {
+	entries := l.Entries()
+	var alarms []W3BudgetAlarm
+	for _, m := range entries {
+		if alarm := CheckW3ConversionBudget(m, maxFraction); alarm.Exceeded {
+			alarms = append(alarms, alarm)
+		}
+	}
+	return alarms
+}
