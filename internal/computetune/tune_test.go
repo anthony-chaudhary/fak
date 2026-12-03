@@ -993,3 +993,101 @@ func TestColdPassSetsAndDemandWeightedObjective(t *testing.T) {
 		t.Fatalf("CompareDemandWeighted = %d, want -1 (ConfigA)", got)
 	}
 }
+
+// fak-test:runtime fast est=5ms lane=default
+func TestManifestStoresEvidenceAndReselectsOnAlphaChange(t *testing.T) {
+	p := profile(2, 4, 8)
+	ref := fakeCandidate{id: "reference", result: func(Profile) ([]float32, error) { return []float32{1, 2}, nil }}
+	fallback := fakeCandidate{id: "fallback", result: ref.result}
+	fast := fakeCandidate{id: "fast", result: ref.result}
+	calls := 0
+	measure := func(_ context.Context, c Candidate, _ Profile) (time.Duration, error) {
+		calls++
+		if c.ID() == "fast" {
+			return 4 * time.Microsecond, nil
+		}
+		return 10 * time.Microsecond, nil
+	}
+	policy := Policy{
+		Repeats:           3,
+		Statistic:         "median",
+		TimerDomain:       "device-event",
+		FallbackCandidate: "fallback",
+		SelectionOverhead: 12 * time.Microsecond,
+		SignTestAlpha:     0.25,
+	}
+	manifest, _, err := Tune(context.Background(), []Profile{p}, []Candidate{fallback, fast}, ref, exact, measure, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := manifest.Lookup(p); got != "fast" {
+		t.Fatalf("initial Lookup = %q, want fast", got)
+	}
+	entries := manifest.Entries()
+	if len(entries) != 1 || entries[0].Evidence == nil || len(entries[0].Evidence.Candidates) != 2 {
+		t.Fatalf("expected stored evidence beside choice, got %+v", entries)
+	}
+	callsBeforeReselect := calls
+
+	// Tightening alpha below 1/Wealth demotes fast back to fallback without re-measuring.
+	strict, err := manifest.Reselect(0.01)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := strict.Lookup(p); got != "fallback" {
+		t.Fatalf("strict Reselect Lookup = %q, want fallback", got)
+	}
+	if strict.Entries()[0].BreakEvenReuse != 0 {
+		t.Fatalf("strict BreakEvenReuse = %d, want 0", strict.Entries()[0].BreakEvenReuse)
+	}
+
+	// Loosening back to 0.25 or median-only (alpha=0) restores fast without re-measuring.
+	loose, err := strict.Reselect(0.25)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := loose.Lookup(p); got != "fast" {
+		t.Fatalf("loose Reselect Lookup = %q, want fast", got)
+	}
+	medianOnly, err := strict.Reselect(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := medianOnly.Lookup(p); got != "fast" {
+		t.Fatalf("median-only Reselect Lookup = %q, want fast", got)
+	}
+	if calls != callsBeforeReselect {
+		t.Fatalf("Reselect re-measured candidates: calls %d -> %d", callsBeforeReselect, calls)
+	}
+}
+
+// fak-test:runtime fast est=5ms lane=default
+func TestVirtualFinishBudgetAllocation(t *testing.T) {
+	units := []TuningUnit{
+		{ID: "u-high-share", Effort: 0, Price: 2, Share: 4, Opportunity: 1}, // VF = (0+2)/(4*1) = 0.5
+		{ID: "u-low-share", Effort: 0, Price: 2, Share: 1, Opportunity: 1},  // VF = (0+2)/(1*1) = 2.0
+		{ID: "u-done", Effort: 0, Price: 1, Share: 10, Opportunity: 10, Done: true},
+		{ID: "u-zero-opp", Effort: 0, Price: 1, Share: 2, Opportunity: 0},
+	}
+	if idx := SelectNextTuningUnit(units); idx != 0 {
+		t.Fatalf("SelectNextTuningUnit = %d, want 0 (u-high-share)", idx)
+	}
+	if got := units[2].VirtualFinish(); !math.IsInf(got, 1) {
+		t.Fatalf("done unit VirtualFinish = %v, want +Inf", got)
+	}
+	if got := units[3].VirtualFinish(); !math.IsInf(got, 1) {
+		t.Fatalf("zero-opportunity VirtualFinish = %v, want +Inf", got)
+	}
+
+	updated, order := AllocateTuningBudget(units, 6)
+	wantOrder := []string{"u-high-share", "u-high-share", "u-high-share"}
+	if !slices.Equal(order, wantOrder) {
+		t.Fatalf("AllocateTuningBudget order = %v, want %v", order, wantOrder)
+	}
+	if updated[0].Effort != 6 {
+		t.Fatalf("updated[0].Effort = %v, want 6", updated[0].Effort)
+	}
+	if units[0].Effort != 0 {
+		t.Fatalf("AllocateTuningBudget mutated input slice")
+	}
+}

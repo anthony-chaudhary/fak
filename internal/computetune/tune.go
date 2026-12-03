@@ -443,11 +443,49 @@ type Report struct {
 	ManifestDigest string          `json:"manifest_digest"`
 }
 
+// CandidateEvidence stores the timing and paired sign-test evidence for one
+// candidate so a manifest entry can be reselected when alpha changes without
+// re-measuring.
+type CandidateEvidence struct {
+	CandidateID string          `json:"candidate_id"`
+	Correct     bool            `json:"correct"`
+	Statistic   time.Duration   `json:"statistic,omitempty"`
+	SignTest    *SignTestResult `json:"sign_test,omitempty"`
+}
+
+// EntryEvidence records the tuning evidence beside a manifest entry's choice.
+type EntryEvidence struct {
+	FallbackCandidate string              `json:"fallback_candidate"`
+	SelectionOverhead time.Duration       `json:"selection_overhead,omitempty"`
+	Candidates        []CandidateEvidence `json:"candidates"`
+}
+
+func cloneEntryEvidence(ev *EntryEvidence) *EntryEvidence {
+	if ev == nil {
+		return nil
+	}
+	cp := &EntryEvidence{
+		FallbackCandidate: ev.FallbackCandidate,
+		SelectionOverhead: ev.SelectionOverhead,
+		Candidates:        make([]CandidateEvidence, len(ev.Candidates)),
+	}
+	for i, c := range ev.Candidates {
+		cp.Candidates[i] = c
+		if c.SignTest != nil {
+			st := *c.SignTest
+			st.Ratios = slices.Clone(c.SignTest.Ratios)
+			cp.Candidates[i].SignTest = &st
+		}
+	}
+	return cp
+}
+
 // Entry is a compatibility-bound immutable selection record.
 type Entry struct {
-	Profile        Profile `json:"profile"`
-	CandidateID    string  `json:"candidate_id"`
-	BreakEvenReuse uint64  `json:"break_even_reuse_count"`
+	Profile        Profile        `json:"profile"`
+	CandidateID    string         `json:"candidate_id"`
+	BreakEvenReuse uint64         `json:"break_even_reuse_count"`
+	Evidence       *EntryEvidence `json:"evidence,omitempty"`
 }
 
 // Manifest has no mutator; NewManifest and Entries defensively copy its entries.
@@ -459,13 +497,14 @@ type Manifest struct{ entries []Entry }
 func NewManifest(entries []Entry) (Manifest, error) {
 	seen := make(map[string]bool, len(entries))
 	copyEntries := slices.Clone(entries)
-	for _, e := range copyEntries {
+	for i, e := range copyEntries {
 		if err := e.Profile.validate(); err != nil {
 			return Manifest{}, err
 		}
 		if e.CandidateID == "" || seen[e.Profile.key()] {
 			return Manifest{}, errors.New("computetune: empty candidate or duplicate profile")
 		}
+		copyEntries[i].Evidence = cloneEntryEvidence(e.Evidence)
 		seen[e.Profile.key()] = true
 	}
 	sort.Slice(copyEntries, func(i, j int) bool { return copyEntries[i].Profile.key() < copyEntries[j].Profile.key() })
@@ -473,7 +512,87 @@ func NewManifest(entries []Entry) (Manifest, error) {
 }
 
 // Entries returns a defensive copy of the manifest entries.
-func (m Manifest) Entries() []Entry { return slices.Clone(m.entries) }
+func (m Manifest) Entries() []Entry {
+	out := slices.Clone(m.entries)
+	for i := range out {
+		out[i].Evidence = cloneEntryEvidence(out[i].Evidence)
+	}
+	return out
+}
+
+// Reselect re-evaluates each entry's stored evidence at a new sign-test alpha
+// without re-measuring candidates. When alpha == 0, the fastest correct
+// candidate wins by median; when alpha > 0, challengers must satisfy the
+// anytime-valid Ville threshold at alpha / len(challengers). Entries without
+// stored evidence are preserved unchanged.
+func (m Manifest) Reselect(alpha float64) (Manifest, error) {
+	if math.IsNaN(alpha) || math.IsInf(alpha, 0) || alpha < 0 || alpha >= 1 {
+		return Manifest{}, errors.New("computetune: invalid sign-test alpha")
+	}
+	entries := m.Entries()
+	for i := range entries {
+		e := &entries[i]
+		if e.Evidence == nil {
+			continue
+		}
+		var fallback *CandidateEvidence
+		for j := range e.Evidence.Candidates {
+			if e.Evidence.Candidates[j].CandidateID == e.Evidence.FallbackCandidate {
+				fallback = &e.Evidence.Candidates[j]
+				break
+			}
+		}
+		if fallback == nil || !fallback.Correct {
+			continue
+		}
+		winner := fallback
+		if alpha == 0 {
+			for j := range e.Evidence.Candidates {
+				c := &e.Evidence.Candidates[j]
+				if c.Correct && c.Statistic > 0 && (winner.Statistic <= 0 || c.Statistic < winner.Statistic || (c.Statistic == winner.Statistic && c.CandidateID < winner.CandidateID)) {
+					winner = c
+				}
+			}
+		} else {
+			var challengers []*CandidateEvidence
+			for j := range e.Evidence.Candidates {
+				c := &e.Evidence.Candidates[j]
+				if c != fallback && c.Correct && c.Statistic > 0 && c.Statistic < fallback.Statistic {
+					challengers = append(challengers, c)
+				}
+			}
+			sort.Slice(challengers, func(a, b int) bool {
+				if challengers[a].Statistic != challengers[b].Statistic {
+					return challengers[a].Statistic < challengers[b].Statistic
+				}
+				return challengers[a].CandidateID < challengers[b].CandidateID
+			})
+			if len(challengers) > 0 {
+				share := alpha / float64(len(challengers))
+				for _, c := range challengers {
+					if c.SignTest == nil || c.SignTest.Rounds <= 0 {
+						continue
+					}
+					wealth := c.SignTest.Wealth
+					if wealth <= 0 {
+						wealth = signTestWealth(c.SignTest.Rounds, c.SignTest.Ahead)
+					}
+					if wealth*share >= 1 {
+						winner = c
+						break
+					}
+				}
+			}
+		}
+		e.CandidateID = winner.CandidateID
+		if winner.Statistic > 0 && fallback.Statistic > winner.Statistic {
+			e.BreakEvenReuse = uint64(math.Ceil(float64(e.Evidence.SelectionOverhead) / float64(fallback.Statistic-winner.Statistic)))
+		} else {
+			e.BreakEvenReuse = 0
+		}
+	}
+	return NewManifest(entries)
+}
 
 // Lookup returns the candidate ID bound to exactly this profile. It fails
 // closed: invalid or unknown profiles yield ok=false so callers fall back.
@@ -757,7 +876,26 @@ func tune(ctx context.Context, profiles []Profile, candidates []Candidate, refer
 		if winner.Statistic < fallback.Statistic {
 			pr.BreakEvenReuse = uint64(math.Ceil(float64(policy.SelectionOverhead) / float64(fallback.Statistic-winner.Statistic)))
 		}
-		entries = append(entries, Entry{Profile: profile, CandidateID: pr.SelectedID, BreakEvenReuse: pr.BreakEvenReuse})
+		ev := &EntryEvidence{
+			FallbackCandidate: policy.FallbackCandidate,
+			SelectionOverhead: policy.SelectionOverhead,
+			Candidates:        make([]CandidateEvidence, 0, len(pr.Candidates)),
+		}
+		for _, cr := range pr.Candidates {
+			var st *SignTestResult
+			if cr.SignTest != nil {
+				cp := *cr.SignTest
+				cp.Ratios = slices.Clone(cr.SignTest.Ratios)
+				st = &cp
+			}
+			ev.Candidates = append(ev.Candidates, CandidateEvidence{
+				CandidateID: cr.CandidateID,
+				Correct:     cr.Correct,
+				Statistic:   cr.Statistic,
+				SignTest:    st,
+			})
+		}
+		entries = append(entries, Entry{Profile: profile, CandidateID: pr.SelectedID, BreakEvenReuse: pr.BreakEvenReuse, Evidence: ev})
 		report.Profiles = append(report.Profiles, pr)
 	}
 	manifest, err := NewManifest(entries)
@@ -1102,4 +1240,80 @@ func CompareDemandWeighted(votes []WorkloadVote) int {
 		return 1
 	}
 	return 0
+}
+
+// TuningUnit represents one tunable unit (e.g. profile or kernel family) for
+// virtual-finish budget allocation.
+type TuningUnit struct {
+	ID          string  `json:"id"`
+	Effort      float64 `json:"effort"`
+	Price       float64 `json:"price"`
+	Share       float64 `json:"share"`
+	Opportunity float64 `json:"opportunity"`
+	Done        bool    `json:"done,omitempty"`
+}
+
+// VirtualFinish computes (effort + price) / (share * opportunity) for a
+// tuning unit. Returns +Inf if the unit is done or has non-positive share or
+// opportunity.
+func (u TuningUnit) VirtualFinish() float64 {
+	if u.Done || u.Share <= 0 || u.Opportunity <= 0 || math.IsNaN(u.Effort) || math.IsNaN(u.Price) || math.IsNaN(u.Share) || math.IsNaN(u.Opportunity) {
+		return math.Inf(1)
+	}
+	return (u.Effort + u.Price) / (u.Share * u.Opportunity)
+}
+
+// SelectNextTuningUnit returns the index of the eligible unit with the lowest
+// VirtualFinish (tie-breaking deterministically by ID), or -1 if none is
+// eligible.
+func SelectNextTuningUnit(units []TuningUnit) int {
+	bestIdx := -1
+	bestVF := math.Inf(1)
+	for i, u := range units {
+		vf := u.VirtualFinish()
+		if math.IsInf(vf, 1) {
+			continue
+		}
+		if bestIdx == -1 || vf < bestVF || (vf == bestVF && u.ID < units[bestIdx].ID) {
+			bestIdx = i
+			bestVF = vf
+		}
+	}
+	return bestIdx
+}
+
+// AllocateTuningBudget greedily assigns budget to the eligible unit with the
+// lowest VirtualFinish whose positive Price fits within the remaining budget,
+// returning the updated units and the ordered unit IDs scheduled.
+func AllocateTuningBudget(units []TuningUnit, budget float64) ([]TuningUnit, []string) {
+	out := slices.Clone(units)
+	if budget <= 0 || math.IsNaN(budget) || math.IsInf(budget, 0) {
+		return out, nil
+	}
+	remaining := budget
+	var order []string
+	for {
+		bestIdx := -1
+		bestVF := math.Inf(1)
+		for i, u := range out {
+			if u.Price <= 0 || u.Price > remaining {
+				continue
+			}
+			vf := u.VirtualFinish()
+			if math.IsInf(vf, 1) {
+				continue
+			}
+			if bestIdx == -1 || vf < bestVF || (vf == bestVF && u.ID < out[bestIdx].ID) {
+				bestIdx = i
+				bestVF = vf
+			}
+		}
+		if bestIdx == -1 {
+			break
+		}
+		out[bestIdx].Effort += out[bestIdx].Price
+		remaining -= out[bestIdx].Price
+		order = append(order, out[bestIdx].ID)
+	}
+	return out, order
 }
