@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -648,7 +650,7 @@ func (p *InKernelPlanner) generateReusedContextWithBias(ctx context.Context, ids
 		// best-effort acceleration for the next turn and must not turn that response
 		// into a failure. forwarded excludes every sampled token that did not receive
 		// a Step (maxNew, emit-stop, and token-ID stop terminals).
-		p.admitGeneratedContinuation(ctx, s, ids, ln.forwarded, ln.continuationLogits())
+		p.admitGeneratedContinuationObserved(ctx, s, ids, ln.forwarded, ln.continuationLogits())
 	}
 	// 5) R6/#5617: fold this request's activated-expert residency into the serve-scoped ledger while
 	// the session is still alive — the `defer finishInKernelCleanup(&err, s.Close)` above takes the ring, and with it every
@@ -1635,4 +1637,110 @@ func finishInKernelCleanup(err *error, cleanups ...func()) {
 	if secondary != nil && (err == nil || *err == nil) {
 		panic(secondary)
 	}
+}
+
+// NativeContinuationReceipt is emitted to a request-local observer only after a
+// scoped native admission actually succeeded for the exact forwarded-token path.
+// Handle is the dormant generation-bound radixkv handle (admission alone retains
+// nothing; only a later explicit ActivateContinuation applies soft retention).
+// Opaque is a bounded identifier for correlation; it is never authorization and
+// carries no raw prompt text. A receipt does not promise a future cache hit.
+type NativeContinuationReceipt struct {
+	Owner  radixkv.CacheIdentity
+	Path   string // "cpu" or "snapshot"
+	Tokens int    // exact forwarded-token prefix length (prompt + forwarded)
+	Opaque string
+	Handle *radixkv.ContinuationHandle
+}
+
+// NativeContinuationObserver receives at most one receipt per request.
+type NativeContinuationObserver func(NativeContinuationReceipt)
+
+type nativeContinuationObserverKey struct{}
+
+// WithNativeContinuationObserver binds a request-local observer to ctx. There is
+// no global registry; a ctx without an observer behaves exactly as before.
+func WithNativeContinuationObserver(ctx context.Context, obs NativeContinuationObserver) context.Context {
+	if obs == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, nativeContinuationObserverKey{}, obs)
+}
+
+func nativeContinuationObserverFromContext(ctx context.Context) NativeContinuationObserver {
+	if ctx == nil {
+		return nil
+	}
+	obs, _ := ctx.Value(nativeContinuationObserverKey{}).(NativeContinuationObserver)
+	return obs
+}
+
+// nativeContinuationOpaque binds owner, model identity, state generation and the
+// exact token path into a bounded digest. The tokens are hashed, never exposed.
+func nativeContinuationOpaque(owner radixkv.CacheIdentity, modelID, path string, gen uint64, tokens []int) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%q|%q|%q|%q|%q|%d|%d|", owner.Tenant, owner.Agent, owner.Epoch, modelID, path, gen, len(tokens))
+	for _, t := range tokens {
+		fmt.Fprintf(h, "%d,", t)
+	}
+	return hex.EncodeToString(h.Sum(nil)[:16])
+}
+
+// admitGeneratedContinuationObserved is admitGeneratedContinuation plus the
+// observer edge. With no observer, no scoped owner/tree, or no authoritative
+// model identity it delegates unchanged and emits nothing. With one it repeats
+// the same gates and admission so that success is known from the admission
+// itself, then mints the dormant handle (BeginPrivateContinuation resolves the
+// exact path and payload residency; a nil admission error alone is not trusted).
+func (p *InKernelPlanner) admitGeneratedContinuationObserved(ctx context.Context, s *model.Session, prompt, forwarded []int, logits []float32) {
+	obs := nativeContinuationObserverFromContext(ctx)
+	owner, scoped := prefixCacheIdentityFromContext(ctx)
+	if obs == nil || !scoped || p == nil || p.scopedTree == nil || p.modelID == "" ||
+		p.tree == nil || s == nil || len(forwarded) == 0 || ctx.Err() != nil {
+		p.admitGeneratedContinuation(ctx, s, prompt, forwarded, logits)
+		return
+	}
+	tokens := make([]int, 0, len(prompt)+len(forwarded))
+	tokens = append(tokens, prompt...)
+	tokens = append(tokens, forwarded...)
+	path := "cpu"
+	if p.backend != nil {
+		path = "snapshot"
+		snap, err := s.PrefixSnapshot()
+		if err != nil {
+			return
+		}
+		if ctx.Err() != nil || snap.Tokens != len(tokens) {
+			snap.Close()
+			return
+		}
+		if err := p.scopedTree.AdmitPrivateSnapshot(owner, tokens, snap, logits); err != nil {
+			snap.Close()
+			return
+		}
+	} else {
+		if s.Cache == nil || s.Cache.Len() != len(tokens) {
+			return
+		}
+		if err := s.SyncQwen35ResidentGDNStateToHost(); err != nil {
+			return
+		}
+		if err := p.scopedTree.AdmitPrivate(owner, tokens, s.Cache, logits); err != nil {
+			return
+		}
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	h, err := p.scopedTree.BeginPrivateContinuation(owner, tokens)
+	if err != nil || h == nil {
+		return
+	}
+	obs(NativeContinuationReceipt{
+		Owner:  owner,
+		Path:   path,
+		Tokens: len(tokens),
+		Opaque: nativeContinuationOpaque(owner, p.modelID, path, h.Generation(), tokens),
+		Handle: h,
+	})
 }
