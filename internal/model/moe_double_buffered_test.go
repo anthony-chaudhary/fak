@@ -572,3 +572,64 @@ func testMoEDoubleBufferedConcurrentRaceSafety(t *testing.T) {
 		t.Logf("Observed genuine concurrency between transfer and compute: maxConcurrentOps = %d", maxOps)
 	}
 }
+
+// fak-test:runtime fast est=20ms lane=default
+func TestMoEDoubleBuffered_BandwidthPartitionOverlap(t *testing.T) {
+	profile := MoEBandwidthProfile{
+		PCIeBandwidthBytesPerSec: 20e9,
+		CPUBandwidthBytesPerSec:  60e9,
+		ExpertSizeBytes:          1 << 20,
+		HostCPUEnabled:           true,
+	}
+	var hostOffloadCount int32
+	p, err := NewMoEDoubleBufferedPipeline(MoEPipelineConfig{
+		NumLayers:        2,
+		NumExperts:       8,
+		ExpertBytes:      1 << 20,
+		HiddenSize:       8,
+		BandwidthProfile: &profile,
+		ExpertRecencyFn: func(layer, expertID int) int64 {
+			return int64(expertID + 1)
+		},
+		HostComputeFn: func(ctx context.Context, layer int, cpuExperts []*ExpertSlot, in []float32) ([]float32, error) {
+			atomic.AddInt32(&hostOffloadCount, int32(len(cpuExperts)))
+			out := make([]float32, len(in))
+			for i := range out {
+				out[i] = float32(len(cpuExperts))
+			}
+			return out, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewMoEDoubleBufferedPipeline: %v", err)
+	}
+
+	plan := p.PlanStaging(0, p.BufferA)
+	if plan.PartitionSplit == nil {
+		t.Fatal("PlanStaging did not populate PartitionSplit when BandwidthProfile was set")
+	}
+	if len(plan.HostFetches) == 0 || len(plan.CPUExperts) == 0 {
+		t.Fatalf("expected non-empty PCIe and CPU split, got pcie=%d cpu=%d", len(plan.HostFetches), len(plan.CPUExperts))
+	}
+	if len(plan.HostFetches)+len(plan.CPUExperts) != 8 {
+		t.Fatalf("total partitioned experts = %d, want 8", len(plan.HostFetches)+len(plan.CPUExperts))
+	}
+
+	out, err := p.ExecutePrefill(context.Background(), make([]float32, 8))
+	if err != nil {
+		t.Fatalf("ExecutePrefill: %v", err)
+	}
+	if len(out) != 8 || out[0] <= 0 {
+		t.Fatalf("unexpected ExecutePrefill output with CPU miss co-execution: %v", out)
+	}
+	stats := p.Stats()
+	if stats.CPUMissOffloads != int(atomic.LoadInt32(&hostOffloadCount)) || stats.CPUMissOffloads == 0 {
+		t.Fatalf("CPUMissOffloads=%d, hostOffloadCount=%d, want equal and > 0", stats.CPUMissOffloads, hostOffloadCount)
+	}
+	if stats.HostFetches == 0 {
+		t.Fatal("expected PCIe HostFetches > 0 alongside CPU miss offloads")
+	}
+	if !p.IsReleased() {
+		t.Fatal("expected pipeline buffers released after ExecutePrefill")
+	}
+}

@@ -36,6 +36,7 @@ type TransferSource string
 const (
 	TransferSourceHost TransferSource = "host" // Host-to-Device (H2D) DMA transfer over host bus
 	TransferSourceD2D  TransferSource = "d2d"  // Device-to-Device (D2D) copy in accelerator memory
+	TransferSourceCPU  TransferSource = "cpu"  // Overflow miss executed concurrently on host CPU
 )
 
 // ExpertSlot represents one expert slot within a double-buffered staging window.
@@ -107,17 +108,20 @@ func (b *MoEStagingBuffer) release(backend compute.Backend) {
 
 // MoEPipelineConfig specifies parameters for MoEDoubleBufferedPipeline.
 type MoEPipelineConfig struct {
-	NumLayers              int                                                                                          // Total layers in prefill
-	NumExperts             int                                                                                          // E: number of experts per layer
-	ExpertBytes            int64                                                                                        // Memory size per expert in bytes
-	HiddenSize             int                                                                                          // Dimension for activations/weights
-	WeightKeyFn            func(layer, expertID int) string                                                             // Key generator for weight identification
-	HostFetchFn            func(ctx context.Context, layer, expertID int) ([]float32, error)                            // Custom host weight provider
-	D2DCopyFn              func(ctx context.Context, dstSlot, srcSlot *ExpertSlot) error                                // Custom D2D copy implementation
-	ComputeFn              func(ctx context.Context, layer int, buf *MoEStagingBuffer, in []float32) ([]float32, error) // Custom layer compute function
-	Backend                compute.Backend                                                                              // Optional backend for hardware device memory
-	SimulatedTransferDelay time.Duration                                                                                // Simulated DMA transfer latency for tests
-	SimulatedComputeDelay  time.Duration                                                                                // Simulated compute latency for tests
+	NumLayers              int                                                                                             // Total layers in prefill
+	NumExperts             int                                                                                             // E: number of experts per layer
+	ExpertBytes            int64                                                                                           // Memory size per expert in bytes
+	HiddenSize             int                                                                                             // Dimension for activations/weights
+	WeightKeyFn            func(layer, expertID int) string                                                                // Key generator for weight identification
+	HostFetchFn            func(ctx context.Context, layer, expertID int) ([]float32, error)                               // Custom host weight provider
+	D2DCopyFn              func(ctx context.Context, dstSlot, srcSlot *ExpertSlot) error                                   // Custom D2D copy implementation
+	ComputeFn              func(ctx context.Context, layer int, buf *MoEStagingBuffer, in []float32) ([]float32, error)    // Custom layer compute function
+	Backend                compute.Backend                                                                                 // Optional backend for hardware device memory
+	BandwidthProfile       *MoEBandwidthProfile                                                                            // Optional bandwidth profile for PCIe vs CPU miss partitioning
+	ExpertRecencyFn        func(layer, expertID int) int64                                                                 // Optional recency score for bandwidth partition ordering
+	HostComputeFn          func(ctx context.Context, layer int, cpuExperts []*ExpertSlot, in []float32) ([]float32, error) // Optional concurrent host-CPU compute for offloaded misses
+	SimulatedTransferDelay time.Duration                                                                                   // Simulated DMA transfer latency for tests
+	SimulatedComputeDelay  time.Duration                                                                                   // Simulated compute latency for tests
 }
 
 // DeviceResidentRecord tracks an expert currently resident in device memory.
@@ -143,6 +147,7 @@ type PipelineStats struct {
 	PrefetchCount        int   `json:"prefetch_count"`
 	ComputeCount         int   `json:"compute_count"`
 	PingPongSwaps        int   `json:"ping_pong_swaps"`
+	CPUMissOffloads      int   `json:"cpu_miss_offloads"`
 }
 
 // CompactionRatio reports the proportion of expert requests satisfied via D2D rather than host bus.
@@ -156,10 +161,12 @@ func (s PipelineStats) CompactionRatio() float64 {
 
 // StagingPlan holds the compacted transfer schedule for a layer.
 type StagingPlan struct {
-	Layer       int
-	BufferID    int
-	D2DHits     []*D2DTransfer
-	HostFetches []*HostTransfer
+	Layer          int
+	BufferID       int
+	D2DHits        []*D2DTransfer
+	HostFetches    []*HostTransfer
+	CPUExperts     []*HostTransfer
+	PartitionSplit *MoEPartitionSplit
 }
 
 // D2DTransfer describes an in-device copy between resident device memory and a staging slot.
@@ -311,6 +318,35 @@ func (p *MoEDoubleBufferedPipeline) PlanStaging(layer int, targetBuf *MoEStaging
 			})
 		}
 	}
+	if p.cfg.BandwidthProfile != nil && len(plan.HostFetches) > 0 {
+		misses := make([]MoEMissCandidate, len(plan.HostFetches))
+		byExpert := make(map[int]*HostTransfer, len(plan.HostFetches))
+		for i, hf := range plan.HostFetches {
+			recency := int64(len(plan.HostFetches) - i)
+			if p.cfg.ExpertRecencyFn != nil {
+				recency = p.cfg.ExpertRecencyFn(layer, hf.ExpertID)
+			}
+			misses[i] = MoEMissCandidate{ExpertID: hf.ExpertID, Recency: recency}
+			byExpert[hf.ExpertID] = hf
+		}
+		if split, err := SolveBandwidthPartition(*p.cfg.BandwidthProfile, misses); err == nil {
+			pcie := make([]*HostTransfer, 0, len(split.PCIeExperts))
+			for _, c := range split.PCIeExperts {
+				if hf := byExpert[c.ExpertID]; hf != nil {
+					pcie = append(pcie, hf)
+				}
+			}
+			cpu := make([]*HostTransfer, 0, len(split.CPUExperts))
+			for _, c := range split.CPUExperts {
+				if hf := byExpert[c.ExpertID]; hf != nil {
+					cpu = append(cpu, hf)
+				}
+			}
+			plan.HostFetches = pcie
+			plan.CPUExperts = cpu
+			plan.PartitionSplit = &split
+		}
+	}
 	return plan
 }
 
@@ -434,6 +470,24 @@ func (p *MoEDoubleBufferedPipeline) executePlan(ctx context.Context, plan *Stagi
 		p.mu.Unlock()
 	}
 
+	// 3. Mark CPU-partitioned overflow misses as ready for host-CPU co-execution
+	for _, ce := range plan.CPUExperts {
+		dst := ce.DstSlot
+		dst.Layer = ce.Layer
+		dst.ExpertID = ce.ExpertID
+		dst.WeightKey = ce.Key
+		dst.Bytes = p.cfg.ExpertBytes
+		dst.Source = TransferSourceCPU
+		dst.Resident = false
+		dst.Data = nil
+		dst.Tensor = compute.Tensor{}
+		dst.PrefetchDone = true
+
+		p.mu.Lock()
+		p.stats.CPUMissOffloads++
+		p.mu.Unlock()
+	}
+
 	// Calculate current buffer allocation
 	var totalAlloc int64
 	for _, s := range targetBuf.Slots {
@@ -507,11 +561,31 @@ func (p *MoEDoubleBufferedPipeline) ExecuteLayer(ctx context.Context, layer int,
 		}
 	}
 
+	var cpuSlots []*ExpertSlot
+	if p.cfg.HostComputeFn != nil {
+		for _, s := range buf.Slots {
+			if s.Source == TransferSourceCPU {
+				cpuSlots = append(cpuSlots, s)
+			}
+		}
+	}
+	var hostOut []float32
+	var hostErr error
+	var hostWG sync.WaitGroup
+	if len(cpuSlots) > 0 {
+		hostWG.Add(1)
+		go func() {
+			defer hostWG.Done()
+			hostOut, hostErr = p.cfg.HostComputeFn(ctx, layer, cpuSlots, input)
+		}()
+	}
+
 	var out []float32
 	if p.cfg.ComputeFn != nil {
 		var err error
 		out, err = p.cfg.ComputeFn(ctx, layer, buf, input)
 		if err != nil {
+			hostWG.Wait()
 			return nil, err
 		}
 	} else {
@@ -523,6 +597,13 @@ func (p *MoEDoubleBufferedPipeline) ExecuteLayer(ctx context.Context, layer int,
 				out[i] += s.Data[i] * 0.001 * scale
 			}
 		}
+	}
+	hostWG.Wait()
+	if hostErr != nil {
+		return nil, hostErr
+	}
+	for i := 0; i < len(out) && i < len(hostOut); i++ {
+		out[i] += hostOut[i]
 	}
 
 	p.mu.Lock()
