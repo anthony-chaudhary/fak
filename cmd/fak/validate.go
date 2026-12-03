@@ -153,7 +153,7 @@ func runValidate(stdout, stderr io.Writer, argv []string) int {
 			return runValidateAcceptanceCLI(stdout, stderr, argv)
 		}
 	}
-	return validate.RunWithHooks(stdout, stderr, argv, validate.Hooks{
+	exitCode := validate.RunWithHooks(stdout, stderr, argv, validate.Hooks{
 		Phase:               validatePhaseHook,
 		WSLLookPath:         validateWSLLookPath,
 		WSLCommand:          validateWSLCommand,
@@ -164,6 +164,8 @@ func runValidate(stdout, stderr io.Writer, argv []string) int {
 		BuildStrixCandidate: buildStrixCandidateArchiveFn,
 		CompressError:       ctxmmu.CompressBuildErrors,
 	})
+	publishValidateVCacheScorecard(stderr, argv)
+	return exitCode
 }
 
 func normalizeMinePaths(root string, raw []string) ([]string, error) {
