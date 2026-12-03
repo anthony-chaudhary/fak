@@ -45,9 +45,9 @@ lane leases, and long-turn context safety
 
 Usage:
   fak superstream plan [--spec <path>] [--json]
-  fak superstream step [--spec <path>] [--holder <name>] [--apply] [--result <result.json>] [--json]
+  fak superstream step [--spec <path>] [--holder <name>] [--apply] [--result <result.json>] [result flags] [--json]
   fak superstream carryover [--spec <path>] [--json]
-  fak superstream status [--spec <path>] [--all] [--json]
+  fak superstream status [--spec <path>] [--all] [--dir <dir>] [--json]
 
 Subcommands:
   plan       inspect the queue, target lane leases, and context budgets
@@ -116,16 +116,24 @@ func loadStreamSpec(path string) (superstream.StreamSpec, error) {
 	return spec, nil
 }
 
-// loadStreamState loads the durable state persisted next to specPath,
-// reconciled against spec. A missing state file yields a fresh state; an
-// unreadable, corrupt, or misplaced state is an error (fail closed rather than
-// silently restarting at 0 completed). The built-in sample spec has no path and
-// is therefore always stateless.
+func resolveStreamRepoRoot() string {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "."
+	}
+	return superstream.ResolveRepoRoot(cwd)
+}
+
+// loadStreamState loads the durable fail-open state from
+// <repo>/.fak/streams/<id>.json reconciled against spec. Absent, corrupt, or
+// mismatched state is recomputed fresh from the spec, never an error. The
+// built-in sample spec has no path and is therefore always stateless.
 func loadStreamState(specPath string, spec superstream.StreamSpec) (superstream.StreamState, bool, error) {
 	if specPath == "" {
 		return superstream.NewStreamState(spec.NormalizedSpec()), false, nil
 	}
-	return superstream.LoadState(specPath, spec)
+	state, found := superstream.LoadStreamState(resolveStreamRepoRoot(), spec)
+	return state, found, nil
 }
 
 func runSuperstreamPlan(stdout, stderr io.Writer, argv []string) int {
@@ -188,6 +196,17 @@ func runSuperstreamStep(stdout, stderr io.Writer, argv []string) int {
 	holder := fs.String("holder", "superstream-agent", "holder identifier for lane lease checks")
 	apply := fs.Bool("apply", false, "apply the decision to the durable state and refresh the registry")
 	resultPath := fs.String("result", "", "path to a JSON file of the witnessed superstream.StepResult")
+	leaseAcquired := fs.Bool("lease-acquired", false, "witnessed lease acquisition")
+	leaseError := fs.String("lease-error", "", "witnessed lease error")
+	fencingToken := fs.String("fencing-token", "", "witnessed fencing token")
+	executedTurns := fs.Int("executed-turns", 0, "witnessed executed turns")
+	executedTokens := fs.Int("executed-tokens", 0, "witnessed executed tokens")
+	witnessSuccess := fs.Bool("witness-success", false, "witnessed verification success")
+	witnessOutput := fs.String("witness-output", "", "witnessed verification output")
+	commitSHA := fs.String("commit-sha", "", "witnessed commit SHA")
+	executionError := fs.String("execution-error", "", "witnessed execution error")
+	leaseReleased := fs.Bool("lease-released", false, "witnessed lease release")
+	contextResetDone := fs.Bool("context-reset-done", false, "witnessed context reset completion")
 	asJSON := fs.Bool("json", false, "emit decision as JSON")
 	if !parseFlags(fs, argv) {
 		return 2
@@ -198,7 +217,6 @@ func runSuperstreamStep(stdout, stderr io.Writer, argv []string) int {
 		fmt.Fprintf(stderr, "fak superstream step: %v\n", err)
 		return 1
 	}
-	norm := spec.NormalizedSpec()
 	state, _, err := loadStreamState(*specPath, spec)
 	if err != nil {
 		fmt.Fprintf(stderr, "fak superstream step: %v\n", err)
@@ -217,22 +235,51 @@ func runSuperstreamStep(stdout, stderr io.Writer, argv []string) int {
 			return 1
 		}
 	}
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "lease-acquired":
+			result.LeaseAcquired = *leaseAcquired
+		case "lease-error":
+			result.LeaseError = *leaseError
+		case "fencing-token":
+			result.FencingToken = *fencingToken
+		case "executed-turns":
+			result.ExecutedTurns = *executedTurns
+		case "executed-tokens":
+			result.ExecutedTokens = *executedTokens
+		case "witness-success":
+			result.WitnessSuccess = *witnessSuccess
+		case "witness-output":
+			result.WitnessOutput = *witnessOutput
+		case "commit-sha":
+			result.CommitSHA = *commitSHA
+		case "execution-error":
+			result.ExecutionError = *executionError
+		case "lease-released":
+			result.LeaseReleased = *leaseReleased
+		case "context-reset-done":
+			result.ContextResetDone = *contextResetDone
+		}
+	})
 
 	tax := laneadmit.Taxonomy{Loaded: true}
 	var liveLeases []laneadmit.Lease // offline/local check
 
-	dec := superstream.DecideStep(norm, state, *holder, liveLeases, tax)
+	stepper := superstream.NewStepper(spec, *holder)
+	dec := stepper.Step(state, liveLeases, tax)
 
 	persisted := false
+	repoRoot := ""
 	if *apply {
 		now := time.Now()
-		superstream.ApplyStep(norm, &state, dec, result, now)
+		superstream.ApplyStep(stepper.Norm(), &state, dec, result, now)
 		if *specPath != "" {
-			if err := superstream.SaveState(*specPath, state, now); err != nil {
+			repoRoot = resolveStreamRepoRoot()
+			if err := superstream.SaveStreamState(repoRoot, state, now); err != nil {
 				fmt.Fprintf(stderr, "fak superstream step: %v\n", err)
 				return 1
 			}
-			if err := superstream.UpsertRegistryEntry(superstream.SummaryFor(*specPath, norm, state, now), now); err != nil {
+			if err := superstream.UpsertRegistryEntry(superstream.SummaryFor(*specPath, stepper.Norm(), state, now), now); err != nil {
 				fmt.Fprintf(stderr, "fak superstream step: %v\n", err)
 				return 1
 			}
@@ -269,7 +316,7 @@ func runSuperstreamStep(stdout, stderr io.Writer, argv []string) int {
 	if *apply {
 		if persisted {
 			fmt.Fprintf(stdout, "Persisted: %s (completed=%d failed=%d yielded=%d)\n",
-				superstream.StateFilePath(*specPath), state.CompletedCount, state.FailedCount, state.YieldedCount)
+				superstream.StreamStateFilePath(repoRoot, state.StreamID), state.CompletedCount, state.FailedCount, state.YieldedCount)
 		} else {
 			fmt.Fprintf(stdout, "Persisted: none (sample spec is stateless; completed=%d failed=%d yielded=%d)\n",
 				state.CompletedCount, state.FailedCount, state.YieldedCount)
@@ -325,14 +372,15 @@ func runSuperstreamStatus(stdout, stderr io.Writer, argv []string) int {
 	fs := flag.NewFlagSet("superstream status", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	specPath := fs.String("spec", "", "path to superstream spec JSON")
-	all := fs.Bool("all", false, "serve the registry snapshot over every known stream instead of one spec")
+	all := fs.Bool("all", false, "sweep all *.json specs in --dir (or serve the registry snapshot if --dir is omitted)")
+	dir := fs.String("dir", "", "directory of *.json stream specs to sweep with --all")
 	asJSON := fs.Bool("json", false, "emit status as JSON")
 	if !parseFlags(fs, argv) {
 		return 2
 	}
 
 	if *all {
-		return runSuperstreamStatusAll(stdout, stderr, *asJSON)
+		return runSuperstreamStatusAll(stdout, stderr, *dir, *asJSON)
 	}
 
 	spec, err := loadStreamSpec(*specPath)
@@ -381,10 +429,48 @@ func runSuperstreamStatus(stdout, stderr io.Writer, argv []string) int {
 	return 0
 }
 
-// runSuperstreamStatusAll serves the registry snapshot: one file read, one
-// row per stream, and never a spec or state file read. That is the O(1)-served
-// navigation answer to "which of my W streams is blocked?".
-func runSuperstreamStatusAll(stdout, stderr io.Writer, asJSON bool) int {
+// runSuperstreamStatusAll sweeps --dir when provided (ranking W streams
+// worst-first using O(W) scalar summaries), or serves the registry snapshot
+// when --dir is omitted.
+func runSuperstreamStatusAll(stdout, stderr io.Writer, dir string, asJSON bool) int {
+	if dir != "" {
+		summaries, err := superstream.SweepStreams(dir, resolveStreamRepoRoot())
+		if err != nil {
+			fmt.Fprintf(stderr, "fak superstream status: %v\n", err)
+			return 1
+		}
+		if asJSON {
+			if summaries == nil {
+				summaries = []superstream.StreamSummary{}
+			}
+			payload := struct {
+				Schema  string                      `json:"schema"`
+				Dir     string                      `json:"dir"`
+				Streams []superstream.StreamSummary `json:"streams"`
+			}{Schema: superstream.SweepSchema, Dir: dir, Streams: summaries}
+			return encodeJSONOrFail(stdout, stderr, payload, "fak superstream status")
+		}
+		if len(summaries) == 0 {
+			fmt.Fprintf(stdout, "No stream specs found in %s.\n", dir)
+			return 0
+		}
+		tw := tabwriter.NewWriter(stdout, 0, 8, 2, ' ', 0)
+		fmt.Fprintln(tw, "RANK\tSTATUS\tSTREAM\tCOMPLETED/TOTAL\tFAILED\tYIELDED\tTURNS\tACTIVE\tSPEC")
+		for _, s := range summaries {
+			active := s.ActiveItemID
+			if s.Error != "" {
+				active = s.Error
+			}
+			if active == "" {
+				active = "-"
+			}
+			fmt.Fprintf(tw, "%d\t%s\t%s\t%d/%d\t%d\t%d\t%d\t%s\t%s\n",
+				s.Rank, s.Status, s.StreamID, s.Completed, s.TotalItems, s.Failed, s.Yielded, s.TotalTurnsSpent, active, s.SpecPath)
+		}
+		tw.Flush()
+		return 0
+	}
+
 	entries, err := superstream.LoadRegistry()
 	if err != nil {
 		fmt.Fprintf(stderr, "fak superstream status: %v\n", err)

@@ -219,3 +219,95 @@ func TestSuperstreamStepApplySampleSpecStateless(t *testing.T) {
 		t.Fatalf("sample spec must write no registry: .fak stat err = %v", err)
 	}
 }
+
+func TestSuperstreamStatusAllDirSweepAndResultFlags(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	specsDir := filepath.Join(dir, "specs")
+	if err := os.MkdirAll(specsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Corrupt spec -> error (rank -1)
+	if err := os.WriteFile(filepath.Join(specsDir, "a-corrupt.json"), []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Fresh spec -> in-flight (rank 2)
+	writeStreamSpecFile(t, filepath.Join(specsDir, "b-fresh.json"), superstream.StreamSpec{
+		ID:     "b-fresh",
+		Intent: "fresh",
+		Queue:  []superstream.WorkItem{{ID: "t1", Lane: "docs"}},
+	})
+
+	// 3. Drained spec via step --apply result flags -> done (rank 3)
+	drainedPath := filepath.Join(specsDir, "c-drained.json")
+	writeStreamSpecFile(t, drainedPath, superstream.StreamSpec{
+		ID:     "c-drained",
+		Intent: "drained",
+		Queue:  []superstream.WorkItem{{ID: "t1", Lane: "docs", Witness: "go test ./docs"}},
+	})
+	flagSteps := [][]string{
+		{"step", "--spec", drainedPath, "--apply", "--lease-acquired", "--fencing-token", "f1"},
+		{"step", "--spec", drainedPath, "--apply", "--executed-turns", "1", "--executed-tokens", "500"},
+		{"step", "--spec", drainedPath, "--apply", "--witness-success", "--commit-sha", "abc123", "--witness-output", "ok"},
+		{"step", "--spec", drainedPath, "--apply", "--lease-released"},
+		{"step", "--spec", drainedPath, "--apply"}, // ADVANCE_QUEUE
+	}
+	for i, argv := range flagSteps {
+		var out, errBuf bytes.Buffer
+		if code := runSuperstream(&out, &errBuf, argv); code != 0 {
+			t.Fatalf("flag step %d exit=%d stderr=%s", i+1, code, errBuf.String())
+		}
+	}
+
+	// Verify state was persisted to <repo>/.fak/streams/c-drained.json
+	if _, err := os.Stat(superstream.StreamStateFilePath(dir, "c-drained")); err != nil {
+		t.Fatalf("expected persisted stream state at .fak/streams/c-drained.json: %v", err)
+	}
+
+	// Sweep --all --dir --json
+	var stdout, stderr bytes.Buffer
+	if code := runSuperstream(&stdout, &stderr, []string{"status", "--all", "--dir", specsDir, "--json"}); code != 0 {
+		t.Fatalf("status --all --dir --json exit=%d stderr=%s", code, stderr.String())
+	}
+	var payload struct {
+		Schema  string                      `json:"schema"`
+		Dir     string                      `json:"dir"`
+		Streams []superstream.StreamSummary `json:"streams"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &payload); err != nil {
+		t.Fatalf("unmarshal sweep json: %v, raw: %s", err, stdout.String())
+	}
+	if len(payload.Streams) != 3 {
+		t.Fatalf("len(Streams) = %d, want 3", len(payload.Streams))
+	}
+	want := []struct {
+		id     string
+		status superstream.StreamHealthStatus
+		rank   int
+	}{
+		{"a-corrupt", superstream.StreamStatusError, -1},
+		{"b-fresh", superstream.StreamStatusInFlight, 2},
+		{"c-drained", superstream.StreamStatusDone, 3},
+	}
+	for i, w := range want {
+		got := payload.Streams[i]
+		if got.StreamID != w.id || got.Status != w.status || got.Rank != w.rank {
+			t.Fatalf("row %d = (%s, %s, %d), want (%s, %s, %d)",
+				i, got.StreamID, got.Status, got.Rank, w.id, w.status, w.rank)
+		}
+	}
+
+	// Sweep --all --dir (text table)
+	stdout.Reset()
+	stderr.Reset()
+	if code := runSuperstream(&stdout, &stderr, []string{"status", "--all", "--dir", specsDir}); code != 0 {
+		t.Fatalf("status --all --dir exit=%d stderr=%s", code, stderr.String())
+	}
+	tableOut := stdout.String()
+	if !strings.Contains(tableOut, "RANK") || !strings.Contains(tableOut, "a-corrupt") || !strings.Contains(tableOut, "c-drained") {
+		t.Fatalf("unexpected sweep table output: %s", tableOut)
+	}
+}
