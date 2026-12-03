@@ -121,3 +121,45 @@ type V2PTable struct {
 func (t *V2PTable) Pool() *PagePool {
 	return t.pool
 }
+
+// MaxDescriptorField is the largest value a single (block, row_in_block)
+// descriptor field can represent (int32 range, matching the staged tile ABI).
+const MaxDescriptorField = 1<<31 - 1
+
+// SpanError is the typed, leaf-attributed refusal for an unrepresentable
+// paged-KV descriptor span. It fails closed: no descriptor is produced.
+type SpanError struct {
+	Leaf   string
+	Span   int64
+	Reason string
+}
+
+func (e *SpanError) Error() string {
+	return "kvmmu: unrepresentable paged-KV descriptor span for leaf " + e.Leaf + ": " + e.Reason
+}
+
+// PagedDescriptor addresses a KV row as (Block, RowInBlock), each bounded by
+// the owning leaf's own share rather than a flat single index.
+type PagedDescriptor struct {
+	Leaf       string
+	Block      int32
+	RowInBlock int32
+}
+
+// NewPagedDescriptor builds the descriptor for flat row index `row` inside a
+// leaf whose share is leafRows rows. It refuses (typed *SpanError) a negative
+// or out-of-share row, a non-positive share, or a block index that does not
+// fit the descriptor field. It never widens the field to hide an overflow.
+func NewPagedDescriptor(leaf string, row, leafRows int64) (PagedDescriptor, error) {
+	if leafRows <= 0 {
+		return PagedDescriptor{}, &SpanError{Leaf: leaf, Span: leafRows, Reason: "leaf share must be positive"}
+	}
+	if row < 0 || row >= leafRows {
+		return PagedDescriptor{}, &SpanError{Leaf: leaf, Span: row, Reason: "row outside the leaf's share"}
+	}
+	blocks := (leafRows + PageTokens - 1) / PageTokens
+	if blocks-1 > MaxDescriptorField {
+		return PagedDescriptor{}, &SpanError{Leaf: leaf, Span: leafRows, Reason: "block index exceeds descriptor field"}
+	}
+	return PagedDescriptor{Leaf: leaf, Block: int32(row / PageTokens), RowInBlock: int32(row % PageTokens)}, nil
+}
