@@ -481,3 +481,44 @@ func TestCalibErrZeroClaimStillCaps(t *testing.T) {
 		t.Fatalf("zero claim vs realized 100.0 should cap at %.1f, got %.4f", MaxCalibErr, e)
 	}
 }
+
+func TestLedgerHashChainAndSampleFloor(t *testing.T) {
+	r0 := RowFromReport(Fold([]Episode{Score("s", pred("a", 0.5), obs(0.5, true), DefaultCalibBand())}, FoldOpts{Date: "2026-12-01", Commit: "c0", GeneratedAt: "2026-12-01T00:00:00Z"}))
+	r1 := RowFromReport(Fold([]Episode{Score("s", pred("a", 0.6), obs(0.5, true), DefaultCalibBand())}, FoldOpts{Date: "2026-12-02", Commit: "c1", GeneratedAt: "2026-12-02T00:00:00Z"}))
+
+	if _, err := AdmitRecalibrationCommit("", r0, 19); err == nil {
+		t.Fatal("expected sample < 20 to be rejected")
+	}
+
+	admitted0, err := AdmitRecalibrationCommit("", r0, 20)
+	if err != nil {
+		t.Fatalf("expected sample=20 on empty ledger to be admitted: %v", err)
+	}
+	if admitted0.Hash == "" || admitted0.Sample != 20 {
+		t.Fatalf("expected hash and sample=20 on admitted row, got %+v", admitted0)
+	}
+	line0, err := AppendLedgerLine(admitted0)
+	if err != nil {
+		t.Fatalf("append line0: %v", err)
+	}
+
+	admitted1, err := AdmitRecalibrationCommit(line0+"\n", r1, 25)
+	if err != nil {
+		t.Fatalf("expected valid chained append to be admitted: %v", err)
+	}
+	if admitted1.PrevHash != admitted0.Hash {
+		t.Fatalf("prev_hash = %q, want %q", admitted1.PrevHash, admitted0.Hash)
+	}
+	line1, err := AppendLedgerLine(admitted1)
+	if err != nil {
+		t.Fatalf("append line1: %v", err)
+	}
+	if err := VerifyLedgerChain(ParseLedger(line0 + "\n" + line1 + "\n")); err != nil {
+		t.Fatalf("VerifyLedgerChain failed on valid chain: %v", err)
+	}
+
+	tampered := strings.Replace(line0, `"grade":"A"`, `"grade":"F"`, 1)
+	if _, err := AdmitRecalibrationCommit(tampered+"\n", r1, 25); err == nil {
+		t.Fatal("expected tampered hash-chain ledger to be rejected")
+	}
+}

@@ -8,12 +8,19 @@ package dojo
 // scratch each run. Mirrors internal/cadencereport's ledger.
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/anthony-chaudhary/fak/internal/jsonlledger"
 )
+
+// MinRecalibrationSample is the minimum sample count required before admitting
+// any dojo-rsi recalibration commit into DefaultLedgerRel.
+const MinRecalibrationSample = 20
 
 // LedgerRow is one durable, append-only history line (a flattened projection of
 // the folded report, so the ledger is a self-describing time series).
@@ -29,6 +36,9 @@ type LedgerRow struct {
 	Calibrated   int     `json:"calibrated"`
 	MeanCalibErr float64 `json:"mean_calib_err"`
 	Grade        string  `json:"grade"`
+	Sample       int     `json:"sample,omitempty"`
+	PrevHash     string  `json:"prev_hash,omitempty"`
+	Hash         string  `json:"hash,omitempty"`
 }
 
 // Trend is the per-tick delta vs the previous ledger row: did the mean
@@ -169,4 +179,75 @@ func AppendLedgerLine(row LedgerRow) (string, error) {
 		return "", err
 	}
 	return string(b), nil
+}
+
+// RowHash computes the deterministic SHA-256 content hash for a LedgerRow
+// (excluding the Hash field itself).
+func RowHash(row LedgerRow) string {
+	copyRow := row
+	copyRow.Hash = ""
+	b, _ := json.Marshal(copyRow)
+	sum := sha256.Sum256(b)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// ChainLedgerRow links candidate to the last row in prior via PrevHash and
+// stamps its deterministic Hash.
+func ChainLedgerRow(candidate LedgerRow, prior []LedgerRow) LedgerRow {
+	if len(prior) > 0 {
+		last := prior[len(prior)-1]
+		if last.Hash != "" {
+			candidate.PrevHash = last.Hash
+		} else {
+			candidate.PrevHash = RowHash(last)
+		}
+	}
+	candidate.Hash = RowHash(candidate)
+	return candidate
+}
+
+// VerifyLedgerChain verifies that every chained row in rows has a valid Hash
+// and that consecutive chained rows link via PrevHash.
+func VerifyLedgerChain(rows []LedgerRow) error {
+	for i, r := range rows {
+		if r.Hash == "" {
+			if i > 0 && rows[i-1].Hash != "" {
+				return fmt.Errorf("ledger row %d (%s): missing hash after chained row", i, r.Date)
+			}
+			continue
+		}
+		want := RowHash(r)
+		if r.Hash != want {
+			return fmt.Errorf("ledger row %d (%s): hash mismatch (got %s, want %s)", i, r.Date, r.Hash, want)
+		}
+		if i > 0 {
+			prevWant := rows[i-1].Hash
+			if prevWant == "" {
+				prevWant = RowHash(rows[i-1])
+			}
+			if r.PrevHash != prevWant {
+				return fmt.Errorf("ledger row %d (%s): prev_hash mismatch (got %s, want %s)", i, r.Date, r.PrevHash, prevWant)
+			}
+		}
+	}
+	return nil
+}
+
+// AdmitRecalibrationCommit enforces the append-only DefaultLedgerRel hash-chain
+// and the Sample >= 20 floor before admitting a dojo-rsi recalibration commit.
+func AdmitRecalibrationCommit(ledgerContent string, candidate LedgerRow, sample int) (LedgerRow, error) {
+	if sample < MinRecalibrationSample {
+		return LedgerRow{}, fmt.Errorf("recalibration commit rejected: sample %d < floor %d", sample, MinRecalibrationSample)
+	}
+	var prior []LedgerRow
+	if strings.TrimSpace(ledgerContent) != "" {
+		prior = ParseLedger(ledgerContent)
+		if err := VerifyLedgerChain(prior); err != nil {
+			return LedgerRow{}, fmt.Errorf("recalibration commit rejected: %w", err)
+		}
+	}
+	if candidate.Sample == 0 {
+		candidate.Sample = sample
+	}
+	return ChainLedgerRow(candidate, prior), nil
 }
