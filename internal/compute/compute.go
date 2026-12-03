@@ -495,6 +495,14 @@ type RankUploader interface {
 	UploadRank(t Tensor, as Dtype, rank int) (Tensor, error)
 }
 
+// PagedKVBackend is an OPTIONAL extension for backends that provide a device-side
+// paged KVStore (reading K/V through a device block table without host materialization).
+// Returned ok=false indicates the requested KVConfig geometry or precision cannot use
+// the backend's device-side paged path.
+type PagedKVBackend interface {
+	NewPagedKV(cfg KVConfig) (KVStore, bool)
+}
+
 // Fence is the completion handle an AsyncUploader hands back for one in-flight transfer. It is
 // the ONLY narrow host fence in the interface: Read fences the whole queue (and pulls bytes host-
 // ward to do it), which is both too coarse to attribute a cost to and too expensive to use as a

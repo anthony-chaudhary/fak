@@ -38,6 +38,15 @@ func (c *cudaBackend) NewKV(cfg KVConfig) KVStore {
 	return c.newContiguousKV(cfg)
 }
 
+// NewPagedKV returns a device-side paged KV store when cfg's geometry is
+// eligible for the CUDA paged-attention kernel, or (nil, false) otherwise.
+func (c *cudaBackend) NewPagedKV(cfg KVConfig) (KVStore, bool) {
+	if !CUDAPagedKVEligible(cfg) {
+		return nil, false
+	}
+	return c.newPagedKV(cfg), true
+}
+
 func (c *cudaBackend) newContiguousKV(cfg KVConfig) *cudaKV {
 	cudaMu.Lock()
 	defer cudaMu.Unlock()

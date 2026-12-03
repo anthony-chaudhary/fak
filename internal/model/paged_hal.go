@@ -1,15 +1,16 @@
 package model
 
 import (
+	"fmt"
 	"os"
 
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
 // newHALKVStore selects the KV store for Backend-backed sessions. The default remains the
-// backend's existing contiguous store; FAK_PAGED_KV=1 opts the CPU-reference HAL path into
-// the block-paged allocator so the native path can prove paged gather/Evict without moving
-// the optimized direct []float32 session off its stable default.
+// backend's existing contiguous store; FAK_PAGED_KV=1 opts into a block-paged store:
+// device-side paged KV on backends implementing compute.PagedKVBackend (e.g. CUDA), or
+// the host block-paged allocator on cpu-ref.
 func newHALKVStore(be compute.Backend, cfg Config) compute.KVStore {
 	return newHALKVStoreAt(be, cfg, compute.KVPrecisionF32)
 }
@@ -23,11 +24,19 @@ func newHALKVStoreAt(be compute.Backend, cfg Config, prec compute.KVPrecision) c
 		kc.GraphCapture, _ = cudaGraphCaptureEligible(cfg, be)
 		return be.NewKV(kc)
 	}
-	if be.Name() != "cpu-ref" {
-		panic("model: FAK_PAGED_KV is currently supported only on the cpu-ref HAL path")
-	}
 	if cfg.isGLMMoeDsa() {
 		panic("model: FAK_PAGED_KV does not yet support GLM-DSA's separate index/state cache")
+	}
+	if pb, ok := be.(compute.PagedKVBackend); ok {
+		kc := halKVConfig(cfg)
+		kc.Precision = prec
+		if kv, ok := pb.NewPagedKV(kc); ok {
+			return kv
+		}
+		panic(fmt.Sprintf("model: FAK_PAGED_KV is not supported for backend %q with precision=%s head_dim=%d", be.Name(), prec, cfg.HeadDim))
+	}
+	if be.Name() != "cpu-ref" {
+		panic("model: FAK_PAGED_KV is currently supported only on the cpu-ref and CUDA HAL paths")
 	}
 	return newPagedHALKV(be, cfg, envIntMin("FAK_PAGED_KV_BLOCK_TOKENS", 1, 16))
 }
