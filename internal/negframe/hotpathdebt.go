@@ -69,3 +69,38 @@ func HotPathDebt(corpus []HotPathString) HotPathReport {
 	})
 	return rep
 }
+
+// HotPathRatchetReport is the diff-scoped ratchet outcome comparing before vs after
+// hot-path surfaces so pre-commit / --since gates block newly introduced negframe_debt.
+type HotPathRatchetReport struct {
+	BeforeMechResidual int                  `json:"before_mech_residual"`
+	AfterMechResidual  int                  `json:"after_mech_residual"`
+	AddedMechResidual  int                  `json:"added_mech_residual"`
+	AddedSurfaces      []HotPathSurfaceDebt `json:"added_surfaces,omitempty"`
+	Pass               bool                 `json:"pass"`
+}
+
+// RatchetHotPathDebt compares before and after hot-path surface sets and reports
+// any per-surface increase in post-Reframe mechanical residual.
+func RatchetHotPathDebt(before, after []HotPathString) HotPathRatchetReport {
+	bRep := HotPathDebt(before)
+	aRep := HotPathDebt(after)
+	beforeByName := make(map[string]int, len(bRep.PerSurface))
+	for _, s := range bRep.PerSurface {
+		beforeByName[s.Name] = s.MechResidual
+	}
+	rep := HotPathRatchetReport{
+		BeforeMechResidual: bRep.MechResidual,
+		AfterMechResidual:  aRep.MechResidual,
+	}
+	for _, s := range aRep.PerSurface {
+		if delta := s.MechResidual - beforeByName[s.Name]; delta > 0 {
+			rep.AddedMechResidual += delta
+			s.MechResidual = delta
+			s.Weighted = delta * s.Tier.Weight()
+			rep.AddedSurfaces = append(rep.AddedSurfaces, s)
+		}
+	}
+	rep.Pass = rep.AddedMechResidual == 0
+	return rep
+}

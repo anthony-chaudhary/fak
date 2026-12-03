@@ -66,3 +66,19 @@ func TestHotPathDebtEmptyCorpus(t *testing.T) {
 		t.Fatalf("empty-corpus report not zero: %+v", rep)
 	}
 }
+
+func TestHotpathDebtRatchet(t *testing.T) {
+	clean := []HotPathString{
+		{Name: "AGENTS.md", Tier: TierPerSession, Text: "State the affordance first."},
+	}
+	if r := RatchetHotPathDebt(clean, clean); !r.Pass || r.AddedMechResidual != 0 {
+		t.Fatalf("clean ratchet failed: %+v", r)
+	}
+	regressed := []HotPathString{
+		{Name: "AGENTS.md", Tier: TierPerSession, Text: "Make sure that you do not FROB the index."},
+	}
+	r := RatchetHotPathDebt(clean, regressed)
+	if r.Pass || r.AddedMechResidual == 0 || len(r.AddedSurfaces) != 1 || r.AddedSurfaces[0].Name != "AGENTS.md" {
+		t.Fatalf("expected ratchet failure on regressed hot-path surface, got %+v", r)
+	}
+}

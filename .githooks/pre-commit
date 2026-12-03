@@ -111,7 +111,7 @@ launch_check() {
 }
 
 run_doc_appeal() {
-    "$PYTHON_BIN" tools/doc_appeal_scorecard.py --target README.md
+    "$PYTHON_BIN" tools/doc_appeal_scorecard.py --strict --target README.md
 }
 
 run_hero_sweep() {
@@ -120,6 +120,15 @@ run_hero_sweep() {
 
 run_readme_freshness() {
     "$PYTHON_BIN" tools/readme_freshness_audit.py --json >/dev/null
+}
+
+run_negframe_ratchet() {
+    local files=("$@")
+    if command -v fak >/dev/null 2>&1; then
+        fak score negframe --since HEAD --strict "${files[@]}"
+    else
+        go run ./cmd/fak score negframe --since HEAD --strict "${files[@]}"
+    fi
 }
 
 run_architest() {
@@ -178,6 +187,15 @@ if [ -n "$staged_files" ]; then
                 $'❌ COMMIT BLOCKED: README freshness audit failed!\n   Inspect with: python tools/readme_freshness_audit.py' \
                 run_readme_freshness
         fi
+    fi
+
+    staged_negframe=$(echo "$staged_files" | grep -E '^(AGENTS\.md|CLAUDE\.md|\.claude/skills/.*\.md|\.agents/skills/.*\.md)$' || true)
+    if [ -n "$staged_negframe" ]; then
+        mapfile -t negframe_files <<< "$staged_negframe"
+        launch_check "negframe_ratchet" \
+            "Running negframe --since HEAD --strict ratchet..." \
+            $'❌ COMMIT BLOCKED: Staged steer prose introduced new negframe_debt!\n   Reframe with: fak score negframe --suggest' \
+            run_negframe_ratchet "${negframe_files[@]}"
     fi
 fi
 

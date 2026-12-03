@@ -155,18 +155,31 @@ func emitNegframeSince(stdout, stderr io.Writer, root, ref string, paths []strin
 		paths = negframe.ResolveTargets(root)
 	}
 	var newFindings []negframe.Finding
+	var beforeHP, afterHP []negframe.HotPathString
 	for _, rel := range paths {
 		after := scorecard.SafeRead(filepath.Join(root, filepath.FromSlash(rel)))
 		before := gitShow(root, ref, rel)
 		newFindings = append(newFindings, negframe.NewFindings(rel, before, after)...)
+		tier := negframe.TierCold
+		if filepath.ToSlash(rel) == "AGENTS.md" || filepath.ToSlash(rel) == "CLAUDE.md" {
+			tier = negframe.TierPerSession
+		}
+		beforeHP = append(beforeHP, negframe.HotPathString{Name: rel, Tier: tier, Text: before})
+		afterHP = append(afterHP, negframe.HotPathString{Name: rel, Tier: tier, Text: after})
 	}
-	if len(newFindings) == 0 {
+	hpRatchet := negframe.RatchetHotPathDebt(beforeHP, afterHP)
+	if len(newFindings) == 0 && hpRatchet.Pass {
 		fmt.Fprintf(stdout, "negframe ratchet: no new mechanical negatives since %s\n", ref)
 		return 0
 	}
-	fmt.Fprintf(stdout, "negframe ratchet (advisory): %d new mechanical negative(s) since %s -- consider reframing:\n", len(newFindings), ref)
-	for _, f := range newFindings {
-		fmt.Fprintf(stdout, "  %s:%d [%s] %s\n     reframe: %s\n", f.Path, f.Line, f.Category, f.Text, f.Suggest)
+	if len(newFindings) > 0 {
+		fmt.Fprintf(stdout, "negframe ratchet (advisory): %d new mechanical negative(s) since %s -- consider reframing:\n", len(newFindings), ref)
+		for _, f := range newFindings {
+			fmt.Fprintf(stdout, "  %s:%d [%s] %s\n     reframe: %s\n", f.Path, f.Line, f.Category, f.Text, f.Suggest)
+		}
+	}
+	if !hpRatchet.Pass {
+		fmt.Fprintf(stdout, "negframe hotpath ratchet: %d new un-reframable residual(s) since %s\n", hpRatchet.AddedMechResidual, ref)
 	}
 	if strict {
 		return 1
