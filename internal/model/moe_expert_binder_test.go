@@ -689,3 +689,92 @@ func TestMoEExpertBinderHasProductionCallers(t *testing.T) {
 		t.Fatal("MoEExpertBinder has no non-test production callers in internal/model")
 	}
 }
+
+func TestMoEExpertBinderTier3OverflowHook(t *testing.T) {
+	oracle := compute.NewCPUExpertPtrOracle()
+	be := compute.Default()
+
+	const (
+		nExperts   = 6
+		expertRows = 4
+		inCols     = 8
+		k          = 2
+	)
+	expertBytes := int64(expertRows * inCols * 4)
+
+	// Disabled by default: LayerTier3Coordinator returns nil.
+	disabledBinder, err := NewMoEExpertBinder(MoEExpertBinderConfig{
+		Model: Config{
+			ModelType:        "qwen3_moe",
+			NumLayers:        1,
+			NumExperts:       nExperts,
+			NumExpertsPerTok: k,
+		},
+		HAL:            oracle,
+		TotalVRAMBytes: 2*expertBytes + 1024,
+		DenseBytes:     512,
+		ReserveBytes:   512,
+		ExpertBytes:    expertBytes,
+	})
+	if err != nil {
+		t.Fatalf("NewMoEExpertBinder (disabled): %v", err)
+	}
+	defer disabledBinder.Close()
+	if coord, err := disabledBinder.LayerTier3Coordinator(0); err != nil || coord != nil {
+		t.Fatalf("disabled LayerTier3Coordinator(0) = (%v, %v), want (nil, nil)", coord, err)
+	}
+
+	// Enabled with 2 VRAM slots, 2 Host RAM slots, 2 NVMe experts.
+	binder, err := NewMoEExpertBinder(MoEExpertBinderConfig{
+		Model: Config{
+			ModelType:        "qwen3_moe",
+			NumLayers:        1,
+			NumExperts:       nExperts,
+			NumExpertsPerTok: k,
+		},
+		HAL:                 oracle,
+		TotalVRAMBytes:      2*expertBytes + 1024,
+		DenseBytes:          512,
+		ReserveBytes:        512,
+		ExpertBytes:         expertBytes,
+		EnableTier3Overflow: true,
+		Tier3RAMSlots:       2,
+	})
+	if err != nil {
+		t.Fatalf("NewMoEExpertBinder (tier3): %v", err)
+	}
+	defer binder.Close()
+
+	coord, err := binder.LayerTier3Coordinator(0)
+	if err != nil || coord == nil {
+		t.Fatalf("LayerTier3Coordinator(0) = (%v, %v), want non-nil", coord, err)
+	}
+	vram, ram, nvme := coord.ResidencyCounts()
+	if vram != 2 || ram != 2 || nvme != 2 {
+		t.Fatalf("initial ResidencyCounts = (%d, %d, %d), want (2, 2, 2)", vram, ram, nvme)
+	}
+
+	stackData := make([]float32, nExperts*expertRows*inCols)
+	for i := range stackData {
+		stackData[i] = float32(i+1) * 0.25
+	}
+	mapped := compute.NewF32(be, []int{nExperts * expertRows, inCols}, stackData)
+	vramT := compute.NewF32(be, []int{2 * expertRows, inCols}, make([]float32, 2*expertRows*inCols))
+	if err := binder.BindLayerTensors(0, mapped, vramT); err != nil {
+		t.Fatalf("BindLayerTensors: %v", err)
+	}
+
+	// Access cold NVMe expert 4 and Host RAM expert 2; Tier3Coordinator should
+	// record hits/promotions and preserve tier capacity invariants.
+	if _, err := binder.PrepareExpertPtrs(0, []int32{2, 4}); err != nil {
+		t.Fatalf("PrepareExpertPtrs: %v", err)
+	}
+	st := coord.Stats()
+	if st.RAMHits == 0 || st.NVMeHits == 0 {
+		t.Fatalf("expected RAMHits > 0 and NVMeHits > 0 after cold access, got %+v", st)
+	}
+	vram, ram, nvme = coord.ResidencyCounts()
+	if vram+ram+nvme != nExperts || vram > 2 || ram > 2 {
+		t.Fatalf("post-access ResidencyCounts = (%d, %d, %d), violated capacity bounds", vram, ram, nvme)
+	}
+}

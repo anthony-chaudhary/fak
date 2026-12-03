@@ -96,16 +96,18 @@ func MoELayerIndices(cfg Config) []int {
 // MoEExpertBinderConfig configures a model-agnostic MoEExpertBinder over a
 // compute.ExpertPtrHAL and dynamic VRAM/HostRAM sizing budget.
 type MoEExpertBinderConfig struct {
-	Model          Config
-	Family         MoEFamily
-	HAL            compute.ExpertPtrHAL
-	TotalVRAMBytes int64
-	DenseBytes     int64
-	ReserveBytes   int64
-	HeadroomRatio  float64
-	ExpertBytes    int64
-	FullLayers     int
-	AdmitThreshold int
+	Model               Config
+	Family              MoEFamily
+	HAL                 compute.ExpertPtrHAL
+	TotalVRAMBytes      int64
+	DenseBytes          int64
+	ReserveBytes        int64
+	HeadroomRatio       float64
+	ExpertBytes         int64
+	FullLayers          int
+	AdmitThreshold      int
+	EnableTier3Overflow bool
+	Tier3RAMSlots       int
 }
 
 // MoEExpertBinderSizing reports the computed VRAM and mapped-host memory
@@ -141,6 +143,7 @@ type moeLayerBinding struct {
 	moeOrdinal  int
 	pool        *compute.ExpertSlotPool
 	pins        *compute.ExpertSlotPinTable
+	tier3       *compute.ExpertTier3Coordinator
 	tbl         *compute.ExpertPtrHALTable
 	mappedAddrs []compute.ExpertSlotAddr
 	vramAddrs   []compute.ExpertSlotAddr
@@ -233,11 +236,19 @@ func NewMoEExpertBinder(cfg MoEExpertBinderConfig) (*MoEExpertBinder, error) {
 	for ord, modelLayer := range moeLayers {
 		layerToMoE[modelLayer] = ord
 		pool := mp.Layer(ord)
+		var tier3 *compute.ExpertTier3Coordinator
+		if cfg.EnableTier3Overflow || cfg.Tier3RAMSlots > 0 {
+			tier3, err = compute.NewExpertTier3Coordinator(cfg.Model.NumExperts, pool.ExpertLimit(), cfg.Tier3RAMSlots, admit)
+			if err != nil {
+				return nil, fmt.Errorf("moe_expert_binder: layer %d tier3 coordinator: %w", modelLayer, err)
+			}
+		}
 		bindings[ord] = &moeLayerBinding{
 			modelLayer: modelLayer,
 			moeOrdinal: ord,
 			pool:       pool,
 			pins:       compute.NewExpertSlotPinTable(pool.ExpertLimit()),
+			tier3:      tier3,
 		}
 	}
 
@@ -536,12 +547,27 @@ func (b *MoEExpertBinder) LayerSlotPinRefCount(layer, slot int) (int, error) {
 	return lb.pins.RefCount(slot), nil
 }
 
+// LayerTier3Coordinator returns the optional compute.ExpertTier3Coordinator
+// attached to transformer layer, or nil if Tier-3 overflow is disabled.
+func (b *MoEExpertBinder) LayerTier3Coordinator(layer int) (*compute.ExpertTier3Coordinator, error) {
+	lb, err := b.bindingFor(layer)
+	if err != nil {
+		return nil, err
+	}
+	return lb.tier3, nil
+}
+
 func (b *MoEExpertBinder) prepareLocked(lb *moeLayerBinding, ids []int32, stream compute.ExpertRefillStream) (int, error) {
 	if !lb.bound || lb.tbl == nil {
 		return 0, fmt.Errorf("moe_expert_binder: layer %d is not bound", lb.modelLayer)
 	}
 	if len(ids) == 0 {
 		return 0, nil
+	}
+
+	if lb.tier3 != nil {
+		lb.tier3.Access(ids)
+		lb.tier3.DrainPromotions(len(ids))
 	}
 
 	refills := lb.pool.Access(ids)
