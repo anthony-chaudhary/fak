@@ -77,6 +77,68 @@ type candidateOwner struct {
 	Start int64
 }
 
+const (
+	landPinPrefix         = "fak-land-pin-"
+	releaseShipPrefix     = "fak-release-ship-"
+	selfupdateBuildPrefix = "fak-selfupdate-build-"
+)
+
+var ephemeralRegistrationPrefixes = []string{
+	topologyCandidatePoolPrefix,
+	witnessSnapshotPoolPrefix,
+	landPinPrefix,
+	releaseShipPrefix,
+	selfupdateBuildPrefix,
+}
+
+func isEphemeralRegistrationName(name string) bool {
+	for _, prefix := range ephemeralRegistrationPrefixes {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseEphemeralOwner(name string) (candidateOwner, bool) {
+	if rest, ok := strings.CutPrefix(name, selfupdateBuildPrefix); ok {
+		pid, err := strconv.Atoi(rest)
+		if err != nil || pid <= 0 {
+			return candidateOwner{}, false
+		}
+		return candidateOwner{PID: pid}, true
+	}
+	for _, prefix := range ephemeralRegistrationPrefixes {
+		if prefix == selfupdateBuildPrefix {
+			continue
+		}
+		if rest, ok := strings.CutPrefix(name, prefix); ok {
+			parts := strings.Split(rest, "-")
+			if len(parts) < 3 {
+				continue
+			}
+			pid, err := strconv.Atoi(parts[0])
+			if err != nil || pid <= 0 {
+				continue
+			}
+			start, err := strconv.ParseInt(parts[1], 36, 64)
+			if err != nil || start < 0 {
+				continue
+			}
+			return candidateOwner{PID: pid, Start: start}, true
+		}
+	}
+	return candidateOwner{}, false
+}
+
+func ephemeralOwnerLive(name string) bool {
+	owner, ok := parseEphemeralOwner(name)
+	if !ok {
+		return false
+	}
+	return candidateOwnerState(owner, CandidateSweepOptions{}) == "owner_process_live"
+}
+
 // isTopologyCandidateName reports whether name is a verify-checkout directory of
 // any family the sweep collects.
 func isTopologyCandidateName(name string) bool {
@@ -357,9 +419,11 @@ func sweepLockedCandidateRegistrations(root string, git GitRunner, opts Candidat
 			continue
 		}
 		wt := filepath.Dir(filepath.Clean(strings.TrimSpace(string(gitdir))))
-		isCand := isTopologyCandidateName(filepath.Base(wt))
-		isWorker := !isCand && IsWorkerWorktree(wt)
-		if !isCand && !isWorker {
+		base := filepath.Base(wt)
+		isCand := isTopologyCandidateName(base)
+		isEphemeral := !isCand && isEphemeralRegistrationName(base)
+		isWorker := !isCand && !isEphemeral && IsWorkerWorktree(wt)
+		if !isCand && !isEphemeral && !isWorker {
 			continue
 		}
 		if isWorker {
@@ -398,7 +462,12 @@ func sweepLockedCandidateRegistrations(root string, git GitRunner, opts Candidat
 				item.Eligible = true
 				item.Reason = fmt.Sprintf("locked_registration_legacy_stale: directory gone, lock untouched for %s", age.Round(time.Second))
 			}
-		} else if owner, ok := parseTopologyCandidateOwner(filepath.Base(wt)); ok {
+		} else if owner, ok := parseTopologyCandidateOwner(base); ok {
+			item.OwnerPID = owner.PID
+			state := candidateOwnerState(owner, opts)
+			item.Eligible = state != "owner_process_live"
+			item.Reason = "locked_registration_" + state
+		} else if owner, ok := parseEphemeralOwner(base); isEphemeral && ok {
 			item.OwnerPID = owner.PID
 			state := candidateOwnerState(owner, opts)
 			item.Eligible = state != "owner_process_live"

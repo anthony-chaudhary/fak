@@ -354,7 +354,7 @@ func executeReleaseShip(opts releaseShipOptions) (result releaseShipResult) {
 	code, out = releaseShipCmd(&result, root, "git", []string{"worktree", "add", "--detach", wt, result.BaseSHA}, nil, releaseShipWorktreeAddCommandTimeout)
 	if code != 0 {
 		if opts.worktreeDir == "" {
-			_ = os.Remove(wt)
+			result.Cleanup = cleanupReleaseShipWorktree(root, wt)
 		}
 		result.fail("worktree_add_failed", out)
 		return finishReleaseShip(result)

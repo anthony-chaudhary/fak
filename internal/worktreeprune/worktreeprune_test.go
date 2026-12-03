@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -563,4 +564,120 @@ func TestCleanupOwnAgainstRealGitThroughLinkedParent(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestPruneLockedInitializingAndUnlock(t *testing.T) {
+	common := filepath.Join(t.TempDir(), ".git")
+	now := time.Now()
+	oldTime := now.Add(-2 * time.Hour)
+	youngTime := now.Add(-5 * time.Minute)
+
+	// 1. Stale locked initializing with missing checkout -> eligible & removed.
+	staleWT := filepath.Join(t.TempDir(), "missing-stale")
+	staleAdmin := writeReg(t, common, "stale-init", filepath.Join(staleWT, ".git"), false)
+	staleLock := filepath.Join(staleAdmin, "locked")
+	if err := os.WriteFile(staleLock, []byte("initializing\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(staleLock, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Young locked initializing with missing checkout -> kept (too_young).
+	youngWT := filepath.Join(t.TempDir(), "missing-young")
+	youngAdmin := writeReg(t, common, "young-init", filepath.Join(youngWT, ".git"), false)
+	youngLock := filepath.Join(youngAdmin, "locked")
+	if err := os.WriteFile(youngLock, []byte("initializing\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(youngLock, youngTime, youngTime); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Stale locked initializing with live owner -> kept (owner_live).
+	liveWT := filepath.Join(t.TempDir(), "missing-live")
+	liveAdmin := writeReg(t, common, "live-init", filepath.Join(liveWT, ".git"), false)
+	liveLock := filepath.Join(liveAdmin, "locked")
+	if err := os.WriteFile(liveLock, []byte("initializing\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(liveLock, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. Stale explicit non-initializing lock -> ignored completely.
+	explicitWT := filepath.Join(t.TempDir(), "missing-explicit")
+	explicitAdmin := writeReg(t, common, "explicit-lock", filepath.Join(explicitWT, ".git"), false)
+	if err := os.WriteFile(filepath.Join(explicitAdmin, "locked"), []byte("manual operator lock\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 5. Foreign-OS locked initializing -> kept.
+	foreignAdmin := writeReg(t, common, "foreign-init", foreignLane(), false)
+	foreignLock := filepath.Join(foreignAdmin, "locked")
+	if err := os.WriteFile(foreignLock, []byte("initializing\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(foreignLock, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	// Dry-run first: nothing removed.
+	dryItems, err := PruneLockedInitializing(common, PruneLockedInitializingOptions{
+		Now:   now,
+		Grace: 30 * time.Minute,
+		Apply: false,
+		IsLive: func(reg Registration) bool {
+			return reg.Name == "live-init"
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dryItems) != 4 {
+		t.Fatalf("dryItems=%d, want 4 initializing items (explicit-lock excluded)", len(dryItems))
+	}
+	mustExist(t, staleAdmin)
+
+	// Apply: only stale-init is removed; young-init, live-init, explicit-lock, foreign-init remain.
+	applyItems, err := PruneLockedInitializing(common, PruneLockedInitializingOptions{
+		Now:   now,
+		Grace: 30 * time.Minute,
+		Apply: true,
+		IsLive: func(reg Registration) bool {
+			return reg.Name == "live-init"
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var removedCount int
+	for _, it := range applyItems {
+		if it.Removed {
+			removedCount++
+			if it.Name != "stale-init" {
+				t.Fatalf("unexpected removed item: %+v", it)
+			}
+		}
+	}
+	if removedCount != 1 {
+		t.Fatalf("removedCount=%d, want 1", removedCount)
+	}
+	mustBeGone(t, staleAdmin)
+	mustExist(t, youngAdmin)
+	mustExist(t, liveAdmin)
+	mustExist(t, explicitAdmin)
+	mustExist(t, foreignAdmin)
+
+	// Test UnlockInitializingForWorktree on young-init vs explicit-lock.
+	unlocked, err := UnlockInitializingForWorktree(common, youngWT)
+	if err != nil || !unlocked {
+		t.Fatalf("UnlockInitializingForWorktree(youngWT) = %v, %v; want true, nil", unlocked, err)
+	}
+	mustBeGone(t, youngLock)
+	unlockedExplicit, err := UnlockInitializingForWorktree(common, explicitWT)
+	if err != nil || unlockedExplicit {
+		t.Fatalf("UnlockInitializingForWorktree(explicitWT) = %v, %v; want false, nil", unlockedExplicit, err)
+	}
+	mustExist(t, filepath.Join(explicitAdmin, "locked"))
 }

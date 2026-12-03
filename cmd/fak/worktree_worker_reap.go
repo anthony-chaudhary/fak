@@ -14,6 +14,7 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/leaseref"
 	"github.com/anthony-chaudhary/fak/internal/procguard"
 	"github.com/anthony-chaudhary/fak/internal/workerworktree"
+	"github.com/anthony-chaudhary/fak/internal/worktreeprune"
 	"github.com/anthony-chaudhary/fak/internal/worktreereapcli"
 	"github.com/anthony-chaudhary/fak/pkg/worktreecheck"
 )
@@ -231,10 +232,11 @@ type worktreeColdReapOut struct {
 	// kept only because they still carry uncommitted work, with their reclaimable
 	// bytes. Reported separately from the generic keep because it is a triage queue,
 	// not a wait: that disk comes back only once each diff is landed or abandoned.
-	HeldByWork             int                          `json:"held_by_work"`
-	HeldByWorkBytes        int64                        `json:"held_by_work_bytes"`
-	HeldByWorkBytesUnknown int                          `json:"held_by_work_bytes_unknown"`
-	UnregisteredResidue    []workerworktree.ResidueItem `json:"unregistered_residue,omitempty"`
+	HeldByWork             int                                    `json:"held_by_work"`
+	HeldByWorkBytes        int64                                  `json:"held_by_work_bytes"`
+	HeldByWorkBytesUnknown int                                    `json:"held_by_work_bytes_unknown"`
+	UnregisteredResidue    []workerworktree.ResidueItem           `json:"unregistered_residue,omitempty"`
+	LockedInitializing     []worktreeprune.LockedInitializingItem `json:"locked_initializing,omitempty"`
 }
 
 // worktreeWorkerReapAllCold is the bulk cold sweep (#5351): enumerate every worker
@@ -267,6 +269,31 @@ func worktreeWorkerReapAllColdTo(repoRoot string, apply bool, ageFloor time.Dura
 	out.UnregisteredResidue = residue
 	if residueErr != nil {
 		out.Failures = append(out.Failures, worktreeColdReapFailure{Path: "unregistered-residue", Reason: residueErr.Error()})
+	}
+	if commonDir, cerr := worktreeprune.CommonDir(repoRoot); cerr == nil {
+		initItems, initErr := worktreeprune.PruneLockedInitializing(commonDir, worktreeprune.PruneLockedInitializingOptions{
+			Now:            now,
+			Grace:          ageFloor,
+			Apply:          apply,
+			UnlockExisting: false,
+			IsLive:         workerworktree.IsLockedInitializingOwnerLive,
+		})
+		if initErr != nil {
+			out.Failures = append(out.Failures, worktreeColdReapFailure{Path: "locked-initializing", Reason: initErr.Error()})
+		} else {
+			for i := range initItems {
+				if initItems[i].CheckoutExists && initItems[i].Reason == "kept: checkout_exists" && workerworktree.IsWorkerWorktree(initItems[i].WorktreeDir) {
+					initItems[i].Eligible = true
+					initItems[i].Reason = "eligible: locked_initializing_worker_stale"
+					if apply {
+						if res := workerworktree.ForceReap(repoRoot, initItems[i].WorktreeDir, nil); res.Removed {
+							initItems[i].Removed = true
+						}
+					}
+				}
+			}
+			out.LockedInitializing = initItems
+		}
 	}
 	final := json.NewEncoder(stdout)
 	final.SetEscapeHTML(false)

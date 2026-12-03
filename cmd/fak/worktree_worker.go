@@ -50,7 +50,6 @@ fak worktree <subcommand>
       prepare --lane <l> --key <k> [--base-sha S] [--wt-root D]
               [--lease-id ID] [--owner-pid PID] [--capacity-reason WHY]
               [--sandbox-compatible] [--preserve-existing]
-              [--sparse] [--sparse-cone DIRS]
                    Create ONE worker's DETACHED worktree pinned at trunk HEAD
                    (or --base-sha), stamped with owner PID, lease, and timestamp.
                    Above the advisory setpoint of 50, --capacity-reason records
@@ -224,14 +223,13 @@ func worktreeWorkerPrepare(argv []string) {
 	leaseID := fs.String("lease-id", "", "lease identity to retain in the owner stamp (default: FAK_LEASE_ID or resolve-<lane>)")
 	ownerPID := fs.Int("owner-pid", os.Getpid(), "owner process PID to retain in the owner stamp (default: this prepare process, which exits on return, so the tree is only protected for the dead-owner grace window; pass the long-lived worker's PID)")
 	capacityReason := fs.String("capacity-reason", "", "why worker-worktree growth above the advisory setpoint is needed (advisory; never blocks)")
+	wipCap := fs.Int("wip-cap", -1, "maximum active worker worktrees before bounded auto-reap and admission refusal (-1 uses "+workerworktree.ActiveWorktreeWIPCapEnv+" / default 32; 0 disables)")
 	message := fs.String("message", "", "intended signed commit message retained for lifecycle recovery")
 	sandboxCompatible := fs.Bool("sandbox-compatible", false, "localize worktree gitdir pointer for strict host sandboxes")
 	var paths repeatedString
 	fs.Var(&paths, "path", "explicit intended land path (repeatable; required with --message for LAND_READY inventory)")
 	wtRoot := fs.String("wt-root", "", "parent dir for the worktree (default: FLEET_WORKER_WORKTREE_ROOT or per-OS scratch)")
 	root := fs.String("root", "", "repo root (default: discover from cwd)")
-	sparse := fs.Bool("sparse", false, "apply .worktreeinclude sparse-checkout patterns during prepare (if present)")
-	sparseCone := fs.String("sparse-cone", "", "comma-separated directories for cone-mode sparse-checkout during prepare")
 	prepareBudget := fs.Duration("prepare-budget", workerworktree.DefaultPrepareBudget(), "wall-clock budget for one prepare's materialize→verify→stamp sequence (default 2m, or "+workerworktree.PrepareBudgetEnv+"); a loaded Windows host materializing a ~30k-file checkout can need more — raise per invocation, never remove the bound")
 	fs.Parse(argv)
 
@@ -261,6 +259,22 @@ func worktreeWorkerPrepare(argv []string) {
 		repoRoot, *wtRoot = canonicalRoot, canonicalWorkers
 	}
 	capacityCensus := workerworktree.CapacityCensusFor(repoRoot, nil)
+	if !*preserveExisting {
+		effectiveCap := *wipCap
+		if effectiveCap < 0 {
+			effectiveCap = workerworktree.ActiveWorktreeWIPCap()
+		}
+		targetPath := workerworktree.Path(*lane, *key, strings.TrimSpace(*wtRoot))
+		updatedCensus, _, capRefusal := workerworktree.CheckAndEnforceWIPCap(repoRoot, strings.TrimSpace(*wtRoot), targetPath, nil, effectiveCap, 10*time.Second)
+		capacityCensus = updatedCensus
+		if capRefusal != nil {
+			advisory := worktreeWorkerCapacityAdvisory(repoRoot, capacityCensus, len(capacityCensus.Paths), *capacityReason, nil)
+			out := worktreePrepareOut{Result: *capRefusal, Capacity: advisory, SandboxCompatible: *sandboxCompatible, PreserveExisting: *preserveExisting}
+			worktreeWorkerWriteCapacityHuman(os.Stderr, advisory)
+			worktreeWorkerEmit(out)
+			os.Exit(1)
+		}
+	}
 	owner := workerworktree.OwnerStamp{PID: *ownerPID, LeaseID: strings.TrimSpace(*leaseID), CreatedAt: time.Now().UTC()}
 	if owner.LeaseID == "" {
 		owner.LeaseID = strings.TrimSpace(os.Getenv("FAK_LEASE_ID"))
@@ -268,13 +282,6 @@ func worktreeWorkerPrepare(argv []string) {
 	if owner.LeaseID == "" && strings.TrimSpace(*lane) != "" {
 		owner.LeaseID = "resolve-" + strings.TrimSpace(*lane)
 	}
-	var coneDirs []string
-	for _, d := range strings.Split(*sparseCone, ",") {
-		if trimmed := strings.TrimSpace(d); trimmed != "" {
-			coneDirs = append(coneDirs, trimmed)
-		}
-	}
-	prepareOpts := workerworktree.PrepareOptions{Sparse: *sparse, SparseCone: coneDirs}
 	var res workerworktree.Result
 	var preservingGate workerworktree.PreservationGate
 	if *preserveExisting {
@@ -282,7 +289,7 @@ func worktreeWorkerPrepare(argv []string) {
 			owner, *leaseHolder, *leaseGeneration, admittedPaths, *baseSHA, *reserveBytes)
 		res = workerworktree.PreparePreservingBounded(repoRoot, *lane, *key, *baseSHA, *wtRoot, owner, *prepareBudget, preservingGate, workerworktree.PreservingIntent{Message: *message, Paths: paths, AdmittedPaths: admittedPaths})
 	} else {
-		res = workerworktree.PrepareOwnedBoundedWithOptions(repoRoot, *lane, *key, strings.TrimSpace(*baseSHA), strings.TrimSpace(*wtRoot), owner, *prepareBudget, prepareOpts)
+		res = workerworktree.PrepareOwnedBounded(repoRoot, *lane, *key, strings.TrimSpace(*baseSHA), strings.TrimSpace(*wtRoot), owner, *prepareBudget)
 	}
 	prospectiveCount := len(capacityCensus.Paths)
 	if res.OK && !res.Reused {
@@ -305,18 +312,16 @@ func worktreeWorkerPrepare(argv []string) {
 	}
 	out := worktreePrepareOut{Result: res, Capacity: capacity, SandboxCompatible: *sandboxCompatible, PreserveExisting: *preserveExisting}
 	if res.OK && res.Path != "" {
-		if !*sparse && len(coneDirs) == 0 {
-			hasInclude := false
-			if fi, err := os.Stat(filepath.Join(repoRoot, ".worktreeinclude")); err == nil && !fi.IsDir() {
-				hasInclude = true
-			} else if fi, err := os.Stat(filepath.Join(res.Path, ".worktreeinclude")); err == nil && !fi.IsDir() {
-				hasInclude = true
-			}
-			if hasInclude {
-				if err := dojocal.ApplyWorktreeInclude(res.Path, nil); err != nil {
-					res.OK, res.Reason = false, "apply worktree include: "+err.Error()
-					out.Result = res
-				}
+		hasInclude := false
+		if fi, err := os.Stat(filepath.Join(repoRoot, ".worktreeinclude")); err == nil && !fi.IsDir() {
+			hasInclude = true
+		} else if fi, err := os.Stat(filepath.Join(res.Path, ".worktreeinclude")); err == nil && !fi.IsDir() {
+			hasInclude = true
+		}
+		if hasInclude {
+			if err := dojocal.ApplyWorktreeInclude(res.Path, nil); err != nil {
+				res.OK, res.Reason = false, "apply worktree include: "+err.Error()
+				out.Result = res
 			}
 		}
 		if res.OK && *sandboxCompatible {

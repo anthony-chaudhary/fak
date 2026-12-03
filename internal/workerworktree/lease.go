@@ -255,11 +255,11 @@ func SweepDeadWorktrees(root, wtRoot string, git GitRunner) DeadWorktreeSweepRep
 
 	worktreesDir := filepath.Join(gitCommon, "worktrees")
 	if entries, err := os.ReadDir(worktreesDir); err == nil {
+		now := time.Now()
 		for _, entry := range entries {
-			if !entry.IsDir() || !IsWorkerWorktree(entry.Name()) {
+			if !entry.IsDir() {
 				continue
 			}
-			report.Inspected++
 			wtAdminDir := filepath.Join(worktreesDir, entry.Name())
 			gitdirFile := filepath.Join(wtAdminDir, "gitdir")
 			lockedFile := filepath.Join(wtAdminDir, "locked")
@@ -279,6 +279,23 @@ func SweepDeadWorktrees(root, wtRoot string, git GitRunner) DeadWorktreeSweepRep
 				continue
 			}
 
+			isWorker := IsWorkerWorktree(entry.Name()) || (wtPath != "" && IsWorkerWorktree(wtPath))
+			isLockedInit := false
+			var lockAge time.Duration
+			if lockInfo, lerr := os.Stat(lockedFile); lerr == nil {
+				if body, berr := os.ReadFile(lockedFile); berr == nil && strings.TrimSpace(string(body)) == "initializing" {
+					isLockedInit = true
+					if d := now.Sub(lockInfo.ModTime()); d > 0 {
+						lockAge = d
+					}
+				}
+			}
+
+			if !isWorker && !(isLockedInit && lockAge >= DeadOwnerReapGrace) {
+				continue
+			}
+			report.Inspected++
+
 			checkoutMissing := wtPath == ""
 			if !checkoutMissing {
 				_, err := os.Stat(wtPath)
@@ -294,10 +311,36 @@ func SweepDeadWorktrees(root, wtRoot string, git GitRunner) DeadWorktreeSweepRep
 				}
 				_ = os.RemoveAll(wtAdminDir)
 			}
-			if checkoutMissing {
+			if !isWorker {
+				// Non-worker "locked initializing" registration past grace window.
+				base := filepath.Base(wtPath)
+				if ephemeralOwnerLive(base) {
+					continue
+				}
+				if checkoutMissing {
+					_ = os.Remove(lockedFile)
+					_ = os.RemoveAll(wtAdminDir)
+				} else if isEphemeralRegistrationName(base) {
+					removeRegistration()
+				} else {
+					continue
+				}
+			} else if checkoutMissing {
 				// No checkout is left to protect; only the admin record remains.
 				removeRegistration()
-			} else if !deadOwnerSweepable(wtPath, time.Now()) ||
+			} else if isLockedInit && lockAge >= DeadOwnerReapGrace && !hasLiveWorkerOwner(wtPath) {
+				removedInit := false
+				_ = withPrepareTargetLock(wtPath, 0, func() {
+					if hasLiveWorkerOwner(wtPath) {
+						return
+					}
+					removeRegistration()
+					removedInit = true
+				})
+				if !removedInit {
+					continue
+				}
+			} else if !deadOwnerSweepable(wtPath, now) ||
 				!sweepRemoveCheckout(wtPath, cleanupGit, removeRegistration) {
 				continue
 			}
@@ -475,4 +518,17 @@ func canStatLocally(p string) bool {
 	}
 	_, err := os.Stat(p)
 	return err == nil
+}
+
+func hasLiveWorkerOwner(wtPath string) bool {
+	if record, err := readPoolMember(wtPath); err == nil && record.State == poolStateIdle {
+		return true
+	}
+	if lease, err := ReadWorkerLease(wtPath); err == nil && lease.PID > 0 && processalive.Check(lease.PID) {
+		return true
+	}
+	if stamp, err := readOwnerStamp(wtPath); err == nil && stamp.PID > 0 && processalive.Check(stamp.PID) {
+		return true
+	}
+	return false
 }

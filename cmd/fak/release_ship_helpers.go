@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/workdelivery"
+	"github.com/anthony-chaudhary/fak/internal/worktreeprune"
 )
 
 // releaseShipPayloadOK reads the "ok" verdict out of a release-ship gate payload. An absent
@@ -72,7 +73,17 @@ func releaseShipTargetAncestry(result *releaseShipResult, root string, opts rele
 }
 
 func cleanupReleaseShipWorktree(root, wt string) map[string]any {
+	if common, err := worktreeprune.CommonDir(root); err == nil {
+		_, _ = worktreeprune.UnlockInitializingForWorktree(common, wt)
+	}
 	code, out := releaseShipRunCommand(root, "git", []string{"worktree", "remove", "--force", wt}, nil, 5*time.Minute)
+	if code != 0 {
+		_ = os.RemoveAll(wt)
+		if _, serr := os.Stat(wt); os.IsNotExist(serr) {
+			_, _ = worktreeprune.CleanupOwn(root, wt)
+			code = 0
+		}
+	}
 	payload := map[string]any{
 		"ok":        code == 0,
 		"path":      wt,

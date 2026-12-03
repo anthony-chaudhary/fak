@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/procguard"
+	"github.com/anthony-chaudhary/fak/internal/workerworktree"
 )
 
 func releaseShipCmd(result *releaseShipResult, cwd, name string, args []string, env []string, timeout time.Duration) (int, string) {
@@ -68,7 +69,7 @@ func releaseShipWorktreeDir(root string, opts releaseShipOptions) (string, error
 		return filepath.Join(root, opts.worktreeDir), nil
 	}
 	parent := os.TempDir()
-	dir, err := releaseShipMkdirTemp(parent, "fak-release-ship-*")
+	dir, err := releaseShipMkdirTemp(parent, workerworktree.OwnerNamedScratchPattern("fak-release-ship-"))
 	if err != nil {
 		return "", err
 	}

@@ -1,9 +1,16 @@
 package workerworktree
 
 import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/anthony-chaudhary/fak/internal/worktreeprune"
 )
 
 const (
@@ -12,6 +19,14 @@ const (
 	// worker worktrees. It is deliberately not an admission limit: prepare remains
 	// available when the census is unavailable or growth has not been justified.
 	AdvisoryCapacitySetpoint = 50
+	// ActiveWorktreeWIPCapEnv configures the active worker-worktree WIP cap
+	// enforced by `fak worktree worker prepare` (0 disables enforcement).
+	ActiveWorktreeWIPCapEnv = "FAK_WORKTREE_WIP_CAP"
+	// DefaultActiveWorktreeWIPCap is the default active worker-worktree WIP cap.
+	DefaultActiveWorktreeWIPCap = 32
+	// PrepareCodeWIPCapExceeded is returned when active worker worktrees remain
+	// at or above the configured WIP cap after bounded auto-reap.
+	PrepareCodeWIPCapExceeded = "WIP_CAP_EXCEEDED"
 )
 
 type CapacityStatus string
@@ -185,4 +200,117 @@ func sortCapacityPaths(paths []string) {
 		}
 		return left < right
 	})
+}
+
+// ActiveWorktreeWIPCap returns the configured active worker-worktree WIP cap.
+// A value of 0 disables enforcement.
+func ActiveWorktreeWIPCap() int {
+	raw := strings.TrimSpace(os.Getenv(ActiveWorktreeWIPCapEnv))
+	if raw == "" {
+		return DefaultActiveWorktreeWIPCap
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v < 0 {
+		return DefaultActiveWorktreeWIPCap
+	}
+	return v
+}
+
+// IsLockedInitializingOwnerLive reports whether a "locked initializing"
+// registration is still owned by a live worker or ephemeral process.
+func IsLockedInitializingOwnerLive(reg worktreeprune.Registration) bool {
+	wt := reg.WorktreeDir()
+	if wt == "" {
+		return false
+	}
+	if IsWorkerWorktree(wt) {
+		return hasLiveWorkerOwner(wt)
+	}
+	if isEphemeralRegistrationName(filepath.Base(wt)) {
+		return ephemeralOwnerLive(filepath.Base(wt))
+	}
+	return false
+}
+
+// BoundedAutoReapBeforePrepare performs a time-bounded reap of dead
+// "locked initializing" registrations, dead-owner worktrees, and up to
+// maxColdReap clean cold worktrees before admitting a new worktree.
+func BoundedAutoReapBeforePrepare(root, wtRoot string, git GitRunner, budget time.Duration, maxColdReap int) int {
+	if budget <= 0 {
+		budget = 10 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	defer cancel()
+
+	boundedGit := git
+	if boundedGit == nil {
+		boundedGit = BoundedGitRunner(ctx)
+	}
+
+	reaped := 0
+	if items, err := worktreeprune.PruneLockedInitializing(commonGitDirFor(root), worktreeprune.PruneLockedInitializingOptions{
+		Now:    time.Now(),
+		Grace:  DeadOwnerReapGrace,
+		Apply:  true,
+		IsLive: IsLockedInitializingOwnerLive,
+	}); err == nil {
+		for _, it := range items {
+			if it.Removed {
+				reaped++
+			}
+		}
+	}
+
+	if ctx.Err() == nil {
+		sweepReport := SweepDeadWorktrees(root, wtRoot, boundedGit)
+		reaped += sweepReport.Pruned
+	}
+
+	if maxColdReap > 0 && ctx.Err() == nil {
+		cold := ColdReapListWithOptions(root, boundedGit, time.Now(), DefaultColdAgeFloor, hasLiveWorkerOwner, ColdReapOptions{
+			Concurrency: 4,
+			OwnerRoot:   root,
+		})
+		coldReaped := 0
+		for _, item := range cold {
+			if ctx.Err() != nil || coldReaped >= maxColdReap {
+				break
+			}
+			if !item.Eligible {
+				continue
+			}
+			if res := ForceReap(root, item.Path, boundedGit); res.Removed {
+				reaped++
+				coldReaped++
+			}
+		}
+	}
+	return reaped
+}
+
+// CheckAndEnforceWIPCap enforces capLimit on active worker worktrees. When at
+// or above capLimit (and not reusing an already-registered targetPath), it runs
+// BoundedAutoReapBeforePrepare and re-checks the census before admitting.
+func CheckAndEnforceWIPCap(root, wtRoot, targetPath string, git GitRunner, capLimit int, autoReapBudget time.Duration) (CapacityCensus, int, *Result) {
+	census := CapacityCensusFor(root, git)
+	if capLimit <= 0 || !census.Known || len(census.Paths) < capLimit {
+		return census, 0, nil
+	}
+	if targetPath != "" {
+		if live, _ := liveWorktreeRegistration(root, targetPath, git); live {
+			return census, 0, nil
+		}
+	}
+	reaped := BoundedAutoReapBeforePrepare(root, wtRoot, git, autoReapBudget, 8)
+	census = CapacityCensusFor(root, git)
+	if census.Known && len(census.Paths) >= capLimit {
+		return census, reaped, &Result{
+			OK:        false,
+			Code:      PrepareCodeWIPCapExceeded,
+			Path:      targetPath,
+			Preserved: true,
+			Reason:    fmt.Sprintf("active worker worktree count %d reached WIP cap %d (auto-reap freed %d); reap cold/done worktrees or raise --wip-cap / %s", len(census.Paths), capLimit, reaped, ActiveWorktreeWIPCapEnv),
+		}
+	}
+	return census, reaped, nil
 }

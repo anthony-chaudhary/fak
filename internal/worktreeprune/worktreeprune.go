@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"time"
 )
 
 var (
@@ -40,10 +41,27 @@ const (
 
 // Registration is one <common>/worktrees/<Name> admin entry.
 type Registration struct {
-	Name     string
-	AdminDir string
-	Gitdir   string
-	Locked   bool
+	Name        string
+	AdminDir    string
+	Gitdir      string
+	Locked      bool
+	LockReason  string
+	LockModTime time.Time
+}
+
+// IsLockedInitializing reports whether the registration carries git's
+// mid-add "initializing" lock marker.
+func (r Registration) IsLockedInitializing() bool {
+	return r.Locked && r.LockReason == "initializing"
+}
+
+// WorktreeDir returns the working-tree root directory derived from Gitdir,
+// or "" if Gitdir is empty.
+func (r Registration) WorktreeDir() string {
+	if r.Gitdir == "" {
+		return ""
+	}
+	return filepath.Dir(gitdirPath(r))
 }
 
 // ReadRegistrations lists every admin entry under commonDir. A missing worktrees
@@ -72,8 +90,12 @@ func ReadRegistrations(commonDir string) ([]Registration, error) {
 		case !errors.Is(err, os.ErrNotExist):
 			return nil, fmt.Errorf("%w: %s: %v", ErrRegistrationsUnreadable, reg.Name, err)
 		}
-		if _, err := os.Stat(filepath.Join(reg.AdminDir, "locked")); err == nil {
+		if info, err := os.Stat(filepath.Join(reg.AdminDir, "locked")); err == nil {
 			reg.Locked = true
+			reg.LockModTime = info.ModTime()
+			if lockBody, rerr := os.ReadFile(filepath.Join(reg.AdminDir, "locked")); rerr == nil {
+				reg.LockReason = strings.TrimSpace(string(lockBody))
+			}
 		}
 		regs = append(regs, reg)
 	}
@@ -313,4 +335,132 @@ func CleanupOwn(root, worktreePath string) (Outcome, error) {
 		return OutcomeKept, err
 	}
 	return OutcomeRemoved, nil
+}
+
+// DefaultInitializingGrace is the minimum age a "locked initializing"
+// registration must reach before PruneLockedInitializing considers it dead.
+const DefaultInitializingGrace = 30 * time.Minute
+
+// PruneLockedInitializingOptions controls detection and cleanup of stale
+// "locked initializing" worktree registrations left by interrupted `git worktree add`.
+type PruneLockedInitializingOptions struct {
+	Now            time.Time
+	Grace          time.Duration
+	Apply          bool
+	UnlockExisting bool
+	IsLive         func(Registration) bool
+}
+
+// LockedInitializingItem reports one "locked initializing" registration's
+// classification and optional cleanup outcome.
+type LockedInitializingItem struct {
+	Name           string `json:"name"`
+	AdminDir       string `json:"admin_dir"`
+	WorktreeDir    string `json:"worktree_dir,omitempty"`
+	AgeSec         int64  `json:"age_sec"`
+	CheckoutExists bool   `json:"checkout_exists"`
+	Eligible       bool   `json:"eligible"`
+	Removed        bool   `json:"removed,omitempty"`
+	Reason         string `json:"reason"`
+}
+
+// PruneLockedInitializing detects and (when Apply is true) safely unlocks and
+// removes dead "locked initializing" registrations past the grace window.
+// Foreign-OS registrations, live owners, and entries younger than Grace are kept.
+func PruneLockedInitializing(commonDir string, opts PruneLockedInitializingOptions) ([]LockedInitializingItem, error) {
+	regs, err := ReadRegistrations(commonDir)
+	if err != nil {
+		return nil, err
+	}
+	now := opts.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	grace := opts.Grace
+	if grace <= 0 {
+		grace = DefaultInitializingGrace
+	}
+	var items []LockedInitializingItem
+	for _, reg := range regs {
+		if !reg.IsLockedInitializing() {
+			continue
+		}
+		wtDir := reg.WorktreeDir()
+		age := now.Sub(reg.LockModTime)
+		if age < 0 {
+			age = 0
+		}
+		item := LockedInitializingItem{
+			Name:        reg.Name,
+			AdminDir:    reg.AdminDir,
+			WorktreeDir: wtDir,
+			AgeSec:      int64(age / time.Second),
+		}
+		if IsForeignOSPath(reg.Gitdir) {
+			item.Reason = "kept: foreign_os_path"
+			items = append(items, item)
+			continue
+		}
+		if wtDir != "" {
+			if _, serr := os.Stat(wtDir); serr == nil || !errors.Is(serr, os.ErrNotExist) {
+				item.CheckoutExists = true
+			}
+		}
+		if age < grace {
+			item.Reason = "kept: too_young"
+			items = append(items, item)
+			continue
+		}
+		if opts.IsLive != nil && opts.IsLive(reg) {
+			item.Reason = "kept: owner_live"
+			items = append(items, item)
+			continue
+		}
+		if item.CheckoutExists && !opts.UnlockExisting {
+			item.Reason = "kept: checkout_exists"
+			items = append(items, item)
+			continue
+		}
+		item.Eligible = true
+		item.Reason = "eligible: locked_initializing_stale"
+		if opts.Apply {
+			if err := os.Remove(filepath.Join(reg.AdminDir, "locked")); err != nil && !errors.Is(err, os.ErrNotExist) {
+				item.Reason = "failed: unlock: " + err.Error()
+			} else if !item.CheckoutExists {
+				if err := os.RemoveAll(reg.AdminDir); err != nil {
+					item.Reason = "failed: remove_admin: " + err.Error()
+				} else {
+					item.Removed = true
+				}
+			} else {
+				item.Removed = true
+			}
+		}
+		items = append(items, item)
+	}
+	return items, nil
+}
+
+// UnlockInitializingForWorktree removes a "locked" file containing
+// "initializing" on the registration matching worktreePath, so subsequent
+// `git worktree remove --force` or `prune` can collect an interrupted add.
+func UnlockInitializingForWorktree(commonDir, worktreePath string) (bool, error) {
+	regs, err := ReadRegistrations(commonDir)
+	if err != nil {
+		return false, err
+	}
+	own, err := findOwn(worktreePath, regs)
+	if err != nil {
+		if errors.Is(err, ErrOwnRegistrationNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	if !own.IsLockedInitializing() {
+		return false, nil
+	}
+	if err := os.Remove(filepath.Join(own.AdminDir, "locked")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	return true, nil
 }

@@ -51,6 +51,7 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/processalive"
 	"github.com/anthony-chaudhary/fak/internal/strmatch"
 	"github.com/anthony-chaudhary/fak/internal/windowgate"
+	"github.com/anthony-chaudhary/fak/internal/worktreeprune"
 )
 
 const (
@@ -825,14 +826,18 @@ func cleanupPartialPrepare(root, path string, git GitRunner) {
 	if path == "" || !IsWorkerWorktree(path) {
 		return
 	}
+	common := commonGitDirFor(root)
+	_, _ = worktreeprune.UnlockInitializingForWorktree(common, path)
 	_, _ = run(git, root, []string{"worktree", "remove", "--force", path})
-	// Never broad-prune while an unverifiable foreign-platform registration is
-	// present: it could remove that registration's shared admin dir (#11813).
-	if !hasForeignPlatformRegistration(commonGitDirFor(root)) {
-		_, _ = run(git, root, []string{"worktree", "prune"})
-	}
 	if _, err := os.Stat(path); err == nil {
 		_ = safeRemoveAll(path)
+	}
+	// Never broad-prune while an unverifiable foreign-platform registration is
+	// present: it could remove that registration's shared admin dir (#11813).
+	if !hasForeignPlatformRegistration(common) {
+		_, _ = run(git, root, []string{"worktree", "prune"})
+	} else if _, err := os.Stat(path); os.IsNotExist(err) {
+		_, _ = worktreeprune.CleanupOwn(root, path)
 	}
 }
 
@@ -1048,6 +1053,7 @@ func (gitWorktree) materializeOwnedWithOptions(root, lane, key, baseSHA, wtRoot 
 			return Result{OK: false, Code: code, Path: wt, BaseSHA: base,
 				Reason: "git worktree add (--no-checkout) failed - fail open", Detail: tail(out2, 500)}
 		}
+		cleanupPartialPrepare(root, wt, git)
 		code := ""
 		if rc == ReapTimeoutExitCode {
 			code = "PREPARE_TIMEOUT"
@@ -1461,6 +1467,8 @@ func ForceReap(root, wtPath string, git GitRunner) Result {
 	_ = gitbroker.CloseAll()
 	_ = os.Remove(filepath.Join(wtPath, WorkerLeaseFileName))
 	_ = os.Remove(filepath.Join(wtPath, WorkerLeaseFileName+".tmp"))
+	common := commonGitDirFor(root)
+	_, _ = worktreeprune.UnlockInitializingForWorktree(common, wtPath)
 	unlockDeadInitializingWorktree(wtPath)
 	rc, out := run(git, root, []string{"worktree", "remove", "--force", wtPath})
 	removed := rc == 0
@@ -1470,12 +1478,14 @@ func ForceReap(root, wtPath string, git GitRunner) Result {
 		// are marked read-only. Remove them directly and prune.
 		_ = safeRemoveAll(wtPath)
 		if _, statErr := os.Stat(wtPath); os.IsNotExist(statErr) {
-			if !hasForeignPlatformRegistration(commonGitDirFor(root)) {
+			if !hasForeignPlatformRegistration(common) {
 				run(git, root, []string{"worktree", "prune", "--expire", "now"})
+			} else {
+				_, _ = worktreeprune.CleanupOwn(root, wtPath)
 			}
 			removed = true
 		}
-	} else if !hasForeignPlatformRegistration(commonGitDirFor(root)) {
+	} else if !hasForeignPlatformRegistration(common) {
 		run(git, root, []string{"worktree", "prune"})
 	}
 	res := Result{OK: removed, Path: wtPath, Removed: removed}
