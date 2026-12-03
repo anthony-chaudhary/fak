@@ -29,20 +29,22 @@ type ResultBudgetBranchCost struct {
 
 // ResultBudgetMetricEvent is one completed result-budget decision observation.
 type ResultBudgetMetricEvent struct {
-	Tool             string
-	Contract         string
-	Reason           string
-	Mode             string
-	Policy           ResultBudgetArtifact
-	RequestedItems   int64
-	EffectiveItems   int64
-	ActualItems      int64
-	ResponseBytes    int64
-	ToolLatency      time.Duration
-	Branch           ResultBudgetBranchCost
-	OverrideApplied  bool
-	ContinuationUsed bool
-	ImmediateRefetch bool
+	Tool                      string
+	Contract                  string
+	Reason                    string
+	Mode                      string
+	Policy                    ResultBudgetArtifact
+	RequestedItems            int64
+	EffectiveItems            int64
+	ActualItems               int64
+	ResponseBytes             int64
+	ToolLatency               time.Duration
+	Branch                    ResultBudgetBranchCost
+	OverrideApplied           bool
+	ContinuationUsed          bool
+	ImmediateRefetch          bool
+	TaskSucceeded             bool
+	MissingEvidenceCorrection bool
 }
 
 // ResultBudgetBranchMetrics is the accumulated measured cost of response branches.
@@ -55,21 +57,23 @@ type ResultBudgetBranchMetrics struct {
 
 // ResultBudgetMetricBucket aggregates events sharing every required breakdown axis.
 type ResultBudgetMetricBucket struct {
-	Tool               string                    `json:"tool"`
-	Contract           string                    `json:"contract"`
-	Reason             string                    `json:"reason"`
-	Mode               string                    `json:"mode"`
-	Policy             ResultBudgetArtifact      `json:"policy"`
-	Decisions          uint64                    `json:"decisions"`
-	RequestedItems     int64                     `json:"requested_items"`
-	EffectiveItems     int64                     `json:"effective_items"`
-	ActualItems        int64                     `json:"actual_items"`
-	ResponseBytes      int64                     `json:"response_bytes"`
-	ToolLatencyNanos   int64                     `json:"tool_latency_ns"`
-	Branch             ResultBudgetBranchMetrics `json:"branch_cost"`
-	Overrides          uint64                    `json:"overrides"`
-	Continuations      uint64                    `json:"continuations"`
-	ImmediateRefetches uint64                    `json:"immediate_refetches"`
+	Tool                       string                    `json:"tool"`
+	Contract                   string                    `json:"contract"`
+	Reason                     string                    `json:"reason"`
+	Mode                       string                    `json:"mode"`
+	Policy                     ResultBudgetArtifact      `json:"policy"`
+	Decisions                  uint64                    `json:"decisions"`
+	RequestedItems             int64                     `json:"requested_items"`
+	EffectiveItems             int64                     `json:"effective_items"`
+	ActualItems                int64                     `json:"actual_items"`
+	ResponseBytes              int64                     `json:"response_bytes"`
+	ToolLatencyNanos           int64                     `json:"tool_latency_ns"`
+	Branch                     ResultBudgetBranchMetrics `json:"branch_cost"`
+	Overrides                  uint64                    `json:"overrides"`
+	Continuations              uint64                    `json:"continuations"`
+	ImmediateRefetches         uint64                    `json:"immediate_refetches"`
+	TaskSuccesses              uint64                    `json:"task_successes"`
+	MissingEvidenceCorrections uint64                    `json:"missing_evidence_corrections"`
 }
 
 // ResultBudgetMetricsSnapshot is a deterministic, JSON-publishable metrics view.
@@ -159,6 +163,12 @@ func (metrics *ResultBudgetMetrics) Record(event ResultBudgetMetricEvent) error 
 	}
 	if event.ImmediateRefetch {
 		next.ImmediateRefetches++
+	}
+	if event.TaskSucceeded {
+		next.TaskSuccesses++
+	}
+	if event.MissingEvidenceCorrection {
+		next.MissingEvidenceCorrections++
 	}
 	metrics.buckets[key] = next
 	return nil
