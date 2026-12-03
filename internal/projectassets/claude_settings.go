@@ -75,6 +75,7 @@ func ClaudeEnvMap(baseURL, modelID, apiKey string) map[string]string {
 		"ANTHROPIC_DEFAULT_SONNET_MODEL":           modelID,
 		"ANTHROPIC_DEFAULT_HAIKU_MODEL":            modelID,
 		"ANTHROPIC_SMALL_FAST_MODEL":               modelID,
+		"CLAUDE_CODE_SUBAGENT_MODEL":               modelID,
 		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
 		"API_TIMEOUT_MS":                           DefaultClaudeAPITimeoutMS,
 	}

@@ -21,10 +21,29 @@ const (
 )
 
 // guardClaudeSettingsRoutingEnvNames is the closed set of injected variables restated in
-// the settings file. Only the endpoint is pinned: model and credential names stay the
-// operator's to choose.
+// the settings file. Only the endpoint and launch-scoped custom headers are pinned: model
+// and credential names stay the operator's to choose.
 var guardClaudeSettingsRoutingEnvNames = map[string]bool{
-	"ANTHROPIC_BASE_URL": true,
+	"ANTHROPIC_BASE_URL":       true,
+	"ANTHROPIC_CUSTOM_HEADERS": true,
+}
+
+// guardClaudeSessionHeaderEnv mints a launch-scoped X-Fak-Session-Id header inside
+// ANTHROPIC_CUSTOM_HEADERS for Claude Code launches, preserving any caller-supplied
+// headers (and any existing X-Fak-Session-Id).
+func guardClaudeSessionHeaderEnv(command []string, existingHeaders string) [][2]string {
+	if !guardPreCompactIsClaudeCommand(command) {
+		return nil
+	}
+	id := newLaunchSessionID("claude")
+	if id == "" {
+		return nil
+	}
+	val := claudeCustomHeadersWithSession(existingHeaders, id)
+	if strings.TrimSpace(val) == "" {
+		return nil
+	}
+	return [][2]string{{"ANTHROPIC_CUSTOM_HEADERS", val}}
 }
 
 func guardClaudeSettingsRoutingEnv(injected [][2]string) map[string]string {
@@ -106,6 +125,14 @@ func mergeGuardClaudeRoutingEnvIntoSettings(path string, routing map[string]stri
 		}
 	}
 	for name, value := range routing {
+		if name == "ANTHROPIC_CUSTOM_HEADERS" {
+			if rawExisting, ok := env[name]; ok && string(rawExisting) != "null" {
+				var existingHeaders string
+				if err := json.Unmarshal(rawExisting, &existingHeaders); err == nil {
+					value = mergeGuardClaudeCustomHeaders(existingHeaders, value)
+				}
+			}
+		}
 		encoded, err := json.Marshal(value)
 		if err != nil {
 			return err
@@ -121,4 +148,40 @@ func mergeGuardClaudeRoutingEnvIntoSettings(path string, routing map[string]stri
 	}
 	settings.Extra[guardClaudeSettingsEnvKey] = encodedEnv
 	return writeGuardHookSettings(path, settings)
+}
+
+// mergeGuardClaudeCustomHeaders merges incoming ANTHROPIC_CUSTOM_HEADERS lines onto
+// existing settings headers, keeping every existing header (including a caller-pinned
+// X-Fak-Session-Id) and appending only headers not already present.
+func mergeGuardClaudeCustomHeaders(existing, incoming string) string {
+	if strings.TrimSpace(existing) == "" {
+		return incoming
+	}
+	if strings.TrimSpace(incoming) == "" {
+		return existing
+	}
+	seen := map[string]bool{}
+	for _, line := range strings.Split(existing, "\n") {
+		name, _, ok := strings.Cut(strings.TrimSpace(line), ":")
+		if ok {
+			seen[strings.ToLower(strings.TrimSpace(name))] = true
+		}
+	}
+	out := strings.TrimRight(existing, "\n")
+	for _, line := range strings.Split(incoming, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		name, _, ok := strings.Cut(trimmed, ":")
+		if ok {
+			key := strings.ToLower(strings.TrimSpace(name))
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+		}
+		out += "\n" + trimmed
+	}
+	return out
 }

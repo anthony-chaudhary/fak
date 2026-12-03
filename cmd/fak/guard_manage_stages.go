@@ -719,6 +719,7 @@ func cmdManageChildHookWiring(in guardManageHookInputs) guardManageHookWiring {
 	if err != nil {
 		abortChildWiring(cancel, "provider SessionStart hook setup", err, 1)
 	}
+	injected = append(injected, guardClaudeSessionHeaderEnv(command, os.Getenv("ANTHROPIC_CUSTOM_HEADERS"))...)
 	routingSettings := sessionStartSettings
 	if strings.TrimSpace(sessionStartInstall.SettingsPath) != "" {
 		routingSettings = sessionStartInstall.SettingsPath

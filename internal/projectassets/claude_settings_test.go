@@ -39,6 +39,9 @@ func TestGenerateClaudeSettings(t *testing.T) {
 	if env["ANTHROPIC_DEFAULT_OPUS_MODEL"] != "qwen38:27b-q4" {
 		t.Errorf("ANTHROPIC_DEFAULT_OPUS_MODEL = %v, want qwen38:27b-q4", env["ANTHROPIC_DEFAULT_OPUS_MODEL"])
 	}
+	if env["CLAUDE_CODE_SUBAGENT_MODEL"] != "qwen38:27b-q4" {
+		t.Errorf("CLAUDE_CODE_SUBAGENT_MODEL = %v, want qwen38:27b-q4", env["CLAUDE_CODE_SUBAGENT_MODEL"])
+	}
 	if env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] != "1" {
 		t.Errorf("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = %v, want 1", env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"])
 	}

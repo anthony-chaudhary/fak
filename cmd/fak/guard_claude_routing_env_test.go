@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/anthony-chaudhary/fak/internal/toolprocgate"
@@ -109,5 +110,61 @@ func TestGuardClaudeRoutingEnvSkipsWhenNothingToPin(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
 		t.Fatalf("skip wrote files: %v", entries)
+	}
+}
+
+func TestGuardClaudeSessionHeaderEnv(t *testing.T) {
+	if got := guardClaudeSessionHeaderEnv([]string{"opencode", "run"}, ""); got != nil {
+		t.Fatalf("non-claude command got %v, want nil", got)
+	}
+	got := guardClaudeSessionHeaderEnv([]string{"claude", "-p", "hi"}, "")
+	if len(got) != 1 || got[0][0] != "ANTHROPIC_CUSTOM_HEADERS" || !strings.HasPrefix(got[0][1], fakSessionHeader+": claude-") {
+		t.Fatalf("empty existing headers -> %v", got)
+	}
+	got = guardClaudeSessionHeaderEnv([]string{"claude", "-p", "hi"}, "X-Foo: bar")
+	if len(got) != 1 || !strings.Contains(got[0][1], "X-Foo: bar\n"+fakSessionHeader+": claude-") {
+		t.Fatalf("existing headers not preserved -> %v", got)
+	}
+	got = guardClaudeSessionHeaderEnv([]string{"claude", "-p", "hi"}, "x-fak-session-id: caller")
+	if len(got) != 1 || got[0][1] != "x-fak-session-id: caller" {
+		t.Fatalf("caller session id overwritten -> %v", got)
+	}
+}
+
+func TestGuardClaudeRoutingEnvMergesCustomHeadersIntoUltraSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "claude-ultra-settings.json")
+	existing := `{"ultracode":true,"env":{"ANTHROPIC_CUSTOM_HEADERS":"X-Existing: 1"}}`
+	if err := os.WriteFile(path, []byte(existing), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := []string{"claude", guardClaudeSettingsFlag, path, "-p", "hi"}
+	injected := append(guardInjectedEnv("anthropic", "", routingEnvTestGuardURL), guardClaudeSessionHeaderEnv(cmd, "")...)
+
+	if _, _, err := installGuardClaudeRoutingEnvAt(cmd, injected, path, ""); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	env := readRoutingSettingsEnv(t, path)
+	if env["ANTHROPIC_BASE_URL"] != routingEnvTestGuardURL {
+		t.Fatalf("ANTHROPIC_BASE_URL = %q, want %q", env["ANTHROPIC_BASE_URL"], routingEnvTestGuardURL)
+	}
+	hdrs := env["ANTHROPIC_CUSTOM_HEADERS"]
+	if !strings.Contains(hdrs, "X-Existing: 1") || !strings.Contains(hdrs, fakSessionHeader+": claude-") {
+		t.Fatalf("ANTHROPIC_CUSTOM_HEADERS = %q, want both X-Existing and %s", hdrs, fakSessionHeader)
+	}
+	s := readGuardHookSettings(t, path)
+	if string(s.Extra["ultracode"]) != "true" {
+		t.Fatalf("ultracode dropped: %v", s.Extra)
+	}
+
+	// Caller-pinned X-Fak-Session-Id in settings must not be overwritten.
+	pinnedPath := filepath.Join(t.TempDir(), "claude-pinned.json")
+	if err := os.WriteFile(pinnedPath, []byte(`{"env":{"ANTHROPIC_CUSTOM_HEADERS":"x-fak-session-id: pinned"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := installGuardClaudeRoutingEnvAt(cmd, injected, pinnedPath, ""); err != nil {
+		t.Fatalf("install pinned: %v", err)
+	}
+	if got := readRoutingSettingsEnv(t, pinnedPath)["ANTHROPIC_CUSTOM_HEADERS"]; got != "x-fak-session-id: pinned" {
+		t.Fatalf("pinned session header overwritten: %q", got)
 	}
 }
