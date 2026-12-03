@@ -190,3 +190,56 @@ func TestAdaptiveDraftDepthRingReplay(t *testing.T) {
 		t.Fatal("zero capacity must not replay")
 	}
 }
+
+// fak-test:runtime fast est=5ms lane=default
+func TestAdaptiveDraftDepthTreeVerifyW9Cap(t *testing.T) {
+	tree, err := BuildCandidateTreeFromBranches([][]int{
+		{10, 11, 12, 13},
+		{10, 21, 22, 23},
+	})
+	if err != nil {
+		t.Fatalf("BuildCandidateTreeFromBranches: %v", err)
+	}
+	pruned := PruneCandidateTreeByDepth(tree, 2)
+	if len(pruned.Nodes) != 3 {
+		t.Fatalf("pruned nodes = %d, want 3 (depths 0 and 1)", len(pruned.Nodes))
+	}
+	for _, n := range pruned.Nodes {
+		if n.Depth >= 2 {
+			t.Fatalf("node depth %d >= 2 after prune", n.Depth)
+		}
+	}
+	if _, err := pruned.DeriveMask(); err != nil {
+		t.Fatalf("DeriveMask on pruned tree: %v", err)
+	}
+
+	ctrl := &AdaptiveDraftDepthController{
+		MinDepth:          1,
+		MaxDepth:          4,
+		RaiseAcceptance:   0.85,
+		LowerAcceptance:   0.50,
+		HysteresisWindows: 1,
+	}
+	// Start at MinDepth=1, raise to 2 on high acceptance, then verify W9 ratio drops when pruned.
+	if _, err := ctrl.Observe(AdaptiveDraftSample{Proposed: 10, Accepted: 9}); err != nil {
+		t.Fatalf("Observe high: %v", err)
+	}
+	if ctrl.Limit() != 2 {
+		t.Fatalf("Limit after high acceptance = %d, want 2", ctrl.Limit())
+	}
+	if w9 := W9DiscardedComputeRatio(10, 9); w9 > 0.12 {
+		t.Fatalf("W9 discarded ratio = %.3f, want <= 0.12", w9)
+	}
+	if _, err := ctrl.Observe(AdaptiveDraftSample{Proposed: 10, Accepted: 2}); err != nil {
+		t.Fatalf("Observe low: %v", err)
+	}
+	if ctrl.Limit() != 1 {
+		t.Fatalf("Limit after low acceptance = %d, want 1", ctrl.Limit())
+	}
+
+	var coord MetalMTPCoordinator
+	coord.SetAdaptiveDraftDepthController(ctrl)
+	if coord.AdaptiveDraftDepthController() != ctrl {
+		t.Fatal("AdaptiveDraftDepthController getter/setter mismatch")
+	}
+}

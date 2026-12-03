@@ -98,6 +98,11 @@ func (c *MetalMTPCoordinator) stepRoundImpl(ctx context.Context, committed []int
 	if c.governor != nil {
 		activeDepth = c.governor.CurrentDepth()
 	}
+	if c.draftDepthCtrl != nil {
+		if limit := c.draftDepthCtrl.Limit(); limit > 0 && limit < activeDepth {
+			activeDepth = limit
+		}
+	}
 
 	// Ensure resident drafter is initialized
 	c.ensureDrafterLocked()

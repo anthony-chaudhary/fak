@@ -180,9 +180,10 @@ type MetalMTPCoordinator struct {
 	draftProfiler *PhaseProfiler
 
 	// Adaptive depth governance
-	governor      *Qwen38MTPAdaptiveDepthGovernor
-	stepCostFn    StepCostFn
-	targetLatency time.Duration
+	governor       *Qwen38MTPAdaptiveDepthGovernor
+	draftDepthCtrl *AdaptiveDraftDepthController
+	stepCostFn     StepCostFn
+	targetLatency  time.Duration
 
 	// Context-MMU state
 	checkpointMgr MTPCheckpointRecorder

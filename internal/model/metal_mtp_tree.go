@@ -47,7 +47,62 @@ func (c *MetalMTPCoordinator) StepRoundTree(ctx context.Context, committed []int
 	return c.stepRoundTreeLocked(time.Now(), target0, boundaryLogits, tree, -1, -1)
 }
 
+// SetAdaptiveDraftDepthController attaches an AdaptiveDraftDepthController to
+// bound tree verification depth and observe per-round acceptance.
+func (c *MetalMTPCoordinator) SetAdaptiveDraftDepthController(ctrl *AdaptiveDraftDepthController) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.draftDepthCtrl = ctrl
+}
+
+// AdaptiveDraftDepthController returns the attached AdaptiveDraftDepthController, if any.
+func (c *MetalMTPCoordinator) AdaptiveDraftDepthController() *AdaptiveDraftDepthController {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.draftDepthCtrl
+}
+
+// PruneCandidateTreeByDepth returns a copy of tree containing only nodes with
+// Depth < maxDepth, with Parent and Children indices remapped cleanly.
+// A non-positive maxDepth or nil tree returns tree unchanged.
+func PruneCandidateTreeByDepth(tree *CandidateTree, maxDepth int) *CandidateTree {
+	if tree == nil || maxDepth <= 0 || len(tree.Nodes) == 0 {
+		return tree
+	}
+	remap := make([]int, len(tree.Nodes))
+	for i := range remap {
+		remap[i] = -1
+	}
+	out := &CandidateTree{Nodes: make([]CandidateNode, 0, len(tree.Nodes))}
+	for i, n := range tree.Nodes {
+		if n.Depth >= maxDepth {
+			continue
+		}
+		parent := -1
+		if n.Parent >= 0 && n.Parent < len(remap) {
+			parent = remap[n.Parent]
+		}
+		newIdx := len(out.Nodes)
+		remap[i] = newIdx
+		out.Nodes = append(out.Nodes, CandidateNode{
+			Token:  n.Token,
+			Parent: parent,
+			Depth:  n.Depth,
+		})
+		if parent >= 0 {
+			out.Nodes[parent].Children = append(out.Nodes[parent].Children, newIdx)
+		}
+	}
+	if len(out.Nodes) == 0 {
+		return tree
+	}
+	return out
+}
+
 func (c *MetalMTPCoordinator) stepRoundTreeLocked(start time.Time, target0 int, boundaryLogits []float32, tree *CandidateTree, budget, eos int) ([]int, int, []float32, error) {
+	if c.draftDepthCtrl != nil {
+		tree = PruneCandidateTreeByDepth(tree, c.draftDepthCtrl.Limit())
+	}
 	N := len(tree.Nodes)
 	ids := tree.Tokens()
 
@@ -189,6 +244,13 @@ func (c *MetalMTPCoordinator) stepRoundTreeLocked(start time.Time, target0 int, 
 			}
 			_, _, _ = c.governor.ObserveStep(obs)
 		}
+		if c.draftDepthCtrl != nil {
+			_, _ = c.draftDepthCtrl.Observe(AdaptiveDraftSample{
+				Proposed:            N,
+				Accepted:            0,
+				LatencyMilliseconds: float64(elapsed.Microseconds()) / 1000.0,
+			})
+		}
 		return nil, target0, nextLogits, nil
 	}
 
@@ -259,6 +321,13 @@ func (c *MetalMTPCoordinator) stepRoundTreeLocked(start time.Time, target0 int, 
 			}
 			_, _, _ = c.governor.ObserveStep(obs)
 		}
+		if c.draftDepthCtrl != nil {
+			_, _ = c.draftDepthCtrl.Observe(AdaptiveDraftSample{
+				Proposed:            N,
+				Accepted:            numAccepted,
+				LatencyMilliseconds: float64(elapsed.Microseconds()) / 1000.0,
+			})
+		}
 		return acceptedTokens, bonusTok, boundaryLogits, nil
 	}
 	nextLogits := c.target.Step(bonusTok)
@@ -278,6 +347,13 @@ func (c *MetalMTPCoordinator) stepRoundTreeLocked(start time.Time, target0 int, 
 			obs = c.stepCostFn(N, numAccepted, obs)
 		}
 		_, _, _ = c.governor.ObserveStep(obs)
+	}
+	if c.draftDepthCtrl != nil {
+		_, _ = c.draftDepthCtrl.Observe(AdaptiveDraftSample{
+			Proposed:            N,
+			Accepted:            numAccepted,
+			LatencyMilliseconds: float64(elapsed.Microseconds()) / 1000.0,
+		})
 	}
 
 	treePath := targetVerificationDecodePath

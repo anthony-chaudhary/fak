@@ -87,6 +87,21 @@ func (c *AdaptiveDraftDepthController) Limit() int {
 	return c.depth
 }
 
+// W9DiscardedComputeRatio returns the fraction of proposed verification tokens
+// that were discarded (W9 speculative waste = (proposed - accepted) / proposed).
+func W9DiscardedComputeRatio(proposed, accepted int) float64 {
+	if proposed <= 0 {
+		return 0
+	}
+	if accepted < 0 {
+		accepted = 0
+	}
+	if accepted > proposed {
+		accepted = proposed
+	}
+	return float64(proposed-accepted) / float64(proposed)
+}
+
 func EvaluateAdaptiveDraftDepth(c AdaptiveDraftDepthController, fixed int, samples []AdaptiveDraftSample, artifact string, dflashCandidate bool) (AdaptiveDraftReceipt, error) {
 	if fixed <= 0 || artifact == "" || len(samples) == 0 {
 		return AdaptiveDraftReceipt{}, errors.New("model: incomplete adaptive draft evaluation")
