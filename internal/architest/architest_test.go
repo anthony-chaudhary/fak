@@ -769,6 +769,7 @@ var tier = map[string]int{
 	"worktree":                   2, // ephemeral git worktree manager and janitor (#11169); imports leaseref(2), off the hot path.
 	"marketplace":                1,
 	"mtptune":                    1,
+	"mtpeval":                    1,
 	"kimik3page":                 1,
 	"kv":                         1,
 	"mcpbroker":                  1,
