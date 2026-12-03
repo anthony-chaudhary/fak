@@ -654,6 +654,7 @@ func buildSteerPRsViewWaves(root, base, head string, waves []steerpr.WaveBinding
 			paused[u.Leaf] = p
 		}
 	}
+	cohortSummary, nextActions := summarizeSteerCohort(units, acked, paused)
 	return map[string]any{
 		"schema":             steerPRsSchema,
 		"base":               baseRef,
@@ -679,11 +680,66 @@ func buildSteerPRsViewWaves(root, base, head string, waves []steerpr.WaveBinding
 		// posted up front so an operator sees that two bases are in play before
 		// reading any single unit.
 		"wave_unit_count": len(steerpr.WaveUnits(units)),
+		"cohort_summary":  cohortSummary,
+		"next_actions":    nextActions,
 		"units":           units,
 		"unstamped":       unstamped,
 		"acks":            acked,
 		"pauses":          paused,
 	}, nil
+}
+
+func nextSteerRungToken(u steerpr.Unit, acked map[string]steerpr.Ack, paused map[string]steerpr.Pause) string {
+	if _, isPaused := paused[u.Leaf]; isPaused {
+		return "resume"
+	}
+	switch u.Band {
+	case steerpr.BandResidual:
+		if u.Curve != nil && (u.Curve.Signal == steerpr.CurveSignal(trajctl.SignalStall) || u.Curve.Signal == steerpr.CurveSignal(trajctl.SignalDrift)) {
+			return "redirect"
+		}
+		if len(u.Resolves) > 0 {
+			return "pause"
+		}
+		return "comment"
+	case steerpr.BandUnverifiable:
+		if _, isAcked := acked[u.Leaf]; isAcked {
+			return "none"
+		}
+		return "ack"
+	default:
+		return "none"
+	}
+}
+
+func summarizeSteerCohort(units []steerpr.Unit, acked map[string]steerpr.Ack, paused map[string]steerpr.Pause) (map[string]any, map[string]string) {
+	waveUnits := len(steerpr.WaveUnits(units))
+	var residual, unverifiable, cleared int
+	nextActions := make(map[string]string, len(units))
+	nextRungCounts := map[string]int{}
+	for _, u := range units {
+		switch u.Band {
+		case steerpr.BandResidual:
+			residual++
+		case steerpr.BandUnverifiable:
+			unverifiable++
+		case steerpr.BandCleared:
+			cleared++
+		}
+		tok := nextSteerRungToken(u, acked, paused)
+		nextActions[u.Leaf] = tok
+		nextRungCounts[tok]++
+	}
+	summary := map[string]any{
+		"total_units":      len(units),
+		"wave_units":       waveUnits,
+		"leaf_units":       len(units) - waveUnits,
+		"residual":         residual,
+		"unverifiable":     unverifiable,
+		"cleared":          cleared,
+		"next_rung_counts": nextRungCounts,
+	}
+	return summary, nextActions
 }
 
 // attachSteerPRCurves joins an overlay unit to the objective convention used by

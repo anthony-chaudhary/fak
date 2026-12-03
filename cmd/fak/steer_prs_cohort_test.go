@@ -220,3 +220,35 @@ func TestSteerPRsCohortRefusesAnUnbindablePlan(t *testing.T) {
 		}
 	}
 }
+
+func TestSteerPrsJsonCohortSummaryAndNextRung(t *testing.T) {
+	withSteerFakes(t, steerCohortLog, steerpr.VerdictUnknown)
+	plan := steerCohortPlan(t, []int{701, 702})
+
+	var stdout, stderr bytes.Buffer
+	if code := runSteerPRs(&stdout, &stderr, []string{"--json", "--cohort", plan, "--base", "baseref", "--head", "headref"}); code != 0 {
+		t.Fatalf("exit = %d, want 0; stderr=%s", code, stderr.String())
+	}
+	var payload struct {
+		CohortSummary struct {
+			TotalUnits     int            `json:"total_units"`
+			WaveUnits      int            `json:"wave_units"`
+			LeafUnits      int            `json:"leaf_units"`
+			Unverifiable   int            `json:"unverifiable"`
+			NextRungCounts map[string]int `json:"next_rung_counts"`
+		} `json:"cohort_summary"`
+		NextActions map[string]string `json:"next_actions"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &payload); err != nil {
+		t.Fatalf("decode json: %v\n%s", err, stdout.String())
+	}
+	if payload.CohortSummary.TotalUnits != 2 || payload.CohortSummary.WaveUnits != 1 || payload.CohortSummary.LeafUnits != 1 {
+		t.Fatalf("unexpected cohort_summary: %+v", payload.CohortSummary)
+	}
+	if payload.CohortSummary.Unverifiable != 2 || payload.CohortSummary.NextRungCounts["ack"] != 2 {
+		t.Fatalf("unexpected unverifiable/next_rung_counts: %+v", payload.CohortSummary)
+	}
+	if payload.NextActions[steerpr.WaveKey(0)] != "ack" || payload.NextActions["bench"] != "ack" {
+		t.Fatalf("unexpected next_actions: %+v", payload.NextActions)
+	}
+}
