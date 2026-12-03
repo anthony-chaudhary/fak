@@ -408,7 +408,7 @@ func (p *InKernelPlanner) generateReusedSpeculative(
 		if matchedSnapshot != nil {
 			// The snapshot installs its own device recurrent state below, so skip the
 			// eager zero-state upload this constructor would otherwise discard (fak#13801).
-			s, err = p.m.NewBackendSessionCheckedDeferredState(p.backend)
+			s, err = p.m.NewBackendSessionCheckedDeferredState(p.turnCompute(ctx))
 			if err != nil {
 				matchedSnapshot.Close()
 				return inKernelGenerateResult{}, err
@@ -421,7 +421,7 @@ func (p *InKernelPlanner) generateReusedSpeculative(
 			matchedSnapshot.Close()
 			matched, sourceTier = m, tier
 		} else if matchedKV != nil {
-			s = p.sessionFromPrefixClone(matchedKV)
+			s = p.sessionFromPrefixClone(ctx, matchedKV)
 			matched = m
 			sourceTier = radixkv.SnapshotTierDeviceL1
 		}
@@ -441,7 +441,7 @@ func (p *InKernelPlanner) generateReusedSpeculative(
 
 	if s == nil {
 		matched = 0
-		s = p.newSpeculativeSession()
+		s = p.newSpeculativeSession(ctx)
 	}
 	defer func() {
 		if p.specSessionCloseHook != nil {
@@ -506,7 +506,7 @@ func (p *InKernelPlanner) generateReusedSpeculative(
 			// resident MTP draft. Rebuild from a fresh target before prompt prefill;
 			// the failed constructor leaves the restored target unchanged.
 			s.Close()
-			s = p.newSpeculativeSession()
+			s = p.newSpeculativeSession(ctx)
 			p.configureNativeSession(s)
 			applyPromptPanelHeadroom(ctx, s)
 			matched = 0
@@ -1247,9 +1247,9 @@ func speculativeProposalSize(p model.DraftProposal) int {
 	return len(p.Tree.Nodes)
 }
 
-func (p *InKernelPlanner) newSpeculativeSession() *model.Session {
-	if p.backend != nil {
-		return p.m.NewBackendSession(p.backend)
+func (p *InKernelPlanner) newSpeculativeSession(ctx context.Context) *model.Session {
+	if be := p.turnCompute(ctx); be != nil {
+		return p.m.NewBackendSession(be)
 	}
 	return p.m.NewSession()
 }
@@ -1437,7 +1437,7 @@ func (p *InKernelPlanner) generateReusedMetalMTP(
 		cacheable = m
 		matched = m
 		if k := b.KV(); k != nil {
-			s = p.sessionFromPrefixClone(k)
+			s = p.sessionFromPrefixClone(ctx, k)
 			if m >= len(ids) {
 				cachedLogits = b.Logits()
 			}

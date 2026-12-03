@@ -166,9 +166,9 @@ func (p *InKernelPlanner) admitGeneratedContinuation(ctx context.Context, s *mod
 	p.admitCPUPayload("continuation", tokens, s, logits)
 }
 
-func (p *InKernelPlanner) sessionFromPrefixClone(prefix *model.KVCache) *model.Session {
-	if p.backend != nil {
-		s := p.m.NewBackendSession(p.backend)
+func (p *InKernelPlanner) sessionFromPrefixClone(ctx context.Context, prefix *model.KVCache) *model.Session {
+	if be := p.turnCompute(ctx); be != nil {
+		s := p.m.NewBackendSession(be)
 		s.Cache = prefix
 		return s
 	}

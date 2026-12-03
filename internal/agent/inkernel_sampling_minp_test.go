@@ -398,7 +398,7 @@ func minPReplayWeights(t *testing.T, p *InKernelPlanner) func(drawn []int, temp 
 	p.configureNativeSession(base)
 	prefill := slices.Clone(base.Prefill(prepared.ids))
 	return func(drawn []int, temp float64) []float64 {
-		s := p.sessionFromPrefixClone(base.Cache.Clone())
+		s := p.sessionFromPrefixClone(context.Background(), base.Cache.Clone())
 		defer s.Close()
 		p.configureNativeSession(s)
 		logits := prefill

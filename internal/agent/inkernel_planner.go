@@ -864,15 +864,18 @@ func (p *InKernelPlanner) completeResolvedNative(ctx context.Context, messages [
 				// caller opted into a concurrency profile.
 				phase := p.concurrencyProfile.admit()
 				deviceWait := time.Now()
-				if err := p.devMu.LockContext(ctx); err != nil {
+				var releaseDevice func()
+				var lockErr error
+				ctx, releaseDevice, lockErr = p.acquireDeviceForwardTurn(ctx)
+				if lockErr != nil {
 					enginestep.Default.ObservePhase(enginestep.PhaseDeviceWait, time.Since(deviceWait))
-					return nil, err
+					return nil, lockErr
 				}
 				enginestep.Default.ObservePhase(enginestep.PhaseDeviceWait, time.Since(deviceWait))
 				p.concurrencyProfile.forwardEnter(phase, true)
 				defer func() {
 					p.concurrencyProfile.forwardExit(phase)
-					p.devMu.Unlock()
+					releaseDevice()
 				}()
 				if err := p.refuseOversizeRequest(promptTokens, maxNew); err != nil {
 					return nil, err
@@ -1209,6 +1212,57 @@ func (p *InKernelPlanner) completeResolvedNative(ctx context.Context, messages [
 
 func (p *InKernelPlanner) requiresDeviceSerialization() bool {
 	return p != nil && (p.backend != nil || p.metal)
+}
+
+type turnComputeOverrideKey struct{}
+
+func withTurnComputeOverride(ctx context.Context, be compute.Backend) context.Context {
+	if be == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, turnComputeOverrideKey{}, be)
+}
+
+func (p *InKernelPlanner) turnCompute(ctx context.Context) compute.Backend {
+	if ctx != nil {
+		if be, ok := ctx.Value(turnComputeOverrideKey{}).(compute.Backend); ok && be != nil {
+			return be
+		}
+	}
+	if p == nil {
+		return nil
+	}
+	return p.backend
+}
+
+// acquireDeviceForwardTurn acquires one forward permit on p.devMu. When p.devMu
+// admits multiple concurrent forwards and p.backend implements
+// compute.ConcurrentStreamProvider with Caps().ConcurrentStreams, it binds an
+// independent session stream to the returned context (#13986).
+func (p *InKernelPlanner) acquireDeviceForwardTurn(ctx context.Context) (context.Context, func(), error) {
+	p.devMu.setCap(deviceForwardLimit(p.backend))
+	if err := p.devMu.LockContext(ctx); err != nil {
+		return ctx, nil, err
+	}
+	var closeStream func()
+	if p.devMu.Cap() > 1 {
+		if provider, ok := p.backend.(compute.ConcurrentStreamProvider); ok && p.backend.Caps().ConcurrentStreams {
+			streamBackend, closer, err := provider.NewStream()
+			if err != nil {
+				p.devMu.Unlock()
+				return ctx, nil, err
+			}
+			closeStream = closer
+			ctx = withTurnComputeOverride(ctx, streamBackend)
+		}
+	}
+	release := func() {
+		if closeStream != nil {
+			closeStream()
+		}
+		p.devMu.Unlock()
+	}
+	return ctx, release, nil
 }
 
 func (p *InKernelPlanner) InKernelOOMRetryStats() InKernelOOMRetryStats {

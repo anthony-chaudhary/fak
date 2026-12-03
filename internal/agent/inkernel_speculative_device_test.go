@@ -234,14 +234,14 @@ func TestSpeculativeColdSessionRetainsConfiguredBackend(t *testing.T) {
 	m := model.NewSynthetic(tinyConcurrencyConfig())
 	backend := compute.Default()
 	devicePlanner := NewInKernelPlanner(m, nil, "device", false, backend, false)
-	deviceSession := devicePlanner.newSpeculativeSession()
+	deviceSession := devicePlanner.newSpeculativeSession(context.Background())
 	defer deviceSession.Close()
 	if deviceSession.Backend != backend {
 		t.Fatalf("cold speculative session backend = %T, want configured %T", deviceSession.Backend, backend)
 	}
 
 	hostPlanner := NewInKernelPlanner(m, nil, "host", false, nil, false)
-	hostSession := hostPlanner.newSpeculativeSession()
+	hostSession := hostPlanner.newSpeculativeSession(context.Background())
 	defer hostSession.Close()
 	if hostSession.Backend != nil {
 		t.Fatalf("host speculative session unexpectedly retained backend %T", hostSession.Backend)
@@ -297,7 +297,7 @@ func TestSpeculativeDevicePrefixSnapshotRestoresRepeatedPrompt(t *testing.T) {
 	if !reflect.DeepEqual(second, want) {
 		t.Fatalf("restored output=%v, want cold output=%v", second, want)
 	}
-	if session := reuse.newSpeculativeSession(); session.Backend != backend {
+	if session := reuse.newSpeculativeSession(context.Background()); session.Backend != backend {
 		session.Close()
 		t.Fatalf("reused planner constructed backend %T, want configured %T", session.Backend, backend)
 	} else {

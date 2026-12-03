@@ -1,13 +1,17 @@
 package agent
 
-import "github.com/anthony-chaudhary/fak/internal/model"
+import (
+	"context"
+
+	"github.com/anthony-chaudhary/fak/internal/model"
+)
 
 // restoreOwnedPrefixSnapshot consumes an already request-owned snapshot using
 // the ordinary execution path. Success returns the sole session owner; failure
 // retires the snapshot and any temporary session using the existing sibling
 // cleanup contract. It does not acquire cache credit or prepare another replica.
 // Callers retain the ordinary session configuration and execution-time checks.
-func (p *InKernelPlanner) restoreOwnedPrefixSnapshot(snapshot *model.PrefixSnapshot) (restored *model.Session, restoreErr error) {
+func (p *InKernelPlanner) restoreOwnedPrefixSnapshot(ctx context.Context, snapshot *model.PrefixSnapshot) (restored *model.Session, restoreErr error) {
 	var candidate *model.Session
 	snapshotClosed := false
 	defer finishInKernelCleanup(&restoreErr, func() {
@@ -19,11 +23,11 @@ func (p *InKernelPlanner) restoreOwnedPrefixSnapshot(snapshot *model.PrefixSnaps
 			candidate.Close()
 		}
 	})
-	if p.backend != nil {
+	if be := p.turnCompute(ctx); be != nil {
 		// The snapshot installs its own device recurrent state below, so
 		// skip the eager zero-state upload this constructor would otherwise
 		// perform and immediately discard (fak#13801).
-		candidate, restoreErr = p.m.NewBackendSessionCheckedDeferredState(p.backend)
+		candidate, restoreErr = p.m.NewBackendSessionCheckedDeferredState(be)
 		if restoreErr != nil {
 			return nil, restoreErr
 		}

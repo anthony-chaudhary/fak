@@ -2,20 +2,78 @@ package agent
 
 import (
 	"context"
+	"os"
+	"strconv"
+	"strings"
 	"sync"
+
+	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-// inKernelDeviceGate owns the single forward slot shared by ordinary requests
-// and decode cohorts. Its zero value is ready for use. Like a mutex, it must not
-// be copied after first use. A canceled waiter never launches a helper goroutine
-// that could acquire the slot later or release somebody else's forward.
+// inKernelDeviceGate owns the forward slot(s) shared by ordinary requests
+// and decode cohorts. Its zero value is ready for use (1 slot). Like a mutex,
+// it must not be copied after first use. A canceled waiter never launches a
+// helper goroutine that could acquire the slot later or release somebody else's
+// forward.
 type inKernelDeviceGate struct {
 	once sync.Once
+	cap  int
 	slot chan struct{}
 }
 
+func (g *inKernelDeviceGate) setCap(n int) {
+	if n <= 0 {
+		n = 1
+	}
+	if g.slot == nil {
+		g.cap = n
+	}
+}
+
+func (g *inKernelDeviceGate) Cap() int {
+	if g.slot != nil {
+		return cap(g.slot)
+	}
+	if g.cap > 1 {
+		return g.cap
+	}
+	return 1
+}
+
 func (g *inKernelDeviceGate) init() {
-	g.once.Do(func() { g.slot = make(chan struct{}, 1) })
+	g.once.Do(func() {
+		n := g.cap
+		if n <= 0 {
+			n = 1
+		}
+		g.slot = make(chan struct{}, n)
+	})
+}
+
+func cudaForwardConcurrencyLimit() int {
+	raw := strings.TrimSpace(os.Getenv("FAK_CUDA_SESSIONS"))
+	if raw == "" {
+		return 1
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 1 {
+		return 1
+	}
+	return n
+}
+
+// deviceForwardLimit returns the concurrent forward limit for backend:
+// 1 unless backend advertises Caps().ConcurrentStreams and implements
+// compute.ConcurrentStreamProvider, in which case FAK_CUDA_SESSIONS (default 1)
+// controls the limit (#13986).
+func deviceForwardLimit(backend compute.Backend) int {
+	if backend == nil || !backend.Caps().ConcurrentStreams {
+		return 1
+	}
+	if _, ok := backend.(compute.ConcurrentStreamProvider); !ok {
+		return 1
+	}
+	return cudaForwardConcurrencyLimit()
 }
 
 // Lock acquires an unconditional device owner.

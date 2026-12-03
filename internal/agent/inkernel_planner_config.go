@@ -182,6 +182,7 @@ func NewInKernelPlannerWithConfig(m *model.Model, tok *tokenizer.Tokenizer, mode
 		radixDebug:                   radixFlagArmed("FAK_INKERNEL_RADIX_DEBUG", ""),
 		radixDebugLog:                radixFlagArmed("FAK_INKERNEL_RADIX_DEBUG_LOG", ""),
 	}
+	p.devMu.setCap(deviceForwardLimit(backend))
 	if cfg.IncrementalContext {
 		p.incrementalContext = EmptyIncrementalContext()
 		p.ctxLayerMemo = NewContextLayerMemo()
@@ -1055,10 +1056,13 @@ func (p *InKernelPlanner) primeCacheStateSerialized(ctx context.Context, ids []i
 		return CachePrimeReceipt{Reason: cachePrimeReasonCold}, err
 	}
 	if p.requiresDeviceSerialization() {
-		if err := p.devMu.LockContext(ctx); err != nil {
-			return CachePrimeReceipt{Reason: cachePrimeReasonCold}, err
+		var releaseDevice func()
+		var lockErr error
+		ctx, releaseDevice, lockErr = p.acquireDeviceForwardTurn(ctx)
+		if lockErr != nil {
+			return CachePrimeReceipt{Reason: cachePrimeReasonCold}, lockErr
 		}
-		defer p.devMu.Unlock()
+		defer releaseDevice()
 	}
 	ext := p.getOrCreateExtras()
 	ext.primeMu.Lock()

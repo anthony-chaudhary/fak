@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"slices"
 	"testing"
 )
@@ -16,7 +17,7 @@ func TestOwnedPrefixSessionRestoreParityAndConsumption(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer snapshot.Close()
-	restored, err := p.restoreOwnedPrefixSnapshot(snapshot)
+	restored, err := p.restoreOwnedPrefixSnapshot(context.Background(), snapshot)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +30,7 @@ func TestOwnedPrefixSessionRestoreParityAndConsumption(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatal("restored continuation differs from source")
 	}
-	duplicate, err := p.restoreOwnedPrefixSnapshot(snapshot)
+	duplicate, err := p.restoreOwnedPrefixSnapshot(context.Background(), snapshot)
 	if err == nil || duplicate != nil {
 		if duplicate != nil {
 			duplicate.Close()
@@ -49,7 +50,7 @@ func TestOwnedPrefixSessionClosedSnapshotRefuses(t *testing.T) {
 		t.Fatal(err)
 	}
 	snapshot.Close()
-	restored, err := p.restoreOwnedPrefixSnapshot(snapshot)
+	restored, err := p.restoreOwnedPrefixSnapshot(context.Background(), snapshot)
 	if err == nil || restored != nil {
 		if restored != nil {
 			restored.Close()

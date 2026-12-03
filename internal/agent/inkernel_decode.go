@@ -214,8 +214,8 @@ func (p *InKernelPlanner) generateReusedContextWithBias(ctx context.Context, ids
 	}
 	if s == nil {
 		matched = 0
-		if p.backend != nil {
-			s, err = p.m.NewBackendSessionChecked(p.backend)
+		if be := p.turnCompute(ctx); be != nil {
+			s, err = p.m.NewBackendSessionChecked(be)
 			if err != nil {
 				return
 			}

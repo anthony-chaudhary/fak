@@ -168,13 +168,13 @@ func (p *InKernelPlanner) lookupOwnedNativePrefix(ctx context.Context, ids []int
 		cacheable = m
 	}
 	if matchedSnapshot != nil {
-		s, *callerErr = p.restoreOwnedPrefixSnapshot(matchedSnapshot)
+		s, *callerErr = p.restoreOwnedPrefixSnapshot(ctx, matchedSnapshot)
 		if *callerErr != nil {
 			return
 		}
 		closeSession, matched, sourceTier = true, m, tier
 	} else if matchedKV != nil {
-		s = p.sessionFromPrefixClone(matchedKV)
+		s = p.sessionFromPrefixClone(ctx, matchedKV)
 		closeSession = p.backend != nil
 		matched = m
 		sourceTier = radixkv.SnapshotTierDeviceL1
