@@ -798,6 +798,7 @@ var tier = map[string]int{
 	"hostgrant":      2, // durable host-local resource grants composed over flock(1).
 	"parentwatch":    2, // parent-exit context cancellation composed over processalive(1).
 	"validate":       2, // isolated prospective validation pipeline over affectedtests(1), committedtree(2) and windowgate(2).
+	"spec":           1, // stdlib-only speculative decoding scheduler and tree-verify leaf.
 	"radixpager":     4, // ctxmmu pager adapter over radixkv(4) and model; imported only by pkg/ctxmmu.
 	"naivecontrol":   2,
 	"testgit":        2, // hermetic test-process helpers; a foundation-composite because ProcessTempDir composes processalive(1) to reap dead owners' temp dirs.
