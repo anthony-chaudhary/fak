@@ -258,6 +258,55 @@ func v41SpecDecodeMixedDecodeWidth(shape SpeculativeShape) int {
 	return mixed
 }
 
+// V41SpecDecodeWidthLadder builds the sorted verify-width ladder up to
+// maxWidth: widths where width+1 is a power of two (1, 3, 7, 15, ...), plus
+// maxWidth itself when it is not already on a power-of-two-minus-one rung.
+func V41SpecDecodeWidthLadder(maxWidth int) []int {
+	if maxWidth <= 0 {
+		return nil
+	}
+	var ladder []int
+	for p := 2; p-1 <= maxWidth; p <<= 1 {
+		ladder = append(ladder, p-1)
+	}
+	if len(ladder) == 0 || ladder[len(ladder)-1] != maxWidth {
+		ladder = append(ladder, maxWidth)
+	}
+	return ladder
+}
+
+// V41SpecDecodeSelectLadderRung returns the widest prepared rung in ladder that
+// fits within remainingBudget, or 0 if remainingBudget <= 0 or no rung fits.
+func V41SpecDecodeSelectLadderRung(ladder []int, remainingBudget int) int {
+	if remainingBudget <= 0 {
+		return 0
+	}
+	best := 0
+	for _, rung := range ladder {
+		if rung > 0 && rung <= remainingBudget && rung > best {
+			best = rung
+		}
+	}
+	return best
+}
+
+// V41SpecDecodeVerifyWidthWithLadder computes the per-step verify width and
+// snaps it to the widest prepared ladder rung that fits within both the step
+// width and remainingBudget (when remainingBudget > 0).
+func V41SpecDecodeVerifyWidthWithLadder(in V41SpecDecodeStepInput, maxLadderWidth, remainingBudget int) int {
+	width := v41SpecDecodeVerifyWidth(in)
+	if width <= 0 {
+		return 0
+	}
+	if remainingBudget > 0 && remainingBudget < width {
+		width = remainingBudget
+	}
+	if maxLadderWidth <= 0 {
+		maxLadderWidth = in.DraftLen
+	}
+	return V41SpecDecodeSelectLadderRung(V41SpecDecodeWidthLadder(maxLadderWidth), width)
+}
+
 // ---------------------------------------------------------------------------
 // Host mirror (issue #13148)
 //

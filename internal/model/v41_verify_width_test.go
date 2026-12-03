@@ -105,6 +105,31 @@ func verifyWidthFromBothPaths(in V41SpecDecodeStepInput) int {
 	return executePath
 }
 
+func TestV41SpecDecodeVerifyWidthLadder(t *testing.T) {
+	if got := V41SpecDecodeWidthLadder(0); got != nil {
+		t.Fatalf("ladder(0) = %v, want nil", got)
+	}
+	if got, want := V41SpecDecodeWidthLadder(7), []int{1, 3, 7}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("ladder(7) = %v, want %v", got, want)
+	}
+	if got, want := V41SpecDecodeWidthLadder(10), []int{1, 3, 7, 10}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("ladder(10) = %v, want %v", got, want)
+	}
+
+	shape := SpeculativeShape{NumSequences: 1, TokensPerSeq: []int{10}, MaxTokensPerSeq: 10}
+	in := V41SpecDecodeStepInput{DraftLen: 10, Shape: shape}
+	if got := V41SpecDecodeVerifyWidthWithLadder(in, 10, 0); got != 10 {
+		t.Fatalf("full budget ladder width = %d, want 10", got)
+	}
+	// Near a request's end (5 tokens left), take widest prepared rung that fits (3).
+	if got := V41SpecDecodeVerifyWidthWithLadder(in, 10, 5); got != 3 {
+		t.Fatalf("tail budget=5 ladder width = %d, want 3", got)
+	}
+	if got := V41SpecDecodeVerifyWidthWithLadder(in, 10, 2); got != 1 {
+		t.Fatalf("tail budget=2 ladder width = %d, want 1", got)
+	}
+}
+
 // TestV41SpecDecodeVerifyWidthMixedPrefillNarrower witnesses that a mixed
 // prefill+decode step verifies a NARROWER width than the same DraftLen does
 // without prefill, and that the mixed narrowing never undershoots to zero while a
