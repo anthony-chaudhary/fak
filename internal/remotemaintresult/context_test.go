@@ -245,3 +245,88 @@ func TestSourceBoundPIIProbe(t *testing.T) {
 		}
 	})
 }
+
+// fak-test:runtime fast est=0.1s
+func TestReadbackCanonicalReceiptCeiling(t *testing.T) {
+	now := time.Date(2026, 10, 26, 12, 0, 0, 0, time.UTC)
+	grant := remotemaint.Grant{
+		ProfileID: "reviewed", OperationDigest: strings.Repeat("b", 64), ContextID: strings.Repeat("c", 64),
+		Target: "svc@node.local", HostKey: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+		Operation: remotemaint.OperationSystemdProfileReadback, PayloadSHA256: strings.Repeat("a", 64),
+		Holder: "guard", BootID: "boot-1", PriorStateSHA256: strings.Repeat("d", 64),
+		Paths:     []string{"/etc/systemd/system/fak.service"},
+		Units:     []string{"fak.service"},
+		ExpiresAt: now.Add(time.Minute),
+		LeasePins: []remotemaint.LeasePin{{NodeID: "node-1", ID: "lease-1", Epoch: 1, ExpiresAt: now.Add(time.Hour)}},
+	}
+	baseReadback := remotemaint.SystemdProfileReadback{
+		Hostname:  "fixture-host",
+		Files:     []remotemaint.SystemdFileState{{Path: grant.Paths[0], SHA256: strings.Repeat("a", 64), Mode: "0644"}},
+		UnitGraph: "x",
+	}
+	baseReceipt := remotemaint.Receipt{
+		Schema: remotemaint.ReceiptSchema, GrantDigest: remotemaint.GrantDigest(grant), ProfileID: grant.ProfileID,
+		OperationDigest: grant.OperationDigest, ContextID: grant.ContextID, Target: grant.Target, HostKey: grant.HostKey,
+		Operation: grant.Operation, BootID: grant.BootID, StartedAt: now, EndedAt: now,
+		Outcome: remotemaint.OutcomeUnchanged, Verified: true, BackupDisposition: remotemaint.BackupNotRequired,
+		Readback: &baseReadback,
+	}
+	baseRaw, err := json.Marshal(baseReceipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := &abi.ToolCall{Tool: "fak_remote_maintenance", TraceID: "trace-readback-ceiling", SeqNo: 9}
+
+	for _, tc := range []struct {
+		name      string
+		targetLen int
+		wantBound bool
+	}{
+		{name: "below-ceiling", targetLen: remotemaint.MaxReceiptBytes - 1, wantBound: true},
+		{name: "at-ceiling", targetLen: remotemaint.MaxReceiptBytes, wantBound: true},
+		{name: "above-ceiling", targetLen: remotemaint.MaxReceiptBytes + 1, wantBound: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			graphLen := 1 + (tc.targetLen - len(baseRaw))
+			if graphLen <= 0 {
+				t.Fatalf("unexpected graph length %d for target %d", graphLen, tc.targetLen)
+			}
+			rb := remotemaint.SystemdProfileReadback{
+				Hostname:  baseReadback.Hostname,
+				Files:     append([]remotemaint.SystemdFileState(nil), baseReadback.Files...),
+				UnitGraph: strings.Repeat("x", graphLen),
+			}
+			g := grant
+			g.PriorStateSHA256 = remotemaint.ReadbackDigest(rb)
+			r := baseReceipt
+			r.GrantDigest = remotemaint.GrantDigest(g)
+			r.Readback = &rb
+			raw, err := json.Marshal(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(raw) != tc.targetLen {
+				t.Fatalf("marshaled receipt len=%d, want %d", len(raw), tc.targetLen)
+			}
+			ctx := remotemaintresult.Bind(context.Background(), call, g, raw)
+			probe, ok := remotemaintresult.PIIProbe(ctx, call, raw)
+			if ok != tc.wantBound {
+				t.Fatalf("PIIProbe ok=%v, want %v (len=%d)", ok, tc.wantBound, len(raw))
+			}
+			if tc.wantBound {
+				var got remotemaint.Receipt
+				if err := json.Unmarshal(probe, &got); err != nil {
+					t.Fatal(err)
+				}
+				if got.Target != "svc node.local" || got.Readback == nil || got.Readback.UnitGraph != rb.UnitGraph {
+					t.Fatal("probe did not preserve readback while neutralizing SSH target")
+				}
+			} else if probe != nil {
+				t.Fatal("above-ceiling receipt returned non-nil probe")
+			}
+			if remotemaintresult.TrustedControlReceipt(ctx, call, raw) {
+				t.Fatal("readback receipt gained control trust")
+			}
+		})
+	}
+}

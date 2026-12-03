@@ -15,6 +15,11 @@ import (
 	"time"
 )
 
+// MaxReceiptBytes is the canonical JSON size ceiling for a validated receipt
+// admitted through result-binding and PII-probe checks. Typed readback
+// observations (including UnitGraph) must marshal within this envelope.
+const MaxReceiptBytes = 16 << 10
+
 const maxRequestBytes = 16 << 10
 
 func ParseRequest(raw []byte) (Request, error) {
@@ -210,7 +215,7 @@ func validateReceiptIdentity(r Receipt, g Grant) error {
 func validateReadback(r Receipt, g Grant) error {
 	b := r.Readback
 	if r.Outcome != OutcomeUnchanged || b == nil || !validName(b.Hostname, 253) || strings.ContainsAny(b.Hostname, " /\\@:#?") ||
-		len(b.Files) != len(g.Paths) || len(b.Files) > 64 || len(b.UnitGraph) == 0 || len(b.UnitGraph) > 64<<10 || strings.ContainsRune(b.UnitGraph, 0) ||
+		len(b.Files) != len(g.Paths) || len(b.Files) > 64 || len(b.UnitGraph) == 0 || len(b.UnitGraph) > MaxReceiptBytes || strings.ContainsRune(b.UnitGraph, 0) ||
 		(r.BackupDisposition != "" && r.BackupDisposition != BackupNotRequired) {
 		return fmt.Errorf("%w: invalid readback observations", ErrAuthority)
 	}
@@ -226,6 +231,10 @@ func validateReadback(r Receipt, g Grant) error {
 	}
 	if ReadbackDigest(*b) != g.PriorStateSHA256 {
 		return fmt.Errorf("%w: changed readback observations", ErrChanged)
+	}
+	raw, err := json.Marshal(r)
+	if err != nil || len(raw) > MaxReceiptBytes {
+		return fmt.Errorf("%w: readback receipt exceeds %d-byte binding ceiling", ErrAuthority, MaxReceiptBytes)
 	}
 	return nil
 }

@@ -1,6 +1,7 @@
 package remotemaint
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -31,7 +32,7 @@ func TestReadbackReceiptBindsExactPassiveObservations(t *testing.T) {
 		func(r *Receipt) { r.Outcome = OutcomeApplied },
 		func(r *Receipt) { r.Readback.Files[0].Path = "/etc/systemd/system/other.service" },
 		func(r *Receipt) { r.Readback.UnitGraph = "changed graph" },
-		func(r *Receipt) { r.Readback.UnitGraph = strings.Repeat("x", (64<<10)+1) },
+		func(r *Receipt) { r.Readback.UnitGraph = strings.Repeat("x", MaxReceiptBytes+1) },
 		func(r *Receipt) { r.Readback.Files[0].Mode = "8888" },
 		func(r *Receipt) { r.Readback = nil },
 	} {
@@ -53,5 +54,63 @@ func TestReadbackReceiptBindsExactPassiveObservations(t *testing.T) {
 	g.PathPrefixes = []PathPrefix{{Directory: "/var/tmp", FilenamePrefix: "stage."}}
 	if err := validateGrant(g, now); err == nil {
 		t.Fatal("passive readback accepted temporary write prefix")
+	}
+}
+
+// fak-test:runtime fast est=0.1s lane=default
+func TestReadbackReceiptEnvelopeCeiling(t *testing.T) {
+	now := time.Now().UTC()
+	g := validTestGrant(now)
+	g.Operation = OperationSystemdProfileReadback
+	g.PathPrefixes = nil
+	base := SystemdProfileReadback{Hostname: "fixture-host", UnitGraph: "x", Files: make([]SystemdFileState, len(g.Paths))}
+	for i, p := range g.Paths {
+		base.Files[i] = SystemdFileState{Path: p, SHA256: strings.Repeat("a", 64), Mode: "0644"}
+	}
+	r := receiptFor(g, now)
+	r.Outcome = OutcomeUnchanged
+	r.BackupDisposition = BackupNotRequired
+	r.Readback = &base
+	baseRaw, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name      string
+		targetLen int
+		wantValid bool
+	}{
+		{name: "below-ceiling", targetLen: MaxReceiptBytes - 1, wantValid: true},
+		{name: "at-ceiling", targetLen: MaxReceiptBytes, wantValid: true},
+		{name: "above-ceiling", targetLen: MaxReceiptBytes + 1, wantValid: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			graphLen := 1 + (tc.targetLen - len(baseRaw))
+			if graphLen <= 0 {
+				t.Fatalf("unexpected graph length %d for target %d", graphLen, tc.targetLen)
+			}
+			b := SystemdProfileReadback{
+				Hostname:  base.Hostname,
+				UnitGraph: strings.Repeat("x", graphLen),
+				Files:     append([]SystemdFileState(nil), base.Files...),
+			}
+			caseGrant := g
+			caseGrant.PriorStateSHA256 = ReadbackDigest(b)
+			caseReceipt := receiptFor(caseGrant, now)
+			caseReceipt.Outcome = OutcomeUnchanged
+			caseReceipt.BackupDisposition = BackupNotRequired
+			caseReceipt.Readback = &b
+			raw, err := json.Marshal(caseReceipt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(raw) != tc.targetLen {
+				t.Fatalf("marshaled receipt len=%d, want %d", len(raw), tc.targetLen)
+			}
+			err = validateReceipt(caseReceipt, caseGrant, now)
+			if (err == nil) != tc.wantValid {
+				t.Fatalf("validateReceipt len=%d err=%v, wantValid=%v", len(raw), err, tc.wantValid)
+			}
+		})
 	}
 }

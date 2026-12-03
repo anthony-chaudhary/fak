@@ -125,7 +125,7 @@ func identityOf(r remotemaint.Receipt) receiptIdentity {
 
 func canonicalReceipt(raw []byte) (remotemaint.Receipt, bool) {
 	var r remotemaint.Receipt
-	if len(raw) == 0 || len(raw) > 16<<10 {
+	if len(raw) == 0 || len(raw) > remotemaint.MaxReceiptBytes {
 		return r, false
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
