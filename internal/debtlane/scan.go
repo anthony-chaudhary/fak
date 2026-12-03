@@ -19,6 +19,13 @@ import (
 var (
 	laneTreeRe = regexp.MustCompile(`^(?:")?([A-Za-z0-9_-]+)(?:")?\s*=\s*(?:\[\s*)?"(?:internal|pkg|platform|tools|cmd)/([A-Za-z0-9_-]+)`)
 	importRe   = regexp.MustCompile(`github\.com/anthony-chaudhary/(?:fak|fak-private)/(?:internal|pkg|platform|tools|cmd)/([A-Za-z0-9_-]+)`)
+	// importFullRe captures the FULL package path after the repo root, not just the
+	// first segment. importRe can only ever key a top-level package name, so a
+	// declared sub-lane whose unit tree sits under a reachable parent (e.g.
+	// platform/gateway/cost under platform/gateway) could never be matched and was
+	// reported disconnected_wiring despite live production importers. See
+	// docs/notes/ROUTER-GATEWAY-DEBT-COVERAGE-INVENTORY-2026-11-11.md finding 3.
+	importFullRe = regexp.MustCompile(`github\.com/anthony-chaudhary/(?:fak|fak-private)/((?:internal|pkg|platform|tools|cmd)/[A-Za-z0-9_/-]+)`)
 
 	modelFamilyKeywords = []string{
 		string([]byte{'q', 'w', 'e', 'n'}),
@@ -713,6 +720,7 @@ func discoverLanesFromDisk(root string, companionRoots ...string) ([]DebtLane, e
 	// Build dependency graph and reachability.
 	graph, internalPkgs := BuildInternalImportGraph(root)
 	reachable := scanReachableFromCmd(root, graph)
+	reachablePaths := scanReachablePathsFromCmd(root, reachable)
 	cpMap := MapProductionCriticalPaths(root, graph)
 
 	inboundDependents := make(map[string][]string)
@@ -862,7 +870,7 @@ func discoverLanesFromDisk(root string, companionRoots ...string) ([]DebtLane, e
 
 		absUnitDir := filepath.Join(root, unitDir)
 
-		evidence := inspectUnitEvidence(absUnitDir, lane, graph, reachable, benchDocs, runtimeProofs)
+		evidence := inspectUnitEvidence(absUnitDir, lane, graph, reachable, reachablePaths, benchDocs, runtimeProofs)
 		crit := ClassifyCriticality(lane)
 		bounds := DefaultBoundsAndLimits(crit)
 		weight := CriticalityWeight(crit)
@@ -1006,7 +1014,7 @@ func ClassifyCriticality(lane string) Criticality {
 	}
 }
 
-func inspectUnitEvidence(dir, lane string, graph map[string]map[string]struct{}, reachable map[string]struct{}, benchDocs map[string]bool, runtimeProofs map[string]bool) Evidence {
+func inspectUnitEvidence(dir, lane string, graph map[string]map[string]struct{}, reachable map[string]struct{}, reachablePaths map[string]struct{}, benchDocs map[string]bool, runtimeProofs map[string]bool) Evidence {
 	var ev Evidence
 	info, err := os.Stat(dir)
 	if err != nil || !info.IsDir() {
@@ -1031,6 +1039,18 @@ func inspectUnitEvidence(dir, lane string, graph map[string]map[string]struct{},
 
 	if _, ok := reachable[lane]; ok {
 		ev.Integrated = true
+	}
+
+	// Sub-lane fallback: a declared lane whose unit tree is a nested package
+	// (e.g. `gateway-cost` -> platform/gateway/cost) can never be keyed by
+	// importRe's first-segment capture. Treat it as integrated when its own full
+	// package path is reachable from cmd/. This is deliberately keyed on the
+	// lane's OWN path, not its parent's: a nested package with no importer
+	// (platform/cluster/routing) stays unwired, which is the point.
+	if !ev.Integrated && reachablePaths != nil {
+		if _, ok := reachablePaths[filepath.Clean(dir)]; ok {
+			ev.Integrated = true
+		}
 	}
 
 	if runtimeProofs[lane] {
@@ -1515,6 +1535,76 @@ func scanReachableFromCmd(root string, graph map[string]map[string]struct{}) map
 	}
 
 	return reachable
+}
+
+// scanReachablePathsFromCmd returns the set of FULL package directories (absolute,
+// cleaned) reachable from cmd/. It complements scanReachableFromCmd, whose
+// importRe keying can only ever name a top-level package: a declared sub-lane
+// such as `gateway-cost` (unit tree platform/gateway/cost) is invisible to that
+// set and was reported disconnected_wiring even with live production importers.
+//
+// The walk is bounded by the top-level reachable set, so it visits only packages
+// that are already known to be on a production path.
+func scanReachablePathsFromCmd(root string, reachable map[string]struct{}) map[string]struct{} {
+	paths := make(map[string]struct{})
+	queue := make([]string, 0)
+
+	// record adds every full package path imported by the .go files in dir.
+	record := func(dir string) {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return
+		}
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") {
+				continue
+			}
+			content, readErr := os.ReadFile(filepath.Join(dir, e.Name()))
+			if readErr != nil {
+				continue
+			}
+			for _, m := range importFullRe.FindAllStringSubmatch(string(content), -1) {
+				if len(m) != 2 {
+					continue
+				}
+				abs := filepath.Clean(filepath.Join(root, filepath.FromSlash(m[1])))
+				if _, ok := paths[abs]; !ok {
+					paths[abs] = struct{}{}
+					queue = append(queue, abs)
+				}
+			}
+		}
+	}
+
+	// Seed: every package under cmd/ (descending, since cmd/<tool>/ is the
+	// package directory and cmd/ itself holds no .go files).
+	_ = filepath.WalkDir(filepath.Join(root, "cmd"), func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if path != filepath.Join(root, "cmd") {
+				record(path)
+			}
+			return nil
+		}
+		return nil
+	})
+
+	// Expansion: each reachable package's OWN directory only, never descending.
+	// A subpackage that nothing imports must not inherit its parent's
+	// reachability, or the nested-router gap this fix exists to expose would be
+	// masked again.
+	for len(queue) > 0 {
+		curr := queue[0]
+		queue = queue[1:]
+		if info, err := os.Stat(curr); err != nil || !info.IsDir() {
+			continue
+		}
+		record(curr)
+	}
+
+	return paths
 }
 
 var nonLaneTokens = map[string]bool{

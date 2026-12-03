@@ -930,7 +930,7 @@ func TestNestedSubdirectoriesCountedInUnitEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ev := inspectUnitEvidence(unitDir, "nestedunit", nil, nil, nil, nil)
+	ev := inspectUnitEvidence(unitDir, "nestedunit", nil, nil, nil, nil, nil)
 
 	// FilesCount must count root.go, child.go, leaf.go (3 files), NOT leaf_test.go or skipped dirs.
 	if ev.FilesCount != 3 {
@@ -1621,7 +1621,7 @@ func TestInspectUnitEvidenceGodFilesAndFuncs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ev := inspectUnitEvidence(unitDir, "heavyunit", nil, nil, nil, nil)
+	ev := inspectUnitEvidence(unitDir, "heavyunit", nil, nil, nil, nil, nil)
 	if ev.GodFilesCount != 1 {
 		t.Errorf("expected GodFilesCount == 1, got %d", ev.GodFilesCount)
 	}
@@ -1676,7 +1676,7 @@ type LlamaConfig struct {
 		t.Fatal(err)
 	}
 
-	evNonExempt := inspectUnitEvidence(nonExemptDir, "customagent", nil, nil, nil, nil)
+	evNonExempt := inspectUnitEvidence(nonExemptDir, "customagent", nil, nil, nil, nil, nil)
 	if evNonExempt.ModelHardcodingCount < 3 {
 		t.Errorf("expected ModelHardcodingCount >= 3, got %d", evNonExempt.ModelHardcodingCount)
 	}
@@ -1696,7 +1696,7 @@ type LlamaConfig struct {
 		t.Fatal(err)
 	}
 
-	evExempt := inspectUnitEvidence(exemptDir, "modelengine", nil, nil, nil, nil)
+	evExempt := inspectUnitEvidence(exemptDir, "modelengine", nil, nil, nil, nil, nil)
 	if evExempt.ModelHardcodingCount != 0 {
 		t.Errorf("expected ModelHardcodingCount == 0 for exempt model lane, got %d", evExempt.ModelHardcodingCount)
 	}
@@ -2277,5 +2277,183 @@ func TestPerformanceProofFreshness_HistoricalEvidencePreserved(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("expected typed stale_perf_proof finding for historical incompatible scope")
+	}
+}
+
+// TestSubLaneReachabilityIsParentAware locks the reader defect named in
+// docs/notes/ROUTER-GATEWAY-DEBT-COVERAGE-INVENTORY-2026-11-11.md finding 3 and
+// platform/gateway/cost/WIRING-AUDIT.md: a declared sub-lane whose unit tree sits
+// under a reachable parent top-level package (platform/gateway/cost under
+// platform/gateway) must report integrated=true, because importRe captures only
+// the first path segment after the repo root and can never key the sub-lane name.
+func TestSubLaneReachabilityIsParentAware(t *testing.T) {
+	tmp := t.TempDir()
+
+	// cmd/fak-server imports platform/gateway/cost directly (as the real
+	// cmd/fak-server/serve.go:31 does). importRe can only capture the first path
+	// segment ("gateway"), so the declared sub-lane `gateway-cost` is invisible to
+	// the top-level reachable set even though a production entrypoint imports it.
+	if err := os.MkdirAll(filepath.Join(tmp, "cmd", "fak-server"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	serverCode := `package main
+
+import (
+	_ "github.com/anthony-chaudhary/fak-private/platform/gateway"
+	_ "github.com/anthony-chaudhary/fak-private/platform/gateway/cost"
+)
+
+func main() {}
+`
+	if err := os.WriteFile(filepath.Join(tmp, "cmd", "fak-server", "main.go"), []byte(serverCode), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Parent package platform/gateway.
+	if err := os.MkdirAll(filepath.Join(tmp, "platform", "gateway"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "platform", "gateway", "gateway.go"),
+		[]byte("package gateway\n\n// Serve fronts the gateway.\nfunc Serve() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Sub-lane unit tree platform/gateway/cost, with its own test.
+	costDir := filepath.Join(tmp, "platform", "gateway", "cost")
+	if err := os.MkdirAll(costDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(costDir, "adjudicate.go"),
+		[]byte("package cost\n\n// AdjudicateToolCost prices a tool call.\nfunc AdjudicateToolCost() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(costDir, "adjudicate_test.go"),
+		[]byte("package cost\n\nimport \"testing\"\n\nfunc TestAdjudicate(t *testing.T) { AdjudicateToolCost() }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	dosToml := `[lanes]
+concurrent = ["gateway", "gateway-cost"]
+
+[lanes.trees]
+gateway = ["platform/gateway/**"]
+"gateway-cost" = ["platform/gateway/cost/**"]
+`
+	if err := os.WriteFile(filepath.Join(tmp, "dos.toml"), []byte(dosToml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	lanes, err := discoverLanesFromDisk(tmp)
+	if err != nil {
+		t.Fatalf("discoverLanesFromDisk failed: %v", err)
+	}
+
+	laneMap := make(map[string]DebtLane, len(lanes))
+	for _, l := range lanes {
+		laneMap[l.Lane] = l
+	}
+
+	parent, ok := laneMap["gateway"]
+	if !ok {
+		t.Fatalf("expected parent lane 'gateway' discovered; got %v", laneNamesOf(lanes))
+	}
+	if !parent.Evidence.Integrated {
+		t.Errorf("parent lane 'gateway' should be integrated (imported by cmd/fak-server)")
+	}
+
+	sub, ok := laneMap["gateway-cost"]
+	if !ok {
+		t.Fatalf("expected sub-lane 'gateway-cost' discovered; got %v", laneNamesOf(lanes))
+	}
+	if !sub.Evidence.Integrated {
+		t.Errorf("sub-lane 'gateway-cost' must be integrated: its unit tree platform/gateway/cost sits under the reachable parent package 'gateway' (importRe can only capture the first path segment)")
+	}
+}
+
+func laneNamesOf(lanes []DebtLane) []string {
+	out := make([]string, 0, len(lanes))
+	for _, l := range lanes {
+		out = append(out, l.Lane)
+	}
+	return out
+}
+
+// TestNestedUnimportedPackageStaysUnwired is the negative half of
+// TestSubLaneReachabilityIsParentAware: the sub-lane fallback must key on the
+// lane's OWN package path, never its parent's. platform/cluster/routing
+// (RadixRendezvousRouter) has zero production importers, so it must stay
+// integrated=false even though its parent platform/cluster is reachable.
+// See docs/notes/ROUTER-GATEWAY-DEBT-COVERAGE-INVENTORY-2026-11-11.md finding 4.
+func TestNestedUnimportedPackageStaysUnwired(t *testing.T) {
+	tmp := t.TempDir()
+
+	if err := os.MkdirAll(filepath.Join(tmp, "cmd", "fak-server"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	serverCode := `package main
+
+import _ "github.com/anthony-chaudhary/fak-private/platform/cluster"
+
+func main() {}
+`
+	if err := os.WriteFile(filepath.Join(tmp, "cmd", "fak-server", "main.go"), []byte(serverCode), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reachable parent platform/cluster.
+	if err := os.MkdirAll(filepath.Join(tmp, "platform", "cluster"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "platform", "cluster", "cluster.go"),
+		[]byte("package cluster\n\n// Node is a cluster node.\ntype Node struct{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Nested router with NO importer anywhere.
+	routingDir := filepath.Join(tmp, "platform", "cluster", "routing")
+	if err := os.MkdirAll(routingDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(routingDir, "rendezvous.go"),
+		[]byte("package routing\n\n// RadixRendezvousRouter routes by prefix.\ntype RadixRendezvousRouter struct{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(routingDir, "rendezvous_test.go"),
+		[]byte("package routing\n\nimport \"testing\"\n\nfunc TestR(t *testing.T) { _ = RadixRendezvousRouter{} }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	dosToml := `[lanes]
+concurrent = ["cluster", "cluster-routing"]
+
+[lanes.trees]
+cluster = ["platform/cluster/**"]
+"cluster-routing" = ["platform/cluster/routing/**"]
+`
+	if err := os.WriteFile(filepath.Join(tmp, "dos.toml"), []byte(dosToml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	lanes, err := discoverLanesFromDisk(tmp)
+	if err != nil {
+		t.Fatalf("discoverLanesFromDisk failed: %v", err)
+	}
+	laneMap := make(map[string]DebtLane, len(lanes))
+	for _, l := range lanes {
+		laneMap[l.Lane] = l
+	}
+
+	if parent, ok := laneMap["cluster"]; !ok {
+		t.Fatalf("expected parent lane 'cluster'; got %v", laneNamesOf(lanes))
+	} else if !parent.Evidence.Integrated {
+		t.Errorf("parent lane 'cluster' should be integrated (imported by cmd/fak-server)")
+	}
+
+	sub, ok := laneMap["cluster-routing"]
+	if !ok {
+		t.Fatalf("expected sub-lane 'cluster-routing'; got %v", laneNamesOf(lanes))
+	}
+	if sub.Evidence.Integrated {
+		t.Errorf("sub-lane 'cluster-routing' must stay integrated=false: nothing imports platform/cluster/routing, so it must not inherit its parent's reachability")
 	}
 }
