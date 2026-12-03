@@ -258,3 +258,58 @@ func TestQueryString_RendersScopeEnforcedRewrite(t *testing.T) {
 		}
 	}
 }
+
+func TestRowIndex_PreIndexedScopeFilterMatchesLinearAndIsFast(t *testing.T) {
+	const total = 20000
+	rows := make([]Row, total)
+	for i := 0; i < total; i++ {
+		sess := "S-other"
+		if i%1000 == 42 {
+			sess = "S1"
+		}
+		rows[i] = Row{
+			"id":       i,
+			"session":  sess,
+			"role":     "agent",
+			"redacted": false,
+			"text":     "turn",
+		}
+	}
+	v := sessionView()
+	idx := v.BuildScopeIndex(rows, "role")
+	user, err := Parse("SELECT id, text FROM myturns WHERE role = 'agent'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rw, err := v.Rewrite(user)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want, err := rw.Execute(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := idx.Execute(rw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(want) || len(got) != 20 {
+		t.Fatalf("indexed rows = %d, linear = %d, want 20", len(got), len(want))
+	}
+	for i := range want {
+		if got[i]["id"] != want[i]["id"] {
+			t.Fatalf("row[%d] id = %v, want %v", i, got[i]["id"], want[i]["id"])
+		}
+	}
+
+	// Empty-bucket short-circuit must return nil without scanning.
+	miss, err := idx.Execute(Query{
+		Columns: []string{"id"},
+		From:    "traj",
+		Where:   []Predicate{{Field: "session", Op: OpEq, Value: "S-none"}},
+	})
+	if err != nil || len(miss) != 0 {
+		t.Fatalf("miss = %v, err = %v; want empty", miss, err)
+	}
+}

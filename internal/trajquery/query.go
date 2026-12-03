@@ -189,3 +189,92 @@ func stringify(v any) string {
 		return fmt.Sprintf("%v", v)
 	}
 }
+
+// RowIndex is a pre-computed inverted index over equality-filtered fields (such
+// as View.Scope predicates) so cross-session queries avoid full corpus scans.
+type RowIndex struct {
+	rows    []Row
+	byField map[string]map[string][]int
+}
+
+// NewRowIndex builds an inverted index over rows for the given field names.
+func NewRowIndex(rows []Row, fields ...string) *RowIndex {
+	byField := make(map[string]map[string][]int, len(fields))
+	for _, f := range fields {
+		if f == "" {
+			continue
+		}
+		if _, exists := byField[f]; !exists {
+			byField[f] = make(map[string][]int)
+		}
+	}
+	for i, r := range rows {
+		for f, buckets := range byField {
+			if raw, ok := r[f]; ok {
+				key := stringify(raw)
+				buckets[key] = append(buckets[key], i)
+			}
+		}
+	}
+	return &RowIndex{rows: rows, byField: byField}
+}
+
+// BuildScopeIndex builds a RowIndex covering all equality fields in v.Scope
+// plus any caller-specified extra fields.
+func (v View) BuildScopeIndex(rows []Row, extraFields ...string) *RowIndex {
+	fields := make([]string, 0, len(v.Scope)+len(extraFields))
+	for _, p := range v.Scope {
+		if p.Op == OpEq {
+			fields = append(fields, p.Field)
+		}
+	}
+	fields = append(fields, extraFields...)
+	return NewRowIndex(rows, fields...)
+}
+
+// Execute runs q using the pre-indexed equality posting lists when available,
+// falling back to a linear scan only when no WHERE predicate hits an index.
+// Result order and semantics match Query.Execute(rows) identically.
+func (idx *RowIndex) Execute(q Query) ([]Row, error) {
+	if idx == nil {
+		return nil, nil
+	}
+	var best []int
+	hasCandidate := false
+	for _, p := range q.Where {
+		if p.Op != OpEq {
+			continue
+		}
+		buckets, ok := idx.byField[p.Field]
+		if !ok {
+			continue
+		}
+		hits := buckets[p.Value]
+		if len(hits) == 0 {
+			return nil, nil
+		}
+		if !hasCandidate || len(hits) < len(best) {
+			best = hits
+			hasCandidate = true
+		}
+	}
+	if !hasCandidate {
+		return q.Execute(idx.rows)
+	}
+	var out []Row
+	for _, rowIdx := range best {
+		r := idx.rows[rowIdx]
+		ok, err := matchAll(q.Where, r)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
+		}
+		out = append(out, project(q.Columns, r))
+		if q.Limit > 0 && len(out) >= q.Limit {
+			break
+		}
+	}
+	return out, nil
+}
