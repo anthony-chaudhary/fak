@@ -27,8 +27,9 @@ type SharedSyncReceipt struct {
 	Status string `json:"status"`
 	// Deleted are landed deletions dropped from the root index and working tree.
 	Deleted []string `json:"deleted,omitempty"`
-	// Preserved are landed deletions whose root copy (staged or on disk) carried
-	// local changes; it is left in place for an operator to reconcile.
+	// Preserved are landed paths (modified, added, or deleted) whose root copy
+	// (staged or on disk) carried local changes; it is left in place for an
+	// operator to reconcile.
 	Preserved []string `json:"preserved,omitempty"`
 	// Unsynced are landed paths whose root index still disagrees with the landed
 	// commit after the refresh.
@@ -39,12 +40,14 @@ type SharedSyncReceipt struct {
 // syncSharedCheckout refreshes the shared root checkout's index and working tree
 // for paths after the target ref moved from parent to landed. A single
 // `git checkout <landed> -- <paths>` cannot do this when the landed commit
-// deletes any path: git rejects the unknown pathspec and aborts the WHOLE
-// checkout, and the root then shows the inverse of the landed commit as staged
-// changes (#13538). Deletions are therefore dropped from the index directly and
-// their working-tree copies removed only while they still hold the parent's
-// blob, so peer WIP is never clobbered. The index is read back against the
-// landed commit afterwards so the receipt reports what the root actually holds.
+// deletes any path (git rejects the unknown pathspec and aborts the WHOLE
+// checkout, leaving the root staged as the inverse of the landed commit, #13538)
+// or when a peer holds uncommitted edits in the shared root on a modified or
+// added path (an unconditional checkout would silently overwrite the peer's
+// bytes, #14359). Present paths and deletions therefore both check the root
+// index and working tree against parent/landed before touching disk, so peer
+// WIP is never clobbered. The index is read back against the landed commit
+// afterwards so the receipt reports what the root actually holds.
 func syncSharedCheckout(git GitRunner, root, parent, landed string, paths []string) SharedSyncReceipt {
 	var r SharedSyncReceipt
 	var errs []string
@@ -54,14 +57,16 @@ func syncSharedCheckout(git GitRunner, root, parent, landed string, paths []stri
 		gone[p] = true
 	}
 	present := make([]string, 0, len(paths))
+	seenPresent := make(map[string]bool, len(paths))
 	for _, p := range paths {
-		if !gone[syncPathKey(p)] {
-			present = append(present, p)
+		if key := syncPathKey(p); key != "" && !gone[key] && !seenPresent[key] {
+			seenPresent[key] = true
+			present = append(present, key)
 		}
 	}
 	if len(present) > 0 {
-		if rc, out := run(git, root, append([]string{"checkout", landed, "--"}, present...)); rc != 0 {
-			errs = append(errs, "checkout: "+tail(out, 200))
+		if msg := r.syncLandedPresent(git, root, parent, landed, present); msg != "" {
+			errs = append(errs, msg)
 		}
 	}
 	if len(deleted) > 0 {
@@ -119,6 +124,106 @@ func landedDeletions(git GitRunner, root, parent, landed string, paths []string)
 		}
 	}
 	return deleted
+}
+
+// syncLandedPresent checks out each path present in landed only while the
+// shared root's index and working tree still match parent (or already match
+// landed, or do not exist for a newly added path). Any differing staged entry
+// is left untouched in both index and working tree; any differing working-tree
+// file with an otherwise clean index has its index updated to landed via
+// `git reset` (so the index matches HEAD) while its working-tree bytes stay
+// untouched on disk (#14359).
+func (r *SharedSyncReceipt) syncLandedPresent(git GitRunner, root, parent, landed string, present []string) string {
+	if strings.TrimSpace(parent) == "" {
+		if rc, out := run(git, root, append([]string{"checkout", landed, "--"}, present...)); rc != 0 {
+			return "checkout: " + tail(out, 200)
+		}
+		return ""
+	}
+	parentBlobs := syncBlobListing(git, root, []string{"ls-tree", "-r", "-z", parent, "--"}, present, 2, -1)
+	landedBlobs := syncBlobListing(git, root, []string{"ls-tree", "-r", "-z", landed, "--"}, present, 2, -1)
+	indexBlobs := syncBlobListing(git, root, []string{"ls-files", "-s", "-z", "--"}, present, 1, 2)
+
+	type diskCheck struct {
+		path          string
+		indexAtLanded bool
+	}
+	var checkout, resetIndex []string
+	var onDisk []diskCheck
+	for _, p := range present {
+		landedBlob, inLanded := landedBlobs[p]
+		if !inLanded {
+			checkout = append(checkout, p)
+			continue
+		}
+		parentBlob, inParent := parentBlobs[p]
+		indexBlob, inIndex := indexBlobs[p]
+		indexAtLanded := inIndex && indexBlob == landedBlob
+		indexClean := indexAtLanded || (inParent && inIndex && indexBlob == parentBlob) || (!inParent && !inIndex)
+		if !indexClean {
+			r.Preserved = append(r.Preserved, p)
+			continue
+		}
+		info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(p)))
+		switch {
+		case os.IsNotExist(err):
+			if !inParent {
+				checkout = append(checkout, p)
+			} else {
+				if !indexAtLanded {
+					resetIndex = append(resetIndex, p)
+				}
+				r.Preserved = append(r.Preserved, p)
+			}
+		case err == nil && info.Mode().IsRegular():
+			onDisk = append(onDisk, diskCheck{path: p, indexAtLanded: indexAtLanded})
+		default:
+			if !indexAtLanded {
+				resetIndex = append(resetIndex, p)
+			}
+			r.Preserved = append(r.Preserved, p)
+		}
+	}
+
+	var hashes []string
+	if len(onDisk) > 0 {
+		onDiskPaths := make([]string, len(onDisk))
+		for i, item := range onDisk {
+			onDiskPaths[i] = item.path
+		}
+		if rc, out := run(git, root, append([]string{"hash-object", "--"}, onDiskPaths...)); rc == 0 {
+			hashes = strings.Fields(out)
+		}
+	}
+	for i, item := range onDisk {
+		p := item.path
+		parentBlob, inParent := parentBlobs[p]
+		landedBlob := landedBlobs[p]
+		hashOK := len(hashes) == len(onDisk)
+		matchesParent := hashOK && inParent && hashes[i] == parentBlob
+		matchesLanded := hashOK && hashes[i] == landedBlob
+		if matchesParent || matchesLanded {
+			checkout = append(checkout, p)
+			continue
+		}
+		if !item.indexAtLanded {
+			resetIndex = append(resetIndex, p)
+		}
+		r.Preserved = append(r.Preserved, p)
+	}
+
+	var errs []string
+	if len(checkout) > 0 {
+		if rc, out := run(git, root, append([]string{"checkout", landed, "--"}, checkout...)); rc != 0 {
+			errs = append(errs, "checkout: "+tail(out, 200))
+		}
+	}
+	if len(resetIndex) > 0 {
+		if rc, out := run(git, root, append([]string{"reset", "-q", landed, "--"}, resetIndex...)); rc != 0 {
+			errs = append(errs, "reset-index: "+tail(out, 200))
+		}
+	}
+	return strings.Join(errs, "; ")
 }
 
 // removeLandedDeletions drops each deleted path from the root index when the
@@ -293,7 +398,7 @@ func withSharedSync(res Result, sync SharedSyncReceipt, landed string) Result {
 		gaps = append(gaps, "unsynced: "+strings.Join(sync.Unsynced, ", "))
 	}
 	if len(sync.Preserved) > 0 {
-		gaps = append(gaps, "preserved local copies of deleted paths: "+strings.Join(sync.Preserved, ", "))
+		gaps = append(gaps, "preserved local copies: "+strings.Join(sync.Preserved, ", "))
 	}
 	if sync.Error != "" {
 		gaps = append(gaps, "error: "+sync.Error)
@@ -307,7 +412,7 @@ func withSharedSync(res Result, sync SharedSyncReceipt, landed string) Result {
 		actions = append(actions, "in the shared root run `git restore --source="+landed+" --staged --worktree -- "+strings.Join(sync.Unsynced, " ")+"`")
 	}
 	if len(sync.Preserved) > 0 {
-		actions = append(actions, "reconcile or delete the preserved local copies (the landed commit deletes them): "+strings.Join(sync.Preserved, " "))
+		actions = append(actions, "reconcile the preserved local copies against "+landed+": "+strings.Join(sync.Preserved, " "))
 	}
 	if len(actions) == 0 {
 		actions = append(actions, "inspect `git status` in the shared root against "+landed+" before building from it")

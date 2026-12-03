@@ -180,3 +180,102 @@ func TestLandIsolatedPreservesEditedRootCopyOfDeletedPath(t *testing.T) {
 	}
 	assertRootMatchesHead(t, r.root, []string{"pkg/gone_test.go", "pkg/keep.go", "pkg/added.go"})
 }
+
+// A root copy of a modified file that carries a peer's unstaged edit must not
+// be overwritten by `git checkout <landed> -- <path>` (#14359): the sync must
+// advance the index to HEAD (so the root does not stage an inverse diff), keep
+// the peer's edited bytes intact on disk, and report the path in Preserved.
+func TestLandIsolatedPreservesUnstagedPeerEditOnModifiedPath(t *testing.T) {
+	t.Setenv(IsolatedLandEnv, "1")
+	r := newDeleteAddRepo(t)
+	const peerEdit = "package pkg\n\nconst Keep = 1\nconst PeerHelper = 99 // peer WIP\n"
+	writeRepoFile(t, r.root, "pkg/keep.go", peerEdit)
+
+	res := landWireOf(t, Land(r.root, r.wt, r.base, "", r.paths, nil, nil))
+	if !res.OK || !res.Committed {
+		t.Fatalf("the land itself must still succeed: %+v", res)
+	}
+	if res.Code != LandResultLandedSyncIncomplete || res.SharedSync == nil || res.SharedSync.Status != SharedSyncIncomplete {
+		t.Fatalf("peer WIP on a modified path must yield the typed incomplete outcome: %+v", res)
+	}
+	if strings.Join(res.SharedSync.Preserved, ",") != "pkg/keep.go" || !strings.Contains(res.RecoveryAction, "pkg/keep.go") {
+		t.Fatalf("receipt must name the preserved path and its recovery: sync=%+v recovery=%q", res.SharedSync, res.RecoveryAction)
+	}
+	got, err := os.ReadFile(filepath.Join(r.root, "pkg", "keep.go"))
+	if err != nil || string(got) != peerEdit {
+		t.Fatalf("peer edit clobbered: %q err=%v", got, err)
+	}
+	if staged := strings.TrimSpace(mustGit(t, r.root, "diff", "--cached", "--name-only", "HEAD")); staged != "" {
+		t.Fatalf("root index must match HEAD even while unstaged WIP is preserved; staged:\n%s", staged)
+	}
+	assertRootMatchesHead(t, r.root, []string{"pkg/gone.go", "pkg/gone_test.go", "pkg/added.go"})
+
+	// A follow-up sync pass (as in withWorkerRetry) must remain idempotent and
+	// still preserve the peer's working-tree bytes even though the index is now
+	// at HEAD.
+	retry := syncSharedCheckout(defaultGit, r.root, r.base, res.CommitSHA, []string{"pkg/keep.go"})
+	if retry.Status != SharedSyncIncomplete || strings.Join(retry.Preserved, ",") != "pkg/keep.go" {
+		t.Fatalf("retry sync must still preserve peer WIP: %+v", retry)
+	}
+	gotAfterRetry, err := os.ReadFile(filepath.Join(r.root, "pkg", "keep.go"))
+	if err != nil || string(gotAfterRetry) != peerEdit {
+		t.Fatalf("retry sync clobbered peer edit: %q err=%v", gotAfterRetry, err)
+	}
+}
+
+// A root copy of a modified file with staged peer edits must preserve both the
+// staged index entry and the working-tree bytes (#14359).
+func TestLandIsolatedPreservesStagedPeerEditOnModifiedPath(t *testing.T) {
+	t.Setenv(IsolatedLandEnv, "1")
+	r := newDeleteAddRepo(t)
+	const peerStaged = "package pkg\n\nconst Keep = 1\nconst PeerStaged = 42\n"
+	writeRepoFile(t, r.root, "pkg/keep.go", peerStaged)
+	mustGit(t, r.root, "add", "pkg/keep.go")
+
+	res := landWireOf(t, Land(r.root, r.wt, r.base, "", r.paths, nil, nil))
+	if !res.OK || !res.Committed {
+		t.Fatalf("the land itself must still succeed: %+v", res)
+	}
+	if res.Code != LandResultLandedSyncIncomplete || res.SharedSync == nil || res.SharedSync.Status != SharedSyncIncomplete {
+		t.Fatalf("staged peer WIP on a modified path must yield the typed incomplete outcome: %+v", res)
+	}
+	if strings.Join(res.SharedSync.Preserved, ",") != "pkg/keep.go" || len(res.SharedSync.Unsynced) != 0 {
+		t.Fatalf("receipt must report pkg/keep.go as preserved only: sync=%+v", res.SharedSync)
+	}
+	got, err := os.ReadFile(filepath.Join(r.root, "pkg", "keep.go"))
+	if err != nil || string(got) != peerStaged {
+		t.Fatalf("peer working-tree edit clobbered: %q err=%v", got, err)
+	}
+	if staged := mustGit(t, r.root, "show", ":pkg/keep.go"); staged != peerStaged {
+		t.Fatalf("peer staged index entry clobbered: %q", staged)
+	}
+	assertRootMatchesHead(t, r.root, []string{"pkg/gone.go", "pkg/gone_test.go", "pkg/added.go"})
+}
+
+// An untracked peer file at a path newly added by the land must survive the
+// sync while the index advances to HEAD (#14359).
+func TestLandIsolatedPreservesUntrackedPeerFileAtAddedPath(t *testing.T) {
+	t.Setenv(IsolatedLandEnv, "1")
+	r := newDeleteAddRepo(t)
+	const peerUntracked = "package pkg\n\nconst Added = 999 // peer untracked\n"
+	writeRepoFile(t, r.root, "pkg/added.go", peerUntracked)
+
+	res := landWireOf(t, Land(r.root, r.wt, r.base, "", r.paths, nil, nil))
+	if !res.OK || !res.Committed {
+		t.Fatalf("the land itself must still succeed: %+v", res)
+	}
+	if res.Code != LandResultLandedSyncIncomplete || res.SharedSync == nil || res.SharedSync.Status != SharedSyncIncomplete {
+		t.Fatalf("untracked peer file at added path must yield the typed incomplete outcome: %+v", res)
+	}
+	if strings.Join(res.SharedSync.Preserved, ",") != "pkg/added.go" {
+		t.Fatalf("receipt must name pkg/added.go as preserved: sync=%+v", res.SharedSync)
+	}
+	got, err := os.ReadFile(filepath.Join(r.root, "pkg", "added.go"))
+	if err != nil || string(got) != peerUntracked {
+		t.Fatalf("peer untracked file clobbered: %q err=%v", got, err)
+	}
+	if staged := strings.TrimSpace(mustGit(t, r.root, "diff", "--cached", "--name-only", "HEAD")); staged != "" {
+		t.Fatalf("root index must match HEAD even while untracked WIP is preserved; staged:\n%s", staged)
+	}
+	assertRootMatchesHead(t, r.root, []string{"pkg/gone.go", "pkg/gone_test.go", "pkg/keep.go"})
+}
