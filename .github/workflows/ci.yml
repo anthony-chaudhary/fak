@@ -1641,6 +1641,7 @@ jobs:
         run: |
           python tools/code_quality_scorecard_test.py
           python tools/doc_appeal_scorecard_test.py
+          python tools/doc_appeal_scorecard.py --strict --target README.md >/dev/null
           python tools/industry_scorecard_test.py
           python tools/tooling_quality_scorecard_test.py
           python tools/observability_scorecard_test.py

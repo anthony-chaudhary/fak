@@ -575,7 +575,7 @@ demo-scorecards:
 	@python3 tools/rsi_maturity_scorecard_test.py
 	@python3 tools/rsi_maturity_scorecard.py >/dev/null
 	@python3 tools/doc_appeal_scorecard_test.py
-	@python3 tools/doc_appeal_scorecard.py >/dev/null
+	@python3 tools/doc_appeal_scorecard.py --strict --target README.md >/dev/null
 	@python3 tools/persona_readiness_scorecard_test.py
 	@python3 tools/persona_readiness_scorecard.py >/dev/null
 	@python3 tools/persona_fit_scorecard_test.py
