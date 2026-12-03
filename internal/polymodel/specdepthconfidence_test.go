@@ -95,3 +95,83 @@ func acceptanceProfileForTest(proposed int, accepted ...int) []AcceptancePositio
 	}
 	return profile
 }
+
+func TestSpecDepthRuntimeCurveColdStartAndNonpositiveGuards(t *testing.T) {
+	curve := NewSpecDepthRuntimeCurve([]DecodePerfPoint{
+		{GraphSize: 0, BaselineMS: 1.0},
+		{GraphSize: 2, BaselineMS: -5.0},
+		{GraphSize: 4, BaselineMS: 10.0},
+		{GraphSize: 8, BaselineMS: 16.0},
+	})
+
+	// Cold start: fewer than minSamples observations keeps slope at 0 and sampler at 0.
+	for i := 0; i < 4; i++ {
+		curve.ObserveRuntime(1, 4, 14.0, 2.0)
+	}
+	est, ok := curve.EstimateStepTimeMS(1, 4)
+	if !ok || math.Abs(est-10.0) > 1e-9 {
+		t.Fatalf("cold-start EstimateStepTimeMS(1, 4) = (%v, %v), want (10.0, true)", est, ok)
+	}
+
+	// Nonpositive / NaN / Inf observations are ignored.
+	curve.ObserveRuntime(1, 0, 12.0, 1.0)
+	curve.ObserveRuntime(0, 4, 12.0, 1.0)
+	curve.ObserveRuntime(1, 4, math.NaN(), math.Inf(1))
+	curve.ObserveRuntime(1, 4, -1.0, -2.0)
+
+	// Negative forward residual must be clamped to 0 slope (never extrapolate negative slope).
+	for i := 0; i < 12; i++ {
+		curve.ObserveRuntime(1, 4, 4.0, 1.5)
+	}
+	est, ok = curve.EstimateStepTimeMS(1, 8)
+	if !ok || math.Abs(est-(16.0+1.5)) > 1e-9 {
+		t.Fatalf("negative-residual EstimateStepTimeMS(1, 8) = (%v, %v), want (17.5, true)", est, ok)
+	}
+
+	// Uncovered batch size fails closed.
+	if _, ok := curve.EstimateStepTimeMS(1, 16); ok {
+		t.Fatal("expected uncovered batch size 16 to return ok=false")
+	}
+}
+
+func TestSpecDepthRuntimeCurveOutlierResistanceAndMedianOfMedians(t *testing.T) {
+	curve := NewSpecDepthRuntimeCurve([]DecodePerfPoint{
+		{GraphSize: 2, BaselineMS: 5.0},
+		{GraphSize: 4, BaselineMS: 10.0},
+		{GraphSize: 8, BaselineMS: 14.0},
+	})
+
+	// Feed 10 observations on graph 4 with residual 0.5 ms/tok (forward=12.0) plus 2 huge outliers.
+	for i := 0; i < 10; i++ {
+		curve.ObserveRuntime(1, 4, 12.0, 1.0)
+	}
+	curve.ObserveRuntime(1, 4, 500.0, 200.0)
+	curve.ObserveRuntime(1, 4, 600.0, 300.0)
+
+	// Feed 10 observations on graph 8 with residual 1.5 ms/tok (forward=26.0).
+	for i := 0; i < 10; i++ {
+		curve.ObserveRuntime(1, 8, 26.0, 1.0)
+	}
+
+	// Median of per-graph medians (0.5 and 1.5) = 1.0 ms/tok; sampler median = 1.0 ms.
+	est, ok := curve.EstimateStepTimeMS(1, 8)
+	want := 14.0 + 1.0*8.0 + 1.0
+	if !ok || math.Abs(est-want) > 1e-9 {
+		t.Fatalf("outlier-resistant EstimateStepTimeMS(1, 8) = (%v, %v), want (%v, true)", est, ok, want)
+	}
+}
+
+func TestSpecDepthRuntimeCurveSelectDraftDepth(t *testing.T) {
+	curve := NewSpecDepthRuntimeCurve([]DecodePerfPoint{
+		{GraphSize: 1, BaselineMS: 10.0},
+		{GraphSize: 2, BaselineMS: 11.0},
+		{GraphSize: 4, BaselineMS: 30.0},
+	})
+	// Depth 1: 2 tokens / 11 ms = 0.1818 tok/ms (best)
+	// Depth 0: 1 token / 10 ms = 0.1000 tok/ms
+	// Depth 2/3: 3 or 4 tokens / 30 ms <= 0.1333 tok/ms
+	got := curve.SelectDraftDepth(1, 3, []float64{0.95, 0.95, 0.95})
+	if got != 1 {
+		t.Fatalf("SelectDraftDepth = %d, want 1", got)
+	}
+}

@@ -41,3 +41,23 @@ func confidenceProfile(proposed int, accepted ...int) []polymodel.AcceptancePosi
 	}
 	return profile
 }
+
+func TestSpecDepthRuntimeCurveNarrowsCostlyDepth(t *testing.T) {
+	governor := SelfSpecGovernor{MaxDraftDepth: 4, WarmupDrafts: 0, BasePageInsPerToken: govBasePageIns}
+	gate := polymodel.SpecDepthConfidenceGate{Enabled: true, MinCumulativeAcceptance: 0.50}
+	curve := polymodel.NewSpecDepthRuntimeCurve([]polymodel.DecodePerfPoint{
+		{GraphSize: 1, BaselineMS: 10.0},
+		{GraphSize: 2, BaselineMS: 11.0},
+		{GraphSize: 4, BaselineMS: 40.0},
+	})
+
+	decision := governor.DraftDepthWithRuntimeCurve(
+		0.95, 0, 100, gate,
+		[]float64{0.95, 0.92, 0.90, 0.88},
+		confidenceProfile(100, 95, 92, 90, 88),
+		0.02, 4, 1, curve,
+	)
+	if decision.DraftDepth != 1 || !decision.UsedConfidence {
+		t.Fatalf("decision = %+v, want runtime-corrected depth 1", decision)
+	}
+}
