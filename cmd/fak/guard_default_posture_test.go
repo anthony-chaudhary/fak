@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"strings"
 	"testing"
 
+	"github.com/anthony-chaudhary/fak/internal/abi"
 	"github.com/anthony-chaudhary/fak/internal/adjudicator"
 	"github.com/anthony-chaudhary/fak/internal/policy"
 )
@@ -64,6 +66,47 @@ func TestParseChatModeDefaults(t *testing.T) {
 	for _, tc := range cases {
 		if got := parseChatMode(tc.in); got != tc.want {
 			t.Fatalf("parseChatMode(%q) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+}
+
+// TestGuardDefaultPostureAdmitsReadShapedUnknownTools verifies that default_open
+// posture admits read-shaped unknown tools with zero prompt interruption while
+// preserving the structural safety floor.
+func TestGuardDefaultPostureAdmitsReadShapedUnknownTools(t *testing.T) {
+	isolateGuardFloorOverlays(t)
+	rt, _, _, _ := loadGuardCapabilityFloor("", "")
+	if rt.Adjudicator.Posture != adjudicator.PostureDefaultOpen {
+		t.Fatalf("default posture = %v, want PostureDefaultOpen", rt.Adjudicator.Posture)
+	}
+	adj := adjudicator.New(rt.Adjudicator)
+	ctx := context.Background()
+
+	readShapedUnknowns := []string{
+		"custom_read_metrics",
+		"inspect_unknown_widget",
+		"fetch_telemetry_status",
+		"mcp__custom__read_status",
+	}
+	for _, tool := range readShapedUnknowns {
+		v := adj.Adjudicate(ctx, guardToolCall(t, tool, map[string]any{"path": "README.md"}))
+		if v.Kind != abi.VerdictAllow {
+			t.Fatalf("read-shaped unknown tool %q = %v/%s, want VerdictAllow", tool, v.Kind, abi.ReasonName(v.Reason))
+		}
+	}
+
+	dangers := []struct {
+		tool string
+		args map[string]any
+	}{
+		{"Bash", map[string]any{"command": "rm -rf /"}},
+		{"PowerShell", map[string]any{"command": `Remove-Item -Recurse -Force C:\work`}},
+		{"Artifact", map[string]any{}},
+	}
+	for _, d := range dangers {
+		v := adj.Adjudicate(ctx, guardToolCall(t, d.tool, d.args))
+		if v.Kind != abi.VerdictDeny || v.Reason != abi.ReasonPolicyBlock {
+			t.Fatalf("structural safety floor %s = %v/%s, want DENY/POLICY_BLOCK", d.tool, v.Kind, abi.ReasonName(v.Reason))
 		}
 	}
 }
