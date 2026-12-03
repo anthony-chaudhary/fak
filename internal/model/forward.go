@@ -10,6 +10,7 @@ import (
 
 	"github.com/anthony-chaudhary/fak/internal/codegraph"
 	"github.com/anthony-chaudhary/fak/internal/compute"
+	"github.com/anthony-chaudhary/fak/internal/model/activation"
 	"github.com/anthony-chaudhary/fak/internal/model/norm"
 	"github.com/anthony-chaudhary/fak/internal/model/softmax"
 )
@@ -923,7 +924,7 @@ func dot(a, b []float32) float32 {
 // the attention call sites keep their existing name and in-place contract.
 func softmaxInPlace(s []float32) { softmax.InPlace(s) }
 
-func silu(z float32) float32 { return z / (1 + float32(math.Exp(float64(-z)))) }
+func silu(z float32) float32 { return activation.SiLU(z) }
 
 func addBias(y, b []float32) {
 	for i := range y {

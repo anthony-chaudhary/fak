@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/anthony-chaudhary/fak/internal/model/activation"
 	"github.com/anthony-chaudhary/fak/internal/model/ffn"
 )
 
@@ -589,19 +590,11 @@ func act(z float32, cfg Config) float32 {
 	return silu(z)
 }
 
-// geluTanh is the tanh-approximation GELU: 0.5*x*(1+tanh(sqrt(2/pi)*(x+0.044715*x^3))).
-func geluTanh(x float32) float32 {
-	const c = 0.7978845608028654 // sqrt(2/pi)
-	x64 := float64(x)
-	inner := c * (x64 + 0.044715*x64*x64*x64)
-	return float32(0.5 * x64 * (1 + math.Tanh(inner)))
-}
+// geluTanh is the tanh-approximation GELU; the formula lives in internal/model/activation.
+func geluTanh(x float32) float32 { return activation.GeluTanh(x) }
 
-// geluErf is exact GELU: 0.5*x*(1+erf(x/sqrt(2))).
-func geluErf(x float32) float32 {
-	x64 := float64(x)
-	return float32(0.5 * x64 * (1 + math.Erf(x64/math.Sqrt2)))
-}
+// geluErf is exact GELU; the formula lives in internal/model/activation.
+func geluErf(x float32) float32 { return activation.GeluErf(x) }
 
 // ---- norm gain --------------------------------------------------------------------
 //
