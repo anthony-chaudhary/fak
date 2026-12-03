@@ -63,6 +63,7 @@ var (
 	}
 	perfHonestyDocs = []string{
 		"BENCHMARK-AUTHORITY.md",
+		"CLAIMS.md",
 		"README.md",
 		"docs/cache-value-rollup.md",
 		"docs/supported/features.md",
@@ -84,6 +85,7 @@ var (
 	reTestCitation          = regexp.MustCompile(`\b(Test[A-Z][A-Za-z0-9_]*)\b`)
 	rePerfArtifactPath      = regexp.MustCompile(`\b((?:experiments|docs/benchmarks)/[A-Za-z0-9_.\-/]+\.(?:json|md|jsonl|log|csv))\b`)
 	reNumericPerfMetric     = regexp.MustCompile(`(?i)\b\d+(?:\.\d+)?\s*(?:tok/s|gb/s|ms|×)\b`)
+	reSpeedupMetric         = regexp.MustCompile(`(?i)\b\d+(?:\.\d+)?\s*(?:×|x\b)`)
 	reHardcodedSurface      = regexp.MustCompile(`"((?:cmd|internal|pkg|tools|docs)/[A-Za-z0-9_.\-/]+\.[a-z0-9]+)"`)
 	reScoreDefault100       = regexp.MustCompile(`\b(?:score\s*:=\s*100(?:\.0)?|rate\s*:=\s*1\.0|AffordanceRatio\s*[:=]\s*1\.0)\b`)
 	reVacuousDenomGuard     = regexp.MustCompile(`\b(?:if\s+denom\s*<\s*1\s*\{\s*denom\s*=\s*1|max1\()`)
@@ -740,6 +742,20 @@ func kpiMLPerfAndRSIHonesty(root string) scorecard.KPI {
 					}
 					if reVacuousGreenDocClaim.MatchString(trimmed) {
 						defects = append(defects, fmt.Sprintf("%s:%d: 0/0 vacuous-green claim without cited BENCHMARK-AUTHORITY.md or Test* witness", rel, lineNo))
+					}
+				}
+
+				if (rel == "BENCHMARK-AUTHORITY.md" || rel == "CLAIMS.md") &&
+					!strings.HasPrefix(trimmed, "#") &&
+					!isQualificationNote &&
+					!hasSimCue &&
+					!hasExplicitSimOrModeledTag &&
+					strings.Contains(low, "speedup") &&
+					reSpeedupMetric.MatchString(trimmed) {
+					hasArtifact := rePerfArtifactPath.MatchString(trimmed) || reTestCitation.MatchString(trimmed) || strings.Contains(trimmed, ".json") || strings.Contains(trimmed, "BENCHMARK-AUTHORITY.md")
+					hasParity := strings.Contains(low, "parity") || strings.Contains(low, "lossless") || strings.Contains(low, "exact") || strings.Contains(low, "bit-exact") || strings.Contains(low, "token-identical") || strings.Contains(low, "quality") || strings.Contains(low, "accuracy") || reTestCitation.MatchString(trimmed)
+					if !hasArtifact || !hasParity {
+						defects = append(defects, fmt.Sprintf("%s:%d: speedup claim missing cited artifact/witness and quality-parity check", rel, lineNo))
 					}
 				}
 			}

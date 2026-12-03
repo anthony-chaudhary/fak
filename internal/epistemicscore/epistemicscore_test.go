@@ -316,3 +316,27 @@ func TestNonzeroCoverageZeroDenomBan(t *testing.T) {
 		})
 	}
 }
+
+func TestMLPerfAndRSIHonesty_SpeedupRequiresArtifactAndParity(t *testing.T) {
+	root := cleanEpistemicFixture(t)
+	writeFixtureFile(t, root, "BENCHMARK-AUTHORITY.md", "# Benchmarks\n- Speculative decode achieves 2.5× speedup without any artifact or parity.\n")
+	writeFixtureFile(t, root, "CLAIMS.md", "# Claims\n- [SHIPPED] RadixAttention achieves 4.1× speedup.\n")
+
+	kpi := kpiMLPerfAndRSIHonesty(root)
+	if len(kpi.Defects) < 2 {
+		t.Fatalf("expected defects for both BENCHMARK-AUTHORITY.md and CLAIMS.md speedup claims, got %v", kpi.Defects)
+	}
+	joined := strings.Join(kpi.Defects, "\n")
+	if !strings.Contains(joined, "BENCHMARK-AUTHORITY.md:2:") || !strings.Contains(joined, "CLAIMS.md:2:") {
+		t.Fatalf("expected both BENCHMARK-AUTHORITY.md and CLAIMS.md defects, got:\n%s", joined)
+	}
+
+	// Grounded speedup with existing artifact and quality-parity check passes cleanly.
+	writeFixtureFile(t, root, "experiments/bench/spec.json", "{}\n")
+	writeFixtureFile(t, root, "BENCHMARK-AUTHORITY.md", "# Benchmarks\n- Speculative decode achieves 2.5× speedup (`experiments/bench/spec.json`, quality-parity lossless=true).\n")
+	writeFixtureFile(t, root, "CLAIMS.md", "# Claims\n- [SHIPPED] Speculative decode achieves 2.5× speedup (`experiments/bench/spec.json`, quality-parity exact).\n")
+	kpiClean := kpiMLPerfAndRSIHonesty(root)
+	if len(kpiClean.Defects) != 0 {
+		t.Fatalf("expected 0 defects for grounded speedup claims, got %v", kpiClean.Defects)
+	}
+}
