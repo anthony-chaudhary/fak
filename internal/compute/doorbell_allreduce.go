@@ -3,7 +3,6 @@ package compute
 import (
 	_ "embed"
 	"fmt"
-	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -100,23 +99,12 @@ func (b *SharedDoorbellBuffer) SignalArrival(seq uint32) {
 
 // WaitArrival acquire-spins until the arrival flag matches or exceeds expectedSeq.
 func (b *SharedDoorbellBuffer) WaitArrival(expectedSeq uint32, timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
-	// Fast path
-	if atomic.LoadUint32(&b.Control.ArrivalFlag) >= expectedSeq {
+	start := time.Now()
+	if awaitFlagAtLeast(&b.Control.ArrivalFlag, expectedSeq, start.Add(timeout)) {
 		return nil
 	}
-	for spins := 0; ; spins++ {
-		if atomic.LoadUint32(&b.Control.ArrivalFlag) >= expectedSeq {
-			return nil
-		}
-		if spins > 2000 {
-			if time.Now().After(deadline) {
-				return fmt.Errorf("doorbell: timeout (%v) waiting for rank %d -> peer %d arrival flag (expected %d, got %d)",
-					timeout, b.Rank, b.PeerRank, expectedSeq, atomic.LoadUint32(&b.Control.ArrivalFlag))
-			}
-			runtime.Gosched()
-		}
-	}
+	return fmt.Errorf("doorbell: timeout after %v waiting for rank %d -> peer %d arrival flag (expected %d, got %d)",
+		time.Since(start), b.Rank, b.PeerRank, expectedSeq, atomic.LoadUint32(&b.Control.ArrivalFlag))
 }
 
 // WritePayload copies payload elements into the shared buffer, updates control metadata,

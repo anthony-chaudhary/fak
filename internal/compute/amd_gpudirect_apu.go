@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -1014,6 +1013,11 @@ type USB4DualAPUAllReduceEngine struct {
 	totalOps         uint64
 	totalBytes       uint64
 	closed           bool
+
+	// arrivalTimeout bounds each all-reduce's wait for peer arrival; zero selects defaultArrivalTimeout.
+	arrivalTimeout time.Duration
+	// peerArrivalPost replaces the in-process peer flag store; nil posts it directly.
+	peerArrivalPost func(seq uint32)
 }
 
 // NewUSB4DualAPUAllReduceEngine allocates double-buffered slots from the DirectSlab allocator
@@ -1154,15 +1158,11 @@ func (e *USB4DualAPUAllReduceEngine) AllReduceTP2(rank0Src, rank1Src, rank0Dst, 
 	copy(e.recvSlots[slot].Data[:nbytes], e.peerSendSlots[slot].Data[:nbytes])
 
 	// Post arrival flags to peers
-	atomic.StoreUint32(&e.peerArrivalFlag, uint32(seq))
-	atomic.StoreUint32(&e.localArrivalFlag, uint32(seq))
+	e.postArrivals(uint32(seq))
 
 	// Step 4: Peer GPU Acquire-Spin on arrival flag (sub-microsecond latency in UMA memory)
-	for atomic.LoadUint32(&e.localArrivalFlag) < uint32(seq) {
-		runtime.Gosched()
-	}
-	for atomic.LoadUint32(&e.peerArrivalFlag) < uint32(seq) {
-		runtime.Gosched()
+	if waited, ok := e.awaitArrivals(uint32(seq)); !ok {
+		return arrivalTimeoutError("amddirect: AllReduceTP2", uint32(seq), waited)
 	}
 
 	// Step 5: Element-wise vector addition into destination buffers
@@ -1229,15 +1229,11 @@ func (e *USB4DualAPUAllReduceEngine) AllReduceBF16TP2(rank0Src, rank1Src, rank0D
 	copy(e.peerRecvSlots[slot].Data[:nbytes], e.sendSlots[slot].Data[:nbytes])
 	copy(e.recvSlots[slot].Data[:nbytes], e.peerSendSlots[slot].Data[:nbytes])
 
-	atomic.StoreUint32(&e.peerArrivalFlag, uint32(seq))
-	atomic.StoreUint32(&e.localArrivalFlag, uint32(seq))
+	e.postArrivals(uint32(seq))
 
 	// Step 4: Acquire-spin on arrival flag
-	for atomic.LoadUint32(&e.localArrivalFlag) < uint32(seq) {
-		runtime.Gosched()
-	}
-	for atomic.LoadUint32(&e.peerArrivalFlag) < uint32(seq) {
-		runtime.Gosched()
+	if waited, ok := e.awaitArrivals(uint32(seq)); !ok {
+		return arrivalTimeoutError("amddirect: AllReduceBF16TP2", uint32(seq), waited)
 	}
 
 	// Step 5: Element-wise BF16 vector reduction into destination buffers
