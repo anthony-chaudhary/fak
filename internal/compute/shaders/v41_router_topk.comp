@@ -1,10 +1,15 @@
 #version 450
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_KHR_shader_subgroup_ballot : require
 layout(local_size_x = 64) in;
 
 // One workgroup owns one token row. Each lane scores a strided expert subset and
-// keeps its own top-k with the serial insertion rule; k exact-compare tree
-// rounds then merge the lane heads. Only comparisons cross lanes, so picks,
-// weights and the first fault are bit-identical to one scalar pass over the row.
+// keeps its own top-k with the serial insertion rule; k exact-compare subgroup
+// argmax rounds (MIT License, Copyright (c) 2023-2026 The ggml authors) merge
+// the lane heads. Only comparisons cross lanes, so picks, weights and the first
+// fault are bit-identical to one scalar pass over the row.
 // score = sqrt(softplus(z)); select topK of score+bias, descending, lower expert
 // first on ties; weight = score / (in-order sum [+1e-20 when full]) * scale.
 layout(std430, binding = 0) readonly buffer LogitBuf { float Logits[]; };
@@ -29,7 +34,7 @@ const int NO_FAULT = 0x7fffffff;
 shared int sFaultExpert[LANES];
 shared uint sFaultStage[LANES];
 shared float sFaultValue[LANES];
-shared float sValue[LANES];
+shared uint sKey[LANES];
 shared float sScore[LANES];
 shared int sExpert[LANES];
 shared uint sLane[LANES];
@@ -69,6 +74,13 @@ float routerScore(float z) {
     precise float sp = max(z, 0.0) + log1pUnit(e);
     precise float s = sqrt(sp);
     return s;
+}
+
+// Unsigned total-order key for finite F32: a > b iff orderKey(a) > orderKey(b),
+// with +0.0 and -0.0 sharing one key; 0 sorts below every finite value.
+uint orderKey(float value) {
+    uint bits = value == 0.0 ? 0u : floatBitsToUint(value);
+    return (bits & 0x80000000u) != 0u ? ~bits : bits | 0x80000000u;
 }
 
 // Selection order: larger value first, lower expert first on equal values.
@@ -135,48 +147,87 @@ void main() {
     }
 
     // The row's first fault is the lowest faulting expert across all lanes.
-    sFaultExpert[lane] = faultExpert;
-    sFaultStage[lane] = faultStage;
-    sFaultValue[lane] = faultValue;
-    barrier();
-    for (uint stride = LANES / 2u; stride > 0u; stride >>= 1u) {
-        if (lane < stride && sFaultExpert[lane + stride] < sFaultExpert[lane]) {
-            sFaultExpert[lane] = sFaultExpert[lane + stride];
-            sFaultStage[lane] = sFaultStage[lane + stride];
-            sFaultValue[lane] = sFaultValue[lane + stride];
+    int sgFault = subgroupMin(faultExpert);
+    uint sgFaultStage = 0u;
+    float sgFaultValue = 0.0;
+    if (sgFault != NO_FAULT) {
+        uint owner = subgroupBallotFindLSB(subgroupBallot(faultExpert == sgFault));
+        sgFaultStage = subgroupShuffle(faultStage, owner);
+        sgFaultValue = subgroupShuffle(faultValue, owner);
+    }
+    int firstFault = sgFault;
+    uint firstStage = sgFaultStage;
+    float firstValue = sgFaultValue;
+    if (gl_NumSubgroups > 1u) {
+        if (subgroupElect()) {
+            uint sg = gl_SubgroupID;
+            sFaultExpert[sg] = sgFault;
+            sFaultStage[sg] = sgFaultStage;
+            sFaultValue[sg] = sgFaultValue;
+        }
+        barrier();
+        firstFault = sFaultExpert[0];
+        firstStage = sFaultStage[0];
+        firstValue = sFaultValue[0];
+        for (uint sg = 1u; sg < gl_NumSubgroups; ++sg) {
+            if (sFaultExpert[sg] < firstFault) {
+                firstFault = sFaultExpert[sg];
+                firstStage = sFaultStage[sg];
+                firstValue = sFaultValue[sg];
+            }
         }
         barrier();
     }
-    if (sFaultExpert[0] != NO_FAULT) {
-        if (lane == 0u) fault(row, sFaultStage[0], sFaultExpert[0], sFaultValue[0]);
+    if (firstFault != NO_FAULT) {
+        if (lane == 0u) fault(row, firstStage, firstFault, firstValue);
         return;
     }
 
     // Merge: every global pick is some lane's next held entry, so k rounds of an
-    // exact-compare tree over the lane heads reproduce the scalar order.
+    // exact subgroup argmax over the lane heads reproduce the scalar order.
     int rowPicked[MAX_K];
     precise float rowScores[MAX_K];
     int head = 0;
     for (int round = 0; round < pc.topK; ++round) {
-        barrier();
         bool has = head < held;
-        sValue[lane] = has ? selectedValues[head] : uintBitsToFloat(0xff800000u);
-        sScore[lane] = has ? selectedScores[head] : 0.0;
-        sExpert[lane] = has ? picked[head] : NO_FAULT;
-        sLane[lane] = lane;
-        barrier();
-        for (uint stride = LANES / 2u; stride > 0u; stride >>= 1u) {
-            if (lane < stride && ranksBefore(sValue[lane + stride], sExpert[lane + stride], sValue[lane], sExpert[lane])) {
-                sValue[lane] = sValue[lane + stride];
-                sScore[lane] = sScore[lane + stride];
-                sExpert[lane] = sExpert[lane + stride];
-                sLane[lane] = sLane[lane + stride];
+        uint key = has ? orderKey(selectedValues[head]) : 0u;
+        int candExpert = has ? picked[head] : NO_FAULT;
+        float candScore = has ? selectedScores[head] : 0.0;
+        uint topKey = subgroupMax(key);
+        int winner = subgroupMin(has && key == topKey ? candExpert : NO_FAULT);
+        float winnerScore = 0.0;
+        uint winnerLane = LANES;
+        if (winner != NO_FAULT) {
+            uint owner = subgroupBallotFindLSB(subgroupBallot(candExpert == winner));
+            winnerScore = subgroupShuffle(candScore, owner);
+            winnerLane = subgroupShuffle(lane, owner);
+        }
+        if (gl_NumSubgroups > 1u) {
+            if (subgroupElect()) {
+                uint sg = gl_SubgroupID;
+                sKey[sg] = topKey;
+                sExpert[sg] = winner;
+                sScore[sg] = winnerScore;
+                sLane[sg] = winnerLane;
+            }
+            barrier();
+            topKey = sKey[0];
+            winner = sExpert[0];
+            winnerScore = sScore[0];
+            winnerLane = sLane[0];
+            for (uint sg = 1u; sg < gl_NumSubgroups; ++sg) {
+                if (sKey[sg] > topKey || (sKey[sg] == topKey && sExpert[sg] < winner)) {
+                    topKey = sKey[sg];
+                    winner = sExpert[sg];
+                    winnerScore = sScore[sg];
+                    winnerLane = sLane[sg];
+                }
             }
             barrier();
         }
-        if (sLane[0] == lane) head++;
-        rowPicked[round] = sExpert[0];
-        rowScores[round] = sScore[0];
+        if (winnerLane == lane) head++;
+        rowPicked[round] = winner;
+        rowScores[round] = winnerScore;
     }
     if (lane != 0u) return;
 
