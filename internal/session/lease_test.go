@@ -301,3 +301,136 @@ func TestInputLeaseConcurrency(t *testing.T) {
 		t.Fatalf("expected contention (heldCount > 0) under concurrent runs")
 	}
 }
+
+// TestFencingEpochMonotonicityAndStaleHolderRejection verifies that leases carry
+// a strictly monotonic fencing epoch across releases, expirations, and preemptions,
+// and that stale-epoch holders are rejected with ErrStaleFencingEpoch (fak#13160).
+func TestFencingEpochMonotonicityAndStaleHolderRejection(t *testing.T) {
+	coord := NewInputLeaseCoordinator()
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	coord.SetNowFn(func() time.Time { return now })
+
+	if got := coord.Epoch(); got != 0 {
+		t.Fatalf("initial Epoch() = %d, want 0", got)
+	}
+
+	// Grant 1 -> epoch 1.
+	lease1, err := coord.Acquire("holder-1", 10*time.Second)
+	if err != nil {
+		t.Fatalf("Acquire #1 failed: %v", err)
+	}
+	if lease1.Epoch != 1 || coord.Epoch() != 1 {
+		t.Fatalf("lease1.Epoch = %d (coord=%d), want 1", lease1.Epoch, coord.Epoch())
+	}
+	if err := coord.ValidateFence(lease1.Token, lease1.Epoch); err != nil {
+		t.Fatalf("ValidateFence(lease1) failed: %v", err)
+	}
+
+	// RenewFenced preserves the same fencing epoch while extending expiry.
+	now = now.Add(4 * time.Second)
+	renewed1, err := coord.RenewFenced(lease1.Token, lease1.Epoch, 10*time.Second)
+	if err != nil {
+		t.Fatalf("RenewFenced(lease1) failed: %v", err)
+	}
+	if renewed1.Epoch != 1 {
+		t.Fatalf("RenewFenced changed Epoch to %d, want 1", renewed1.Epoch)
+	}
+
+	// Release + Grant 2 -> epoch 2; stale epoch 1 rejected across all fenced ops.
+	if err := coord.ReleaseFenced(lease1.Token, lease1.Epoch); err != nil {
+		t.Fatalf("ReleaseFenced(lease1) failed: %v", err)
+	}
+	lease2, err := coord.Acquire("holder-2", 10*time.Second)
+	if err != nil {
+		t.Fatalf("Acquire #2 failed: %v", err)
+	}
+	if lease2.Epoch != 2 || coord.Epoch() != 2 {
+		t.Fatalf("lease2.Epoch = %d (coord=%d), want 2", lease2.Epoch, coord.Epoch())
+	}
+
+	var staleErr *StaleFencingEpochError
+	if err := coord.ValidateFence(lease1.Token, lease1.Epoch); !errors.Is(err, ErrStaleFencingEpoch) || !errors.As(err, &staleErr) {
+		t.Fatalf("expected ErrStaleFencingEpoch on ValidateFence(lease1), got %v", err)
+	}
+	if staleErr.Supplied != 1 || staleErr.Current != 2 {
+		t.Fatalf("StaleFencingEpochError = %+v, want supplied=1 current=2", staleErr)
+	}
+	if _, err := coord.RenewFenced(lease1.Token, lease1.Epoch, 10*time.Second); !errors.Is(err, ErrStaleFencingEpoch) {
+		t.Fatalf("expected ErrStaleFencingEpoch on RenewFenced(lease1), got %v", err)
+	}
+	if err := coord.ReleaseFenced(lease1.Token, lease1.Epoch); !errors.Is(err, ErrStaleFencingEpoch) {
+		t.Fatalf("expected ErrStaleFencingEpoch on ReleaseFenced(lease1), got %v", err)
+	}
+
+	// Expiry + Grant 3 -> epoch 3.
+	now = now.Add(11 * time.Second)
+	lease3, err := coord.Acquire("holder-3", 30*time.Second)
+	if err != nil || lease3.Epoch != 3 {
+		t.Fatalf("Acquire #3 = (%+v, %v), want epoch 3", lease3, err)
+	}
+
+	// ForceAcquire preempts unexpired holder-3 -> epoch 4; holder-3 is immediately fenced
+	// even though its original 30s TTL has NOT elapsed on the clock.
+	now = now.Add(2 * time.Second)
+	lease4, err := coord.ForceAcquire("supervisor-4", 30*time.Second)
+	if err != nil || lease4.Epoch != 4 {
+		t.Fatalf("ForceAcquire #4 = (%+v, %v), want epoch 4", lease4, err)
+	}
+	if err := coord.ValidateFence(lease3.Token, lease3.Epoch); !errors.Is(err, ErrStaleFencingEpoch) {
+		t.Fatalf("expected preempted holder-3 to fail with ErrStaleFencingEpoch before TTL expiry, got %v", err)
+	}
+	if err := coord.ValidateFence(lease4.Token, lease4.Epoch); err != nil {
+		t.Fatalf("ValidateFence(lease4) failed: %v", err)
+	}
+
+	// Table convenience wiring propagates fencing epoch checks per trace.
+	tbl := NewTableWithLimit(4)
+	tl1, err := tbl.AcquireInputLease("trace-fenced", "w1", time.Minute)
+	if err != nil || tl1.Epoch != 1 {
+		t.Fatalf("Table AcquireInputLease #1 = (%+v, %v)", tl1, err)
+	}
+	_ = tbl.ReleaseInputLease("trace-fenced", tl1.Token)
+	tl2, err := tbl.AcquireInputLease("trace-fenced", "w2", time.Minute)
+	if err != nil || tl2.Epoch != 2 {
+		t.Fatalf("Table AcquireInputLease #2 = (%+v, %v)", tl2, err)
+	}
+	if err := tbl.ValidateInputLeaseFence("trace-fenced", tl1.Token, tl1.Epoch); !errors.Is(err, ErrStaleFencingEpoch) {
+		t.Fatalf("expected Table ValidateInputLeaseFence to reject stale epoch 1, got %v", err)
+	}
+	if err := tbl.ValidateInputLeaseFence("trace-fenced", tl2.Token, tl2.Epoch); err != nil {
+		t.Fatalf("Table ValidateInputLeaseFence(tl2) failed: %v", err)
+	}
+}
+
+// TestFencingGateDownstreamSinkRejectsDelayedWriter verifies that a downstream
+// resource gate rejects out-of-order operations from a delayed/GC-paused prior holder.
+func TestFencingGateDownstreamSinkRejectsDelayedWriter(t *testing.T) {
+	gate := NewFencingGate()
+
+	if err := gate.Admit(0); !errors.Is(err, ErrStaleFencingEpoch) {
+		t.Fatalf("expected epoch 0 to be rejected, got %v", err)
+	}
+	// Holder 1 writes once at epoch 1.
+	if err := gate.Admit(1); err != nil {
+		t.Fatalf("Admit(1) failed: %v", err)
+	}
+	// Holder 1 stalls; Holder 2 acquires epoch 2 and writes.
+	if err := gate.Admit(2); err != nil {
+		t.Fatalf("Admit(2) failed: %v", err)
+	}
+	if gate.HighWater() != 2 {
+		t.Fatalf("HighWater() = %d, want 2", gate.HighWater())
+	}
+	// Repeated writes by active Holder 2 succeed.
+	if err := gate.Admit(2); err != nil {
+		t.Fatalf("repeat Admit(2) failed: %v", err)
+	}
+	// Delayed in-flight write from Holder 1 arrives late and is fenced out.
+	var stale *StaleFencingEpochError
+	if err := gate.Admit(1); !errors.Is(err, ErrStaleFencingEpoch) || !errors.As(err, &stale) {
+		t.Fatalf("expected delayed epoch 1 write to fail with ErrStaleFencingEpoch, got %v", err)
+	}
+	if stale.Supplied != 1 || stale.Current != 2 {
+		t.Fatalf("stale = %+v, want supplied=1 current=2", stale)
+	}
+}
