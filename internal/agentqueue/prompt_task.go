@@ -42,6 +42,7 @@ type PromptTaskSpec struct {
 	State           string    `json:"state,omitempty"`
 	CreatedAt       time.Time `json:"created_at,omitempty"`
 	Result          string    `json:"result,omitempty"`
+	Lineage         *Lineage  `json:"lineage,omitempty"`
 }
 
 // PromptTaskHandle represents a prompt task in the queue with its current status and outcome.
@@ -53,6 +54,7 @@ type PromptTaskHandle struct {
 	State           string    `json:"state"`
 	CreatedAt       time.Time `json:"created_at"`
 	Result          string    `json:"result,omitempty"`
+	Lineage         *Lineage  `json:"lineage,omitempty"`
 }
 
 // IsTerminal returns true if the task is in completed or failed state.
@@ -203,12 +205,20 @@ func (m *PromptTaskManager) submitInternal(spec PromptTaskSpec, forceHoldOnFull 
 	defer m.mu.Unlock()
 	m.init()
 
+	spec.Lineage = spec.Lineage.clone()
+	if err := spec.bindLineage(); err != nil {
+		return PromptTaskHandle{}, err
+	}
+
 	// 1. Caller-scoped deduplication: submitting with the same IdempotencyKey
 	// returns the existing task handle rather than creating a duplicate.
 	if spec.IdempotencyKey != "" {
 		key := dedupKey(spec.ParentSessionID, spec.IdempotencyKey)
 		if existingID, ok := m.dedup[key]; ok {
 			if existing, ok := m.tasks[existingID]; ok {
+				if spec.Lineage != nil && !spec.Lineage.Equal(existing.Lineage) {
+					return PromptTaskHandle{}, fmt.Errorf("%w: idempotency key %q already bound to different lineage", ErrLineageMismatch, spec.IdempotencyKey)
+				}
 				return *existing, nil
 			}
 		}
@@ -261,6 +271,7 @@ func (m *PromptTaskManager) submitInternal(spec PromptTaskSpec, forceHoldOnFull 
 		State:           targetState,
 		CreatedAt:       createdAt,
 		Result:          spec.Result,
+		Lineage:         spec.Lineage,
 	}
 
 	m.tasks[taskID] = &handle
@@ -565,6 +576,43 @@ func (m *PromptTaskManager) ListByParentSession(sessionID string) []PromptTaskHa
 	var res []PromptTaskHandle
 	for _, id := range m.order {
 		if t, ok := m.tasks[id]; ok && t.ParentSessionID == sessionID {
+			res = append(res, *t)
+		}
+	}
+	return res
+}
+
+// bindLineage validates spec.Lineage and reconciles it with TaskID and
+// ParentSessionID, filling empty ones from the lineage.
+func (s *PromptTaskSpec) bindLineage() error {
+	if s.Lineage == nil {
+		return nil
+	}
+	if err := s.Lineage.Validate(); err != nil {
+		return err
+	}
+	if s.TaskID != "" && s.TaskID != s.Lineage.TaskID {
+		return fmt.Errorf("%w: spec task_id %q != lineage task_id %q", ErrLineageMismatch, s.TaskID, s.Lineage.TaskID)
+	}
+	if s.ParentSessionID != "" && s.Lineage.ParentSessionID != "" && s.ParentSessionID != s.Lineage.ParentSessionID {
+		return fmt.Errorf("%w: spec parent_session_id %q != lineage parent_session_id %q", ErrLineageMismatch, s.ParentSessionID, s.Lineage.ParentSessionID)
+	}
+	s.TaskID = s.Lineage.TaskID
+	if s.ParentSessionID == "" {
+		s.ParentSessionID = s.Lineage.ParentSessionID
+	}
+	return nil
+}
+
+// ListByGoal returns tasks whose lineage carries goalID, in submission order.
+func (m *PromptTaskManager) ListByGoal(goalID string) []PromptTaskHandle {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	m.init()
+
+	var res []PromptTaskHandle
+	for _, id := range m.order {
+		if t, ok := m.tasks[id]; ok && t.Lineage != nil && t.Lineage.GoalID == goalID {
 			res = append(res, *t)
 		}
 	}
