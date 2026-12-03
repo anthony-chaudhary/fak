@@ -48,6 +48,7 @@ import (
 
 	"github.com/anthony-chaudhary/fak/internal/computebuild/goenv"
 	"github.com/anthony-chaudhary/fak/internal/gitbroker"
+	"github.com/anthony-chaudhary/fak/internal/processalive"
 	"github.com/anthony-chaudhary/fak/internal/strmatch"
 	"github.com/anthony-chaudhary/fak/internal/windowgate"
 )
@@ -601,6 +602,10 @@ func prepareOwnedWithBackend(root, lane, key, baseSHA, wtRoot string, git GitRun
 // created itself. That removal happens before the lock is released, so it can
 // never delete a tree a later attempt has adopted.
 func prepareOwnedLocked(ctx context.Context, root, lane, key, baseSHA, wtRoot string, git GitRunner, backend IsolationBackend, owner OwnerStamp, verifyReady bool) Result {
+	return prepareOwnedLockedWithOptions(ctx, root, lane, key, baseSHA, wtRoot, git, backend, owner, verifyReady, PrepareOptions{})
+}
+
+func prepareOwnedLockedWithOptions(ctx context.Context, root, lane, key, baseSHA, wtRoot string, git GitRunner, backend IsolationBackend, owner OwnerStamp, verifyReady bool, opts PrepareOptions) Result {
 	sweepDeadWorktrees(root, wtRoot, git)
 	if backend == nil {
 		backend = defaultIsolationBackend
@@ -615,7 +620,7 @@ func prepareOwnedLocked(ctx context.Context, root, lane, key, baseSHA, wtRoot st
 	}
 	var res Result
 	lockErr := withPrepareTargetLock(target, wait, func() {
-		res = prepareTarget(root, lane, key, baseSHA, wtRoot, git, backend, owner, verifyReady)
+		res = prepareTargetWithOptions(root, lane, key, baseSHA, wtRoot, git, backend, owner, verifyReady, opts)
 		if ctx != nil && !res.OK && res.Path != "" && !res.Reused && !res.Preserved &&
 			(res.Code == "PREPARE_TIMEOUT" || ctx.Err() != nil) {
 			// The bounded runner is spent; give removal of this attempt's own
@@ -642,8 +647,14 @@ func prepareOwnedLocked(ctx context.Context, root, lane, key, baseSHA, wtRoot st
 // prepareTarget is one attempt's materialize → verify → stamp sequence. The
 // caller holds the target lock.
 func prepareTarget(root, lane, key, baseSHA, wtRoot string, git GitRunner, backend IsolationBackend, owner OwnerStamp, verifyReady bool) Result {
+	return prepareTargetWithOptions(root, lane, key, baseSHA, wtRoot, git, backend, owner, verifyReady, PrepareOptions{})
+}
+
+func prepareTargetWithOptions(root, lane, key, baseSHA, wtRoot string, git GitRunner, backend IsolationBackend, owner OwnerStamp, verifyReady bool, opts PrepareOptions) Result {
 	var res Result
-	if owned, ok := backend.(ownedIsolationBackend); ok {
+	if opts.sparseEnabled() && isGitWorktreeBackend(backend) {
+		res = gitWorktree{}.materializeOwnedWithOptions(root, lane, key, baseSHA, wtRoot, git, owner, opts)
+	} else if owned, ok := backend.(ownedIsolationBackend); ok {
 		res = owned.MaterializeOwned(root, lane, key, baseSHA, wtRoot, git, owner)
 	} else {
 		res = backend.Materialize(root, lane, key, baseSHA, wtRoot, git)
@@ -877,6 +888,10 @@ func (gitWorktree) Materialize(root, lane, key, baseSHA, wtRoot string, git GitR
 }
 
 func (gitWorktree) MaterializeOwned(root, lane, key, baseSHA, wtRoot string, git GitRunner, owner OwnerStamp) Result {
+	return gitWorktree{}.materializeOwnedWithOptions(root, lane, key, baseSHA, wtRoot, git, owner, PrepareOptions{})
+}
+
+func (gitWorktree) materializeOwnedWithOptions(root, lane, key, baseSHA, wtRoot string, git GitRunner, owner OwnerStamp, opts PrepareOptions) Result {
 	base := baseSHA
 	if base == "" {
 		base = TrunkHeadSHA(root, git)
@@ -934,6 +949,55 @@ func (gitWorktree) MaterializeOwned(root, lane, key, baseSHA, wtRoot string, git
 	if err := os.MkdirAll(filepath.Dir(wt), 0o755); err != nil {
 		return Result{OK: false, Path: wt, BaseSHA: base,
 			Reason: "could not create worktree root: " + err.Error() + " — fail open"}
+	}
+	if opts.sparseEnabled() {
+		rc, out := run(git, root, []string{"-c", "core.longpaths=true", "worktree", "add", "--detach", "--no-checkout", wt, base})
+		if rc != 0 && isIndexFailure(out) {
+			for attempt := 0; attempt < 3; attempt++ {
+				ForceReap(root, wt, git)
+				_ = os.RemoveAll(wt)
+				time.Sleep(time.Duration(50+rand.Intn(51)) * time.Millisecond)
+				rc, out = run(git, root, []string{"-c", "core.longpaths=true", "worktree", "add", "--detach", "--no-checkout", wt, base})
+				if rc == 0 || !isIndexFailure(out) {
+					break
+				}
+			}
+		}
+		if rc == 0 {
+			if applySparseCheckout(wt, root, base, git, opts) {
+				return Result{OK: true, Path: wt, BaseSHA: base, Reused: false}
+			}
+			// Fall back cleanly to full checkout when sparse-checkout is unavailable or fails.
+			rc3, out3 := run(git, wt, []string{"-c", "core.longpaths=true", "checkout", "--force", base})
+			rc4, out4 := run(git, wt, []string{"-c", "core.longpaths=true", "reset", "--hard", base})
+			if rc3 == 0 && rc4 == 0 {
+				return Result{OK: true, Path: wt, BaseSHA: base, Reused: false}
+			}
+			ForceReap(root, wt, git)
+			_ = os.RemoveAll(wt)
+			code := ""
+			if rc3 == ReapTimeoutExitCode || rc4 == ReapTimeoutExitCode {
+				code = "PREPARE_TIMEOUT"
+			}
+			detail := out3
+			if out4 != "" {
+				if detail != "" {
+					detail += "\n"
+				}
+				detail += out4
+			}
+			return Result{OK: false, Code: code, Path: wt, BaseSHA: base,
+				Reason: "git checkout/reset failed after --no-checkout sparse fallback - fail open",
+				Detail: tail(detail, 500)}
+		}
+		ForceReap(root, wt, git)
+		_ = os.RemoveAll(wt)
+		code := ""
+		if rc == ReapTimeoutExitCode {
+			code = "PREPARE_TIMEOUT"
+		}
+		return Result{OK: false, Code: code, Path: wt, BaseSHA: base,
+			Reason: "git worktree add (--no-checkout) failed - fail open", Detail: tail(out, 500)}
 	}
 	rc, out := run(git, root, []string{"-c", "core.longpaths=true", "worktree", "add", "--detach", wt, base})
 	if rc != 0 && isIndexFailure(out) {
@@ -1361,6 +1425,34 @@ func safeRemoveAll(path string) error {
 // explicit destructive path because its selected member is old, owner-dead,
 // lease-released, and clean. It also clears pool/owner sidecars after a successful
 // removal so a collected member cannot remain advertised as reusable.
+// unlockDeadInitializingWorktree removes a stale git "initializing" lock
+// (<adminDir>/locked containing "initializing") when no live owner process holds
+// the worktree, so `git worktree remove --force` can collect a worktree whose
+// `git worktree add` died mid-checkout.
+func unlockDeadInitializingWorktree(wtPath string) {
+	b, err := os.ReadFile(filepath.Join(wtPath, ".git"))
+	if err != nil {
+		return
+	}
+	admin, found := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir:")
+	if !found {
+		return
+	}
+	admin = filepath.Clean(strings.TrimSpace(admin))
+	if !filepath.IsAbs(admin) {
+		admin = filepath.Join(wtPath, admin)
+	}
+	lockPath := filepath.Join(admin, "locked")
+	lockBody, err := os.ReadFile(lockPath)
+	if err != nil || strings.TrimSpace(string(lockBody)) != "initializing" {
+		return
+	}
+	if live, ok := OwnerProcessLive(wtPath, processalive.Check); ok && live {
+		return
+	}
+	_ = os.Remove(lockPath)
+}
+
 func ForceReap(root, wtPath string, git GitRunner) Result {
 	if !IsWorkerWorktree(wtPath) {
 		return Result{OK: false, Path: wtPath, Removed: false,
@@ -1369,6 +1461,7 @@ func ForceReap(root, wtPath string, git GitRunner) Result {
 	_ = gitbroker.CloseAll()
 	_ = os.Remove(filepath.Join(wtPath, WorkerLeaseFileName))
 	_ = os.Remove(filepath.Join(wtPath, WorkerLeaseFileName+".tmp"))
+	unlockDeadInitializingWorktree(wtPath)
 	rc, out := run(git, root, []string{"worktree", "remove", "--force", wtPath})
 	removed := rc == 0
 	if !removed {

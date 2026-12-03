@@ -1,0 +1,129 @@
+package workerworktree
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// PrepareOptions configures optional checkout behavior for PrepareWithOptions and
+// PrepareOwnedBoundedWithOptions.
+type PrepareOptions struct {
+	// Sparse enables non-cone sparse checkout using .worktreeinclude patterns
+	// from the repo root (when present) after `worktree add --no-checkout`.
+	Sparse bool
+	// SparseCone specifies directory prefixes for cone-mode sparse checkout
+	// (`git sparse-checkout init --cone` + `set`) after `worktree add --no-checkout`.
+	SparseCone []string
+}
+
+func (o PrepareOptions) sparseEnabled() bool {
+	return o.Sparse || len(o.SparseCone) > 0
+}
+
+// PrepareWithOptions is Prepare with explicit PrepareOptions (e.g. --sparse / --sparse-cone).
+func PrepareWithOptions(root, lane, key, baseSHA, wtRoot string, git GitRunner, opts PrepareOptions) Result {
+	return prepareOwnedLockedWithOptions(nil, root, lane, key, baseSHA, wtRoot, git, defaultIsolationBackend, defaultOwnerStamp(lane), false, opts)
+}
+
+// PrepareOwnedBoundedWithOptions is PrepareOwnedBounded with explicit PrepareOptions.
+func PrepareOwnedBoundedWithOptions(root, lane, key, baseSHA, wtRoot string, owner OwnerStamp, budget time.Duration, opts PrepareOptions) Result {
+	if budget <= 0 {
+		budget = DefaultPrepareBudget()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	defer cancel()
+	git := BoundedGitRunner(ctx)
+	base := strings.TrimSpace(baseSHA)
+	revision := "HEAD"
+	if base != "" {
+		revision = base + "^{commit}"
+	}
+	rc, out := run(git, root, []string{"rev-parse", revision})
+	if rc == ReapTimeoutExitCode || ctx.Err() != nil {
+		return prepareTimeoutResult(Path(lane, key, wtRoot), baseSHA, "resolving base", budget, ctx.Err())
+	}
+	if rc == 0 {
+		base = strings.TrimSpace(out)
+	}
+	res := prepareOwnedLockedWithOptions(ctx, root, lane, key, base, wtRoot, git, defaultIsolationBackend, owner, true, opts)
+	if ctx.Err() != nil && !res.OK && res.Code != PrepareCodeBusy {
+		out := prepareTimeoutResult(res.Path, base, "materialization/readiness", budget, ctx.Err())
+		out.Reused = res.Reused
+		out.Preserved = res.Reused
+		return out
+	}
+	return res
+}
+
+// readWorktreeIncludePatterns reads non-empty, non-comment patterns from
+// .worktreeinclude in wt (preferred) or root.
+func readWorktreeIncludePatterns(root, wt string) []string {
+	candidates := []string{
+		filepath.Join(wt, ".worktreeinclude"),
+		filepath.Join(root, ".worktreeinclude"),
+	}
+	for _, path := range candidates {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		var patterns []string
+		for _, raw := range strings.Split(string(data), "\n") {
+			line := strings.TrimSpace(raw)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			patterns = append(patterns, line)
+		}
+		return patterns
+	}
+	return nil
+}
+
+// applySparseCheckout configures sparse-checkout on wt (already created with
+// --no-checkout) and checks out base. Returns true if sparse-checkout succeeded;
+// on any error it disables sparse-checkout so the caller can fall back cleanly to
+// a full checkout.
+func applySparseCheckout(wt, root, base string, git GitRunner, opts PrepareOptions) bool {
+	var modeFlag string
+	var patterns []string
+
+	if len(opts.SparseCone) > 0 {
+		for _, dir := range opts.SparseCone {
+			d := strings.TrimSpace(dir)
+			if d != "" {
+				patterns = append(patterns, d)
+			}
+		}
+		if len(patterns) > 0 {
+			modeFlag = "--cone"
+		}
+	} else if opts.Sparse {
+		patterns = readWorktreeIncludePatterns(root, wt)
+		if len(patterns) > 0 {
+			modeFlag = "--no-cone"
+		}
+	}
+
+	if len(patterns) == 0 {
+		return false
+	}
+
+	if rc, _ := run(git, wt, []string{"sparse-checkout", "init", modeFlag}); rc != 0 {
+		_, _ = run(git, wt, []string{"sparse-checkout", "disable"})
+		return false
+	}
+	setArgs := append([]string{"sparse-checkout", "set"}, patterns...)
+	if rc, _ := run(git, wt, setArgs); rc != 0 {
+		_, _ = run(git, wt, []string{"sparse-checkout", "disable"})
+		return false
+	}
+	if rc, _ := run(git, wt, []string{"-c", "core.longpaths=true", "checkout", "--force", base}); rc != 0 {
+		_, _ = run(git, wt, []string{"sparse-checkout", "disable"})
+		return false
+	}
+	return true
+}

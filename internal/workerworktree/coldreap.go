@@ -156,28 +156,71 @@ func LaneOf(wtPath string) string {
 	return rest[:cut]
 }
 
+const halfCheckoutDeletedThreshold = 100
+
+func isIgnoredLeasePorcelainLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	return trimmed == "" ||
+		strings.HasSuffix(trimmed, WorkerLeaseFileName) ||
+		strings.HasSuffix(trimmed, WorkerLeaseFileName+".tmp")
+}
+
+func countHalfCheckoutDeleted(porcelain string) (int, bool) {
+	deleted := 0
+	for _, raw := range strings.Split(porcelain, "\n") {
+		line := strings.TrimRight(raw, "\r")
+		if isIgnoredLeasePorcelainLine(line) {
+			continue
+		}
+		if len(line) < 3 || line[0] != ' ' || line[1] != 'D' || line[2] != ' ' {
+			return 0, false
+		}
+		deleted++
+	}
+	return deleted, deleted >= halfCheckoutDeletedThreshold
+}
+
+// IsHalfCheckoutStatus reports whether git status --porcelain output represents
+// a dead half-initialized checkout (e.g. `git worktree add` killed mid-checkout):
+// at least 100 worktree-deleted-only (` D`) entries and zero modified, added,
+// staged, renamed, copied, unmerged, or untracked entries (ignoring lease files).
+func IsHalfCheckoutStatus(porcelain string) bool {
+	_, ok := countHalfCheckoutDeleted(porcelain)
+	return ok
+}
+
 // UnlandedCount reports how many uncommitted entries a worker worktree still carries,
 // counting BOTH tracked modifications and untracked files: a worker that died before
 // landing may hold its only new source file as untracked, so ignoring `??` would reap
 // exactly the work this gate exists to protect. Git's own ignore rules already exclude
 // build output, so an ignored artifact tree does not read as work.
 //
+// A dead half-initialized checkout (IsHalfCheckoutStatus == true) reports 0 so it is
+// eligible for cold reaping instead of being held forever as uncommitted work.
+//
 // Returns -1 when git could not be asked (a missing directory, a broken worktree
 // registration, git absent). That is deliberately NOT 0: the sweep treats "cannot tell"
 // as "carries work" and keeps the worktree, so a probe failure never over-reaps.
 func UnlandedCount(wtPath string, git GitRunner) int {
+	unlanded, _ := unlandedCountWithHalfCheckout(wtPath, git)
+	return unlanded
+}
+
+func unlandedCountWithHalfCheckout(wtPath string, git GitRunner) (unlanded int, halfDeleted int) {
 	rc, out := run(git, wtPath, []string{"status", "--porcelain"})
 	if rc != 0 {
-		return -1
+		return -1, 0
+	}
+	if deleted, half := countHalfCheckoutDeleted(out); half {
+		return 0, deleted
 	}
 	n := 0
 	for _, line := range strings.Split(out, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed != "" && !strings.HasSuffix(trimmed, WorkerLeaseFileName) && !strings.HasSuffix(trimmed, WorkerLeaseFileName+".tmp") {
+		if !isIgnoredLeasePorcelainLine(line) {
 			n++
 		}
 	}
-	return n
+	return n, 0
 }
 
 // TipIsAnchored reports whether a worktree's HEAD commit is reachable from a durable
@@ -350,14 +393,18 @@ func ColdReapListWithOptions(root string, git GitRunner, now time.Time, ageFloor
 				}
 				age := WorktreeAge(p, now)
 				unlanded := 0
+				halfDeleted := 0
 				tipAnchored := true
 				if !live && age >= ageFloor {
-					unlanded = UnlandedCount(p, git)
+					unlanded, halfDeleted = unlandedCountWithHalfCheckout(p, git)
 					if unlanded == 0 && tipGateEnabled(opts.OwnerRoot, opts.TipAnchored) {
 						tipAnchored = tipAnchorOracle(git, opts, p)
 					}
 				}
 				eligible, heldByWork, reason := coldEligible(live, age, ageFloor, unlanded)
+				if eligible && halfDeleted > 0 {
+					reason = fmt.Sprintf("cold: dead half-initialized checkout (%d missing tracked files, 0 local edits)", halfDeleted)
+				}
 				if eligible && !tipAnchored {
 					eligible, heldByWork = false, true
 					reason = tipUnanchoredReason(age)

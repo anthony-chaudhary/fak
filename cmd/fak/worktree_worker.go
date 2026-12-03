@@ -50,6 +50,7 @@ fak worktree <subcommand>
       prepare --lane <l> --key <k> [--base-sha S] [--wt-root D]
               [--lease-id ID] [--owner-pid PID] [--capacity-reason WHY]
               [--sandbox-compatible] [--preserve-existing]
+              [--sparse] [--sparse-cone DIRS]
                    Create ONE worker's DETACHED worktree pinned at trunk HEAD
                    (or --base-sha), stamped with owner PID, lease, and timestamp.
                    Above the advisory setpoint of 50, --capacity-reason records
@@ -229,6 +230,8 @@ func worktreeWorkerPrepare(argv []string) {
 	fs.Var(&paths, "path", "explicit intended land path (repeatable; required with --message for LAND_READY inventory)")
 	wtRoot := fs.String("wt-root", "", "parent dir for the worktree (default: FLEET_WORKER_WORKTREE_ROOT or per-OS scratch)")
 	root := fs.String("root", "", "repo root (default: discover from cwd)")
+	sparse := fs.Bool("sparse", false, "apply .worktreeinclude sparse-checkout patterns during prepare (if present)")
+	sparseCone := fs.String("sparse-cone", "", "comma-separated directories for cone-mode sparse-checkout during prepare")
 	prepareBudget := fs.Duration("prepare-budget", workerworktree.DefaultPrepareBudget(), "wall-clock budget for one prepare's materialize→verify→stamp sequence (default 2m, or "+workerworktree.PrepareBudgetEnv+"); a loaded Windows host materializing a ~30k-file checkout can need more — raise per invocation, never remove the bound")
 	fs.Parse(argv)
 
@@ -265,6 +268,13 @@ func worktreeWorkerPrepare(argv []string) {
 	if owner.LeaseID == "" && strings.TrimSpace(*lane) != "" {
 		owner.LeaseID = "resolve-" + strings.TrimSpace(*lane)
 	}
+	var coneDirs []string
+	for _, d := range strings.Split(*sparseCone, ",") {
+		if trimmed := strings.TrimSpace(d); trimmed != "" {
+			coneDirs = append(coneDirs, trimmed)
+		}
+	}
+	prepareOpts := workerworktree.PrepareOptions{Sparse: *sparse, SparseCone: coneDirs}
 	var res workerworktree.Result
 	var preservingGate workerworktree.PreservationGate
 	if *preserveExisting {
@@ -272,7 +282,7 @@ func worktreeWorkerPrepare(argv []string) {
 			owner, *leaseHolder, *leaseGeneration, admittedPaths, *baseSHA, *reserveBytes)
 		res = workerworktree.PreparePreservingBounded(repoRoot, *lane, *key, *baseSHA, *wtRoot, owner, *prepareBudget, preservingGate, workerworktree.PreservingIntent{Message: *message, Paths: paths, AdmittedPaths: admittedPaths})
 	} else {
-		res = workerworktree.PrepareOwnedBounded(repoRoot, *lane, *key, strings.TrimSpace(*baseSHA), strings.TrimSpace(*wtRoot), owner, *prepareBudget)
+		res = workerworktree.PrepareOwnedBoundedWithOptions(repoRoot, *lane, *key, strings.TrimSpace(*baseSHA), strings.TrimSpace(*wtRoot), owner, *prepareBudget, prepareOpts)
 	}
 	prospectiveCount := len(capacityCensus.Paths)
 	if res.OK && !res.Reused {
@@ -295,16 +305,18 @@ func worktreeWorkerPrepare(argv []string) {
 	}
 	out := worktreePrepareOut{Result: res, Capacity: capacity, SandboxCompatible: *sandboxCompatible, PreserveExisting: *preserveExisting}
 	if res.OK && res.Path != "" {
-		hasInclude := false
-		if fi, err := os.Stat(filepath.Join(repoRoot, ".worktreeinclude")); err == nil && !fi.IsDir() {
-			hasInclude = true
-		} else if fi, err := os.Stat(filepath.Join(res.Path, ".worktreeinclude")); err == nil && !fi.IsDir() {
-			hasInclude = true
-		}
-		if hasInclude {
-			if err := dojocal.ApplyWorktreeInclude(res.Path, nil); err != nil {
-				res.OK, res.Reason = false, "apply worktree include: "+err.Error()
-				out.Result = res
+		if !*sparse && len(coneDirs) == 0 {
+			hasInclude := false
+			if fi, err := os.Stat(filepath.Join(repoRoot, ".worktreeinclude")); err == nil && !fi.IsDir() {
+				hasInclude = true
+			} else if fi, err := os.Stat(filepath.Join(res.Path, ".worktreeinclude")); err == nil && !fi.IsDir() {
+				hasInclude = true
+			}
+			if hasInclude {
+				if err := dojocal.ApplyWorktreeInclude(res.Path, nil); err != nil {
+					res.OK, res.Reason = false, "apply worktree include: "+err.Error()
+					out.Result = res
+				}
 			}
 		}
 		if res.OK && *sandboxCompatible {

@@ -537,3 +537,125 @@ func TestColdReapListWithOptionsBoundsLargeCensus(t *testing.T) {
 		}
 	}
 }
+
+func makeHalfCheckoutPorcelain(deleted int, extra ...string) string {
+	var b strings.Builder
+	for i := 0; i < deleted; i++ {
+		fmt.Fprintf(&b, " D pkg/file_%04d.go\n", i)
+	}
+	for _, e := range extra {
+		b.WriteString(e)
+		if !strings.HasSuffix(e, "\n") {
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
+}
+
+func TestIsHalfCheckoutStatus(t *testing.T) {
+	if !IsHalfCheckoutStatus(makeHalfCheckoutPorcelain(100)) {
+		t.Fatal("100 worktree-deleted-only entries should be classified as half-checkout")
+	}
+	if !IsHalfCheckoutStatus(makeHalfCheckoutPorcelain(120, "?? "+WorkerLeaseFileName, "?? "+WorkerLeaseFileName+".tmp")) {
+		t.Fatal("lease files should be ignored in half-checkout detection")
+	}
+	if IsHalfCheckoutStatus(makeHalfCheckoutPorcelain(99)) {
+		t.Fatal("99 worktree-deleted-only entries should NOT be classified as half-checkout")
+	}
+	for _, dirty := range []string{"?? newfile.go", " M foo.go", "M  foo.go", "A  bar.go", "D  staged.go", "R  a -> b", "C  a -> b", "UU conflict.go"} {
+		if IsHalfCheckoutStatus(makeHalfCheckoutPorcelain(150, dirty)) {
+			t.Fatalf("half-checkout with %q must return false", dirty)
+		}
+	}
+}
+
+func TestColdReapListHalfCheckoutDetection(t *testing.T) {
+	now := time.Now()
+	floor := 30 * time.Minute
+
+	t.Run(">=100 D only + dead lease + past ageFloor is eligible", func(t *testing.T) {
+		parent := t.TempDir()
+		wt := coldTempWorktree(t, parent, "cmd", "hc1", 2*time.Hour, now)
+		g := newFakeGit().
+			reply("worktree", 0, "worktree "+wt+"\n").
+			reply("status", 0, makeHalfCheckoutPorcelain(150))
+
+		plan := ColdReapList("/repo", g.run, now, floor, func(string) bool { return false })
+		if len(plan) != 1 {
+			t.Fatalf("want 1 item, got %d", len(plan))
+		}
+		c := plan[0]
+		if !c.Eligible || c.HeldByWork {
+			t.Fatalf("expected half-checkout to be eligible and not held_by_work, got %+v", c)
+		}
+		wantReason := "cold: dead half-initialized checkout (150 missing tracked files, 0 local edits)"
+		if c.Reason != wantReason {
+			t.Fatalf("reason = %q, want %q", c.Reason, wantReason)
+		}
+	})
+
+	t.Run(">=100 D + even one untracked or modified file is kept", func(t *testing.T) {
+		for _, extra := range []string{"?? newfile.go", " M foo.go"} {
+			parent := t.TempDir()
+			wt := coldTempWorktree(t, parent, "cmd", "hc2", 2*time.Hour, now)
+			g := newFakeGit().
+				reply("worktree", 0, "worktree "+wt+"\n").
+				reply("status", 0, makeHalfCheckoutPorcelain(150, extra))
+
+			plan := ColdReapList("/repo", g.run, now, floor, func(string) bool { return false })
+			if len(plan) != 1 {
+				t.Fatalf("want 1 item, got %d", len(plan))
+			}
+			c := plan[0]
+			if c.Eligible || !c.HeldByWork {
+				t.Fatalf("expected half-checkout with %q to be kept (held_by_work=true), got %+v", extra, c)
+			}
+		}
+	})
+
+	t.Run("<100 D only (3 intentional deletes) is kept", func(t *testing.T) {
+		parent := t.TempDir()
+		wt := coldTempWorktree(t, parent, "cmd", "hc3", 2*time.Hour, now)
+		g := newFakeGit().
+			reply("worktree", 0, "worktree "+wt+"\n").
+			reply("status", 0, makeHalfCheckoutPorcelain(3))
+
+		plan := ColdReapList("/repo", g.run, now, floor, func(string) bool { return false })
+		if len(plan) != 1 {
+			t.Fatalf("want 1 item, got %d", len(plan))
+		}
+		c := plan[0]
+		if c.Eligible || !c.HeldByWork {
+			t.Fatalf("expected 3 intentional deletes to be kept (held_by_work=true), got %+v", c)
+		}
+	})
+}
+
+func TestForceReapUnlocksDeadInitializingWorktree(t *testing.T) {
+	root := t.TempDir()
+	wtParent := t.TempDir()
+	wt := filepath.Join(wtParent, DirName("cmd", "deadinit"))
+	adminDir := filepath.Join(root, ".git", "worktrees", filepath.Base(wt))
+	if err := os.MkdirAll(wt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(adminDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: "+adminDir+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lockPath := filepath.Join(adminDir, "locked")
+	if err := os.WriteFile(lockPath, []byte("initializing\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	g := newFakeGit().reply("worktree", 0, "")
+	res := ForceReap(root, wt, g.run)
+	if !res.OK || !res.Removed {
+		t.Fatalf("ForceReap failed: %+v", res)
+	}
+	if _, err := os.Stat(lockPath); !os.IsNotExist(err) {
+		t.Fatalf("expected dead initializing lock %q to be removed, stat err=%v", lockPath, err)
+	}
+}
