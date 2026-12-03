@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -200,5 +201,154 @@ func TestAnthropicPassthroughMidStreamDeathPersistsCheckpoint(t *testing.T) {
 	}
 	if pkt["upstream_status_class"] != "stall" {
 		t.Fatalf("incident upstream_status_class = %v, want stall", pkt["upstream_status_class"])
+	}
+}
+
+// TestWriteCheckpointPathTraversalAndPermissions verifies GH #14348:
+// traversal trace IDs cannot escape the checkpoint directory, and the
+// directory (0700) and checkpoint files (0600) are created with restrictive modes.
+func TestWriteCheckpointPathTraversalAndPermissions(t *testing.T) {
+	cases := []string{
+		"../../../../tmp/x",
+		`..\..\..\evil`,
+		"../escape",
+		"a/b/c",
+		"",
+	}
+	for _, traceID := range cases {
+		parent := t.TempDir()
+		ckDir := filepath.Join(parent, "checkpoints")
+		cc := &checkpointConfig{enabled: true, dir: ckDir}
+		cc.writeCheckpoint("anthropic_messages", traceID, "claude-test", "mid_stream", 42, "partial", 2, "max-duration=off", "stream-death")
+
+		// Nothing may be written into parent outside ckDir.
+		parentEnts, err := os.ReadDir(parent)
+		if err != nil {
+			t.Fatalf("readdir parent: %v", err)
+		}
+		if len(parentEnts) != 1 || parentEnts[0].Name() != "checkpoints" {
+			t.Fatalf("trace %q escaped checkpoint dir; parent entries = %v", traceID, parentEnts)
+		}
+
+		ents, err := os.ReadDir(ckDir)
+		if err != nil {
+			t.Fatalf("readdir ckDir: %v", err)
+		}
+		if len(ents) != 1 {
+			t.Fatalf("trace %q: ckDir entries = %d, want 1", traceID, len(ents))
+		}
+		name := ents[0].Name()
+		wantPrefix := "checkpoint-" + checkpointTraceFilenameKey(traceID) + "-"
+		if !strings.HasPrefix(name, wantPrefix) || !strings.HasSuffix(name, ".json") {
+			t.Fatalf("trace %q: filename = %q, want prefix %q and .json suffix", traceID, name, wantPrefix)
+		}
+		if strings.Contains(name, "..") || strings.ContainsAny(name, `/\`) {
+			t.Fatalf("trace %q: unsafe filename %q", traceID, name)
+		}
+
+		ckPath := filepath.Join(ckDir, name)
+		raw, err := os.ReadFile(ckPath)
+		if err != nil {
+			t.Fatalf("read checkpoint: %v", err)
+		}
+		var ck struct {
+			TraceID string `json:"trace_id"`
+			Text    string `json:"text"`
+		}
+		if err := json.Unmarshal(raw, &ck); err != nil {
+			t.Fatalf("unmarshal checkpoint: %v", err)
+		}
+		if ck.TraceID != traceID {
+			t.Fatalf("checkpoint json trace_id = %q, want %q", ck.TraceID, traceID)
+		}
+		if ck.Text != "partial" {
+			t.Fatalf("checkpoint json text = %q, want partial", ck.Text)
+		}
+
+		if runtime.GOOS != "windows" {
+			dirInfo, err := os.Stat(ckDir)
+			if err != nil {
+				t.Fatalf("stat ckDir: %v", err)
+			}
+			if got := dirInfo.Mode().Perm(); got != 0o700 {
+				t.Fatalf("ckDir mode = %#o, want 0700", got)
+			}
+			fileInfo, err := os.Stat(ckPath)
+			if err != nil {
+				t.Fatalf("stat checkpoint: %v", err)
+			}
+			if got := fileInfo.Mode().Perm(); got != 0o600 {
+				t.Fatalf("checkpoint file mode = %#o, want 0600", got)
+			}
+		}
+	}
+}
+
+// TestAnthropicPassthroughCheckpointPathTraversalTraceID verifies end-to-end
+// that a client-supplied traversal X-Trace-Id on /v1/messages stays confined
+// inside FAK_STREAM_CHECKPOINT_DIR on mid-stream death (#14348).
+func TestAnthropicPassthroughCheckpointPathTraversalTraceID(t *testing.T) {
+	parent := t.TempDir()
+	ckDir := filepath.Join(parent, "ck")
+	t.Setenv("FAK_STREAM_CHECKPOINT_DIR", ckDir)
+	t.Setenv("FAK_STREAM_INCIDENT_DIR", "")
+
+	upstream := anthropicDeathUpstream(t)
+	srv, err := New(Config{
+		EngineID: "mock", Model: "claude-test", BaseURL: upstream.URL, Provider: "anthropic",
+		APIKey: "configured-key",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.Close)
+	walkHTTPPlanners(srv.planner, func(hp *agent.HTTPPlanner) {
+		hp.StreamStallTimeout = 5 * time.Second
+	})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	const evilTrace = "../../../../tmp/x"
+	req, err := http.NewRequest("POST", ts.URL+"/v1/messages", strings.NewReader(`{"model":"claude-test","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"probe"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-api-key", "caller-key")
+	req.Header.Set("X-Trace-Id", evilTrace)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("post: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+
+	parentEnts, err := os.ReadDir(parent)
+	if err != nil {
+		t.Fatalf("readdir parent: %v", err)
+	}
+	if len(parentEnts) != 1 || parentEnts[0].Name() != "ck" {
+		t.Fatalf("traversal X-Trace-Id escaped checkpoint dir; parent entries = %v", parentEnts)
+	}
+	ents, err := os.ReadDir(ckDir)
+	if err != nil || len(ents) != 1 {
+		t.Fatalf("ckDir entries = %v (err=%v), want exactly 1 checkpoint", ents, err)
+	}
+	raw, err := os.ReadFile(filepath.Join(ckDir, ents[0].Name()))
+	if err != nil {
+		t.Fatalf("read checkpoint: %v", err)
+	}
+	var ck struct {
+		TraceID string `json:"trace_id"`
+		Text    string `json:"text"`
+	}
+	if err := json.Unmarshal(raw, &ck); err != nil {
+		t.Fatalf("unmarshal checkpoint: %v", err)
+	}
+	if ck.TraceID != evilTrace {
+		t.Fatalf("checkpoint trace_id = %q, want %q", ck.TraceID, evilTrace)
+	}
+	if ck.Text != "tok1 tok2 " {
+		t.Fatalf("checkpoint text = %q, want %q", ck.Text, "tok1 tok2 ")
 	}
 }

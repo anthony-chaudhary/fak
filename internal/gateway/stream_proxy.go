@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -111,9 +113,20 @@ func (s *Server) writeSoftProgressStall(stall agent.SoftProgressStall) {
 	f.WriteString(string(data) + "\n")
 }
 
+// checkpointTraceFilenameKey returns a hex SHA-256 digest of traceID so
+// client-supplied X-Trace-Id values cannot escape the checkpoint directory or
+// inject path separators or reserved filename characters (#14348).
+func checkpointTraceFilenameKey(traceID string) string {
+	sum := sha256.Sum256([]byte(traceID))
+	return hex.EncodeToString(sum[:])
+}
+
 // writeCheckpoint writes a durable partial-output checkpoint for mid-stream death.
 func (c *checkpointConfig) writeCheckpoint(wire, traceID, model, phase string, elapsedMS int64, text string, estimatedTokens int, boundPolicy, reason string) {
 	if !c.enabled {
+		return
+	}
+	if err := os.MkdirAll(c.dir, 0o700); err != nil {
 		return
 	}
 	ck := map[string]any{
@@ -132,9 +145,9 @@ func (c *checkpointConfig) writeCheckpoint(wire, traceID, model, phase string, e
 	if err != nil {
 		return
 	}
-	filename := fmt.Sprintf("checkpoint-%s-%d.json", traceID, time.Now().UnixNano())
+	filename := fmt.Sprintf("checkpoint-%s-%d.json", checkpointTraceFilenameKey(traceID), time.Now().UnixNano())
 	path := filepath.Join(c.dir, filename)
-	_ = os.WriteFile(path, data, 0644)
+	_ = os.WriteFile(path, data, 0o600)
 }
 
 // estimateTokens provides a rough token estimate for the checkpoint (chars/4 proxy).
