@@ -35,6 +35,8 @@ const (
 	ErrComponentMissing = "COMPONENT_MISSING"
 	// ErrAssetMissing is emitted when a declared asset file is absent.
 	ErrAssetMissing = "ASSET_MISSING"
+	// ErrRollupMismatch is emitted when the rollup descriptor does not bind the archived locks.
+	ErrRollupMismatch = "ROLLUP_MISMATCH"
 )
 
 const (
@@ -54,6 +56,10 @@ const (
 	MediaTypeBinaries = "application/vnd.fak.pack.bin.v1+tar+gzip"
 	// MediaTypeModel designates the model octet-stream layer media type.
 	MediaTypeModel = "application/vnd.fak.pack.model.v1+octet-stream"
+	// MediaTypeRollup designates the optional agent-rollup descriptor layer.
+	MediaTypeRollup = "application/vnd.fak.pack.rollup.v1+json"
+	// MediaTypeCoordination designates the coordination manifest layer the rollup binds.
+	MediaTypeCoordination = "application/vnd.fak.pack.coordination.v1+json"
 	// ArtifactTypeBundle defines the top-level collection artifact type.
 	ArtifactTypeBundle = "application/vnd.fak.pack.collection.v1"
 )
@@ -126,6 +132,10 @@ type CreateOptions struct {
 	ModelPath  string
 	PolicyPath string
 	OutPath    string
+	// RollupPath and CoordinationPath optionally bind an agent-rollup descriptor
+	// and the coordination manifest it references. Both or neither.
+	RollupPath       string
+	CoordinationPath string
 }
 
 // CreateResult summarizes the created bundle artifact.
@@ -153,6 +163,7 @@ type VerifyResult struct {
 	TotalSize      int64        `json:"total_size"`
 	AirGapVerified bool         `json:"airgap_verified"`
 	LockMatches    bool         `json:"lock_matches,omitempty"`
+	RollupID       string       `json:"rollup_id,omitempty"`
 }
 
 // LockSummary describes key metadata from a harness product lock.
@@ -167,13 +178,14 @@ type LockSummary struct {
 
 // InspectResult details inspectable bundle contents and metadata.
 type InspectResult struct {
-	BundlePath  string       `json:"bundle_path"`
-	Manifest    Manifest     `json:"manifest"`
-	Layers      []Descriptor `json:"layers"`
-	LockSummary LockSummary  `json:"lock_summary"`
-	Platforms   []string     `json:"platforms,omitempty"`
-	TotalSize   int64        `json:"total_size"`
-	CreatedTime string       `json:"created_time,omitempty"`
+	BundlePath  string         `json:"bundle_path"`
+	Manifest    Manifest       `json:"manifest"`
+	Layers      []Descriptor   `json:"layers"`
+	LockSummary LockSummary    `json:"lock_summary"`
+	Platforms   []string       `json:"platforms,omitempty"`
+	TotalSize   int64          `json:"total_size"`
+	CreatedTime string         `json:"created_time,omitempty"`
+	Rollup      *RollupSummary `json:"rollup,omitempty"`
 }
 
 // Digest computes the canonical sha256 hex string with sha256 prefix.
@@ -472,6 +484,14 @@ func Create(opts CreateOptions) (*CreateResult, error) {
 		layers = append(layers, layerPayload{desc: modelDesc, data: mb})
 	}
 
+	if opts.RollupPath != "" || opts.CoordinationPath != "" {
+		rl, err := buildRollupLayers(opts, lock)
+		if err != nil {
+			return nil, err
+		}
+		layers = append(layers, rl...)
+	}
+
 	// Prepare layer descriptors for config & manifest
 	layerDescs := make([]Descriptor, len(layers))
 	blobs := make(map[string][]byte)
@@ -691,6 +711,13 @@ func Verify(opts VerifyOptions) (*VerifyResult, error) {
 		}
 	}
 
+	rollupID := ""
+	if rs, err := bindRollup(files, manifest.Layers, lock); err != nil {
+		return nil, err
+	} else if rs != nil {
+		rollupID = rs.DescriptorID
+	}
+
 	fi, err := os.Stat(opts.BundlePath)
 	totalSize := int64(0)
 	if err == nil {
@@ -706,6 +733,7 @@ func Verify(opts VerifyOptions) (*VerifyResult, error) {
 		TotalSize:      totalSize,
 		AirGapVerified: true,
 		LockMatches:    lockMatches,
+		RollupID:       rollupID,
 	}, nil
 }
 
@@ -767,6 +795,11 @@ func Inspect(bundlePath string) (*InspectResult, error) {
 		createdTime = manifest.Annotations["org.opencontainers.image.created"]
 	}
 
+	rollup, err := bindRollup(files, manifest.Layers, lock)
+	if err != nil {
+		return nil, err
+	}
+
 	return &InspectResult{
 		BundlePath: bundlePath,
 		Manifest:   manifest,
@@ -782,6 +815,7 @@ func Inspect(bundlePath string) (*InspectResult, error) {
 		Platforms:   platforms,
 		TotalSize:   totalSize,
 		CreatedTime: createdTime,
+		Rollup:      rollup,
 	}, nil
 }
 
@@ -844,6 +878,14 @@ func Unpack(bundlePath, destDir string) error {
 		switch layer.MediaType {
 		case MediaTypeLockV1, MediaTypeLockV2:
 			if err := os.WriteFile(filepath.Join(destDir, "harness.lock.json"), blob, 0o644); err != nil {
+				return err
+			}
+		case MediaTypeRollup:
+			if err := os.WriteFile(filepath.Join(destDir, "rollup.json"), blob, 0o644); err != nil {
+				return err
+			}
+		case MediaTypeCoordination:
+			if err := os.WriteFile(filepath.Join(destDir, "coordination.json"), blob, 0o644); err != nil {
 				return err
 			}
 		case MediaTypeFloor:
@@ -1158,4 +1200,166 @@ func readArchive(bundlePath string) (map[string][]byte, error) {
 		return nil, wrapError(ErrBundleCorrupt, "bundle does not contain valid manifest.json", nil)
 	}
 	return files, nil
+}
+
+// Component and asset dispositions reported by Inspect.
+const (
+	DispositionEmbedded   = "embedded"
+	DispositionReferenced = "referenced"
+)
+
+// RollupRoleBinding is the role-to-component disposition shown by Inspect.
+type RollupRoleBinding struct {
+	RoleID      string `json:"role_id"`
+	ComponentID string `json:"component_id"`
+	Mode        string `json:"mode"`
+	Disposition string `json:"disposition"`
+}
+
+// RollupSummary reports the exact identities a rollup descriptor binds and
+// which assets travel inside the pack versus stay external.
+type RollupSummary struct {
+	DescriptorID       string              `json:"descriptor_id"`
+	Release            string              `json:"release"`
+	Profile            string              `json:"profile"`
+	ProductLockDigest  string              `json:"product_lock_digest"`
+	CoordinationDigest string              `json:"coordination_digest"`
+	Roles              []RollupRoleBinding `json:"roles"`
+	Embedded           []string            `json:"embedded"`
+	Referenced         []string            `json:"referenced"`
+}
+
+// buildRollupLayers validates the descriptor against the lock and manifest it
+// will be archived beside, and returns the two additive layers.
+func buildRollupLayers(opts CreateOptions, lock harnesskit.ProductLock) ([]layerPayload, error) {
+	if opts.RollupPath == "" || opts.CoordinationPath == "" {
+		return nil, wrapError(ErrRollupMismatch, "rollup and coordination paths must be supplied together", nil)
+	}
+	rollupBytes, err := os.ReadFile(opts.RollupPath)
+	if err != nil {
+		return nil, fmt.Errorf("read rollup descriptor %s: %w", opts.RollupPath, err)
+	}
+	coordBytes, err := os.ReadFile(opts.CoordinationPath)
+	if err != nil {
+		return nil, fmt.Errorf("read coordination manifest %s: %w", opts.CoordinationPath, err)
+	}
+	if _, _, err := parseAndValidateRollup(rollupBytes, coordBytes, lock); err != nil {
+		return nil, err
+	}
+	mk := func(mt, title, kind string, b []byte) layerPayload {
+		return layerPayload{desc: Descriptor{
+			MediaType: mt,
+			Digest:    Digest(b),
+			Size:      int64(len(b)),
+			Annotations: map[string]string{
+				"org.opencontainers.image.title": title,
+				"io.fak.object.kind":             kind,
+			},
+		}, data: b}
+	}
+	return []layerPayload{
+		mk(MediaTypeCoordination, "coordination.json", "coordination", coordBytes),
+		mk(MediaTypeRollup, "rollup.json", "rollup", rollupBytes),
+	}, nil
+}
+
+func parseAndValidateRollup(rollupBytes, coordBytes []byte, lock harnesskit.ProductLock) (harnesskit.RollupDescriptor, harnesskit.CoordinationManifest, error) {
+	desc, err := harnesskit.ParseRollupDescriptor(rollupBytes)
+	if err != nil {
+		return desc, harnesskit.CoordinationManifest{}, wrapError(ErrRollupMismatch, "invalid rollup descriptor", err)
+	}
+	manifest, err := harnesskit.ParseCoordinationManifest(coordBytes)
+	if err != nil {
+		return desc, manifest, wrapError(ErrRollupMismatch, "invalid coordination manifest", err)
+	}
+	if err := desc.Validate(lock, manifest); err != nil {
+		return desc, manifest, wrapError(ErrRollupMismatch, "rollup descriptor does not bind archived locks", err)
+	}
+	return desc, manifest, nil
+}
+
+// bindRollup resolves the optional rollup descriptor against the archived
+// product lock and coordination manifest. Layer digests were already checked
+// by the caller, so tampering with any of the three is caught either there or
+// by the descriptor's own digest bindings. Packs without the additive layers
+// return (nil, nil) and keep their legacy semantics.
+func bindRollup(files map[string][]byte, layers []Descriptor, lock harnesskit.ProductLock) (*RollupSummary, error) {
+	var rollupBytes, coordBytes []byte
+	var haveRollup, haveCoord bool
+	embedded := map[string]bool{}
+	for _, l := range layers {
+		blob := files["blobs/sha256/"+strings.TrimPrefix(l.Digest, "sha256:")]
+		switch l.MediaType {
+		case MediaTypeRollup:
+			rollupBytes, haveRollup = blob, true
+		case MediaTypeCoordination:
+			coordBytes, haveCoord = blob, true
+		case MediaTypeBinaries:
+			if m, err := listTarGzFiles(blob); err == nil {
+				for k := range m {
+					embedded[k] = true
+				}
+			}
+		}
+	}
+	if !haveRollup && !haveCoord {
+		return nil, nil
+	}
+	if haveRollup != haveCoord {
+		return nil, wrapError(ErrRollupMismatch, "rollup descriptor and coordination manifest layers must be archived together", nil)
+	}
+	desc, _, err := parseAndValidateRollup(rollupBytes, coordBytes, lock)
+	if err != nil {
+		return nil, err
+	}
+	id, err := desc.ID()
+	if err != nil {
+		return nil, wrapError(ErrRollupMismatch, "rollup descriptor identity", err)
+	}
+
+	disposition := map[string]string{}
+	var emb, ref []string
+	for _, c := range lock.Components {
+		d := DispositionReferenced
+		for _, name := range []string{c.ID, c.ID + ".exe", c.Source, filepath.Base(c.Source)} {
+			if name != "" && embedded[name] {
+				d = DispositionEmbedded
+				break
+			}
+		}
+		disposition[c.ID] = d
+		if d == DispositionEmbedded {
+			emb = append(emb, "component:"+c.ID)
+		} else {
+			ref = append(ref, "component:"+c.ID)
+		}
+	}
+	for _, a := range lock.Assets {
+		if a.Ref != "" {
+			ref = append(ref, "asset:"+a.ID)
+		} else {
+			emb = append(emb, "asset:"+a.ID)
+		}
+	}
+	sort.Strings(emb)
+	sort.Strings(ref)
+
+	roles := make([]RollupRoleBinding, 0, len(desc.Roles))
+	for _, r := range desc.Roles {
+		roles = append(roles, RollupRoleBinding{
+			RoleID: r.RoleID, ComponentID: r.ComponentID,
+			Mode: string(r.Mode), Disposition: disposition[r.ComponentID],
+		})
+	}
+	sort.Slice(roles, func(i, j int) bool { return roles[i].RoleID < roles[j].RoleID })
+	return &RollupSummary{
+		DescriptorID:       id,
+		Release:            desc.Release,
+		Profile:            desc.Profile,
+		ProductLockDigest:  desc.ProductLockDigest,
+		CoordinationDigest: desc.CoordinationDigest,
+		Roles:              roles,
+		Embedded:           emb,
+		Referenced:         ref,
+	}, nil
 }

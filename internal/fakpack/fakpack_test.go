@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/anthony-chaudhary/fak/pkg/harnesskit"
 )
 
 func createTestFixtures(t testing.TB) (dir, lockPath, policyPath, assetsDir, binDir, modelPath string) {
@@ -483,4 +485,265 @@ func TestFakPackInspect(t *testing.T) {
 	if len(inspectRes.Platforms) != 2 {
 		t.Fatalf("expected 2 platforms, got %d (%v)", len(inspectRes.Platforms), inspectRes.Platforms)
 	}
+}
+
+func rollupTestManifest() harnesskit.CoordinationManifest {
+	return harnesskit.CoordinationManifest{
+		SchemaVersion: harnesskit.CoordinationContractVersion,
+		Metadata:      harnesskit.ManifestMetadata{Name: "code-factory", Version: "1.0.0", Description: "rollup test"},
+		Manager: harnesskit.ManagerSpec{
+			MaxConcurrency:  4,
+			DefaultStrategy: harnesskit.StrategyFanOutFanIn,
+			ReceiptPolicy:   harnesskit.ReceiptPolicy{StrictReceipt: true, QuarantineFailures: true, RequireWitnessPass: true, MaxFoldTokens: 500},
+			TokenCap:        1000000,
+		},
+		Workers: map[string]harnesskit.WorkerSpec{
+			"explorer": {
+				RoleID: "explorer", Purpose: "explore", AccessMode: harnesskit.AccessModeObserve,
+				ToolScope: harnesskit.ToolScope{AllowedTools: []string{"read_file"}},
+				Budget:    harnesskit.WorkerBudget{MaxTurns: 5},
+			},
+			"general": {
+				RoleID: "general", Purpose: "implement", AccessMode: harnesskit.AccessModeEffect,
+				ToolScope: harnesskit.ToolScope{AllowedTools: []string{"read_file", "edit_file"}, MaxMutations: 5, AllowWorktree: true},
+				Budget:    harnesskit.WorkerBudget{MaxTurns: 5},
+				Witness:   harnesskit.WitnessRequirements{RequireIndependentWitness: true, WitnessCommand: "go test ./x", RequireZeroExitCode: true},
+			},
+		},
+	}
+}
+
+// rollupFixture writes a valid descriptor + coordination manifest beside the
+// standard fixtures and returns CreateOptions that bind them.
+func rollupFixture(t *testing.T, mutate func(d *harnesskit.RollupDescriptor)) CreateOptions {
+	t.Helper()
+	dir, lockPath, policyPath, assetsDir, binDir, _ := createTestFixtures(t)
+	lock, _, err := loadAndNormalizeLock(lockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockID, err := lock.CanonicalID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	coordBytes, err := json.Marshal(rollupTestManifest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := harnesskit.ParseCoordinationManifest(coordBytes)
+	if err != nil {
+		t.Fatalf("manifest fixture: %v", err)
+	}
+	coordDigest, err := harnesskit.CoordinationDigest(parsed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := harnesskit.RollupDescriptor{
+		Schema: harnesskit.RollupSchema, Release: "2026.12", Profile: "local-trusted",
+		ProductLockDigest: lockID, CoordinationDigest: coordDigest,
+		TrustDomain: "corp", StateNamespace: "ns-a",
+		Limits: harnesskit.RollupLimits{MaxActive: 2, MaxPending: 4},
+		Roles: []harnesskit.RollupRole{
+			{RoleID: "explorer", ComponentID: "my-worker", Mode: harnesskit.RollupExecInProcess, TrustDomain: "corp", AccessMode: harnesskit.AccessModeObserve},
+			{RoleID: "general", ComponentID: "my-worker", Mode: harnesskit.RollupExecChild, TrustDomain: "corp", AccessMode: harnesskit.AccessModeEffect},
+		},
+	}
+	if mutate != nil {
+		mutate(&d)
+	}
+	rb, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rollupPath := filepath.Join(dir, "rollup.json")
+	coordPath := filepath.Join(dir, "coordination.json")
+	if err := os.WriteFile(rollupPath, rb, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(coordPath, coordBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return CreateOptions{
+		LockPath: lockPath, PolicyPath: policyPath, AssetsDir: assetsDir, BinDir: binDir,
+		OutPath: filepath.Join(dir, "out.fakpack"), RollupPath: rollupPath, CoordinationPath: coordPath,
+	}
+}
+
+// rewriteLayer replaces one layer's bytes AND re-declares its digest/size, so
+// archive-level integrity still passes and only the semantic binding can fail.
+func rewriteLayer(t *testing.T, bundlePath, mediaType string, edit func([]byte) []byte) {
+	t.Helper()
+	files, err := readArchive(bundlePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m Manifest
+	if err := json.Unmarshal(files["manifest.json"], &m); err != nil {
+		t.Fatal(err)
+	}
+	for i, l := range m.Layers {
+		if l.MediaType != mediaType {
+			continue
+		}
+		nb := edit(files["blobs/sha256/"+strings.TrimPrefix(l.Digest, "sha256:")])
+		m.Layers[i].Digest, m.Layers[i].Size = Digest(nb), int64(len(nb))
+		files["blobs/sha256/"+strings.TrimPrefix(m.Layers[i].Digest, "sha256:")] = nb
+	}
+	var cfg Config
+	cfgHex := strings.TrimPrefix(m.Config.Digest, "sha256:")
+	if err := json.Unmarshal(files["blobs/sha256/"+cfgHex], &cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Layers = m.Layers
+	cb, _ := json.Marshal(cfg)
+	m.Config.Digest, m.Config.Size = Digest(cb), int64(len(cb))
+	files["blobs/sha256/"+strings.TrimPrefix(m.Config.Digest, "sha256:")] = cb
+	mb, _ := json.Marshal(m)
+	files["manifest.json"] = mb
+	if err := writeArchive(bundlePath, files); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRollupPackBinding(t *testing.T) {
+	t.Run("roundtrip inspect reports identities and dispositions", func(t *testing.T) {
+		opts := rollupFixture(t, nil)
+		if _, err := Create(opts); err != nil {
+			t.Fatalf("create: %v", err)
+		}
+		vr, err := Verify(VerifyOptions{BundlePath: opts.OutPath})
+		if err != nil {
+			t.Fatalf("verify: %v", err)
+		}
+		if vr.RollupID == "" {
+			t.Fatal("verify must report the bound rollup id")
+		}
+		ir, err := Inspect(opts.OutPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := ir.Rollup
+		if r == nil || r.DescriptorID != vr.RollupID || r.ProductLockDigest == "" || r.CoordinationDigest == "" {
+			t.Fatalf("inspect rollup summary incomplete: %+v", r)
+		}
+		if len(r.Roles) != 2 || r.Roles[0].RoleID != "explorer" || r.Roles[0].Disposition != DispositionEmbedded {
+			t.Fatalf("role dispositions: %+v", r.Roles)
+		}
+		if !rollupContains(r.Embedded, "component:my-worker") || len(r.Referenced) != 0 {
+			t.Fatalf("embedded/referenced: %v / %v", r.Embedded, r.Referenced)
+		}
+	})
+
+	t.Run("component without a packaged binary is referenced", func(t *testing.T) {
+		opts := rollupFixture(t, nil)
+		opts.BinDir = ""
+		if _, err := Create(opts); err != nil {
+			t.Fatal(err)
+		}
+		ir, err := Inspect(opts.OutPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ir.Rollup.Roles[0].Disposition != DispositionReferenced || !rollupContains(ir.Rollup.Referenced, "component:my-worker") {
+			t.Fatalf("must mark external component referenced: %+v", ir.Rollup)
+		}
+	})
+
+	t.Run("tampered layers fail verify", func(t *testing.T) {
+		for _, mt := range []string{MediaTypeRollup, MediaTypeCoordination, MediaTypeLockV2} {
+			opts := rollupFixture(t, nil)
+			if _, err := Create(opts); err != nil {
+				t.Fatal(err)
+			}
+			files, _ := readArchive(opts.OutPath)
+			var m Manifest
+			_ = json.Unmarshal(files["manifest.json"], &m)
+			for _, l := range m.Layers {
+				if l.MediaType == mt {
+					k := "blobs/sha256/" + strings.TrimPrefix(l.Digest, "sha256:")
+					files[k] = append(append([]byte(nil), files[k]...), ' ')
+				}
+			}
+			if err := writeArchive(opts.OutPath, files); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Verify(VerifyOptions{BundlePath: opts.OutPath}); Code(err) != ErrBundleDigestMismatch {
+				t.Fatalf("%s raw tamper: want %s, got %v", mt, ErrBundleDigestMismatch, err)
+			}
+		}
+	})
+
+	t.Run("re-digested lock or coordination swap breaks the binding", func(t *testing.T) {
+		opts := rollupFixture(t, nil)
+		if _, err := Create(opts); err != nil {
+			t.Fatal(err)
+		}
+		rewriteLayer(t, opts.OutPath, MediaTypeCoordination, func(b []byte) []byte {
+			return bytes.Replace(b, []byte("code-factory"), []byte("evil-factory"), 1)
+		})
+		if _, err := Verify(VerifyOptions{BundlePath: opts.OutPath}); Code(err) != ErrRollupMismatch {
+			t.Fatalf("coordination swap: want %s, got %v", ErrRollupMismatch, err)
+		}
+		if _, err := Inspect(opts.OutPath); Code(err) != ErrRollupMismatch {
+			t.Fatalf("inspect must not present an unbound descriptor: %v", err)
+		}
+
+		opts2 := rollupFixture(t, nil)
+		if _, err := Create(opts2); err != nil {
+			t.Fatal(err)
+		}
+		rewriteLayer(t, opts2.OutPath, MediaTypeLockV2, func(b []byte) []byte {
+			return bytes.Replace(b, []byte("1.0.0"), []byte("9.9.9"), 1)
+		})
+		if _, err := Verify(VerifyOptions{BundlePath: opts2.OutPath}); Code(err) != ErrRollupMismatch {
+			t.Fatalf("lock swap: want %s, got %v", ErrRollupMismatch, err)
+		}
+	})
+
+	t.Run("create refuses unresolved role or component and half-supplied inputs", func(t *testing.T) {
+		opts := rollupFixture(t, func(d *harnesskit.RollupDescriptor) { d.Roles[0].ComponentID = "ghost" })
+		if _, err := Create(opts); Code(err) != ErrRollupMismatch {
+			t.Fatalf("unknown component: %v", err)
+		}
+		opts = rollupFixture(t, func(d *harnesskit.RollupDescriptor) { d.Roles[0].RoleID = "nobody" })
+		if _, err := Create(opts); Code(err) != ErrRollupMismatch {
+			t.Fatalf("unknown role: %v", err)
+		}
+		opts = rollupFixture(t, nil)
+		opts.CoordinationPath = ""
+		if _, err := Create(opts); Code(err) != ErrRollupMismatch {
+			t.Fatalf("half-supplied: %v", err)
+		}
+	})
+
+	t.Run("legacy pack without descriptor is unchanged and excludes undeclared binaries", func(t *testing.T) {
+		opts := rollupFixture(t, nil)
+		opts.RollupPath, opts.CoordinationPath = "", ""
+		if err := os.WriteFile(filepath.Join(opts.BinDir, "undeclared"), []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		res, err := Create(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Verify(VerifyOptions{BundlePath: opts.OutPath}); err != nil {
+			t.Fatalf("legacy verify: %v", err)
+		}
+		ir, err := Inspect(opts.OutPath)
+		if err != nil || ir.Rollup != nil {
+			t.Fatalf("legacy inspect rollup must be nil: %v %+v", err, ir.Rollup)
+		}
+		if binariesLayerEntries(t, opts.OutPath)["undeclared"] {
+			t.Fatalf("undeclared binary leaked into pack (layer %s)", binariesLayerDigest(t, res))
+		}
+	})
+}
+
+func rollupContains(ss []string, s string) bool {
+	for _, x := range ss {
+		if x == s {
+			return true
+		}
+	}
+	return false
 }
