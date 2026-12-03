@@ -7,9 +7,40 @@ package engine
 // used->pressure clamp, are identical across tiers and live here once.
 
 import (
+	"github.com/anthony-chaudhary/fak/internal/abi"
 	"github.com/anthony-chaudhary/fak/internal/cachemeta"
 	"github.com/anthony-chaudhary/fak/internal/compute"
+	"github.com/anthony-chaudhary/fak/internal/xenginekv"
 )
+
+// PinTierSpan pins a resident xenginekv region handle so capacity eviction sweeps
+// defer while multi-agent prefix blocks are in flight. A nil arena or non-region
+// handle is a no-op so callers without an xenginekv arena stay fail-open.
+func PinTierSpan(arena *xenginekv.Arena, ref abi.Ref) error {
+	if arena == nil || ref.Kind != abi.RefRegion {
+		return nil
+	}
+	return arena.Pin(ref)
+}
+
+// UnpinTierSpan releases one persistent pin on a resident xenginekv region handle.
+func UnpinTierSpan(arena *xenginekv.Arena, ref abi.Ref) error {
+	if arena == nil || ref.Kind != abi.RefRegion {
+		return nil
+	}
+	return arena.Unpin(ref)
+}
+
+// CanEvictTierSpan reports whether a candidate span may be evicted or demoted out
+// of the hot tier under capacity pressure. When arena is non-nil and ref is a
+// RefRegion, it enforces xenginekv's two-axis rule (!pinned && readers == 0) so
+// pinned multi-agent prefix blocks survive eviction storms without W2 thrash.
+func CanEvictTierSpan(arena *xenginekv.Arena, ref abi.Ref) bool {
+	if arena == nil || ref.Kind != abi.RefRegion {
+		return true
+	}
+	return arena.CanEvict(ref)
+}
 
 // pressureFromUsedTotal returns the USED fraction of total in [0,1], clamping used into
 // [0,total] first so a stale or racy over-count can never push pressure outside [0,1] and

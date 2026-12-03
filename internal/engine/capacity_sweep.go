@@ -11,17 +11,22 @@ import (
 	"fmt"
 	"sort"
 
+	"github.com/anthony-chaudhary/fak/internal/abi"
 	"github.com/anthony-chaudhary/fak/internal/cachemeta"
 	"github.com/anthony-chaudhary/fak/internal/compute"
+	"github.com/anthony-chaudhary/fak/internal/xenginekv"
 )
 
 // CapacityPressureCandidate is one live KV span the pressure sweep may move out of
 // HBM. Request carries the span's placement economics; Move carries its executable
-// identity in the live KV backend. ReclaimBytes is the HBM byte estimate to subtract
-// after a successful move; when unset, Request.SizeBytes is used.
+// identity in the live KV backend. Region optionally binds the span to an
+// xenginekv.Arena lease/pin handle so pinned prefix blocks survive eviction storms.
+// ReclaimBytes is the HBM byte estimate to subtract after a successful move; when
+// unset, Request.SizeBytes is used.
 type CapacityPressureCandidate struct {
 	Request      cachemeta.PlacementRequest
 	Move         PlacementMove
+	Region       abi.Ref
 	ReclaimBytes int64
 }
 
@@ -32,6 +37,7 @@ type CapacityPressureCandidate struct {
 type CapacityPressureSweep struct {
 	Backend        compute.Backend
 	Adapter        *CapacityAdapter
+	LeaseArena     *xenginekv.Arena
 	ResidentBytes  int64
 	TargetPressure float64
 	MaxMoves       int
@@ -66,15 +72,16 @@ type CapacityPressureMove struct {
 
 // CapacityPressureResult is the typed outcome of one pressure sweep.
 type CapacityPressureResult struct {
-	Known           bool
-	CapacityBytes   int64
-	TargetPressure  float64
-	InitialPressure float64
-	FinalPressure   float64
-	ReclaimedBytes  int64
-	AppliedMoves    int
-	Faults          int
-	Moves           []CapacityPressureMove
+	Known              bool
+	CapacityBytes      int64
+	TargetPressure     float64
+	InitialPressure    float64
+	FinalPressure      float64
+	ReclaimedBytes     int64
+	AppliedMoves       int
+	SkippedLeasePinned int
+	Faults             int
+	Moves              []CapacityPressureMove
 }
 
 // RunCapacityPressureSweep relieves HBM pressure by planning and executing moves
@@ -120,6 +127,10 @@ func RunCapacityPressureSweep(ctx context.Context, cfg CapacityPressureSweep) (C
 		req := withSweepTierBudget(withSweepHostDRAM(cfg, cand.Request), committed)
 		decision := planPlacementForDeviceAtHighWater(cfg.Backend, resident, target, req)
 		if !capacityPressureDropAction(decision.Action) {
+			continue
+		}
+		if !CanEvictTierSpan(cfg.LeaseArena, cand.Region) {
+			res.SkippedLeasePinned++
 			continue
 		}
 		mv := cand.Move
