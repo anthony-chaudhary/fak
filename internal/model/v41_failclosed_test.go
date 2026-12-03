@@ -101,12 +101,16 @@ func TestV41FailClosedCanonicalMTPMutatorsRefuse(t *testing.T) {
 	// [256,512] = (131072/32)*34 bytes.
 	q4kRaw := make([]byte, (256*256/qkK)*q4kBlockBytes)
 	q8Raw := make([]byte, (256*512/kindQ8_0.blockWeights())*kindQ8_0.blockBytes())
+	q6kRaw := make([]byte, (256*512/qkK)*kindQ6K.blockBytes())
 	cases := map[string]func() error{
 		"AddCanonicalMTPQ4K": func() error {
 			return NewQuantBuilder(base, false).AddCanonicalMTPQ4K("mtp.layers.0.self_attn.q_proj.weight", []int{256, 256}, q4kRaw)
 		},
 		"AddCanonicalMTPFCQ8": func() error {
 			return NewQuantBuilder(base, false).AddCanonicalMTPFCQ8("mtp.fc.weight", []int{256, 512}, q8Raw)
+		},
+		"AddCanonicalMTPFCQ6K": func() error {
+			return NewQuantBuilder(base, false).AddCanonicalMTPFCQ6K("mtp.fc.weight", []int{256, 512}, q6kRaw)
 		},
 	}
 	for name, mutate := range cases {

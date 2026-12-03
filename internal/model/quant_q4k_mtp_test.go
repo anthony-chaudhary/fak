@@ -102,3 +102,59 @@ func TestAddCanonicalMTPQ4KIsNarrowAndFailClosed(t *testing.T) {
 		})
 	}
 }
+
+func TestAddCanonicalMTPFCQ6KIsNarrowAndFailClosed(t *testing.T) {
+	cfg := Config{
+		ModelType:             "qwen35",
+		HiddenSize:            256,
+		NumHeads:              4,
+		NumKVHeads:            2,
+		HeadDim:               64,
+		AttnOutputGate:        true,
+		NumNextNPredictLayers: 1,
+		LayerTypes:            []string{"linear_attention"},
+	}
+	fcName := "mtp.fc.weight"
+	fcShape := []int{256, 512}
+	fcRaw := make([]byte, 256*(512/qkK)*kindQ6K.blockBytes())
+	fcRaw[0] = 0x5a
+
+	b := NewQuantBuilder(cfg, false)
+	if err := b.SetMTPRetention(true); err != nil {
+		t.Fatalf("SetMTPRetention: %v", err)
+	}
+	if err := b.AddCanonicalMTPFCQ6K(fcName, fcShape, fcRaw); err != nil {
+		t.Fatalf("AddCanonicalMTPFCQ6K: %v", err)
+	}
+	m, err := b.Build()
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if !m.HasKQuant(fcName) || m.HasQ8(fcName) {
+		t.Fatalf("canonical MTP fusion Q6_K projection %s not retained in kqw", fcName)
+	}
+	got, ok := m.KQuantRaw(fcName)
+	if !ok || len(got) != len(fcRaw) || got[0] != 0x5a {
+		t.Fatalf("KQuantRaw(%s) ok=%v len=%d, want %d", fcName, ok, len(got), len(fcRaw))
+	}
+
+	for _, tc := range []struct {
+		name  string
+		canon string
+		shape []int
+		raw   []byte
+		want  string
+	}{
+		{name: "fc wrong name", canon: "mtp.other.weight", shape: fcShape, raw: fcRaw, want: "not mtp.fc.weight"},
+		{name: "fc wrong shape", canon: fcName, shape: []int{256, 256}, raw: fcRaw[:len(fcRaw)/2], want: "has shape"},
+		{name: "fc short payload", canon: fcName, shape: fcShape, raw: fcRaw[:len(fcRaw)-1], want: "payload bytes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			builder := NewQuantBuilder(cfg, false)
+			err := builder.AddCanonicalMTPFCQ6K(tc.canon, tc.shape, tc.raw)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error=%v, want containing %q", err, tc.want)
+			}
+		})
+	}
+}

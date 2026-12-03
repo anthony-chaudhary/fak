@@ -105,6 +105,7 @@ type pendingTensor struct {
 	residentType     TensorType // which resident raw-quant store, when resident
 	canonicalMTPQ4K  bool       // already-reordered canonical MTP q/k; use the narrow model entry point
 	canonicalMTPFCQ8 bool       // exact canonical MTP fusion projection; preserve source Q8_0
+	canonicalMTPFCQ6K bool      // exact canonical MTP fusion projection; preserve source Q6_K
 	canonicalRows    bool       // qwen35 raw K-quant rows already permuted into canonical order (fak#13567)
 	deviceQKRows     bool       // canonicalRows admitted by qwen35DeviceQKNativeRow
 	tiledOutProj     bool       // qwen35 GDN out_proj kept in GGUF bytes and tiled column order

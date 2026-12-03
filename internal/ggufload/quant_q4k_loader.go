@@ -951,6 +951,10 @@ func applyQ4KTensorWork(tw tensorWork, p *LoadProfiler, cfg model.Config, builde
 			if err := builder.AddCanonicalMTPFCQ8(pt.name, pt.shape, pt.raw); err != nil {
 				return err
 			}
+		case pt.canonicalMTPFCQ6K:
+			if err := builder.AddCanonicalMTPFCQ6K(pt.name, pt.shape, pt.raw); err != nil {
+				return err
+			}
 		case pt.tiledOutProj:
 			if err := builder.AddQwen35TiledOutProj(pt.name, pt.shape, pt.raw, pt.residentType.String()); err != nil {
 				return err
@@ -1147,9 +1151,10 @@ func qwen35MTPAllowedType(canon string, got TensorType) (want TensorType, matrix
 		return want, true, true
 	}
 	// Additional Q8_0 / Q6_K / Q2_K MTP matrix types supported by QuantBuilder
-	// (e.g. UD-Q2_K_XL attention/MLP projections). mtp.fc.weight remains Q8_0-only
-	// here until internal/model's QuantBuilder exposes a Q6_K entry point for it.
+	// (e.g. UD-Q2_K_XL fusion, attention, and MLP projections).
 	switch canon {
+	case "mtp.fc.weight":
+		ok = got == TensorQ6_K
 	case "mtp.layers.0.self_attn.q_proj.weight",
 		"mtp.layers.0.self_attn.o_proj.weight":
 		ok = got == TensorQ6_K
@@ -1273,8 +1278,9 @@ func (s *WeightSource) computeQwen35MTPQ4KTensorWork(info TensorInfo, canon stri
 		tw.pending = []pendingTensor{{
 			resident:         true,
 			residentType:     info.Type,
-			canonicalMTPQ4K:  reorderedQK && info.Type == TensorQ4_K,
-			canonicalMTPFCQ8: canon == "mtp.fc.weight" && info.Type == TensorQ8_0,
+			canonicalMTPQ4K:   reorderedQK && info.Type == TensorQ4_K,
+			canonicalMTPFCQ8:  canon == "mtp.fc.weight" && info.Type == TensorQ8_0,
+			canonicalMTPFCQ6K: canon == "mtp.fc.weight" && info.Type == TensorQ6_K,
 			name:             canon,
 			shape:            shape,
 			raw:              raw,

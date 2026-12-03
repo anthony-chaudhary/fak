@@ -1093,52 +1093,9 @@ func (b *QuantBuilder) AddCanonicalMTPQ4K(canon string, shape []int, raw []byte)
 // target-weight eligibility vocabulary, so this entry point accepts only that
 // canonical name and the declared one-layer shared-embedding MTP geometry.
 func (b *QuantBuilder) AddCanonicalMTPFCQ8(canon string, shape []int, raw []byte) error {
-	if b == nil || b.m == nil {
-		return fmt.Errorf("model: nil QuantBuilder")
-	}
-	if err := b.refuseV41(); err != nil {
+	blocks, retain, err := b.prepareCanonicalMTPFC(canon, shape, raw, kindQ8_0, "Q8_0")
+	if err != nil || !retain {
 		return err
-	}
-	if b.built {
-		return fmt.Errorf("model: QuantBuilder already built")
-	}
-	b.started = true
-	if canon != "mtp.fc.weight" {
-		return fmt.Errorf("model: canonical MTP FC Q8_0 tensor %q is not mtp.fc.weight", canon)
-	}
-	if !b.m.Cfg.isQwen35TextFamily() || b.m.Cfg.NumMTPLayers() != 1 || b.m.Cfg.MTPUseDedicatedEmbeddings {
-		return fmt.Errorf("model: canonical MTP FC Q8_0 tensor requires an eligible one-layer shared-embedding Qwen3.8 config")
-	}
-	if b.m.Cfg.HiddenSize <= 0 || b.m.Cfg.HiddenSize > math.MaxInt/2 {
-		return fmt.Errorf("model: canonical MTP FC Q8_0 tensor has invalid hidden size %d", b.m.Cfg.HiddenSize)
-	}
-	wantShape := []int{b.m.Cfg.HiddenSize, 2 * b.m.Cfg.HiddenSize}
-	if len(shape) != 2 || shape[0] != wantShape[0] || shape[1] != wantShape[1] {
-		return fmt.Errorf("model: canonical MTP FC Q8_0 tensor %s has shape %v, want %v", canon, shape, wantShape)
-	}
-	elems, err := tensorShapeElems(canon, shape)
-	if err != nil {
-		return err
-	}
-	if shape[1]%kindQ8_0.blockWeights() != 0 {
-		return fmt.Errorf("model: canonical MTP FC Q8_0 tensor %s reduction dim %d is not block aligned", canon, shape[1])
-	}
-	blocks := elems / kindQ8_0.blockWeights()
-	if blocks > math.MaxInt/kindQ8_0.blockBytes() {
-		return fmt.Errorf("model: canonical MTP FC Q8_0 tensor %s payload size overflows int", canon)
-	}
-	wantBytes := blocks * kindQ8_0.blockBytes()
-	if len(raw) != wantBytes {
-		return fmt.Errorf("model: canonical MTP FC Q8_0 tensor %s has %d payload bytes, want %d", canon, len(raw), wantBytes)
-	}
-	if b.m.q4kw[canon] != nil || b.m.q8w[canon] != nil || b.m.kqw[canon] != nil {
-		return fmt.Errorf("model: canonical MTP FC Q8_0 tensor %s already has a resident representation", canon)
-	}
-	if _, exists := b.m.manifest[canon]; exists {
-		return fmt.Errorf("model: canonical MTP FC Q8_0 tensor %s already has a decoded representation", canon)
-	}
-	if !b.mtpRetention() {
-		return nil
 	}
 	qt := newQ8Tensor(shape[0], shape[1], shape[1]/kindQ8_0.blockWeights())
 	for block := 0; block < blocks; block++ {
@@ -1150,6 +1107,71 @@ func (b *QuantBuilder) AddCanonicalMTPFCQ8(canon string, shape []int, raw []byte
 	}
 	b.m.q8w[canon] = qt
 	return nil
+}
+
+// AddCanonicalMTPFCQ6K stores the exact Qwen3.8 MTP fusion projection from an
+// already-typed GGUF Q6_K payload (e.g. UD-Q2_K_XL). mtp.fc is intentionally
+// outside the ordinary target-weight eligibility vocabulary, so this entry
+// point accepts only that canonical name and the declared one-layer
+// shared-embedding MTP geometry.
+func (b *QuantBuilder) AddCanonicalMTPFCQ6K(canon string, shape []int, raw []byte) error {
+	_, retain, err := b.prepareCanonicalMTPFC(canon, shape, raw, kindQ6K, "Q6_K")
+	if err != nil || !retain {
+		return err
+	}
+	if b.m.kqw == nil {
+		b.m.kqw = map[string]*kQuantTensor{}
+	}
+	b.m.kqw[canon] = quantizeKQuantFromRaw(raw, shape[0], shape[1], kindQ6K)
+	return nil
+}
+
+func (b *QuantBuilder) prepareCanonicalMTPFC(canon string, shape []int, raw []byte, kind kQuantKind, label string) (blocks int, retain bool, err error) {
+	if b == nil || b.m == nil {
+		return 0, false, fmt.Errorf("model: nil QuantBuilder")
+	}
+	if err := b.refuseV41(); err != nil {
+		return 0, false, err
+	}
+	if b.built {
+		return 0, false, fmt.Errorf("model: QuantBuilder already built")
+	}
+	b.started = true
+	if canon != "mtp.fc.weight" {
+		return 0, false, fmt.Errorf("model: canonical MTP FC %s tensor %q is not mtp.fc.weight", label, canon)
+	}
+	if !b.m.Cfg.isQwen35TextFamily() || b.m.Cfg.NumMTPLayers() != 1 || b.m.Cfg.MTPUseDedicatedEmbeddings {
+		return 0, false, fmt.Errorf("model: canonical MTP FC %s tensor requires an eligible one-layer shared-embedding Qwen3.8 config", label)
+	}
+	if b.m.Cfg.HiddenSize <= 0 || b.m.Cfg.HiddenSize > math.MaxInt/2 {
+		return 0, false, fmt.Errorf("model: canonical MTP FC %s tensor has invalid hidden size %d", label, b.m.Cfg.HiddenSize)
+	}
+	wantShape := []int{b.m.Cfg.HiddenSize, 2 * b.m.Cfg.HiddenSize}
+	if len(shape) != 2 || shape[0] != wantShape[0] || shape[1] != wantShape[1] {
+		return 0, false, fmt.Errorf("model: canonical MTP FC %s tensor %s has shape %v, want %v", label, canon, shape, wantShape)
+	}
+	elems, err := tensorShapeElems(canon, shape)
+	if err != nil {
+		return 0, false, err
+	}
+	if shape[1]%kind.blockWeights() != 0 {
+		return 0, false, fmt.Errorf("model: canonical MTP FC %s tensor %s reduction dim %d is not block aligned", label, canon, shape[1])
+	}
+	blocks = elems / kind.blockWeights()
+	if blocks > math.MaxInt/kind.blockBytes() {
+		return 0, false, fmt.Errorf("model: canonical MTP FC %s tensor %s payload size overflows int", label, canon)
+	}
+	wantBytes := blocks * kind.blockBytes()
+	if len(raw) != wantBytes {
+		return 0, false, fmt.Errorf("model: canonical MTP FC %s tensor %s has %d payload bytes, want %d", label, canon, len(raw), wantBytes)
+	}
+	if b.m.q4kw[canon] != nil || b.m.q8w[canon] != nil || b.m.kqw[canon] != nil || b.m.q2w[canon] != nil {
+		return 0, false, fmt.Errorf("model: canonical MTP FC %s tensor %s already has a resident representation", label, canon)
+	}
+	if _, exists := b.m.manifest[canon]; exists {
+		return 0, false, fmt.Errorf("model: canonical MTP FC %s tensor %s already has a decoded representation", label, canon)
+	}
+	return blocks, b.mtpRetention(), nil
 }
 
 func (b *QuantBuilder) addResidentQuant(canon string, shape []int, store func(name string)) error {
