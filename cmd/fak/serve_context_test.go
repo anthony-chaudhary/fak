@@ -252,6 +252,9 @@ func TestResolveServeNativeContextAutoCanExceedSchedulerDefault(t *testing.T) {
 }
 
 func TestServeNativeContextAutoAdmitsLongNativeHTTP(t *testing.T) {
+	if raceDetectorEnabled {
+		t.Skip("8k-token CPU prefill outruns the HTTP client budget under -race; the non-race legs run this path")
+	}
 	t.Setenv("FAK_INKERNEL_RADIX", "off")
 	const declaredWindow = 65536
 
