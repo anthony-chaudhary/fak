@@ -253,9 +253,10 @@ func disambiguationRelevant(paths []string) bool {
 			return true
 		}
 		if strings.HasPrefix(p, "internal/") || strings.HasPrefix(p, "cmd/") || strings.HasPrefix(p, "docs/") || strings.HasPrefix(p, "tools/") {
-			return strings.HasSuffix(p, ".go") || strings.HasSuffix(p, ".md") || strings.HasSuffix(p, ".json")
+			if strings.HasSuffix(p, ".go") || strings.HasSuffix(p, ".md") || strings.HasSuffix(p, ".json") {
+				return true
+			}
 		}
-
 	}
 	return false
 }

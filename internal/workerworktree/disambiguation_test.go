@@ -1353,3 +1353,126 @@ func TestDisambiguationArchiveCallerDeadlineIsNotBudgetError(t *testing.T) {
 		t.Fatalf("caller deadline reported as package budget: %v", budget)
 	}
 }
+
+func TestDisambiguationRelevantInspectsAllPathsAndLandIsolated(t *testing.T) {
+	t.Run("applicability across path orders and controls", func(t *testing.T) {
+		cases := []struct {
+			name  string
+			paths []string
+			want  bool
+		}{
+			{
+				name:  "header-first mixed paths",
+				paths: []string{"internal/compute/cuda/qwen35_gdn.cuh", "internal/compute/cuda_compensated_scratch_ownership_test.go"},
+				want:  true,
+			},
+			{
+				name:  "go-first mixed paths",
+				paths: []string{"internal/compute/cuda_compensated_scratch_ownership_test.go", "internal/compute/cuda/qwen35_gdn.cuh"},
+				want:  true,
+			},
+			{
+				name:  "multiple irrelevant entries before relevant path",
+				paths: []string{"README.txt", "internal/compute/cuda/qwen35_gdn.cuh", "cmd/fak/helper.c", "docs/diagram.png", "tools/helper.sh", "internal/workerworktree/disambiguation.go"},
+				want:  true,
+			},
+			{
+				name:  "direct catalog path after irrelevant entries",
+				paths: []string{"internal/compute/cuda/qwen35_gdn.cuh", "tools/concept_disambiguation_scorecard.py"},
+				want:  true,
+			},
+			{
+				name:  "direct catalog data path after irrelevant entries",
+				paths: []string{"internal/compute/cuda/qwen35_gdn.cuh", "tools/concept_disambiguation_scorecard.data/rows-loop-family.json"},
+				want:  true,
+			},
+			{
+				name:  "empty control",
+				paths: nil,
+				want:  false,
+			},
+			{
+				name:  "all-irrelevant controls",
+				paths: []string{"internal/compute/cuda/qwen35_gdn.cuh", "cmd/fak/helper.c", "docs/diagram.png", "tools/helper.sh", "other/file.go"},
+				want:  false,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if got := disambiguationRelevant(tc.paths); got != tc.want {
+					t.Fatalf("disambiguationRelevant(%v) = %v, want %v", tc.paths, got, tc.want)
+				}
+			})
+		}
+	})
+
+	mixedPaths := []string{
+		"internal/compute/cuda/qwen35_gdn.cuh",
+		"internal/compute/cuda_compensated_scratch_ownership_test.go",
+	}
+	mixedDiff := "diff --git a/internal/compute/cuda/qwen35_gdn.cuh b/internal/compute/cuda/qwen35_gdn.cuh\n@@\n-old\n+new\n" +
+		"diff --git a/internal/compute/cuda_compensated_scratch_ownership_test.go b/internal/compute/cuda_compensated_scratch_ownership_test.go\n@@\n-old\n+new\n"
+
+	t.Run("participating repo invokes three oracle views and refuses freshness regression pre-CAS", func(t *testing.T) {
+		oldHas := hasDisambiguationContract
+		oldRead := readDisambiguation
+		defer func() {
+			hasDisambiguationContract = oldHas
+			readDisambiguation = oldRead
+		}()
+
+		hasDisambiguationContract = func(context.Context, string, string) (bool, error) { return true, nil }
+		var views []string
+		readDisambiguation = stubDisambiguationReader(func(repo, tree string) DisambiguationWitness {
+			views = append(views, repo+"@"+tree)
+			fresh := tree != "treeSHA111"
+			return DisambiguationWitness{
+				Tree:          tree,
+				Fresh:         fresh,
+				SemanticValid: true,
+				CriticalClean: true,
+				Coverage:      1,
+			}
+		})
+
+		g := isolatedHappyFake()
+		msg := writeMsg(t, "fix(workerworktree): mixed native and go change (fak workerworktree)")
+		res, handled := landIsolated("/repo", "/worker", mixedDiff, msg, mixedPaths, g.run, g.runEnv)
+		if !handled || res.OK || res.Committed || res.Applied {
+			t.Fatalf("participating freshness regression must refuse pre-CAS: handled=%v res=%+v", handled, res)
+		}
+		wantViews := []string{"/repo@HEAD", "/worker@HEAD", "/repo@treeSHA111"}
+		if !reflect.DeepEqual(views, wantViews) {
+			t.Fatalf("oracle views = %v, want %v", views, wantViews)
+		}
+		if len(g.envCallsWithPrefix("commit-tree")) != 0 || len(g.callsWithPrefix("update-ref")) != 0 {
+			t.Fatalf("freshness regression crossed pre-CAS boundary: calls=%v envCalls=%v", g.calls, g.envCalls)
+		}
+	})
+
+	t.Run("never-participating repo preserves skip behavior", func(t *testing.T) {
+		oldHas := hasDisambiguationContract
+		oldRead := readDisambiguation
+		defer func() {
+			hasDisambiguationContract = oldHas
+			readDisambiguation = oldRead
+		}()
+
+		hasDisambiguationContract = func(context.Context, string, string) (bool, error) { return false, nil }
+		reads := 0
+		readDisambiguation = stubDisambiguationReader(func(repo, tree string) DisambiguationWitness {
+			reads++
+			return DisambiguationWitness{Tree: tree}
+		})
+
+		g := isolatedHappyFake()
+		msg := writeMsg(t, "fix(workerworktree): mixed native and go change (fak workerworktree)")
+		res, handled := landIsolated("/repo", "/worker", mixedDiff, msg, mixedPaths, g.run, g.runEnv)
+		if !handled || !res.OK || !res.Committed || !res.Applied {
+			t.Fatalf("never-participating repo should land cleanly: handled=%v res=%+v", handled, res)
+		}
+		if reads != 0 || res.Disambiguation != nil {
+			t.Fatalf("never-participating repo should not invoke oracle: reads=%d disambiguation=%+v", reads, res.Disambiguation)
+		}
+	})
+}
