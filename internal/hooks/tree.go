@@ -147,6 +147,7 @@ func HygieneGates() []HygieneGate {
 		// tools/guard_mcp_status_audit.py, which `make hygiene` already runs green over the real
 		// tree, so the gate lands clean and only broken status packet claims can red it.
 		{"GUARD_MCP_STATUS", gateGuardMCPStatusTree, false, false},
+		{"STABILITY_RATCHET", gateStabilityRatchetTree, false, false},
 	}
 }
 
