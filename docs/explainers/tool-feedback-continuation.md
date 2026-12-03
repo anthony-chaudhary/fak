@@ -5,6 +5,11 @@ description: "Tool refusal is feedback: preserve the denied effect, make the ref
 
 # Tool refusal is feedback, not task completion
 
+**Who this is for.** You have seen a tool call come back refused and wondered why the
+turn ended anyway. This page assumes you can read a chat-completions response and know
+what a `finish_reason` is. By the end you will be able to say why a finished *wire turn*
+is not a finished *task*, and what a harness must do at the turn boundary.
+
 An agent can ask to use a tool and have every proposed call refused by the fak
 capability floor. The API response then has no tool call for the client to
 execute. The wire must finish that response normally; leaving a tool-call stop
@@ -69,3 +74,9 @@ Code: `cmd/fak/guard_pi.go`, `internal/gateway/refusal_notes.go`,
 `internal/agent/loop_stopgate_test.go`. Pi contract: installed
 `@earendil-works/pi-coding-agent` 0.87.1 `docs/extensions.md` and
 `dist/core/extensions/types.d.ts` (`turn_end` and `BoundaryResult`).
+
+**Where to go next.** The refusal itself is produced by the capability floor — read
+[`default-deny-vs-classifier.md`](default-deny-vs-classifier.md) for why that check sits
+on the call path rather than in a pre-tool hook, and
+[`require-witness-tool-call-continuations.md`](require-witness-tool-call-continuations.md)
+for the witness side of the same boundary.
