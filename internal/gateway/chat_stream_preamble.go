@@ -87,6 +87,8 @@ type chatStreamWriter struct {
 	// transport shim so the line ": <routePreamble>\n\n" lands between the SSE headers
 	// and the first data frame without touching the shared openWith mechanics.
 	routePreamble string
+	liveIntegrity *LiveIntegrityTap
+	sessionID     string
 }
 
 // newChatStreamWriter mints the stream identity (id + created) at REQUEST time rather
@@ -288,4 +290,5 @@ func writeChatCompletionStream(p *chatStreamWriter, resp ChatResponse) {
 		}
 	}
 	writeSSEDone(p.w, p.flusher)
+	p.liveIntegrity.ObserveChatTurn(p.sessionID, "openai_chat_completions", finish, choice.Message.Content, choice.Message.ToolCalls)
 }

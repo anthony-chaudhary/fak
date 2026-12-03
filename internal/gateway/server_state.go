@@ -479,6 +479,7 @@ type Server struct {
 	metrics                 *gatewayMetrics
 	otlp                    *otlpExporter
 	orgAudit                *auditreceipt.Exporter
+	liveIntegrity           *LiveIntegrityTap
 	traceparentInvalid      uint64
 	// toolPages is the tool catalog's home (#2440): each advertised tool schema is a
 	// content-hashed read-only page owned by the ctxmmu, registered at the

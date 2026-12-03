@@ -1159,6 +1159,7 @@ func (s *Server) streamChatLive(ctx context.Context, w http.ResponseWriter, req 
 		})
 	}
 	writeSSEDone(w, flusher)
+	s.liveIntegrity.ObserveChatTurn(reqTrace, "openai_chat_completions", finish, comp.Message.Content, kept)
 	return true
 }
 

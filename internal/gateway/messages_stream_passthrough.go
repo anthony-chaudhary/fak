@@ -720,6 +720,9 @@ func (s *Server) streamAnthropicPassthroughLive(w http.ResponseWriter, r *http.R
 			CacheReadInputTokens:     p.cacheRead,
 			CacheCreationInputTokens: p.cacheCreate,
 		}, dur, p.req.Messages)
+		if s.liveIntegrity != nil && s.liveIntegrity.Mode() != LiveIntegrityOff {
+			s.observeLiveIntegrityPassthrough(reqTrace, p)
+		}
 		return true
 	}
 	// StreamAnthropicRaw returned nil but produced no events (no message_start) — treat

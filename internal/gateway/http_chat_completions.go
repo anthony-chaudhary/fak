@@ -312,11 +312,14 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	stampLoopDepthReceipt(&resp, loopDepth)
 	resp.ServiceTier = serviceTier.echo(comp.ServiceTier)
 	if stream != nil {
+		stream.liveIntegrity = s.liveIntegrity
+		stream.sessionID = reqTrace
 		timePhase(sessionTurn.turnCost, turncost.PhaseStream, func() {
 			writeChatCompletionStream(stream, resp)
 		})
 		return
 	}
+	s.liveIntegrity.ObserveChatTurn(reqTrace, "openai_chat_completions", finish, asst.Content, asst.ToolCalls)
 	writeJSON(w, http.StatusOK, resp)
 }
 

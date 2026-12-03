@@ -183,6 +183,9 @@ func (s *Server) Close() {
 	if s.feed != nil {
 		s.feed.close()
 	}
+	if s.liveIntegrity != nil {
+		s.liveIntegrity.Close()
+	}
 	// Detach the vDSO cache-event sink this server installed (the sink is a single
 	// global slot, not a multi-subscriber bus), so a closed server's cache-stream
 	// fold stops receiving events and tests that construct many Servers do not leave

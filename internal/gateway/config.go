@@ -333,6 +333,13 @@ type Config struct {
 	// this from --guard / FAK_GUARD and defaults OFF (the raw router posture);
 	// `fak guard` pins it ON. An explicit unparsable value fails New loud.
 	ToolGuard string
+	// LiveIntegrityMode selects the bounded async execution_integrity tap posture
+	// ("off" | "advisory" | "enforce"; empty resolves to "off"). When "off", no
+	// background worker is started and turn-end observation is a strict no-op.
+	LiveIntegrityMode string
+	// LiveIntegrityObserver receives execution_integrity signal reports when
+	// LiveIntegrityMode is "advisory" or "enforce". Optional.
+	LiveIntegrityObserver func(LiveIntegrityReport)
 	// CtxPaging selects the OVERSIZE-PAGING posture for tool results on the
 	// chat/responses wires ("on" | "off" | "auto"; empty resolves AUTO). AUTO
 	// (the library default, and the harness products) pages an oversize-but-

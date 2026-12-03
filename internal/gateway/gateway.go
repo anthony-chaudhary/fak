@@ -140,6 +140,10 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("gateway: tool guard mode: %w", err)
 	}
+	liveIntegrityMode, err := ParseLiveIntegrityMode(cfg.LiveIntegrityMode)
+	if err != nil {
+		return nil, fmt.Errorf("gateway: live integrity mode: %w", err)
+	}
 	// The context-plane postures are the SAME class of boundary (they decide
 	// whether the gateway rewrites the served context at all), so an explicit
 	// but unparsable value fails loud at boot rather than silently rewriting.
@@ -346,6 +350,7 @@ func New(cfg Config) (*Server, error) {
 		workspaceAdmissionPermissive: cfg.WorkspaceAdmissionPermissive,
 		workspaceAdmissionMode:       ResolveWorkspaceAdmissionMode(cfg),
 		toolGuardOff:                 toolGuardMode == ToolGuardOff,
+		liveIntegrity:                NewLiveIntegrityTap(liveIntegrityMode, cfg.LiveIntegrityObserver),
 		ctxPagingMode:                ctxPagingMode,
 		chatToolResultElideOff:       chatToolResultElideMode == ChatToolResultElideOff,
 		sessionLane:                  strings.TrimSpace(cfg.SessionLane),
