@@ -147,3 +147,21 @@ func TestAdaptiveSLRUExplicitSelectionPreservesInventories(t *testing.T) {
 		t.Fatalf("legacy mismatch: %v", err)
 	}
 }
+
+// fak-test:runtime fast est=100ms lane=default
+func TestCachePolicySLRUSkewedHitRateGain(t *testing.T) {
+	// Hot expert 0 interleaved with one-shot scan bursts {2..8} at capacity 3.
+	groups := slruFixture(0, 1, 0, 2, 3, 4, 5, 0, 6, 7, 8, 0)
+	stream := CachePolicyStream{Name: "skewed-scan", Groups: groups}
+	receipt, err := CachePolicyReplayWith(stream, 3, []CachePolicy{ReplayArmAdaptiveSLRU, CachePolicyLRU})
+	if err != nil {
+		t.Fatalf("CachePolicyReplayWith: %v", err)
+	}
+	slru, lru := receipt.Rows[0], receipt.Rows[1]
+	slruRate := float64(slru.Hits) / float64(len(groups))
+	lruRate := float64(lru.Hits) / float64(len(groups))
+	if slruRate-lruRate < 0.15 {
+		t.Fatalf("SLRU hit rate = %.3f (%d/%d), LRU = %.3f (%d/%d), want >= +0.15 gain",
+			slruRate, slru.Hits, len(groups), lruRate, lru.Hits, len(groups))
+	}
+}
