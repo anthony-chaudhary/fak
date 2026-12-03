@@ -41,7 +41,7 @@ const (
 )
 
 type deadlineResidencyMemory struct {
-	mu      sync.Mutex
+	mu      sync.RWMutex
 	entries map[[sha256.Size]byte]deadlineResidencyEntry
 }
 
@@ -99,27 +99,40 @@ func deadlinePrefixChain(messages []agent.Message) [][sha256.Size]byte {
 }
 
 // lookup returns the longest unexpired remembered prefix of chain for model on
-// planner.
+// planner using a shared read lock so concurrent multi-slot lookups do not stall.
 func (p *deadlineResidencyMemory) lookup(chain [][sha256.Size]byte, model string, planner *agent.HTTPPlanner, now time.Time) (deadlineResidencyEntry, bool) {
 	if p == nil || planner == nil {
 		return deadlineResidencyEntry{}, false
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	p.mu.RLock()
+	var expired [][sha256.Size]byte
+	var found deadlineResidencyEntry
+	var okFound bool
 	for i := len(chain) - 1; i >= 0; i-- {
 		e, ok := p.entries[chain[i]]
 		if !ok {
 			continue
 		}
 		if now.Sub(e.at) > deadlineResidencyTTL {
-			delete(p.entries, chain[i])
+			expired = append(expired, chain[i])
 			continue
 		}
 		if e.model == model && e.planner == planner {
-			return e, true
+			found, okFound = e, true
+			break
 		}
 	}
-	return deadlineResidencyEntry{}, false
+	p.mu.RUnlock()
+	if len(expired) > 0 {
+		p.mu.Lock()
+		for _, k := range expired {
+			if e, ok := p.entries[k]; ok && now.Sub(e.at) > deadlineResidencyTTL {
+				delete(p.entries, k)
+			}
+		}
+		p.mu.Unlock()
+	}
+	return found, okFound
 }
 
 func (p *deadlineResidencyMemory) remember(key [sha256.Size]byte, e deadlineResidencyEntry) {

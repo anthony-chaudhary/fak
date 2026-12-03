@@ -24,7 +24,7 @@ func (s *Server) prepareDeadlineSoftSlot(r *http.Request, t *deadlineResidencyTi
 	e, found := s.metrics.deadlineResidencyMem().lookup(chain, t.model, t.planner, arrived)
 	budget, hasBudget := deadlineadmit.Budget(r.Header)
 	remaining := budget - time.Since(arrived)
-	deferred := found && e.soft != nil && hasBudget && remaining > 0 && est != nil && est.InFlight() == 0
+	deferred := found && e.soft != nil && hasBudget && remaining > 0 && est != nil
 	if deferred {
 		cold := est.AdmitCached(t.estTok, 0, maxTokens, remaining, true)
 		deferred = cold.Estimate.Seconds() <= remaining.Seconds()*(1+deadlineCacheCreditMaxColdOverrun)
@@ -64,7 +64,7 @@ func (s *Server) prepareDeadlineSoftSlot(r *http.Request, t *deadlineResidencyTi
 			promptTok := max(t.estTok, estimateMessageContentTokens(prepared))
 			credit := 0
 			cold := est.AdmitCached(promptTok, 0, maxTokens, remaining, true)
-			if proven && est.InFlight() == 0 && time.Since(e.at) <= deadlineResidencyTTL && cold.Estimate.Seconds() <= remaining.Seconds()*(1+deadlineCacheCreditMaxColdOverrun) {
+			if proven && time.Since(e.at) <= deadlineResidencyTTL && cold.Estimate.Seconds() <= remaining.Seconds()*(1+deadlineCacheCreditMaxColdOverrun) {
 				credit = min(e.tokens, slot.PromptTokens)
 			}
 			t.mu.Lock()

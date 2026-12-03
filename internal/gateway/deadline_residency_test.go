@@ -277,3 +277,30 @@ func TestDeadlineAdmissionClearsResidencyTheEngineContradicts(t *testing.T) {
 		t.Fatal("residency evidence survived an engine-contradicted credit")
 	}
 }
+
+// fak-test:runtime medium est=2s lane=default
+func TestDeadlineResidencyMultiSlotConcurrentOverlap(t *testing.T) {
+	srv, _, f := softDeadlineServer(t)
+	srv.firstTokenWatchdog = func() time.Duration { return 30 * time.Minute }
+	slot := softDeadlineCold(t, srv, f)
+	est := srv.metrics.deadlineEstimator()
+	// Simulate another slot's prefill/decode already in flight. Multi-slot
+	// soft-slot residency must still credit and admit this request concurrently.
+	endOther := est.Begin()
+	defer endOther()
+	if est.InFlight() != 1 {
+		t.Fatalf("InFlight = %d, want 1", est.InFlight())
+	}
+
+	_, warm := haloPiTurns()
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, softDeadlineRequest(t, warm, "1200", false))
+	if w.Code != http.StatusOK {
+		t.Fatalf("concurrent multi-slot request status = %d, want 200 (slot=%d, body=%s)", w.Code, slot, w.Body.String())
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.dispatch) != 2 || f.dispatch[1].slot != slot || !f.dispatch[1].cache {
+		t.Fatalf("concurrent multi-slot credit not bound to slot %d: calls=%+v", slot, f.dispatch)
+	}
+}
