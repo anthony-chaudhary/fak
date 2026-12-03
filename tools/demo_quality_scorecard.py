@@ -148,7 +148,7 @@ _RUN_CMD_RE = re.compile(
     r")"
 )
 # A server launch is not a demo run — filtered from the run-command check.
-_SERVER_LAUNCH_RE = re.compile(r"(?i)(\bserve\b|--stdio|--addr)")
+_SERVER_LAUNCH_RE = re.compile(r"(?i)((?<![\w-])serve(?![\w-])|--stdio|--addr)")
 
 # A captured-output section: a heading that promises a sample run. Run over the
 # DE-FENCED README so a `## …` inside a code fence can't masquerade as a heading.

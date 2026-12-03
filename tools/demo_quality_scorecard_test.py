@@ -192,6 +192,12 @@ def test_runnable_server_launch_is_not_a_demo_run() -> None:
     assert d.has_run_command is False
 
 
+def test_runnable_hyphenated_subcommand_is_a_demo_run() -> None:
+    # `serve-receipt` is a subcommand name, not a server launch; the run line must count.
+    d = dq.Demo("examples/x", readme="# X\n\n```\ngo run ./cmd/fak serve-receipt plan\n```\n")
+    assert d.has_run_command is True
+
+
 def test_runnable_dead_runner_non_canonical_name() -> None:
     d = dq.Demo("examples/x", readme="# X\n\nRun `./start.sh` to begin.\n",
                 scripts={"helper.sh": "echo hi"}, files={"README.md", "helper.sh"})
