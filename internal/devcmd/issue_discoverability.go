@@ -339,6 +339,7 @@ func auditIssueDraftDiscoverability(draft issuepolicy.IssueDraft, opts issuepoli
 		case issuepolicy.ReasonScopeIncomplete:
 			if len(review.MissingSections) > 0 {
 				repairActions = append(repairActions, fmt.Sprintf("add missing required sections: %s", strings.Join(review.MissingSections, ", ")))
+				repairActions = append(repairActions, exactSectionRepairs(review.MissingSections)...)
 			} else {
 				repairActions = append(repairActions, "add missing contract sections (## Working spine, ## Core through-line, ## Done condition / witness)")
 			}
