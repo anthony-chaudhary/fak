@@ -201,3 +201,55 @@ func TestPrefixReuseAttributionClampsAndSkipsUnattributed(t *testing.T) {
 		t.Fatalf("snapshot=%+v, want cross=50 (clamped) same=0 coordinators=0", snap)
 	}
 }
+
+// TestPrefixReuseMatchedAnthropicCacheReadInputTokens verifies that Anthropic-style
+// Usage.CacheReadInputTokens (and cold CacheCreationInputTokens) are folded into
+// prefixReuseMatched and observed against the full resident ContextWindowTokens()
+// without clamping to the uncached PromptTokens remainder.
+//
+// fak-test:runtime fast est=50ms
+func TestPrefixReuseMatchedAnthropicCacheReadInputTokens(t *testing.T) {
+	s := newTestServer(t)
+	s.upstream = nil
+	s.servedSide = localitySelfHosted
+	ctx := withPrefixReuseSession(context.Background(), "launch-anthropic")
+	sys := agent.Message{Role: agent.RoleSystem, Content: "shared"}
+	coord := []agent.Message{sys, {Role: agent.RoleUser, Content: "coordinate"}}
+	sub := []agent.Message{sys, {Role: agent.RoleUser, Content: "subtask"}}
+
+	// Cold Anthropic cache write (input_tokens=15, cache_creation_input_tokens=85 -> resident=100).
+	s.observePrefixReuseTurn(ctx, coord, &agent.Completion{
+		Model: "claude-local",
+		Usage: agent.Usage{PromptTokens: 15, CompletionTokens: 10, CacheCreationInputTokens: 85},
+	})
+	// Subagent cache read where cache_read_input_tokens (70) > uncached input_tokens (20).
+	s.observePrefixReuseTurn(ctx, sub, &agent.Completion{
+		Model: "claude-local",
+		Usage: agent.Usage{PromptTokens: 20, CompletionTokens: 10, CacheReadInputTokens: 70},
+	})
+	// Coordinator turn 2: cache_read_input_tokens (105) within its own footprint (110).
+	s.observePrefixReuseTurn(ctx, coord, &agent.Completion{
+		Model: "claude-local",
+		Usage: agent.Usage{PromptTokens: 25, CompletionTokens: 10, CacheReadInputTokens: 105},
+	})
+	// Vendor passthrough must remain skipped even with CacheReadInputTokens set.
+	s.servedSide = localityVendor
+	s.observePrefixReuseTurn(ctx, coord, &agent.Completion{
+		Model: "claude-vendor",
+		Usage: agent.Usage{PromptTokens: 10, CompletionTokens: 5, CacheReadInputTokens: 500},
+	})
+
+	snap := s.prefixReuse.snapshot()
+	if snap.coldTurns != 1 || snap.crossTurns != 1 || snap.sameTurns != 1 || snap.unknownTurns != 0 {
+		t.Fatalf("turns: cold=%d cross=%d same=%d unknown=%d, want 1/1/1/0",
+			snap.coldTurns, snap.crossTurns, snap.sameTurns, snap.unknownTurns)
+	}
+	if snap.crossTokens != 70 || snap.sameTokens != 105 {
+		t.Fatalf("tokens: cross=%d same=%d, want 70/105", snap.crossTokens, snap.sameTokens)
+	}
+	if snap.coordinators != 1 || snap.rollup.CrossAgentSubagentCount != 1 ||
+		snap.rollup.CrossAgentSharedTokens != 70 || snap.rollup.CrossAgentPromptTokens != 90 {
+		t.Fatalf("cross-agent rollup=%+v coordinators=%d, want coordinators=1 subagents=1 shared=70 prompt=90",
+			snap.rollup, snap.coordinators)
+	}
+}

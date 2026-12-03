@@ -257,12 +257,14 @@ func (s *Server) observePrefixReuseTurn(ctx context.Context, messages []agent.Me
 		return
 	}
 	conv := conversationKey(principalFromContext(ctx), messages)
-	s.prefixReuse.observeTurn(prefixReuseSessionFromContext(ctx), conv, comp.Usage.PromptTokens, matched, comp.Usage.CompletionTokens, reported)
+	s.prefixReuse.observeTurn(prefixReuseSessionFromContext(ctx), conv, comp.Usage.ContextWindowTokens(), matched, comp.Usage.CompletionTokens, reported)
 }
 
 // prefixReuseMatched resolves one turn's reused prompt tokens. A proxied llama-server turn
-// reports through usage cached_tokens or, on builds that omit it, timings.cache_n; when
-// neither is present the count is unknown rather than zero.
+// reports through usage cached_tokens or, on builds that omit it, timings.cache_n; Anthropic
+// /v1/messages turns report through usage cache_read_input_tokens (and
+// cache_creation_input_tokens on cold cache writes). When none is present the count is
+// unknown rather than zero.
 func (s *Server) prefixReuseMatched(ctx context.Context, comp *agent.Completion) (matched int, reported, observed bool) {
 	inKernel := comp.ProviderCache != nil && comp.ProviderCache.Derivation.Producer == inKernelProducer
 	if !inKernel && comp.Timings == nil && s.chatServingLocality(ctx, comp.Model) != localitySelfHosted {
@@ -270,6 +272,9 @@ func (s *Server) prefixReuseMatched(ctx context.Context, comp *agent.Completion)
 	}
 	if d := comp.Usage.PromptTokensDetails; d != nil {
 		matched, reported = d.CachedTokens, true
+	}
+	if comp.Usage.CacheReadInputTokens > 0 || comp.Usage.CacheCreationInputTokens > 0 {
+		matched, reported = max(matched, comp.Usage.CacheReadInputTokens), true
 	}
 	if t := comp.Timings; t != nil && !inKernel {
 		matched, reported = max(matched, t.CacheN), true
