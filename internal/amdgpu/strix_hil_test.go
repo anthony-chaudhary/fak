@@ -148,3 +148,21 @@ func TestStrixHIL_SubkernelCoverage(t *testing.T) {
 		}
 	}
 }
+
+func TestExecuteStrixInferenceCheck_EndpointFromTargetNotBuiltInAddress(t *testing.T) {
+	t.Setenv("FAK_STRIX_INFERENCE_HOST", "")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	target := &StrixTarget{Host: "strix1", Mode: "ssh"}
+	witness := ExecuteStrixInferenceCheck(ctx, target, "", "ping", "")
+	if want := "http://strix1:8080/v1/chat/completions"; witness.Endpoint != want {
+		t.Fatalf("endpoint = %q, want %q", witness.Endpoint, want)
+	}
+
+	t.Setenv("FAK_STRIX_INFERENCE_HOST", "10.20.30.40")
+	witness = ExecuteStrixInferenceCheck(ctx, target, "", "ping", "")
+	if want := "http://10.20.30.40:8080/v1/chat/completions"; witness.Endpoint != want {
+		t.Fatalf("env override endpoint = %q, want %q", witness.Endpoint, want)
+	}
+}

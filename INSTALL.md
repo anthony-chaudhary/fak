@@ -254,7 +254,7 @@ docker build -t fak .
 
 # Front a model served by Ollama on the host:
 docker run --rm -p 8080:8080 fak serve --addr 0.0.0.0:8080 \
-    --base-url http://host.docker.internal:11434/v1 --model qwen2.5:1.5b
+    --base-url http://host.docker.internal:11434/v1 --model <model>
 ```
 
 Containers must bind `0.0.0.0`, not loopback — the default `CMD` already does

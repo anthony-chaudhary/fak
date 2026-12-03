@@ -61,12 +61,12 @@ class ExecCommandTest(unittest.TestCase):
 
 class PathHasTest(unittest.TestCase):
     def test_windows_match_is_case_and_trailing_slash_insensitive(self):
-        cur = r"C:\Windows;C:\Users\u\.local\bin\;C:\tools"
-        self.assertTrue(fleet._path_has(cur, PureWindowsPath(r"C:\Users\u\.local\BIN"), sep=";", windows=True))
+        cur = r"C:\Windows;C:\Users\example\.local\bin\;C:\tools"
+        self.assertTrue(fleet._path_has(cur, PureWindowsPath(r"C:\Users\example\.local\BIN"), sep=";", windows=True))
 
     def test_absent_entry_is_false(self):
         cur = r"C:\Windows;C:\tools"
-        self.assertFalse(fleet._path_has(cur, PureWindowsPath(r"C:\Users\u\.local\bin"), sep=";", windows=True))
+        self.assertFalse(fleet._path_has(cur, PureWindowsPath(r"C:\Users\example\.local\bin"), sep=";", windows=True))
 
     def test_posix_is_case_sensitive_and_exact(self):
         cur = "/usr/bin:/home/u/.local/bin:/bin"

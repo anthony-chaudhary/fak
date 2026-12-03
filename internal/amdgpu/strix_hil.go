@@ -18,6 +18,7 @@ const (
 	StrixHILReceiptSchema = "fak.strix.hil-receipt/v1"
 	DefaultHILPort        = 8080
 	DefaultHILModel       = "Qwen3.8-27B-Q4_K_M"
+	strixInferenceHostEnv = "FAK_STRIX_INFERENCE_HOST"
 )
 
 // StrixHILInferenceWitness records a verified live inference round-trip on the Strix appliance.
@@ -151,6 +152,19 @@ func resolveGatewayKey(ctx context.Context, target *StrixTarget, explicitKey str
 	return ""
 }
 
+// strixInferenceHost resolves the address of the appliance's inference endpoint.
+// FAK_STRIX_INFERENCE_HOST overrides it; otherwise the target's own host name
+// is used, so no site-specific address is compiled in.
+func strixInferenceHost(target *StrixTarget) string {
+	if target.Mode == "local" || target.Host == "localhost" || target.Host == "127.0.0.1" {
+		return "127.0.0.1"
+	}
+	if override := strings.TrimSpace(os.Getenv(strixInferenceHostEnv)); override != "" {
+		return override
+	}
+	return target.Host
+}
+
 // ExecuteStrixInferenceCheck queries the live model running on the Strix appliance.
 func ExecuteStrixInferenceCheck(ctx context.Context, target *StrixTarget, model, prompt, key string) *StrixHILInferenceWitness {
 	if model == "" {
@@ -160,12 +174,7 @@ func ExecuteStrixInferenceCheck(ctx context.Context, target *StrixTarget, model,
 		prompt = "What is 2 + 2? Reply with just the number."
 	}
 
-	hostAddr := target.Host
-	if hostAddr == "localhost" || hostAddr == "127.0.0.1" || target.Mode == "local" {
-		hostAddr = "127.0.0.1"
-	} else if hostAddr == "strix1" || hostAddr == "strix-agent" || hostAddr == "strix-halo-fak" {
-		hostAddr = "192.168.1.208"
-	}
+	hostAddr := strixInferenceHost(target)
 
 	endpoint := fmt.Sprintf("http://%s:%d/v1/chat/completions", hostAddr, DefaultHILPort)
 	if strings.Contains(hostAddr, ":") {
