@@ -6,6 +6,7 @@ package testgit
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -32,7 +33,8 @@ import (
 // including children of the production code under test.
 
 // RepoLocatingGitEnv names the variables a git hook exports to point git at the
-// repository under commit. A fixture git child must never inherit them.
+// repository under commit. A fixture git child inherits none of them after
+// IsolateGit clears the list.
 var RepoLocatingGitEnv = []string{
 	"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
 	"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX",
@@ -40,12 +42,17 @@ var RepoLocatingGitEnv = []string{
 }
 
 // IsolateGit makes this process's git children hermetic: it unsets
-// RepoLocatingGitEnv, ignores the system config (GIT_CONFIG_NOSYSTEM=1), and
-// points GIT_CONFIG_GLOBAL at a private copy of the caller's global config, so
-// reads see the same settings (identity, safe.directory, core.longpaths) while
-// a `git config --global` write lands in the copy. HOME is left alone: Go's
-// module and build caches hang off it. The returned func removes the copy.
-// Call it from TestMain before m.Run; RunGitIsolated does that for you.
+// RepoLocatingGitEnv, sets GIT_CONFIG_NOSYSTEM=1, asks Git to resolve its
+// effective global configuration sources (replacing the former direct
+// GIT_CONFIG_GLOBAL / HOME / XDG_CONFIG_HOME file probe), materializes a
+// private 0600 snapshot (including any include and includeIf target files), and
+// points GIT_CONFIG_GLOBAL at that snapshot. Child reads preserve effective
+// settings, repeated values, and conditional includes while `git config --global`
+// writes stay inside the private directory. Missing global or included config
+// files produce an empty snapshot; errors omit configuration values. HOME stays
+// untouched for Go's module and build caches. The returned func removes the
+// snapshot directory. Call it from TestMain before m.Run; RunGitIsolated wraps
+// that lifecycle.
 func IsolateGit() (func(), error) {
 	for _, name := range RepoLocatingGitEnv {
 		if err := os.Unsetenv(name); err != nil {
@@ -57,58 +64,344 @@ func IsolateGit() (func(), error) {
 		return func() {}, fmt.Errorf("create isolated git config dir: %w", err)
 	}
 	cleanup := func() { _ = os.RemoveAll(dir) }
-	global := filepath.Join(dir, "gitconfig")
-	seed, err := globalGitConfigBytes()
+	global, err := snapshotGlobalGitConfig(dir)
 	if err != nil {
 		cleanup()
 		return func() {}, err
 	}
-	if err := os.WriteFile(global, seed, 0o600); err != nil {
-		cleanup()
-		return func() {}, fmt.Errorf("write isolated git config: %w", err)
-	}
-	for k, v := range map[string]string{"GIT_CONFIG_GLOBAL": global, "GIT_CONFIG_NOSYSTEM": "1"} {
-		if err := os.Setenv(k, v); err != nil {
+	for _, kv := range [][2]string{{"GIT_CONFIG_GLOBAL", global}, {"GIT_CONFIG_NOSYSTEM", "1"}} {
+		if err := os.Setenv(kv[0], kv[1]); err != nil {
 			cleanup()
-			return func() {}, fmt.Errorf("set %s: %w", k, err)
+			return func() {}, fmt.Errorf("set %s: %w", kv[0], err)
 		}
 	}
 	return cleanup, nil
 }
 
-// globalGitConfigBytes returns the content git would read as the global config:
-// GIT_CONFIG_GLOBAL when set, else $HOME/.gitconfig, else the XDG file. A
-// missing file is an empty config.
-func globalGitConfigBytes() ([]byte, error) {
-	var candidates []string
-	if p := os.Getenv("GIT_CONFIG_GLOBAL"); p != "" {
-		candidates = append(candidates, p)
-	} else {
-		home := os.Getenv("HOME")
-		if home == "" {
-			home, _ = os.UserHomeDir()
+type gitConfigEntry struct {
+	originFile    string
+	section       string
+	subsection    string
+	name          string
+	value         string
+	hasSubsection bool
+	hasValue      bool
+}
+
+type gitConfigSnapshotter struct {
+	ctx       context.Context
+	dir       string
+	emptyFile string
+	seen      map[string]string
+	nextID    int
+}
+
+// snapshotGlobalGitConfig queries Git for its global-scope configuration entries
+// and writes a self-contained private snapshot tree rooted at dir/gitconfig.
+func snapshotGlobalGitConfig(dir string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	snap := &gitConfigSnapshotter{
+		ctx:  ctx,
+		dir:  dir,
+		seen: make(map[string]string),
+	}
+	defer func() {
+		if snap.emptyFile != "" {
+			_ = os.Remove(snap.emptyFile)
 		}
-		if home != "" {
-			candidates = append(candidates, filepath.Join(home, ".gitconfig"))
+	}()
+	entries, err := snap.listGlobalEntries()
+	if err != nil {
+		return "", err
+	}
+	rewritten, err := snap.rewriteEntries(entries)
+	if err != nil {
+		return "", err
+	}
+	global := filepath.Join(dir, "gitconfig")
+	if err := os.WriteFile(global, formatGitConfig(rewritten), 0o600); err != nil {
+		return "", fmt.Errorf("write isolated git config: %w", err)
+	}
+	return global, nil
+}
+
+func (s *gitConfigSnapshotter) runGitConfig(args ...string) ([]byte, error) {
+	cmd := sysproc.CommandContext(s.ctx, "git", append([]string{"config"}, args...)...)
+	cmd.Dir = s.dir
+	cmd.Env = append(os.Environ(),
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CEILING_DIRECTORIES="+filepath.Dir(s.dir),
+	)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if err := cmd.Run(); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
+func (s *gitConfigSnapshotter) listGlobalEntries() ([]gitConfigEntry, error) {
+	raw, err := s.runGitConfig("--show-scope", "--show-origin", "--no-includes", "--list", "--null")
+	if err != nil {
+		return nil, fmt.Errorf("resolve global git config: %w", err)
+	}
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	fields := bytes.Split(raw, []byte{0})
+	if len(fields[len(fields)-1]) != 0 {
+		return nil, errors.New("parse global git config output: missing trailing NUL")
+	}
+	fields = fields[:len(fields)-1]
+	if len(fields)%3 != 0 {
+		return nil, fmt.Errorf("parse global git config output: unexpected field count %d", len(fields))
+	}
+	var entries []gitConfigEntry
+	for i := 0; i < len(fields); i += 3 {
+		if string(fields[i]) != "global" {
+			continue
 		}
-		xdg := os.Getenv("XDG_CONFIG_HOME")
-		if xdg == "" && home != "" {
-			xdg = filepath.Join(home, ".config")
+		var originFile string
+		if p, ok := strings.CutPrefix(string(fields[i+1]), "file:"); ok {
+			originFile = p
 		}
-		if xdg != "" {
-			candidates = append(candidates, filepath.Join(xdg, "git", "config"))
+		entry, err := parseGitConfigRecord(string(fields[i+2]), originFile)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, entry)
+	}
+	return entries, nil
+}
+
+func (s *gitConfigSnapshotter) listFileEntries(file string) ([]gitConfigEntry, error) {
+	raw, err := s.runGitConfig("--file", file, "--no-includes", "--list", "--null")
+	if err != nil {
+		return nil, fmt.Errorf("read included git config: %w", err)
+	}
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	fields := bytes.Split(raw, []byte{0})
+	if len(fields[len(fields)-1]) != 0 {
+		return nil, errors.New("parse included git config output: missing trailing NUL")
+	}
+	fields = fields[:len(fields)-1]
+	entries := make([]gitConfigEntry, 0, len(fields))
+	for _, f := range fields {
+		entry, err := parseGitConfigRecord(string(f), file)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, entry)
+	}
+	return entries, nil
+}
+
+func (s *gitConfigSnapshotter) rewriteEntries(entries []gitConfigEntry) ([]gitConfigEntry, error) {
+	out := make([]gitConfigEntry, 0, len(entries))
+	for _, e := range entries {
+		if e.section == "includeif" && e.hasSubsection && e.originFile != "" {
+			e.subsection = rewriteRelativeGitDirCond(e.subsection, e.originFile)
+		}
+		if isIncludePathEntry(e) && e.hasValue && e.value != "" {
+			target, err := s.resolveIncludePath(e.value, e.originFile)
+			if err != nil {
+				return nil, err
+			}
+			privateTarget, err := s.snapshotIncludeFile(target)
+			if err != nil {
+				return nil, err
+			}
+			e.value = filepath.ToSlash(privateTarget)
+		}
+		out = append(out, e)
+	}
+	return out, nil
+}
+
+func (s *gitConfigSnapshotter) resolveIncludePath(rawPath, originFile string) (string, error) {
+	if rawPath == "~" || strings.HasPrefix(rawPath, "~/") || strings.HasPrefix(rawPath, `~\`) {
+		return s.expandGitHomePath(rawPath)
+	}
+	if filepath.IsAbs(rawPath) || strings.HasPrefix(rawPath, "/") || strings.HasPrefix(rawPath, `\`) {
+		return rawPath, nil
+	}
+	if originFile != "" {
+		return filepath.Join(filepath.Dir(originFile), rawPath), nil
+	}
+	return rawPath, nil
+}
+
+func (s *gitConfigSnapshotter) expandGitHomePath(rawPath string) (string, error) {
+	if s.emptyFile == "" {
+		p := filepath.Join(s.dir, "empty.gitconfig")
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			return "", fmt.Errorf("create git path probe file: %w", err)
+		}
+		s.emptyFile = p
+	}
+	out, err := s.runGitConfig("--file", s.emptyFile, "--type=path", "--default", rawPath, "--get", "testgit.pathprobe")
+	if err != nil {
+		return "", fmt.Errorf("expand git include path: %w", err)
+	}
+	expanded := strings.TrimSuffix(string(out), "\n")
+	return strings.TrimSuffix(expanded, "\r"), nil
+}
+
+func (s *gitConfigSnapshotter) snapshotIncludeFile(target string) (string, error) {
+	missingDst := filepath.Join(s.dir, "missing.gitconfig")
+	if target == os.DevNull || target == "/dev/null" {
+		return missingDst, nil
+	}
+	if _, err := os.Stat(target); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return missingDst, nil
+		}
+		return "", fmt.Errorf("stat included git config: %w", err)
+	}
+	key := filepath.Clean(target)
+	if existing, ok := s.seen[key]; ok {
+		return existing, nil
+	}
+	s.nextID++
+	dst := filepath.Join(s.dir, fmt.Sprintf("include-%d.gitconfig", s.nextID))
+	s.seen[key] = dst
+	entries, err := s.listFileEntries(target)
+	if err != nil {
+		return "", err
+	}
+	rewritten, err := s.rewriteEntries(entries)
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(dst, formatGitConfig(rewritten), 0o600); err != nil {
+		return "", fmt.Errorf("write isolated included git config: %w", err)
+	}
+	return dst, nil
+}
+
+func parseGitConfigRecord(rec, originFile string) (gitConfigEntry, error) {
+	key, val, hasVal := strings.Cut(rec, "\n")
+	section, subsection, name, hasSubsection, ok := splitGitConfigKey(key)
+	if !ok {
+		return gitConfigEntry{}, errors.New("parse git config entry: malformed key")
+	}
+	return gitConfigEntry{
+		originFile:    originFile,
+		section:       section,
+		subsection:    subsection,
+		name:          name,
+		value:         val,
+		hasSubsection: hasSubsection,
+		hasValue:      hasVal,
+	}, nil
+}
+
+func splitGitConfigKey(key string) (section, subsection, name string, hasSubsection, ok bool) {
+	firstDot := strings.IndexByte(key, '.')
+	lastDot := strings.LastIndexByte(key, '.')
+	if firstDot <= 0 || lastDot >= len(key)-1 {
+		return "", "", "", false, false
+	}
+	if firstDot == lastDot {
+		return key[:firstDot], "", key[firstDot+1:], false, true
+	}
+	return key[:firstDot], key[firstDot+1 : lastDot], key[lastDot+1:], true, true
+}
+
+func isIncludePathEntry(e gitConfigEntry) bool {
+	if e.name != "path" {
+		return false
+	}
+	if e.section == "include" && !e.hasSubsection {
+		return true
+	}
+	return e.section == "includeif" && e.hasSubsection && e.subsection != ""
+}
+
+func rewriteRelativeGitDirCond(cond, originFile string) string {
+	for _, prefix := range []string{"gitdir:./", "gitdir/i:./"} {
+		if rest, ok := strings.CutPrefix(cond, prefix); ok {
+			kind := strings.TrimSuffix(prefix, "./")
+			base := strings.TrimRight(filepath.ToSlash(filepath.Dir(originFile)), "/")
+			return kind + base + "/" + rest
 		}
 	}
-	for _, p := range candidates {
-		data, err := os.ReadFile(p)
-		if err == nil {
-			return data, nil
+	return cond
+}
+
+func formatGitConfig(entries []gitConfigEntry) []byte {
+	var b strings.Builder
+	var curSection, curSub string
+	var curHasSub, haveHeader bool
+	for _, e := range entries {
+		if !haveHeader || e.section != curSection || e.subsection != curSub || e.hasSubsection != curHasSub {
+			if e.hasSubsection {
+				b.WriteByte('[')
+				b.WriteString(e.section)
+				b.WriteByte(' ')
+				b.WriteString(quoteGitConfigSubsection(e.subsection))
+				b.WriteString("]\n")
+			} else {
+				b.WriteByte('[')
+				b.WriteString(e.section)
+				b.WriteString("]\n")
+			}
+			curSection, curSub, curHasSub, haveHeader = e.section, e.subsection, e.hasSubsection, true
 		}
-		if !os.IsNotExist(err) {
-			return nil, fmt.Errorf("read global git config %s: %w", p, err)
+		b.WriteByte('\t')
+		b.WriteString(e.name)
+		if e.hasValue {
+			b.WriteString(" = ")
+			b.WriteString(quoteGitConfigValue(e.value))
+		}
+		b.WriteByte('\n')
+	}
+	return []byte(b.String())
+}
+
+func quoteGitConfigSubsection(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + 2)
+	b.WriteByte('"')
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		default:
+			b.WriteByte(s[i])
 		}
 	}
-	return nil, nil
+	b.WriteByte('"')
+	return b.String()
+}
+
+func quoteGitConfigValue(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + 2)
+	b.WriteByte('"')
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\t':
+			b.WriteString(`\t`)
+		case '\b':
+			b.WriteString(`\b`)
+		default:
+			b.WriteByte(s[i])
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 // RunGitIsolated is a TestMain body: IsolateGit, run the tests, then fail the
