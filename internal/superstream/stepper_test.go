@@ -174,7 +174,7 @@ func TestStepperDrainAllocationLinear(t *testing.T) {
 	// item, the drain spends the small decision strings plus at most one
 	// windowed carryover seed (two copies of at most `window` summaries).
 	perItem := int64(DefaultCarryoverReceiptWindow)*summarySize*2 + 4096
-	bound := int64(items) * perItem
+	bound := int64(items) * perItem * raceAllocFactor
 	if total > bound {
 		t.Fatalf("drain allocation is superlinear: %d B total > %d B bound over %d steps at Q=%d (per-step normalization would be ~%d B)",
 			total, bound, steps, items, int64(items)*int64(items)*itemSize)
