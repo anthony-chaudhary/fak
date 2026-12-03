@@ -22,6 +22,7 @@ import (
 
 	"github.com/anthony-chaudhary/fak/internal/affectedtests"
 	"github.com/anthony-chaudhary/fak/internal/amdgpu"
+	"github.com/anthony-chaudhary/fak/internal/ctxmmu"
 	"github.com/anthony-chaudhary/fak/internal/validate"
 	"github.com/anthony-chaudhary/fak/internal/windowgate"
 )
@@ -161,6 +162,7 @@ func runValidate(stdout, stderr io.Writer, argv []string) int {
 		StrixAuthorityValid: strixControllerAuthorityValidFn,
 		RunStrixValidation:  runStrixValidationFn,
 		BuildStrixCandidate: buildStrixCandidateArchiveFn,
+		CompressError:       ctxmmu.CompressBuildErrors,
 	})
 }
 

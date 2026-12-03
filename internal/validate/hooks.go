@@ -19,6 +19,7 @@ type Hooks struct {
 	StrixAuthorityValid func(amdgpu.StrixControllerAuthority) bool
 	RunStrixValidation  func(context.Context, amdgpu.StrixValidationOpts) (*amdgpu.StrixValidationReceipt, error)
 	BuildStrixCandidate func(context.Context, string, string, []string) (amdgpu.StrixCandidateArchive, error)
+	CompressError       func(string) string
 }
 
 var hooksMu sync.Mutex
@@ -37,6 +38,7 @@ func RunWithHooks(stdout, stderr io.Writer, argv []string, hooks Hooks) int {
 	oldAuthorityValid := strixControllerAuthorityValidFn
 	oldRunStrix := runStrixValidationFn
 	oldBuildCandidate := buildStrixCandidateArchiveFn
+	oldCompressError := validateCompressErrorFn
 	validateWSLCapabilities.Lock()
 	oldByIdentity := validateWSLCapabilities.byIdentity
 	oldIdentityByLauncher := validateWSLCapabilities.identityByLauncher
@@ -68,6 +70,9 @@ func RunWithHooks(stdout, stderr io.Writer, argv []string, hooks Hooks) int {
 	if hooks.BuildStrixCandidate != nil {
 		buildStrixCandidateArchiveFn = hooks.BuildStrixCandidate
 	}
+	if hooks.CompressError != nil {
+		validateCompressErrorFn = hooks.CompressError
+	}
 	defer func() {
 		validatePhaseHook = oldPhase
 		validateWSLLookPath = oldLookPath
@@ -77,6 +82,7 @@ func RunWithHooks(stdout, stderr io.Writer, argv []string, hooks Hooks) int {
 		strixControllerAuthorityValidFn = oldAuthorityValid
 		runStrixValidationFn = oldRunStrix
 		buildStrixCandidateArchiveFn = oldBuildCandidate
+		validateCompressErrorFn = oldCompressError
 		validateWSLCapabilities.Lock()
 		validateWSLCapabilities.byIdentity = oldByIdentity
 		validateWSLCapabilities.identityByLauncher = oldIdentityByLauncher

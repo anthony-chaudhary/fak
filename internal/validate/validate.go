@@ -48,6 +48,7 @@ var (
 	validatePhaseHook       = func(context.Context, string) {}
 	validateWSLLookPath     = exec.LookPath
 	validateWSLCommand      = runValidateWSLCapabilityCommand
+	validateCompressErrorFn func(string) string
 	validateWSLCapabilities = struct {
 		sync.Mutex
 		byIdentity         map[string]validateWSLCapabilityVerdict
@@ -99,6 +100,7 @@ type validateWSLProbeAttempt struct {
 type validateResult struct {
 	TestEvents            *validateTestWitness `json:"test_events,omitempty"`
 	retainTestEvents      bool
+	rawErrors             bool
 	Schema                string                         `json:"schema"`
 	Mode                  string                         `json:"mode"`
 	Ref                   string                         `json:"ref"`
@@ -217,6 +219,7 @@ type validateOptions struct {
 	subkernels     string
 	ablate         string
 	strixReceipt   string
+	rawErrors      bool
 	mine           []string
 	mode           string
 }
@@ -245,6 +248,7 @@ func parseValidateFlags(stderr io.Writer, argv []string) (validateOptions, int) 
 	subkernels := fs.String("subkernels", "", "sub-kernel functions to validate on Strix Halo (comma-separated, or 'all')")
 	ablate := fs.String("ablate", "", "ablation arms to evaluate on Strix Halo (comma-separated, or 'all')")
 	strixReceipt := fs.String("strix-receipt", "", "admit a fresh source-bound `fak-dev amd-strix-validate` receipt for this exact prospective tree instead of running hardware in-process (env "+hwReceiptEnv+")")
+	rawErrors := fs.Bool("raw-errors", false, "emit full uncompressed build and test error output instead of ctxmmu-compressed lines")
 	var mine pathList
 	fs.Var(&mine, "mine", "owned changed path to overlay (repeatable; files and directories accepted)")
 	positional, parseErr := interspersedflags.Parse(fs, argv)
@@ -260,7 +264,7 @@ func parseValidateFlags(stderr io.Writer, argv []string) (validateOptions, int) 
 		root: *root, ref: *ref, asJSON: *asJSON, timeout: *timeout, progress: *progress,
 		testOnly: *testOnly, wslTests: *wslTests, testRun: *testRun, testEvents: *testEvents,
 		auditSelection: *auditSelection, smoke: *smoke, strix: *strix, strixHost: *strixHost,
-		subkernels: *subkernels, ablate: *ablate, strixReceipt: *strixReceipt, mine: mine, mode: "full",
+		subkernels: *subkernels, ablate: *ablate, strixReceipt: *strixReceipt, rawErrors: *rawErrors, mine: mine, mode: "full",
 	}
 	if len(opts.mine) == 0 {
 		fmt.Fprintln(stderr, "fak validate: at least one --mine path is required; ownership is never inferred from a peer-dirty tree")
@@ -297,6 +301,7 @@ func Run(stdout, stderr io.Writer, argv []string) int {
 	defer cancel()
 	res := validateResult{
 		retainTestEvents: opts.testEvents,
+		rawErrors:        opts.rawErrors,
 		Schema:           "fak-validate/1", Mode: opts.mode, Ref: opts.ref, Mine: requestedMinePaths(opts.mine), OK: true,
 		TimeoutMS: opts.timeout.Milliseconds(), Phases: []validatePhase{}, SkippedPhases: []string{},
 		Overlays: validateOverlayProgress{Checked: []string{}, Skipped: requestedMinePaths(opts.mine)},
@@ -1421,7 +1426,13 @@ func renderValidate(w io.Writer, res validateResult) {
 	for _, f := range res.Failures {
 		fmt.Fprintf(w, "  %s", f.Step)
 		if f.Detail != "" {
-			fmt.Fprintf(w, ": %s", f.Detail)
+			detail := f.Detail
+			if !res.rawErrors && validateCompressErrorFn != nil {
+				if compressed := validateCompressErrorFn(detail); compressed != "" {
+					detail = compressed
+				}
+			}
+			fmt.Fprintf(w, ": %s", detail)
 		}
 		if len(f.Files) > 0 {
 			fmt.Fprintf(w, ": %s", strings.Join(f.Files, ", "))

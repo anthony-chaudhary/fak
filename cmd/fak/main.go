@@ -914,6 +914,8 @@ func dispatchExtendedVerbB(name string, args []string) bool {
 		// ticket bm-p3-11-keyscli): `fak keys mint|topup|balance|revoke|list` over
 		// pkg/billing/keystore + pkg/billing/ledger, located via --manifest's state_dir.
 		cmdKeys(args)
+	case "ctx":
+		cmdCtx(args)
 	case "-h", "--help", "help":
 		cmdHelp(args)
 	default:
