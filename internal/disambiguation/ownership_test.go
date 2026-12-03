@@ -65,3 +65,34 @@ func contains(values []string, want string) bool {
 	}
 	return false
 }
+
+func TestOwnershipCanonicalConceptNamespaces(t *testing.T) {
+	base := selfCheckEntries()
+	base[0].Identity.CanonicalTerm = "vCache"
+	base[0].Identity.Aliases = []string{"virtual-cache"}
+	base[0].Scope = Scope{Kind: "namespace", Value: "cache"}
+	base[1].Identity.CanonicalTerm = "guard-gate"
+	base[1].Identity.Aliases = []string{"policy-guard"}
+	base[1].Scope = Scope{Kind: "namespace", Value: "guard"}
+
+	if err := ValidateNamespaceOwnership(base); err != nil {
+		t.Fatalf("clean namespace entries rejected: %v", err)
+	}
+
+	// Normalized canonical collision across cache namespace must fail.
+	dupCanon := append([]Entry(nil), base...)
+	dupCanon[1].Identity.CanonicalTerm = "v_cache"
+	dupCanon[1].Scope = Scope{Kind: "namespace", Value: "cache"}
+	if err := ValidateNamespaceOwnership(dupCanon); err == nil || !strings.Contains(err.Error(), "ambiguous sibling") {
+		t.Fatalf("expected ambiguous sibling error, got %v", err)
+	}
+
+	// Alias colliding with another concept's canonical name across witness/guard must fail.
+	aliasClash := append([]Entry(nil), base...)
+	aliasClash[1].Identity.CanonicalTerm = "witness-receipt"
+	aliasClash[1].Identity.Aliases = []string{"V-Cache"}
+	aliasClash[1].Scope = Scope{Kind: "namespace", Value: "witness"}
+	if err := ValidateNamespaceOwnership(aliasClash); err == nil || !strings.Contains(err.Error(), "collides with canonical term") {
+		t.Fatalf("expected canonical term collision error, got %v", err)
+	}
+}

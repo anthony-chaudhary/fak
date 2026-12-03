@@ -72,12 +72,83 @@ func LoadPublicManifests(repoRoot string) (PublicManifests, error) {
 }
 
 // NewAdmittedIndex is the generator/admission constructor. It refuses to build
-// an index until every ownership target exists in the public manifests.
+// an index until every ownership target exists in the public manifests and
+// every controlled namespace concept name is unambiguous.
 func NewAdmittedIndex(entries []Entry, manifests PublicManifests) (*Index, error) {
 	if err := AdmitOwnership(entries, manifests); err != nil {
 		return nil, err
 	}
+	if err := ValidateNamespaceOwnership(entries); err != nil {
+		return nil, err
+	}
 	return NewIndex(entries)
+}
+
+var controlledConceptNamespaces = map[string]struct{}{
+	"cache":   {},
+	"guard":   {},
+	"gate":    {},
+	"witness": {},
+}
+
+func normalizeConceptToken(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func entryNamespace(e Entry) string {
+	for _, cand := range []string{e.Scope.Value, e.Owner.Leaf, e.Owner.Lane} {
+		norm := strings.ToLower(strings.TrimSpace(cand))
+		if _, ok := controlledConceptNamespaces[norm]; ok {
+			return norm
+		}
+	}
+	return ""
+}
+
+// ValidateNamespaceOwnership enforces single canonical concept names across
+// cache, guard/gate, and witness namespaces, rejecting normalized canonical
+// collisions and ambiguous sibling alias references.
+func ValidateNamespaceOwnership(entries []Entry) error {
+	canonicalByNorm := make(map[string]string)
+	aliasByNorm := make(map[string]string)
+	for i, entry := range entries {
+		ns := entryNamespace(entry)
+		if ns == "" {
+			continue
+		}
+		term := strings.TrimSpace(entry.Identity.CanonicalTerm)
+		normTerm := normalizeConceptToken(term)
+		if normTerm == "" {
+			return fmt.Errorf("entries[%d]: empty canonical term in %s namespace", i, ns)
+		}
+		if prev, ok := canonicalByNorm[normTerm]; ok && prev != term {
+			return fmt.Errorf("entries[%d] %q: ambiguous sibling canonical term %q in %s namespace", i, term, prev, ns)
+		}
+		if prevOwner, ok := aliasByNorm[normTerm]; ok && prevOwner != term {
+			return fmt.Errorf("entries[%d] %q: canonical term collides with alias owned by %q in %s namespace", i, term, prevOwner, ns)
+		}
+		canonicalByNorm[normTerm] = term
+		for _, alias := range entry.Identity.Aliases {
+			normAlias := normalizeConceptToken(alias)
+			if normAlias == "" {
+				continue
+			}
+			if prev, ok := canonicalByNorm[normAlias]; ok && prev != term {
+				return fmt.Errorf("entries[%d] %q: alias %q collides with canonical term %q in %s namespace", i, term, alias, prev, ns)
+			}
+			if prevOwner, ok := aliasByNorm[normAlias]; ok && prevOwner != term {
+				return fmt.Errorf("entries[%d] %q: alias %q collides with sibling alias owned by %q in %s namespace", i, term, alias, prevOwner, ns)
+			}
+			aliasByNorm[normAlias] = term
+		}
+	}
+	return nil
 }
 
 // AdmitOwnership rejects entries that cannot be routed through both public
