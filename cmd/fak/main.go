@@ -19,7 +19,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -34,7 +33,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/benchcli"
 	"github.com/anthony-chaudhary/fak/internal/grammar"
 	"github.com/anthony-chaudhary/fak/internal/guard"
-	"github.com/anthony-chaudhary/fak/internal/ifc"
 	"github.com/anthony-chaudhary/fak/internal/kernel"
 	"github.com/anthony-chaudhary/fak/internal/turnbench"
 
@@ -1362,21 +1360,4 @@ func printBreakEven(w io.Writer, r *turnbench.BreakEvenReport) {
 func jsonIndent(v any) []byte {
 	b, _ := json.MarshalIndent(v, "", "  ")
 	return b
-}
-
-func resetTrace(_ context.Context, traceID string) error {
-	if traceID = strings.TrimSpace(traceID); traceID == "" {
-		return errors.New("trace_id is required")
-	}
-	ifc.Default.Reset(traceID)
-	return nil
-}
-
-// observeTrace is the read-only complement of resetTrace (#411): it reports the
-// live IFC taint high-water mark for one trace so the gateway can serve
-// GET /v1/fak/trace/{trace_id} without importing IFC internals. An unseen trace
-// reads "trusted"  -  the ledger's own clean default.
-func observeTrace(_ context.Context, traceID string) (string, bool) {
-	lvl := ifc.Default.Level(strings.TrimSpace(traceID))
-	return taintLevelName(lvl), ifc.Dangerous(lvl)
 }
