@@ -153,3 +153,5 @@ arm re-pays every turn. Against an *already-warm* per-agent KV cache the genuine
 **~1× solo and ~4× at five agents**, rising toward the agent count as the shared prefix dominates
 (B/C, vs the serving baseline). These are exact, contention-free *work* numbers — not a wall-clock
 and not a model-quality claim; the live wall-clock at this regime is the next, separately-gated step.
+
+> **Phase tag rule.** Any tok/s figure cited next to this floor must name prefill or decode; a prefill plateau is not decode or agentic throughput (see COMPUTE-CLAIM-TAXONOMY.md, "Citing phase-tagged throughput").

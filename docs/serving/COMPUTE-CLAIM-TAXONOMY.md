@@ -205,6 +205,14 @@ therefore *automatically* refused (fail-closed) until its row is uncommented, wh
 
 ---
 
+### Citing phase-tagged throughput (row 2 citation rule)
+
+A tok/s figure must name its phase: **prefill** (prompt ingestion) or **decode** (generation). A prefill figure
+(for example the Apple M3 Pro `llama-bench` plateau of 88.13 tok/s at P=512, `n_gen=0`) must never be quoted as decode or
+end-to-end agentic throughput; the `fak up` local decode on that audit measured about 1.2-1.8 tok/s. The guard is
+`issuepolicy.PhaseCitable` (`internal/issuepolicy/phase_citable.go`); its red fixture is the conflated string
+"88 tok/s prefill ... for agentic work" in `TestPhaseCitable`, and the phase-tagged form passes.
+
 ## Fences (what this doc is not)
 
 - **Design/enumeration only.** No code, no benchmark number is asserted here. C1 (#3268) prices; C2 (#3269)
