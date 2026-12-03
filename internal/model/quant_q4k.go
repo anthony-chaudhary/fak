@@ -784,6 +784,10 @@ func (m *Model) finishWeightClose(s *weightCloserState) {
 		releaseModelQ4KHandles(m)
 		m.releaseMetalQ8Residency()
 		_ = m.FreeNUMAReplicas()
+		// Persist advisory expert heat counts before releasing hybrid state / rings.
+		if err := m.DumpMoEExpertHeat(); err != nil {
+			fmt.Fprintf(os.Stderr, "moe expert heat dump refused: %v\n", err)
+		}
 		// Device q8 tables address pinned ring residents; free them before the rings close below.
 		m.v41ReleaseDeviceQ8()
 		// The (model, backend)-scoped V4 routed-expert runtime owners are freed exactly once

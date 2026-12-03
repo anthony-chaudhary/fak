@@ -84,7 +84,7 @@ func (m *Model) v41Q8BuildLayer(be compute.Backend, ring *pagedRing, layer int) 
 	}
 	devFmt, ff := -1, 0
 	for e := 0; e < nExpert; e++ {
-		names := m.v41ExpertStemNames(layer, v41Q8ExpertStem(e))
+		names := m.moeExpertProjectionNames(layer, e)
 		for p := 0; p < v41Q8Projections; p++ {
 			ew, err := m.expertCheckpoint.fault(names[p])
 			if err != nil {

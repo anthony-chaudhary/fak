@@ -2,7 +2,6 @@ package model
 
 import (
 	"fmt"
-	"strconv"
 
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
@@ -14,14 +13,10 @@ import (
 // that owns the per-expert pointer tables and the per-layer arenas is v41_device_q8_stager_cuda.go;
 // non-CUDA builds get the nil stager from v41_device_q8_stub.go.
 //
-// The projection order is gate (w1), up (w3), down (w2), the order v41ExpertStemNames returns.
+// The projection order is gate, up, down, the order moeExpertProjectionNames returns.
 
 // v41Q8Projections is the number of routed projections per expert the device kernel reads.
 const v41Q8Projections = 3
-
-// v41Q8ExpertStem is the expert stem the hybrid names use. The stem is the same one
-// v41HybridExpertMats resolves through v41ExpertStemNames.
-func v41Q8ExpertStem(expert int) string { return "ffn.experts." + strconv.Itoa(expert) }
 
 // v41Q8FormatOf maps a resident k-quant kind to the device q8 format code. The codes match the
 // device fmt values (V41Q8CIQ2XXS=0, V41Q8CIQ2XS=1, V41Q8CIQ1M=2). Other kinds are refused,
@@ -63,7 +58,7 @@ func (m *Model) v41Q8ResidentKey(layer, expert, proj int) string {
 	if m == nil || m.expertCheckpoint == nil {
 		return ""
 	}
-	names := m.v41ExpertStemNames(layer, v41Q8ExpertStem(expert))
+	names := m.moeExpertProjectionNames(layer, expert)
 	ew, err := m.expertCheckpoint.fault(names[proj])
 	if err != nil {
 		return ""
@@ -116,7 +111,7 @@ func v41NewDeviceQ8Binder(m *Model, be compute.Backend, deviceLayers []int, devi
 	}
 	binder, err := NewMoEExpertBinder(MoEExpertBinderConfig{
 		Model:          m.Cfg,
-		Family:         MoEFamilyDeepSeek,
+		Family:         DetectMoEFamily(m.Cfg),
 		HAL:            hal,
 		TotalVRAMBytes: totalVRAM,
 		HeadroomRatio:  1.0,

@@ -16,14 +16,17 @@ import (
 // do not upload to VRAM and do not pin against eviction. Device pinning rides on
 // SetDeviceRingBudget / the pin set and is a CUDA-witness item.
 
-// V41StaticPreloadResult reports one preload pass.
-type V41StaticPreloadResult struct {
+// MoEStaticPreloadResult reports one preload pass.
+type MoEStaticPreloadResult struct {
 	Layers  int
 	Names   int
 	Bytes   int64
 	Started int
 	Seconds float64
 }
+
+// V41StaticPreloadResult is the legacy DS4.1 alias for MoEStaticPreloadResult.
+type V41StaticPreloadResult = MoEStaticPreloadResult
 
 // v41StaticNamesForLayers returns the sorted checkpoint tensor names and their
 // summed strides for every indexed projection whose layer is in want.

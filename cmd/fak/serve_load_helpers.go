@@ -977,11 +977,11 @@ func loadServeInKernelModelPlacedErr(modelPath string, backend compute.Backend, 
 			serveApplyNCPUMoEPlacement(mm, *gradedPlan, os.Getenv) // plan; packed host GEMV only when opted in
 		}
 		if loadErr == nil && mm != nil {
-			// Static hybrid placement (FAK_V41_STATIC_PLACEMENT=1): installs the host/device layer
-			// split, the eager preload and the device pin set on the loaded streamed model. A no-op
-			// with the flag unset; a refusal fails the load closed. devFree is read before the load,
-			// so it still holds the non-routed bytes the planner charges separately.
-			if err := serveInstallV41StaticPlacement(mm, backend, ggufPath, devFree, devKnown); err != nil {
+			// Static hybrid placement (FAK_MOE_STATIC_PLACEMENT=1 / legacy FAK_V41_STATIC_PLACEMENT=1):
+			// installs the host/device layer split, eager preload and device pin set on the loaded
+			// streamed model. A no-op when unset; a refusal fails the load closed. devFree is read
+			// before the load, so it still holds the non-routed bytes the planner charges separately.
+			if err := serveInstallMoEStaticPlacement(mm, backend, ggufPath, devFree, devKnown); err != nil {
 				return nil, false, nil, gateway.StartupPhase{}, memPlan, err
 			}
 		}

@@ -60,12 +60,40 @@ func v41HybridExpertMatrix(name string, qt *kQuantTensor) (hostiq.Matrix, error)
 	return mt, nil
 }
 
+// moeExpertProjectionNames resolves the [gate, up, down] weight names for one routed
+// expert of any MoE architecture. DeepSeek-V4.1 uses ffn.experts.<e>.{w1,w3,w2}.weight;
+// standard MoE models (Qwen3-MoE, GLM-MoE, Mixtral, DeepSeek-V3, MiniMax, etc.) use
+// mlp.experts.<e>.{gate,up,down}_proj.weight via expertNameArch. For synthetic tests
+// that omit DeepSeekV41/ModelType metadata while populating ffn.experts.* tensors,
+// it falls back to V4.1 stems when standard names are absent and V4.1 names exist.
+func (m *Model) moeExpertProjectionNames(layer, expert int) [3]string {
+	if m != nil && m.Cfg.IsDeepSeekV41() {
+		return m.v41ExpertStemNames(layer, "ffn.experts."+itoa(expert))
+	}
+	arch := ""
+	if m != nil {
+		arch = m.Cfg.ModelType
+	}
+	std := [3]string{
+		expertNameArch(arch, layer, expert, "gate_proj.weight"),
+		expertNameArch(arch, layer, expert, "up_proj.weight"),
+		expertNameArch(arch, layer, expert, "down_proj.weight"),
+	}
+	if m != nil && m.kqw[std[0]] == nil && !m.expertCheckpoint.Has(std[0]) {
+		v41 := m.v41ExpertStemNames(layer, "ffn.experts."+itoa(expert))
+		if m.kqw[v41[0]] != nil || m.expertCheckpoint.Has(v41[0]) {
+			return v41
+		}
+	}
+	return std
+}
+
 // v41HybridExpertMats returns the host expert matrix provider for this model. The returned
-// function resolves the gate (w1), up (w3) and down (w2) projections of one routed expert of
-// one layer, in the order hostiqExpertQ8Kernel expects.
+// function resolves the gate, up and down projections of one routed expert of one layer,
+// in the order hostiqExpertQ8Kernel expects.
 func (m *Model) v41HybridExpertMats() v41HostExpertMatsFunc {
 	return func(layer, expert int) (hostiq.Matrix, hostiq.Matrix, hostiq.Matrix, error) {
-		names := m.v41ExpertStemNames(layer, "ffn.experts."+itoa(expert))
+		names := m.moeExpertProjectionNames(layer, expert)
 		var mats [3]hostiq.Matrix
 		for i, name := range names {
 			qt, err := m.v41HybridExpertTensor(name)

@@ -32,17 +32,28 @@ import (
 //     while the hostiq CPU kernels (ticket ds41-hostiq-cpu-kernels-20261201) are
 //     still in flight; the hostiq implementation plugs into that interface.
 
-// V41Q8ContractEnvVar selects the q8 integer-exact contract for routed experts. Under
-// it, device layers take the L4 device q8 MMID entry point when one is supplied, so
-// CPU and GPU share numerics. Unset, device layers keep the existing device route.
-const V41Q8ContractEnvVar = "FAK_V41_Q8_CONTRACT"
+const (
+	// MoEQ8ContractEnvVar selects the q8 integer-exact contract for routed experts on any MoE model.
+	MoEQ8ContractEnvVar = "FAK_MOE_Q8_CONTRACT"
+	// V41Q8ContractEnvVar is the legacy DS4.1 alias for MoEQ8ContractEnvVar.
+	V41Q8ContractEnvVar = "FAK_V41_Q8_CONTRACT"
+)
 
-// ErrV41HybridRouting marks every refusal from the device pin pass and the hybrid router.
-var ErrV41HybridRouting = errors.New("model: v41 hybrid routing refused")
+// ErrMoEHybridRouting marks every refusal from the device pin pass and the hybrid router.
+var ErrMoEHybridRouting = errors.New("model: moe hybrid routing refused")
 
-// V41Q8ContractEnabled reports whether FAK_V41_Q8_CONTRACT=1 is set.
+// ErrV41HybridRouting is the legacy DS4.1 alias for ErrMoEHybridRouting.
+var ErrV41HybridRouting = ErrMoEHybridRouting
+
+// MoEQ8ContractEnabled reports whether FAK_MOE_Q8_CONTRACT=1 (or legacy
+// FAK_V41_Q8_CONTRACT=1) is set.
+func MoEQ8ContractEnabled() bool {
+	return moeEnvIsOne(MoEQ8ContractEnvVar, V41Q8ContractEnvVar)
+}
+
+// V41Q8ContractEnabled reports whether the q8 contract is enabled.
 func V41Q8ContractEnabled() bool {
-	return v41EnvIsOne(V41Q8ContractEnvVar)
+	return MoEQ8ContractEnabled()
 }
 
 // v41PinSpec is one routed-expert weight to make device-resident and pin. Make builds the
@@ -54,12 +65,15 @@ type v41PinSpec struct {
 	DType compute.Dtype
 }
 
-// V41DevicePinResult reports one pin pass.
-type V41DevicePinResult struct {
+// MoEDevicePinResult reports one pin pass.
+type MoEDevicePinResult struct {
 	Pinned  int
 	Bytes   int64
 	Seconds float64
 }
+
+// V41DevicePinResult is the legacy DS4.1 alias for MoEDevicePinResult.
+type V41DevicePinResult = MoEDevicePinResult
 
 // V41PinDeviceSet stages every spec on the ring with pinned=true, in the order given. It
 // fails closed before any upload when the summed bytes exceed budget, and returns an

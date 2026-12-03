@@ -553,6 +553,27 @@ func sigmoid(z float32) float32 {
 	return 1 / (1 + float32(math.Exp(float64(-z))))
 }
 
+// moeHybridRoutedDelta runs the static hybrid host or device Q8 routed path when enabled and
+// installed for this layer, copying the routed sum into delta and returning true. Returns false
+// when static placement is off or the layer falls back to the standard MoE dispatch.
+func (m *Model) moeHybridRoutedDelta(layer int, xf, delta []float32, picks []routePick) bool {
+	if out, handled, err := m.v41HybridHostRouted(layer, xf, picks); handled {
+		if err != nil {
+			panic(fmt.Sprintf("model: moe hybrid routed failed at layer %d: %v", layer, err))
+		}
+		copy(delta, out)
+		return true
+	}
+	if out, handled, err := m.v41HybridDeviceRouted(layer, xf, picks); handled {
+		if err != nil {
+			panic(fmt.Sprintf("model: moe hybrid routed failed at layer %d: %v", layer, err))
+		}
+		copy(delta, out)
+		return true
+	}
+	return false
+}
+
 // moeFFN is the Mixture-of-Experts FFN: route to top-k experts, run each selected
 // expert's SwiGLU over xn, and accumulate the gate-weighted outputs into the
 // residual delta.
@@ -580,28 +601,31 @@ func (moeFFN) apply(m *Model, layer int, xn any, mat matKernel) []float32 {
 	batched := false
 	if !m.Cfg.isGPTOSS() {
 		if xf, ok := xn.([]float32); ok {
-			switch k := mat.(type) {
-			case sessionQ4KKernel:
-				// The live Qwen3.6 Metal-Q4_K decode kernel: run all top-k experts' fused
-				// gate→silu·up→down in ONE Metal command buffer (q4kFusedMLPBatch) instead of k.
-				batched = m.batchedMetalExperts(k.s, layer, xf, delta, picks)
-			case residentKernel:
-				// The host resident forward (GLM/EP/prefill): batch the experts' GEMVs into one
-				// parFor per projection (the same hostBatchedGLMExperts primitive glmMoeFFN uses).
-				batched = m.hostBatchedGLMExperts(layer, xf, delta, picks)
-			case splitKernel:
-				// The --n-cpu-moe hybrid: a splitKernel whose host side is a residentKernel is not
-				// matchable by the two concrete arms above, so without this arm a host-offloaded
-				// layer falls through to the per-expert loop even though every pick is host-resident
-				// (#12972). splitHostResidentExperts admits ONLY an all-host routed pick set, so a
-				// graded split with device-kept experts declines (batched stays false) and takes the
-				// loop. A sessionQ4KKernel never reaches this arm (matched above), so the Metal
-				// batched path is untouched. The default arm below stays "unknown kernel -> loop".
-				if splitHostResidentExperts(mat, layer, picks) {
+			batched = m.moeHybridRoutedDelta(layer, xf, delta, picks)
+			if !batched {
+				switch k := mat.(type) {
+				case sessionQ4KKernel:
+					// The live Qwen3.6 Metal-Q4_K decode kernel: run all top-k experts' fused
+					// gate→silu·up→down in ONE Metal command buffer (q4kFusedMLPBatch) instead of k.
+					batched = m.batchedMetalExperts(k.s, layer, xf, delta, picks)
+				case residentKernel:
+					// The host resident forward (GLM/EP/prefill): batch the experts' GEMVs into one
+					// parFor per projection (the same hostBatchedGLMExperts primitive glmMoeFFN uses).
 					batched = m.hostBatchedGLMExperts(layer, xf, delta, picks)
+				case splitKernel:
+					// The --n-cpu-moe hybrid: a splitKernel whose host side is a residentKernel is not
+					// matchable by the two concrete arms above, so without this arm a host-offloaded
+					// layer falls through to the per-expert loop even though every pick is host-resident
+					// (#12972). splitHostResidentExperts admits ONLY an all-host routed pick set, so a
+					// graded split with device-kept experts declines (batched stays false) and takes the
+					// loop. A sessionQ4KKernel never reaches this arm (matched above), so the Metal
+					// batched path is untouched. The default arm below stays "unknown kernel -> loop".
+					if splitHostResidentExperts(mat, layer, picks) {
+						batched = m.hostBatchedGLMExperts(layer, xf, delta, picks)
+					}
+				default:
+					// Unknown kernel: no batched host primitive models it, so take the proven loop.
 				}
-			default:
-				// Unknown kernel: no batched host primitive models it, so take the proven loop.
 			}
 		}
 	}
@@ -719,13 +743,14 @@ func (glmMoeFFN) apply(m *Model, layer int, xn any, mat matKernel) []float32 {
 	// ONLY when every pick is host-routed, so a GRADED split with device-kept experts declines to the
 	// loop rather than stealing them to the host (#12972).
 	batched := false
-	if _, host := mat.(residentKernel); host {
-		if xf, ok := xn.([]float32); ok {
-			batched = m.hostBatchedGLMExperts(layer, xf, delta, picks)
-		}
-	} else if splitHostResidentExperts(mat, layer, picks) {
-		if xf, ok := xn.([]float32); ok {
-			batched = m.hostBatchedGLMExperts(layer, xf, delta, picks)
+	if xf, ok := xn.([]float32); ok {
+		batched = m.moeHybridRoutedDelta(layer, xf, delta, picks)
+		if !batched {
+			if _, host := mat.(residentKernel); host {
+				batched = m.hostBatchedGLMExperts(layer, xf, delta, picks)
+			} else if splitHostResidentExperts(mat, layer, picks) {
+				batched = m.hostBatchedGLMExperts(layer, xf, delta, picks)
+			}
 		}
 	}
 	if !batched {

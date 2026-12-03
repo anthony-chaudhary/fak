@@ -25,94 +25,113 @@ import (
 //
 // The sub-steps log to discard; this function writes the single summary line.
 
-// v41StaticKVReserveBytes is the KV-cache and workspace reserve kept free of routed weights when
-// the placement is planned (the measured ~6 GB KV/workspace budget from the DS4.1 census).
-const v41StaticKVReserveBytes = int64(6) << 30
+// DefaultMoEStaticKVReserveBytes is the default KV-cache and workspace reserve kept free of
+// routed weights when static placement does not specify an override (~6 GB baseline).
+const DefaultMoEStaticKVReserveBytes = int64(6) << 30
 
-// V41StaticPlacementSummary is the result of InstallV41StaticPlacement.
-type V41StaticPlacementSummary struct {
-	Placement V41StaticPlacementOutcome
-	Preload   V41StaticPreloadResult
-	Pin       V41DevicePinResult
+const v41StaticKVReserveBytes = DefaultMoEStaticKVReserveBytes
+
+// MoEStaticInstallOptions configures optional overrides for InstallMoEStaticPlacement.
+type MoEStaticInstallOptions struct {
+	// KVReserveBytes overrides DefaultMoEStaticKVReserveBytes when > 0.
+	KVReserveBytes int64
+	// StagingSlots overrides the default prefill staging slot reserve when > 0.
+	StagingSlots int
+}
+
+// MoEStaticPlacementSummary is the result of InstallMoEStaticPlacement.
+type MoEStaticPlacementSummary struct {
+	Placement MoEStaticPlacementOutcome
+	Preload   MoEStaticPreloadResult
+	Pin       MoEDevicePinResult
 	Seconds   float64
 }
 
-// InstallV41StaticPlacement installs the static hybrid placement on m. checkpointBytes is the
-// on-disk size of every checkpoint tensor; the non-routed footprint (attention, norms, indexer,
-// shared experts, embeddings, head) is that total minus the tier's routed bytes. freeVRAMBytes is
-// the device's free memory at load. It returns installed=false with no error when
-// FAK_V41_STATIC_PLACEMENT is unset. log receives one summary line (nil discards).
+// V41StaticPlacementSummary is the legacy DS4.1 alias for MoEStaticPlacementSummary.
+type V41StaticPlacementSummary = MoEStaticPlacementSummary
+
+// InstallV41StaticPlacement installs static hybrid placement on m with default options.
 func (m *Model) InstallV41StaticPlacement(be compute.Backend, checkpointBytes, freeVRAMBytes int64, log io.Writer) (summary V41StaticPlacementSummary, installed bool, err error) {
-	if !V41StaticPlacementEnabled() {
-		return V41StaticPlacementSummary{}, false, nil
+	return m.InstallMoEStaticPlacement(be, checkpointBytes, freeVRAMBytes, MoEStaticInstallOptions{}, log)
+}
+
+// InstallMoEStaticPlacement installs static hybrid placement on any MoE model m. checkpointBytes
+// is the on-disk size of every checkpoint tensor that can occupy device VRAM; the non-routed
+// footprint (attention, norms, shared experts, embeddings, head) is that total minus the tier's
+// routed bytes. freeVRAMBytes is the device's free memory at load. It returns installed=false
+// with no error when static placement is disabled. log receives summary lines (nil discards).
+func (m *Model) InstallMoEStaticPlacement(be compute.Backend, checkpointBytes, freeVRAMBytes int64, opts MoEStaticInstallOptions, log io.Writer) (summary MoEStaticPlacementSummary, installed bool, err error) {
+	if !MoEStaticPlacementEnabled() {
+		return MoEStaticPlacementSummary{}, false, nil
 	}
 	if log == nil {
 		log = io.Discard
 	}
 	if m == nil || m.expertCheckpoint == nil {
-		return V41StaticPlacementSummary{}, false, fmt.Errorf("%w: no expert checkpoint tier to place", ErrV41StaticPlacement)
+		return MoEStaticPlacementSummary{}, false, fmt.Errorf("%w: no expert checkpoint tier to place", ErrMoEStaticPlacement)
 	}
 	if be == nil {
-		return V41StaticPlacementSummary{}, false, fmt.Errorf("%w: no device backend for the static pin set", ErrV41StaticPlacement)
+		return MoEStaticPlacementSummary{}, false, fmt.Errorf("%w: no device backend for the static pin set", ErrMoEStaticPlacement)
+	}
+	reserve := opts.KVReserveBytes
+	if reserve <= 0 {
+		reserve = DefaultMoEStaticKVReserveBytes
 	}
 	start := time.Now()
 	t := m.expertCheckpoint
 	ids, layerBytes := t.ExpertLayerBytes()
-	layers := make([]V41StaticLayerBytes, len(ids))
+	layers := make([]MoEStaticLayerBytes, len(ids))
 	for i := range ids {
-		layers[i] = V41StaticLayerBytes{Layer: ids[i], Bytes: layerBytes[i]}
+		layers[i] = MoEStaticLayerBytes{Layer: ids[i], Bytes: layerBytes[i]}
 	}
 	var routedBytes int64
 	for _, b := range layerBytes {
 		routedBytes += b
 	}
 	if checkpointBytes < routedBytes {
-		return V41StaticPlacementSummary{}, false, fmt.Errorf("%w: checkpoint bytes %d below routed tier bytes %d", ErrV41StaticPlacement, checkpointBytes, routedBytes)
+		return MoEStaticPlacementSummary{}, false, fmt.Errorf("%w: checkpoint bytes %d below routed tier bytes %d", ErrMoEStaticPlacement, checkpointBytes, routedBytes)
 	}
-	placement, err := v41HybridLoadPlacement(layers, checkpointBytes-routedBytes, freeVRAMBytes, v41StaticKVReserveBytes, nil)
+	placement, err := v41HybridLoadPlacement(layers, checkpointBytes-routedBytes, freeVRAMBytes, reserve, nil)
 	if err != nil {
-		return V41StaticPlacementSummary{}, false, err
+		return MoEStaticPlacementSummary{}, false, err
 	}
 	preload, err := V41StaticPreload(t, placement, nil)
 	if err != nil {
-		return V41StaticPlacementSummary{}, false, err
+		return MoEStaticPlacementSummary{}, false, err
 	}
 	sh, err := m.EnableSharedExpertRing(be)
 	if err != nil {
-		return V41StaticPlacementSummary{}, false, fmt.Errorf("%w: device ring: %w", ErrV41StaticPlacement, err)
+		return MoEStaticPlacementSummary{}, false, fmt.Errorf("%w: device ring: %w", ErrMoEStaticPlacement, err)
 	}
 	pin, err := v41StaticPinDeviceLayers(sh.ring, t, placement)
 	if err != nil {
-		return V41StaticPlacementSummary{}, false, err
+		return MoEStaticPlacementSummary{}, false, err
 	}
-	// Hot-expert residency (ticket ds41-hot-expert-residency-20261202): size the pin set from the
-	// heat counters and the VRAM left after the device layers. The pin set is installed empty until
-	// a device dispatcher for host-layer hot experts is bound (bindV41HotDevice); until then no host
-	// layer is split and the expected bytes below are the plan, not a measurement.
 	// Persist the counters of the previous install before the heat file is read back. Dumping
 	// first means a same-process re-install sizes residency from the counts it just persisted
 	// instead of stale file contents. A failed dump is logged, not fatal: the counts are advisory.
-	if err := m.DumpV41ExpertHeat(); err != nil {
-		fmt.Fprintf(log, "v41 expert heat dump refused: %v\n", err)
+	if err := m.DumpMoEExpertHeat(); err != nil {
+		fmt.Fprintf(log, "moe expert heat dump refused: %v\n", err)
 	}
-	heat, err := v41ExpertHeatFromEnv()
+	heat, err := moeExpertHeatFromEnv()
 	if err != nil {
-		return V41StaticPlacementSummary{}, false, fmt.Errorf("%w: heat file: %w", ErrV41StaticPlacement, err)
+		return MoEStaticPlacementSummary{}, false, fmt.Errorf("%w: heat file: %w", ErrMoEStaticPlacement, err)
 	}
 	layerBytesByID := make(map[int]int64, len(ids))
 	for i := range ids {
 		layerBytesByID[ids[i]] = layerBytes[i]
 	}
-	residency, err := ComputeV41HotResidency(V41HotResidencyInput{
+	residency, err := ComputeMoEHotResidency(MoEHotResidencyInput{
 		Placement:    placement,
 		Heat:         heat.Snapshot(),
 		LayerBytes:   layerBytesByID,
 		NumExperts:   m.Cfg.NumExperts,
 		TopK:         m.Cfg.NumExpertsPerTok,
-		PrefillPanel: v41PrefillPanelOn(),
+		PrefillPanel: moePrefillPanelOn(),
+		StagingSlots: opts.StagingSlots,
 	})
 	if err != nil {
-		return V41StaticPlacementSummary{}, false, err
+		return MoEStaticPlacementSummary{}, false, err
 	}
 	// Free the previous install's device tables before its state is dropped; they address pinned residents.
 	m.v41ReleaseDeviceQ8()
@@ -121,12 +140,12 @@ func (m *Model) InstallV41StaticPlacement(be compute.Backend, checkpointBytes, f
 	if err := m.v41InstallDeviceQ8(be, sh.ring, placement); err != nil {
 		m.v41ReleaseDeviceQ8()
 		m.v41Hybrid = nil
-		return V41StaticPlacementSummary{}, false, err
+		return MoEStaticPlacementSummary{}, false, err
 	}
-	summary = V41StaticPlacementSummary{Placement: placement, Preload: preload, Pin: pin, Seconds: time.Since(start).Seconds()}
-	fmt.Fprintf(log, "v41 static placement: device_layers=%d host_layers=%d device_bytes=%d host_bytes=%d preload_s=%.3f pinned=%d\n",
+	summary = MoEStaticPlacementSummary{Placement: placement, Preload: preload, Pin: pin, Seconds: time.Since(start).Seconds()}
+	fmt.Fprintf(log, "moe static placement: device_layers=%d host_layers=%d device_bytes=%d host_bytes=%d preload_s=%.3f pinned=%d\n",
 		len(placement.DeviceLayers), len(placement.HostLayers), placement.DeviceRoutedBytes, placement.HostRoutedBytes, preload.Seconds, pin.Pinned)
-	logV41HotResidency(log, residency)
+	logMoEHotResidency(log, residency)
 	return summary, true, nil
 }
 

@@ -2,16 +2,19 @@
   "rows": [
     {
       "id": "planv41staticplacement",
-      "canonical": "PlanV41StaticPlacement",
+      "canonical": "PlanMoEStaticPlacement",
       "family": "plan",
       "kind": "symbol",
-      "definition": "Pure DS4.1 static-placement planner that takes measured per-layer routed bytes, free VRAM, non-routed bytes and a KV/workspace reserve, and returns which whole MoE layers are device-resident and which stay host-resident, refusing when the non-routed set does not fit.",
-      "distinction": "Computes the layer split from byte inputs only; it allocates, stages and copies nothing. Unlike the V41StaticPlacementEnabled env gate or the serve-time install that applies the returned outcome, it has no effects.",
+      "definition": "Pure MoE static-placement planner that takes measured per-layer routed bytes, free VRAM, non-routed bytes and a KV/workspace reserve, and returns which whole MoE layers are device-resident and which stay host-resident, refusing when the non-routed set does not fit.",
+      "distinction": "Computes the layer split from byte inputs only; it allocates, stages and copies nothing. Unlike the MoEStaticPlacementEnabled env gate or the serve-time install that applies the returned outcome, it has no effects.",
       "distinct_from": [
-        "planv41q2ktokenpanel"
+        "planv41q2ktokenpanel",
+        "planv41hotexperts"
       ],
-      "aliases": [],
-      "grounding": "PlanV41StaticPlacement",
+      "aliases": [
+        "PlanV41StaticPlacement"
+      ],
+      "grounding": "PlanMoEStaticPlacement",
       "grounding_kind": "symbol",
       "glossary_anchor": "docs/fak/concept-glossary.md",
       "parent": "",
@@ -23,8 +26,8 @@
       "canonical": "v41HostQ8ExpertKernel",
       "family": "gateway-engine",
       "kind": "symbol",
-      "definition": "Interface contract for evaluating one routed expert of a host-resident DS4.1 layer on a q8 activation, returning that expert's output vector; the hostiq expert implementation satisfies it.",
-      "distinction": "A per-expert compute contract only: it chooses no layers and owns no device residency, unlike the static placement planner that decides which layers run on the host, and unlike the device q8 dispatcher that runs routed experts on the GPU.",
+      "definition": "Interface contract for evaluating one routed expert of a host-resident MoE layer on a q8 activation, returning that expert's output vector; the hostiq expert implementation satisfies it.",
+      "distinction": "A per-expert compute contract only: it chooses no layers and owns no device residency, unlike PlanMoEStaticPlacement that decides which layers run on the host, and unlike the device q8 dispatcher that runs routed experts on the GPU.",
       "distinct_from": [
         "inkernelv41decodeops"
       ],

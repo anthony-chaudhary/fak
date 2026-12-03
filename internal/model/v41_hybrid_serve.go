@@ -27,11 +27,13 @@ import (
 //
 //  3. Decode hook. v41HybridHostRouted answers a host-placed layer's routed sum from the
 //     host kernel. Device-placed layers return handled=false and keep the existing route.
-//     Every decision is counted on the expvar map fak_v41_hybrid.
+//     Every decision is counted on the expvar map fak_moe_hybrid.
 
-// v41HybridVars counts hybrid decode decisions. Keys: host_layer_calls, device_q8_calls,
-// and fallback_<reason>. device_q8_calls stays 0 until the device q8 MMID call is wired.
-var v41HybridVars = expvar.NewMap("fak_v41_hybrid")
+// moeHybridVars counts hybrid decode decisions on expvar map fak_moe_hybrid. Keys:
+// host_layer_calls, device_q8_calls, hot_device_picks, hot_split_host_picks, and fallback_<reason>.
+var moeHybridVars = expvar.NewMap("fak_moe_hybrid")
+
+var v41HybridVars = moeHybridVars
 
 const (
 	v41HybridVarHostCalls   = "host_layer_calls"
@@ -73,10 +75,10 @@ type v41HybridServeState struct {
 	binder *MoEExpertBinder
 	// deviceSkip marks device layers with a non-resident projection; they keep the existing route.
 	deviceSkip map[int]bool
-	// heat counts routed picks per (layer, expert) under the static mode; seeded from FAK_V41_EXPERT_HEAT_FILE.
-	heat *v41ExpertHeat
+	// heat counts routed picks per (layer, expert) under the static mode; seeded from FAK_MOE_EXPERT_HEAT_FILE.
+	heat *moeExpertHeat
 	// hot is the pinned hot-expert set of host layers; nil or empty means no host layer is split.
-	hot *v41HotResidentSet
+	hot *moeHotResidentSet
 	// hotDev evaluates pinned hot experts on the device; nil keeps every host pick on the host kernel.
 	hotDev v41DeviceQ8Dispatcher
 	// hotMu guards hotDev and hot against a bind racing a decode call.
@@ -109,7 +111,7 @@ func v41HybridLoadPlacement(layers []V41StaticLayerBytes, nonRouted, freeVRAM, r
 	if err != nil {
 		return V41StaticPlacementOutcome{}, err
 	}
-	fmt.Fprintf(log, "v41 static placement: device_layers=%d host_layers=%d device_bytes=%d host_bytes=%d\n",
+	fmt.Fprintf(log, "moe static placement: device_layers=%d host_layers=%d device_bytes=%d host_bytes=%d\n",
 		len(placement.DeviceLayers), len(placement.HostLayers), placement.DeviceRoutedBytes, placement.HostRoutedBytes)
 	return placement, nil
 }
@@ -217,7 +219,7 @@ func (k *hostiqExpertQ8Kernel) ExpertForwardQ8(layer, expert int, x v41Q8Row) ([
 // hybrid q8 host path. handled=false means the caller keeps the existing route. The error
 // is returned, not swallowed, when the host path runs and fails.
 func (m *Model) v41HybridHostRouted(layer int, ffnX []float32, picks []routePick) ([]float32, bool, error) {
-	if !V41StaticPlacementEnabled() {
+	if !MoEStaticPlacementEnabled() {
 		return nil, false, nil
 	}
 	hs := m.v41Hybrid
@@ -237,9 +239,9 @@ func (m *Model) v41HybridHostRouted(layer int, ffnX []float32, picks []routePick
 	for i, p := range picks {
 		hp[i] = v41HybridPick{Expert: p.expert, Weight: p.weight}
 	}
-	dev, hot := hs.v41HotDispatcherFor()
+	dev, hot := hs.moeHotDispatcherFor()
 	if dev != nil && hot.hasLayer(layer) {
-		out, st, err := v41HotSplitLayerRouted(hs.kernel, dev, hot.resident, layer, hp, ffnX, m.Cfg.HiddenSize)
+		out, st, err := moeHotSplitLayerRouted(hs.kernel, dev, hot.resident, layer, hp, ffnX, m.Cfg.HiddenSize)
 		if err != nil {
 			v41HybridCount(v41HybridVarFallback + v41HybridReasonHostErr)
 			return nil, true, err

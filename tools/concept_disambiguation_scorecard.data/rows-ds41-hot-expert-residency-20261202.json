@@ -2,16 +2,18 @@
   "rows": [
     {
       "id": "planv41hotexperts",
-      "canonical": "PlanV41HotExperts",
+      "canonical": "PlanMoEHotExperts",
       "family": "plan",
       "kind": "symbol",
-      "definition": "Pure DS4.1 hot-expert residency sizer that takes per-(layer, expert) routing heat, the host-placed layer set and the VRAM left after whole device layers, and returns which individual experts of host layers to pin on the device.",
-      "distinction": "Chooses individual experts inside host-placed layers from routing heat; it pins and copies nothing. Unlike PlanV41StaticPlacement, which splits whole layers between device and host from byte sizes, it works per expert and depends on observed routing frequency.",
+      "definition": "Pure MoE hot-expert residency sizer that takes per-(layer, expert) routing heat, the host-placed layer set and the VRAM left after whole device layers, and returns which individual experts of host layers to pin on the device.",
+      "distinction": "Chooses individual experts inside host-placed layers from routing heat; it pins and copies nothing. Unlike PlanMoEStaticPlacement, which splits whole layers between device and host from byte sizes, it works per expert and depends on observed routing frequency.",
       "distinct_from": [
         "planv41staticplacement"
       ],
-      "aliases": [],
-      "grounding": "PlanV41HotExperts",
+      "aliases": [
+        "PlanV41HotExperts"
+      ],
+      "grounding": "PlanMoEHotExperts",
       "grounding_kind": "symbol",
       "glossary_anchor": "docs/fak/concept-glossary.md",
       "parent": "",

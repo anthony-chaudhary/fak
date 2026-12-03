@@ -160,7 +160,7 @@ func TestV41HybridLoadPlacementLogsOneLine(t *testing.T) {
 	if len(placement.DeviceLayers) != 3 || len(placement.HostLayers) != 1 || placement.HostLayers[0] != 3 {
 		t.Fatalf("placement device=%v host=%v", placement.DeviceLayers, placement.HostLayers)
 	}
-	want := "v41 static placement: device_layers=3 host_layers=1 device_bytes=300 host_bytes=100\n"
+	want := "moe static placement: device_layers=3 host_layers=1 device_bytes=300 host_bytes=100\n"
 	if log.String() != want {
 		t.Fatalf("log=%q want %q", log.String(), want)
 	}

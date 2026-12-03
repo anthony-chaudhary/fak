@@ -75,7 +75,7 @@ func TestV41StaticInstallOnInstallsHybridAndPinSet(t *testing.T) {
 		t.Fatalf("pin set not populated: ring=%v resident=%d", sh != nil, residentCountOf(sh))
 	}
 	line := log.String()
-	want := "v41 static placement: device_layers=1 host_layers=0 device_bytes=" + strconv.FormatInt(2*f.budget, 10) + " host_bytes=0 preload_s="
+	want := "moe static placement: device_layers=1 host_layers=0 device_bytes=" + strconv.FormatInt(2*f.budget, 10) + " host_bytes=0 preload_s="
 	if !strings.HasPrefix(line, want) || !strings.Contains(line, " pinned=6\n") {
 		t.Fatalf("summary line %q, want prefix %q and pinned=6", line, want)
 	}
@@ -83,7 +83,7 @@ func TestV41StaticInstallOnInstallsHybridAndPinSet(t *testing.T) {
 	// ds41-hot-expert-residency-20261202). The residency line carries the planned pin count and
 	// the expected host bytes per token.
 	lines := strings.Split(strings.TrimSuffix(line, "\n"), "\n")
-	if len(lines) != 2 || !strings.HasPrefix(lines[1], "v41 hot expert residency: pinned_experts=") {
+	if len(lines) != 2 || !strings.HasPrefix(lines[1], "moe hot expert residency: pinned_experts=") {
 		t.Fatalf("want placement line then residency line, got %q", line)
 	}
 }
