@@ -197,3 +197,33 @@ func TestReframeCorpusIdempotentFailSafe(t *testing.T) {
 	}
 	t.Logf("checked %d corpus files (%d fallback lines)", files, fallbackLines)
 }
+
+func TestReframeAgentsSkillsZeroMechanicalDebt(t *testing.T) {
+	root := filepath.Clean(filepath.Join("..", ".."))
+	targets := ResolveTargets(root)
+	if len(targets) == 0 {
+		t.Skip("reframe corpus absent in partial checkout")
+	}
+	var checked int
+	for _, rel := range targets {
+		if rel != "AGENTS.md" && !strings.HasPrefix(rel, ".agents/skills/") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		checked++
+		doc := ScoreDoc(rel, string(data))
+		if doc.Mechanical != 0 {
+			t.Errorf("%s has %d mechanical negative-frame defect(s): %+v", rel, doc.Mechanical, doc.Findings)
+		}
+		pass := ReframePass(string(data))
+		if pass.VerbatimFallback != 0 {
+			t.Errorf("%s has %d reframed fallback(s)", rel, pass.VerbatimFallback)
+		}
+	}
+	if checked == 0 {
+		t.Skip("AGENTS.md and .agents/skills absent in partial checkout")
+	}
+}

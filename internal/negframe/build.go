@@ -19,7 +19,7 @@ var DefaultTargetFiles = []string{"AGENTS.md", "CLAUDE.md"}
 // DefaultTargetGlobDirs are directories whose *.md files are ALL agent-steer prose (the skills,
 // each of which is injected when its verb is invoked). Walked for markdown so a new skill is
 // gardened without editing this list.
-var DefaultTargetGlobDirs = []string{".claude/skills"}
+var DefaultTargetGlobDirs = []string{".claude/skills", ".agents/skills"}
 
 // broadcastTierForPath assigns corpus defaults: instruction files are paid once
 // per session; skill/docs are cold; explicit guard-runtime source surfaces are
