@@ -3077,3 +3077,9 @@ SPDX-License-Identifier: Apache-2.0
 > - `sybil-solutions/inference-optimisation-skill`
 >
 > Licensed under the Apache License, Version 2.0 (the "License"); you may not use this work except in compliance with the License. You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0
+
+## andylizf/open-daytona
+
+Portions of `internal/sandbox/oci` (default-deny egress SNI proxy and polled rootless memory limit enforcer) are adapted from `andylizf/open-daytona`: https://github.com/andylizf/open-daytona. Changes were made.
+
+SPDX-License-Identifier: Apache-2.0

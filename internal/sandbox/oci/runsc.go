@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
+	"runtime"
 	"sync"
 	"time"
 
@@ -91,11 +93,20 @@ func (p *RunscProvider) Create(ctx context.Context, spec sandbox.Spec) (sandbox.
 
 // RunscInstance manages process execution within an ephemeral gVisor container bundle.
 type RunscInstance struct {
-	mu       sync.Mutex
-	spec     sandbox.Spec
-	lookPath func(string) (string, error)
-	runner   func(ctx context.Context, cmd *exec.Cmd) error
-	closed   bool
+	mu              sync.Mutex
+	spec            sandbox.Spec
+	lookPath        func(string) (string, error)
+	runner          func(ctx context.Context, cmd *exec.Cmd) error
+	egressAllowlist []string
+	memEnforceOps   MemEnforceOps
+	closed          bool
+}
+
+// SetEgressAllowlist configures hostnames permitted when spec.EgressPolicy is EgressAllowlist.
+func (inst *RunscInstance) SetEgressAllowlist(hosts []string) {
+	inst.mu.Lock()
+	defer inst.mu.Unlock()
+	inst.egressAllowlist = append([]string(nil), hosts...)
 }
 
 func newRunscInstance(spec sandbox.Spec, lp func(string) (string, error), runner func(context.Context, *exec.Cmd) error) (*RunscInstance, error) {
@@ -141,6 +152,8 @@ func (inst *RunscInstance) Execute(ctx context.Context, req sandbox.ExecutionReq
 		inst.mu.Unlock()
 		return sandbox.ExecutionResult{}, errors.New("runsc sandbox instance is closed")
 	}
+	allowlist := append([]string(nil), inst.egressAllowlist...)
+	memOps := inst.memEnforceOps
 	inst.mu.Unlock()
 
 	// 1. Create temporary bundle directory
@@ -152,6 +165,23 @@ func (inst *RunscInstance) Execute(ctx context.Context, req sandbox.ExecutionReq
 	defer func() {
 		_ = os.RemoveAll(bundleDir)
 	}()
+
+	// 1b. Start default-deny egress SNI proxy when EgressAllowlist is active.
+	if inst.spec.EgressPolicy == sandbox.EgressAllowlist && len(allowlist) > 0 {
+		if ln, lerr := net.Listen("tcp", "127.0.0.1:0"); lerr == nil {
+			proxyCtx, proxyCancel := context.WithCancel(ctx)
+			defer proxyCancel()
+			proxy := NewEgressProxy(EgressProxyConfig{Allow: allowlist})
+			go func() { _ = proxy.Serve(proxyCtx, ln) }()
+			proxyURL := "http://" + ln.Addr().String()
+			req.Env = append(append([]string(nil), req.Env...),
+				"HTTP_PROXY="+proxyURL,
+				"HTTPS_PROXY="+proxyURL,
+				"http_proxy="+proxyURL,
+				"https_proxy="+proxyURL,
+			)
+		}
+	}
 
 	// 2. Generate OCI bundle (config.json + rootfs mounts)
 	if err := GenerateBundle(inst.spec, req, bundleDir); err != nil {
@@ -197,12 +227,39 @@ func (inst *RunscInstance) Execute(ctx context.Context, req sandbox.ExecutionReq
 	cmd.Stdout = &stdoutBuf
 	cmd.Stderr = &stderrBuf
 
-	// 5. Execute command
+	// 5. Execute command with optional polled memory enforcement for rootless runsc.
+	var enforcer *MemEnforcer
+	var enforceCancel context.CancelFunc
+	var enforceDone chan MemEnforceState
+	if inst.spec.MemoryLimitBytes > 0 && (memOps != nil || (runtime.GOOS == "linux" && inst.runner == nil)) {
+		enforcer = NewMemEnforcer(MemEnforceSpec{
+			ID:          containerID,
+			ContainerID: containerID,
+			StateDir:    bundleDir,
+			RunscBin:    runscBin,
+			RunscFlags:  []string{"--rootless"},
+			LimitBytes:  inst.spec.MemoryLimitBytes,
+		}, memOps)
+		var enforceCtx context.Context
+		enforceCtx, enforceCancel = context.WithCancel(runCtx)
+		enforceDone = make(chan MemEnforceState, 1)
+		go func() {
+			enforceDone <- enforcer.Run(enforceCtx)
+		}()
+	}
+
 	var runErr error
 	if inst.runner != nil {
 		runErr = inst.runner(runCtx, cmd)
 	} else {
 		runErr = cmd.Run()
+	}
+
+	var peakMemBytes int64
+	if enforceCancel != nil {
+		enforceCancel()
+		st := <-enforceDone
+		peakMemBytes = st.MemEnforcedPeakBytes
 	}
 
 	durationMS := time.Since(startTime).Milliseconds()
@@ -223,7 +280,7 @@ func (inst *RunscInstance) Execute(ctx context.Context, req sandbox.ExecutionReq
 		inst.spec.WorkspaceDir,
 		durationMS,
 		0,
-		0,
+		peakMemBytes,
 	)
 
 	return res, runErr
