@@ -3,7 +3,11 @@ package modelengine
 import (
 	"context"
 	"errors"
+	"fmt"
+	"math"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -24,6 +28,33 @@ func TestSelectPeerOrderFewestLanesTieLowestIndex(t *testing.T) {
 		{name: "all unknown falls to index", counts: []int{-1, -1, -1}, want: []int{0, 1, 2}},
 		{name: "known beats unknown", counts: []int{-1, 3, -1}, want: []int{1, 0, 2}},
 		{name: "single peer", counts: []int{7}, want: []int{0}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := selectPeerOrder(tc.counts)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("selectPeerOrder(%v) = %v, want %v", tc.counts, got, tc.want)
+			}
+		})
+	}
+}
+
+// fak-test:runtime fast est=1s lane=default
+func TestSelectPeerOrderKnownBeatsUnknownAtLargeCounts(t *testing.T) {
+	cases := []struct {
+		name   string
+		counts []int
+		want   []int
+	}{
+		{name: "unknown before 1<<30", counts: []int{-1, 1 << 30}, want: []int{1, 0}},
+		{name: "unknown after 1<<30", counts: []int{1 << 30, -1}, want: []int{0, 1}},
+		{name: "unknown before (1<<30)+1", counts: []int{-1, (1 << 30) + 1}, want: []int{1, 0}},
+		{name: "unknown after (1<<30)+1", counts: []int{(1 << 30) + 1, -1}, want: []int{0, 1}},
+		{name: "unknown before max int", counts: []int{-1, math.MaxInt}, want: []int{1, 0}},
+		{name: "unknown after max int", counts: []int{math.MaxInt, -1}, want: []int{0, 1}},
+		{name: "mixed large counts and unknowns", counts: []int{-1, math.MaxInt, 1 << 30, (1 << 30) + 1, -1}, want: []int{2, 3, 1, 0, 4}},
+		{name: "equal large known counts tie by index", counts: []int{-1, math.MaxInt, math.MaxInt}, want: []int{1, 2, 0}},
+		{name: "all unknown control", counts: []int{-1, -1, -1}, want: []int{0, 1, 2}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -208,6 +239,57 @@ func TestPDPeerRouterScrapeFailureMarksCountUnknown(t *testing.T) {
 	}
 	if rec.Chosen != 1 || rec.ServedBy != 1 {
 		t.Fatalf("receipt = %+v, want the readable peer 1 chosen and serving", rec)
+	}
+}
+
+// fak-test:runtime fast est=2s lane=default
+func TestPDPeerRouterDefaultFetcherPrefersKnownLargeCountOverUnknown(t *testing.T) {
+	m := model.NewSynthetic(SyntheticConfig())
+	prefillCluster := NewNativePDCluster(m, 1)
+	defer prefillCluster.Close()
+	liveAddr, cleanupLive := pdRouterTestServer(t, m)
+	defer cleanupLive()
+
+	const largeKnownCount = (1 << 30) + 1
+	unknownCtrl := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "metrics unavailable", http.StatusServiceUnavailable)
+	}))
+	defer unknownCtrl.Close()
+	knownCtrl := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, "fak_native_pd_active_lanes{role=\"decode\",worker=\"decode-0\"} %d\n", largeKnownCount)
+	}))
+	defer knownCtrl.Close()
+
+	router := NewPDPeerRouter(prefillCluster, []PDDecodePeer{
+		{WireAddr: liveAddr, ControlAddr: strings.TrimPrefix(unknownCtrl.URL, "http://")},
+		{WireAddr: liveAddr, ControlAddr: strings.TrimPrefix(knownCtrl.URL, "http://")},
+	}, nil)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	prompt := []int{3, 7, 11, 5}
+	frame, logits, err := prefillCluster.PrefillForWire(ctx, pdWireTestRequest(prompt))
+	if err != nil {
+		t.Fatalf("PrefillForWire: %v", err)
+	}
+	res, err := router.Ship(ctx, PDShipRequest{KVFrame: frame, Logits: logits, Prompt: prompt})
+	if err != nil {
+		t.Fatalf("router Ship: %v", err)
+	}
+	if want := serialGreedyTokens(m, prompt); !reflect.DeepEqual(res.Tokens, want) {
+		t.Fatalf("routed tokens changed:\n got %v\nwant %v", res.Tokens, want)
+	}
+
+	ledger := router.RouteLedger()
+	if len(ledger) != 1 {
+		t.Fatalf("route ledger has %d receipts, want 1", len(ledger))
+	}
+	rec := ledger[0]
+	if !reflect.DeepEqual(rec.LaneCounts, []int{-1, largeKnownCount}) {
+		t.Fatalf("receipt lane counts = %v, want [-1 %d]", rec.LaneCounts, largeKnownCount)
+	}
+	if rec.Chosen != 1 || rec.ServedBy != 1 {
+		t.Fatalf("receipt = %+v, want known peer 1 chosen and serving", rec)
 	}
 }
 

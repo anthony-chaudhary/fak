@@ -230,18 +230,17 @@ func selectPeerOrder(counts []int) []int {
 	for i := range order {
 		order[i] = i
 	}
-	rank := func(i int) int {
-		if counts[i] < 0 {
-			return 1 << 30
-		}
-		return counts[i]
-	}
 	sort.SliceStable(order, func(a, b int) bool {
-		ra, rb := rank(order[a]), rank(order[b])
-		if ra != rb {
-			return ra < rb
+		ia, ib := order[a], order[b]
+		ca, cb := counts[ia], counts[ib]
+		knownA, knownB := ca >= 0, cb >= 0
+		if knownA != knownB {
+			return knownA
 		}
-		return order[a] < order[b]
+		if knownA && ca != cb {
+			return ca < cb
+		}
+		return ia < ib
 	})
 	return order
 }
