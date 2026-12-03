@@ -103,6 +103,21 @@ const (
 	jfPhaseArgsClose
 	jfPhaseOuterClose
 	jfPhaseDone
+
+	// DialectDSML phases
+	jfPhaseDSMLEnvelope
+	jfPhaseDSMLDiscOpen
+	jfPhaseDSMLDiscVal
+	jfPhaseDSMLParamOpen
+	jfPhaseDSMLOptKey
+	jfPhaseDSMLParamValStart
+	jfPhaseDSMLStrBody
+	jfPhaseDSMLIntBody
+	jfPhaseDSMLNumBody
+	jfPhaseDSMLBoolBody
+	jfPhaseDSMLParamClose
+	jfPhaseDSMLAfterParam
+	jfPhaseDSMLClose
 )
 
 // JumpForwardState tracks the deterministic parser/drafter position in a compiled DialectJSON tool grammar.
@@ -118,19 +133,20 @@ type JumpForwardState struct {
 	// Sub-cursors for literal matching & scalar/string parsing.
 	litCursor int
 	escaped   bool
+	pendingLT bool
 	numHasDot bool
 	numDigits int
 	valBuf    []byte
 	draftBuf  []byte
 }
 
-// NewJumpForwardState initializes a JumpForwardState at the start of a compiled JSON tool grammar.
+// NewJumpForwardState initializes a JumpForwardState at the start of a compiled DialectJSON or DialectDSML tool grammar.
 func NewJumpForwardState(cg *CompiledGrammar) (*JumpForwardState, error) {
 	if cg == nil {
 		return nil, fmt.Errorf("%w: nil compiled grammar", ErrInvalidSchema)
 	}
-	if cg.Dialect != DialectJSON {
-		return nil, fmt.Errorf("%w: jump-forward requires DialectJSON, got %q", ErrUnsupportedDialect, cg.Dialect)
+	if cg.Dialect != DialectJSON && cg.Dialect != DialectDSML {
+		return nil, fmt.Errorf("%w: jump-forward requires DialectJSON or DialectDSML, got %q", ErrUnsupportedDialect, cg.Dialect)
 	}
 	if len(cg.Branches) == 0 {
 		return nil, fmt.Errorf("%w: compiled grammar has no branches", ErrNoDiscriminator)
@@ -145,7 +161,9 @@ func NewJumpForwardState(cg *CompiledGrammar) (*JumpForwardState, error) {
 	if len(cg.Branches) == 1 {
 		s.activeBranch = 0
 	}
-	if cg.IncludeToolTag {
+	if cg.Dialect == DialectDSML {
+		s.phase = jfPhaseDSMLEnvelope
+	} else if cg.IncludeToolTag {
 		s.phase = jfPhaseEnvelope
 	} else {
 		s.phase = jfPhaseArgsOpen
@@ -390,6 +408,64 @@ func (s *JumpForwardState) forcedChunk(dst *[]byte) []byte {
 	case jfPhaseOuterClose:
 		if s.grammar.IncludeToolTag {
 			*dst = append(*dst, '}')
+		}
+	case jfPhaseDSMLEnvelope:
+		lit := "<function=" + s.grammar.ToolName + ">"
+		if s.litCursor < len(lit) {
+			*dst = append(*dst, lit[s.litCursor:]...)
+		}
+	case jfPhaseDSMLDiscOpen:
+		lit := "<parameter=" + s.grammar.Discriminator + ">"
+		if s.litCursor < len(lit) {
+			*dst = append(*dst, lit[s.litCursor:]...)
+		}
+	case jfPhaseDSMLParamOpen:
+		if p, ok := s.currentParam(); ok && p.Required {
+			lit := "<parameter=" + p.Name + ">"
+			if s.litCursor < len(lit) {
+				*dst = append(*dst, lit[s.litCursor:]...)
+			}
+		} else {
+			cnt, idx := s.remainingOptionalCount()
+			if cnt == 1 {
+				p := s.grammar.Branches[s.activeBranch].Parameters[idx]
+				lit := "<parameter=" + p.Name + ">"
+				if s.litCursor < len(lit) {
+					*dst = append(*dst, lit[s.litCursor:]...)
+				}
+			} else if cnt > 1 {
+				const prefix = "<parameter="
+				if s.litCursor < len(prefix) {
+					*dst = append(*dst, prefix[s.litCursor:]...)
+				}
+			}
+		}
+	case jfPhaseDSMLParamValStart:
+		p, ok := s.currentParam()
+		if !ok {
+			return nil
+		}
+		if p.ConstValue != "" && s.litCursor < len(p.ConstValue) {
+			*dst = append(*dst, p.ConstValue[s.litCursor:]...)
+		}
+	case jfPhaseDSMLParamClose:
+		const closeTag = "</parameter>"
+		if s.litCursor < len(closeTag) {
+			*dst = append(*dst, closeTag[s.litCursor:]...)
+		}
+	case jfPhaseDSMLAfterParam:
+		if _, hasReq := s.nextRequiredIndex(); hasReq {
+			// Transition handled in finishCurrentParam, nothing extra here.
+		} else if optCnt, _ := s.remainingOptionalCount(); optCnt == 0 {
+			const fnClose = "</function>"
+			if s.litCursor < len(fnClose) {
+				*dst = append(*dst, fnClose[s.litCursor:]...)
+			}
+		}
+	case jfPhaseDSMLClose:
+		const fnClose = "</function>"
+		if s.litCursor < len(fnClose) {
+			*dst = append(*dst, fnClose[s.litCursor:]...)
 		}
 	}
 	return (*dst)[start:]
@@ -808,12 +884,341 @@ func (s *JumpForwardState) stepByte(b byte) error {
 			return nil
 		}
 		return ErrGrammarMismatch
+
+	case jfPhaseDSMLEnvelope:
+		lit := "<function=" + s.grammar.ToolName + ">"
+		if s.litCursor == 0 && isJSONWS(b) {
+			return nil
+		}
+		if s.litCursor < len(lit) && b == lit[s.litCursor] {
+			s.litCursor++
+			if s.litCursor == len(lit) {
+				s.litCursor = 0
+				if s.activeBranch < 0 {
+					s.phase = jfPhaseDSMLDiscOpen
+					return nil
+				}
+				if reqIdx, ok := s.nextRequiredIndex(); ok {
+					s.paramIdx = reqIdx
+					s.phase = jfPhaseDSMLParamOpen
+					return nil
+				}
+				if optCnt, _ := s.remainingOptionalCount(); optCnt > 0 {
+					s.phase = jfPhaseDSMLAfterParam
+					return nil
+				}
+				s.phase = jfPhaseDSMLClose
+			}
+			return nil
+		}
+		return ErrGrammarMismatch
+
+	case jfPhaseDSMLDiscOpen:
+		if s.litCursor == 0 && isJSONWS(b) {
+			return nil
+		}
+		lit := "<parameter=" + s.grammar.Discriminator + ">"
+		if s.litCursor < len(lit) && b == lit[s.litCursor] {
+			s.litCursor++
+			if s.litCursor == len(lit) {
+				s.litCursor = 0
+				s.valBuf = s.valBuf[:0]
+				s.pendingLT = false
+				s.phase = jfPhaseDSMLDiscVal
+			}
+			return nil
+		}
+		return ErrGrammarMismatch
+
+	case jfPhaseDSMLDiscVal:
+		if s.pendingLT {
+			s.pendingLT = false
+			if b == '/' {
+				val := string(s.valBuf)
+				matched := -1
+				for i, br := range s.grammar.Branches {
+					if br.DiscriminatorValue == val {
+						matched = i
+						break
+					}
+				}
+				if matched < 0 {
+					return ErrGrammarMismatch
+				}
+				s.activeBranch = matched
+				s.paramIdx = 0
+				s.litCursor = 2 // "</" already matched
+				s.phase = jfPhaseDSMLParamClose
+				return nil
+			}
+			s.valBuf = append(s.valBuf, '<', b)
+			return nil
+		}
+		if b == '<' {
+			s.pendingLT = true
+			return nil
+		}
+		s.valBuf = append(s.valBuf, b)
+		return nil
+
+	case jfPhaseDSMLParamOpen:
+		if s.litCursor == 0 && isJSONWS(b) {
+			return nil
+		}
+		if p, ok := s.currentParam(); ok && p.Required {
+			lit := "<parameter=" + p.Name + ">"
+			if s.litCursor < len(lit) && b == lit[s.litCursor] {
+				s.litCursor++
+				if s.litCursor == len(lit) {
+					s.litCursor = 0
+					s.phase = jfPhaseDSMLParamValStart
+				}
+				return nil
+			}
+			return ErrGrammarMismatch
+		}
+		optCnt, singleIdx := s.remainingOptionalCount()
+		if optCnt == 1 {
+			s.paramIdx = singleIdx
+			p := s.grammar.Branches[s.activeBranch].Parameters[singleIdx]
+			lit := "<parameter=" + p.Name + ">"
+			if s.litCursor < len(lit) && b == lit[s.litCursor] {
+				s.litCursor++
+				if s.litCursor == len(lit) {
+					s.litCursor = 0
+					s.phase = jfPhaseDSMLParamValStart
+				}
+				return nil
+			}
+			return ErrGrammarMismatch
+		}
+		if optCnt > 1 {
+			const prefix = "<parameter="
+			if s.litCursor < len(prefix) && b == prefix[s.litCursor] {
+				s.litCursor++
+				if s.litCursor == len(prefix) {
+					s.litCursor = 0
+					s.valBuf = s.valBuf[:0]
+					s.phase = jfPhaseDSMLOptKey
+				}
+				return nil
+			}
+			return ErrGrammarMismatch
+		}
+		return ErrGrammarMismatch
+
+	case jfPhaseDSMLOptKey:
+		if b == '>' {
+			key := string(s.valBuf)
+			params := s.grammar.Branches[s.activeBranch].Parameters
+			matched := -1
+			for i, p := range params {
+				if !p.Required && !s.isParamUsed(i) && p.Name == key {
+					matched = i
+					break
+				}
+			}
+			if matched < 0 {
+				return ErrGrammarMismatch
+			}
+			s.paramIdx = matched
+			s.litCursor = 0
+			s.phase = jfPhaseDSMLParamValStart
+			return nil
+		}
+		s.valBuf = append(s.valBuf, b)
+		return nil
+
+	case jfPhaseDSMLParamValStart:
+		p, ok := s.currentParam()
+		if !ok {
+			return ErrGrammarMismatch
+		}
+		if p.ConstValue != "" {
+			lit := p.ConstValue
+			if s.litCursor < len(lit) && b == lit[s.litCursor] {
+				s.litCursor++
+				if s.litCursor == len(lit) {
+					s.litCursor = 0
+					s.phase = jfPhaseDSMLParamClose
+				}
+				return nil
+			}
+			return ErrGrammarMismatch
+		}
+		switch p.Type {
+		case "integer":
+			s.numDigits = 0
+			s.valBuf = s.valBuf[:0]
+			s.phase = jfPhaseDSMLIntBody
+			return s.stepByte(b)
+		case "number":
+			s.numDigits = 0
+			s.numHasDot = false
+			s.valBuf = s.valBuf[:0]
+			s.phase = jfPhaseDSMLNumBody
+			return s.stepByte(b)
+		case "boolean":
+			s.litCursor = 0
+			s.valBuf = s.valBuf[:0]
+			s.phase = jfPhaseDSMLBoolBody
+			return s.stepByte(b)
+		default:
+			s.pendingLT = false
+			s.phase = jfPhaseDSMLStrBody
+			return s.stepByte(b)
+		}
+
+	case jfPhaseDSMLStrBody:
+		if s.pendingLT {
+			s.pendingLT = false
+			if b == '/' {
+				s.litCursor = 2 // "</" already matched
+				s.phase = jfPhaseDSMLParamClose
+				return nil
+			}
+			return nil
+		}
+		if b == '<' {
+			s.pendingLT = true
+			return nil
+		}
+		return nil
+
+	case jfPhaseDSMLIntBody:
+		if b == '-' && s.numDigits == 0 && len(s.valBuf) == 0 {
+			s.valBuf = append(s.valBuf[:0], '-')
+			return nil
+		}
+		if b >= '0' && b <= '9' {
+			s.numDigits++
+			return nil
+		}
+		if s.numDigits > 0 && b == '<' {
+			s.valBuf = s.valBuf[:0]
+			s.litCursor = 1 // "<" already matched
+			s.phase = jfPhaseDSMLParamClose
+			return nil
+		}
+		return ErrGrammarMismatch
+
+	case jfPhaseDSMLNumBody:
+		if b == '-' && s.numDigits == 0 && !s.numHasDot && len(s.valBuf) == 0 {
+			s.valBuf = append(s.valBuf[:0], '-')
+			return nil
+		}
+		if b >= '0' && b <= '9' {
+			s.numDigits++
+			return nil
+		}
+		if b == '.' && !s.numHasDot && s.numDigits > 0 {
+			s.numHasDot = true
+			s.numDigits = 0
+			return nil
+		}
+		if s.numDigits > 0 && b == '<' {
+			s.valBuf = s.valBuf[:0]
+			s.litCursor = 1 // "<" already matched
+			s.phase = jfPhaseDSMLParamClose
+			return nil
+		}
+		return ErrGrammarMismatch
+
+	case jfPhaseDSMLBoolBody:
+		s.valBuf = append(s.valBuf, b)
+		cur := string(s.valBuf)
+		if cur == "true" || cur == "false" {
+			s.valBuf = s.valBuf[:0]
+			s.litCursor = 0
+			s.phase = jfPhaseDSMLParamClose
+			return nil
+		}
+		if strings.HasPrefix("true", cur) || strings.HasPrefix("false", cur) {
+			return nil
+		}
+		return ErrGrammarMismatch
+
+	case jfPhaseDSMLParamClose:
+		const closeTag = "</parameter>"
+		if s.litCursor < len(closeTag) && b == closeTag[s.litCursor] {
+			s.litCursor++
+			if s.litCursor == len(closeTag) {
+				s.litCursor = 0
+				s.finishCurrentParam()
+			}
+			return nil
+		}
+		return ErrGrammarMismatch
+
+	case jfPhaseDSMLAfterParam:
+		if isJSONWS(b) {
+			return nil
+		}
+		if optCnt, _ := s.remainingOptionalCount(); optCnt > 0 {
+			if b == '<' {
+				s.stepIdx = 1 // saw '<', next byte '/' -> close, 'p' -> optional param
+				return nil
+			}
+			if s.stepIdx == 1 {
+				s.stepIdx = 0
+				if b == '/' {
+					s.litCursor = 2 // "</" already matched
+					s.phase = jfPhaseDSMLClose
+					return nil
+				}
+				if b == 'p' {
+					s.litCursor = 2 // "<p" already matched
+					s.phase = jfPhaseDSMLParamOpen
+					return nil
+				}
+				return ErrGrammarMismatch
+			}
+			return ErrGrammarMismatch
+		}
+		if b == '<' {
+			s.litCursor = 1
+			s.phase = jfPhaseDSMLClose
+			return nil
+		}
+		return ErrGrammarMismatch
+
+	case jfPhaseDSMLClose:
+		if s.litCursor == 0 && isJSONWS(b) {
+			return nil
+		}
+		const fnClose = "</function>"
+		if s.litCursor < len(fnClose) && b == fnClose[s.litCursor] {
+			s.litCursor++
+			if s.litCursor == len(fnClose) {
+				s.litCursor = 0
+				s.phase = jfPhaseDone
+			}
+			return nil
+		}
+		return ErrGrammarMismatch
 	}
 	return ErrGrammarMismatch
 }
 
 func (s *JumpForwardState) finishCurrentParam() {
 	s.markParamUsed(s.paramIdx)
+	if s.grammar.Dialect == DialectDSML {
+		if reqIdx, hasReq := s.nextRequiredIndex(); hasReq {
+			s.paramIdx = reqIdx
+			s.litCursor = 0
+			s.phase = jfPhaseDSMLParamOpen
+			return
+		}
+		s.paramIdx = len(s.grammar.Branches[s.activeBranch].Parameters)
+		s.litCursor = 0
+		if optCnt, _ := s.remainingOptionalCount(); optCnt > 0 {
+			s.phase = jfPhaseDSMLAfterParam
+		} else {
+			s.phase = jfPhaseDSMLClose
+		}
+		s.stepIdx = 0
+		return
+	}
 	if reqIdx, hasReq := s.nextRequiredIndex(); hasReq {
 		s.paramIdx = reqIdx
 	} else {

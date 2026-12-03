@@ -323,6 +323,132 @@ func TestForcedPrefixJumpForward(t *testing.T) {
 	})
 }
 
+func TestJumpForward(t *testing.T) {
+	vocab := NewPrefixVocab([]VocabToken{
+		{ID: 1, Text: "<function="},
+		{ID: 2, Text: "edit_file>"},
+		{ID: 3, Text: "<parameter="},
+		{ID: 4, Text: "mode>"},
+		{ID: 5, Text: "path>"},
+		{ID: 6, Text: "old_string>"},
+		{ID: 7, Text: "new_string>"},
+		{ID: 8, Text: "</parameter>"},
+		{ID: 9, Text: "parameter>"},
+		{ID: 10, Text: "</function>"},
+		{ID: 11, Text: `{"name":"`},
+		{ID: 12, Text: `edit_file"`},
+		{ID: 13, Text: `,"arguments":`},
+		{ID: 14, Text: `{`},
+		{ID: 15, Text: `"mode"`},
+		{ID: 16, Text: `:`},
+		{ID: 17, Text: `"`},
+		{ID: 18, Text: `,"path"`},
+		{ID: 19, Text: `,"old_string"`},
+		{ID: 20, Text: `,"new_string"`},
+		{ID: 21, Text: `}`},
+		{ID: 22, Text: `replace`},
+		{ID: 23, Text: `foo.go`},
+		{ID: 24, Text: `old`},
+		{ID: 25, Text: `new`},
+		{ID: 26, Text: `</`},
+	})
+
+	schema := []byte(`{
+		"name": "edit_file",
+		"parameters": {
+			"type": "object",
+			"oneOf": [
+				{
+					"properties": {
+						"mode": {"enum": ["replace"]},
+						"path": {"type": "string"},
+						"old_string": {"type": "string"},
+						"new_string": {"type": "string"}
+					},
+					"required": ["mode", "path", "old_string", "new_string"]
+				},
+				{
+					"properties": {
+						"mode": {"enum": ["view"]},
+						"path": {"type": "string"}
+					},
+					"required": ["mode", "path"]
+				}
+			]
+		}
+	}`)
+
+	cases := []struct {
+		name    string
+		dialect Dialect
+		payload string
+	}{
+		{
+			name:    "DialectJSON",
+			dialect: DialectJSON,
+			payload: `{"name":"edit_file","arguments":{"mode":"replace","path":"foo.go","old_string":"old","new_string":"new"}}`,
+		},
+		{
+			name:    "DialectDSML",
+			dialect: DialectDSML,
+			payload: `<function=edit_file><parameter=mode>replace</parameter><parameter=path>foo.go</parameter><parameter=old_string>old</parameter><parameter=new_string>new</parameter></function>`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cg, err := Compile(schema, GrammarOptions{Dialect: tc.dialect, IncludeToolTag: true})
+			if err != nil {
+				t.Fatalf("Compile(%s): %v", tc.dialect, err)
+			}
+			if !Accepts(cg, tc.payload) {
+				t.Fatalf("Accepts(%s) = false for valid payload %s", tc.dialect, tc.payload)
+			}
+			if Accepts(cg, tc.payload[:len(tc.payload)-3]) {
+				t.Fatalf("Accepts(%s) = true for truncated payload", tc.dialect)
+			}
+
+			st, err := NewJumpForwardState(cg)
+			if err != nil {
+				t.Fatalf("NewJumpForwardState(%s): %v", tc.dialect, err)
+			}
+
+			baselineTokens := len(tokenizeGreedy(vocab, tc.payload))
+			decodeSteps := 0
+			pos := 0
+			for !st.IsComplete() && pos < len(tc.payload) {
+				_, forcedText := ForcedDraft(st, vocab)
+				if forcedText != "" && strings.HasPrefix(tc.payload[pos:], forcedText) {
+					if err := st.AdvanceText(forcedText); err != nil {
+						t.Fatalf("AdvanceText(forced=%q) err: %v", forcedText, err)
+					}
+					pos += len(forcedText)
+					continue
+				}
+				// Advance one model-emitted token (or 1 byte if not in vocab).
+				_, n, ok := vocab.MatchPrefix(tc.payload[pos:])
+				if !ok {
+					n = 1
+				}
+				if err := st.AdvanceText(tc.payload[pos : pos+n]); err != nil {
+					t.Fatalf("AdvanceText(%q) err: %v", tc.payload[pos:pos+n], err)
+				}
+				pos += n
+				decodeSteps++
+			}
+			if !st.IsComplete() || pos != len(tc.payload) {
+				t.Fatalf("did not complete: complete=%v pos=%d/%d", st.IsComplete(), pos, len(tc.payload))
+			}
+
+			savings := 1.0 - float64(decodeSteps)/float64(baselineTokens)
+			t.Logf("%s: baseline_tokens=%d model_decode_steps=%d savings=%.1f%%", tc.name, baselineTokens, decodeSteps, savings*100)
+			if savings < 0.25 {
+				t.Fatalf("%s token savings %.1f%% < 25%% (baseline=%d, decodeSteps=%d)", tc.name, savings*100, baselineTokens, decodeSteps)
+			}
+		})
+	}
+}
+
 func BenchmarkForcedPrefixJumpForward(b *testing.B) {
 	vocab := buildTestBPEVocab()
 	schema := `{
