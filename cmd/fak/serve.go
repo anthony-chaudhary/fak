@@ -857,6 +857,60 @@ func cmdServe(argv []string) {
 	// weight load, the session plane before the gateway, the observer seams resolved
 	// before the gateway exists but installed only after it does.
 	rt.resolveCompute(sf)
+	gatewayPrebuilt := false
+	var standbySwappable *swappableInkling2Planner
+	if standbySock := strings.TrimSpace(os.Getenv("FAK_WARM_STANDBY_SOCK")); standbySock != "" {
+		if *sf.ggufPath != "" && serveIsInkling2GGUF(*sf.ggufPath) {
+			if tok, ok := resolveServeTokenizer(*sf.tokPath, serveInkling2ShardSet(*sf.ggufPath)[0], rt.addStartupMessage); ok {
+				rt.preloadedInk2Tok = tok
+			}
+		}
+		standbySwappable = &swappableInkling2Planner{}
+		rt.inkling2Planner = standbySwappable
+		rt.configureEPDecode()
+		rt.resolveSessionPlane(sf)
+		rt.resolveObservers(sf)
+		resolveServeEngine(sf, explicit, false)
+		controlIngress, err := rt.buildGateway(sf)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "fak serve: control ingress: %v\n", err)
+			os.Exit(2)
+		}
+		if controlIngress != nil {
+			defer func() {
+				if err := controlIngress.Close(); err != nil {
+					fmt.Fprintf(os.Stderr, "fak serve: close control ingress: %v\n", err)
+				}
+			}()
+		}
+		if err := configureServeTopologyShadow(rt.srv, sf.topologyShadowInput); err != nil {
+			fmt.Fprintf(os.Stderr, "fak serve: topology shadow: %v\n", err)
+			os.Exit(2)
+		}
+		rt.wireGateway(sf)
+		if catalog, ferr := evaluateServeFeatures(sf, manifest, featureExplicit, os.Getenv, rt); ferr == nil {
+			_ = rt.srv.SetFeatureCatalog(catalog)
+		}
+		if err := writeServeLaunchEvidence(sf, rt); err != nil {
+			fmt.Fprintf(os.Stderr, "fak serve: launch evidence: %v\n", err)
+			os.Exit(2)
+		}
+		gatewayPrebuilt = true
+		rt.standbyWaitAndLoad = func() error {
+			conn, tRestore, err := waitForWarmStandbyTrigger(standbySock, os.Stderr)
+			if err != nil {
+				return fmt.Errorf("warm-standby: %w", err)
+			}
+			rt.standbyConn = conn
+			rt.standbyRestoreStart = tRestore
+			rt.loadModel(sf)
+			if standbySwappable != nil && rt.inkling2Planner != nil {
+				standbySwappable.Set(rt.inkling2Planner)
+				rt.inkling2Planner = standbySwappable
+			}
+			return nil
+		}
+	}
 	// Retention needs the resolved backend, so it is decided here: the MTP head is
 	// dropped at load unless retained, and only a consuming route keeps it.
 	mtpBackendName := ""
@@ -889,32 +943,33 @@ func cmdServe(argv []string) {
 	}
 	var releaseMetalResidency func()
 	var metalErr error
-	releaseVulkanResidency, err := loadServeModelWithVulkanLease(sf, gpulease.Options{}, func() {
-		// The admission seam owns the reservation lifecycle (#9587): a load that
-		// leaves no in-kernel model releases it without marking it steady, and the
-		// release frees the weights before handing capacity back.
-		inkling2Weights, err := serveInkling2MetalWeights(*sf.ggufPath, rt.chatBackend, rt.useMetal)
-		if err != nil {
-			metalErr = err
-			return
-		}
-		releaseMetalResidency, metalErr = admitLocalMetalModel(rt.useMetal, *sf.ggufPath, gpulease.Options{}, metalAdmissionSpec{
-			Weights: inkling2Weights,
-			Load: func() bool {
-				rt.loadModel(sf)
-				return rt.inKernelModel != nil || rt.inkling2Metal
-			},
-			Teardown: func() error {
-				if rt.inkling2Metal {
-					return rt.inkling2Close()
-				}
-				return closeAdmittedModelWeights(rt.inKernelModel)
-			},
+	var releaseVulkanResidency func() = func() {}
+	if !gatewayPrebuilt {
+		var err error
+		releaseVulkanResidency, err = loadServeModelWithVulkanLease(sf, gpulease.Options{}, func() {
+			inkling2Weights, err := serveInkling2MetalWeights(*sf.ggufPath, rt.chatBackend, rt.useMetal)
+			if err != nil {
+				metalErr = err
+				return
+			}
+			releaseMetalResidency, metalErr = admitLocalMetalModel(rt.useMetal, *sf.ggufPath, gpulease.Options{}, metalAdmissionSpec{
+				Weights: inkling2Weights,
+				Load: func() bool {
+					rt.loadModel(sf)
+					return rt.inKernelModel != nil || rt.inkling2Metal
+				},
+				Teardown: func() error {
+					if rt.inkling2Metal {
+						return rt.inkling2Close()
+					}
+					return closeAdmittedModelWeights(rt.inKernelModel)
+				},
+			})
 		})
-	})
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(2)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
 	}
 	defer releaseVulkanResidency()
 	if metalErr != nil {
@@ -946,62 +1001,68 @@ func cmdServe(argv []string) {
 			}
 		}()
 	}
-	rt.configureEPDecode()
-	rt.resolveSessionPlane(sf)
-	rt.resolveObservers(sf)
-	resolveServeEngine(sf, explicit, rt.inKernelModel != nil)
-	defer func() {
-		if err := rt.closeServeArmLeases(); err != nil {
-			fmt.Fprintf(os.Stderr, "fak serve: close arm lease store: %v\n", err)
-		}
-	}()
-	controlIngress, err := rt.buildGateway(sf)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "fak serve: control ingress: %v\n", err)
-		os.Exit(2)
+	if standbySwappable != nil && rt.inkling2Planner != nil {
+		standbySwappable.Set(rt.inkling2Planner)
+		rt.inkling2Planner = standbySwappable
 	}
-	if controlIngress != nil {
+	if !gatewayPrebuilt {
+		rt.configureEPDecode()
+		rt.resolveSessionPlane(sf)
+		rt.resolveObservers(sf)
+		resolveServeEngine(sf, explicit, rt.inKernelModel != nil)
 		defer func() {
-			if err := controlIngress.Close(); err != nil {
-				fmt.Fprintf(os.Stderr, "fak serve: close control ingress: %v\n", err)
+			if err := rt.closeServeArmLeases(); err != nil {
+				fmt.Fprintf(os.Stderr, "fak serve: close arm lease store: %v\n", err)
 			}
 		}()
-	}
-	if err := configureServeTopologyShadow(rt.srv, sf.topologyShadowInput); err != nil {
-		fmt.Fprintf(os.Stderr, "fak serve: topology shadow: %v\n", err)
-		os.Exit(2)
-	}
-	rt.wireGateway(sf)
-	// Role runtime wiring (#28) runs after wireGateway so rt.srv exists for the
-	// per-role /metrics splice, and before the feature catalog so the role split
-	// is observable from the first served turn.
-	if resolvedPDRole != "" {
-		pdHost, pdHostErr := newServePDRoleHost(resolvedPDRole, rt.inKernelModel, servePDRoleDefaultDecodeWorkers)
-		if pdHostErr != nil {
-			fmt.Fprintf(os.Stderr, "fak serve: %v\n", pdHostErr)
+		controlIngress, err := rt.buildGateway(sf)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "fak serve: control ingress: %v\n", err)
 			os.Exit(2)
 		}
-		defer pdHost.Close()
-		rt.srv.SetNativePDMetrics(pdHost.Cluster())
-	}
-	catalog, err := evaluateServeFeatures(sf, manifest, featureExplicit, os.Getenv, rt)
-	if err == nil && keepAwakeReleaser != nil {
-		for i := range catalog.Features {
-			if catalog.Features[i].Feature == gateway.FeatureKeepAwake {
-				catalog.Features[i].State = gateway.FeatureConfiguredActive
-				catalog.Features[i].Description = "Process-lifetime OS keep-awake lock acquired."
+		if controlIngress != nil {
+			defer func() {
+				if err := controlIngress.Close(); err != nil {
+					fmt.Fprintf(os.Stderr, "fak serve: close control ingress: %v\n", err)
+				}
+			}()
+		}
+		if err := configureServeTopologyShadow(rt.srv, sf.topologyShadowInput); err != nil {
+			fmt.Fprintf(os.Stderr, "fak serve: topology shadow: %v\n", err)
+			os.Exit(2)
+		}
+		rt.wireGateway(sf)
+		// Role runtime wiring (#28) runs after wireGateway so rt.srv exists for the
+		// per-role /metrics splice, and before the feature catalog so the role split
+		// is observable from the first served turn.
+		if resolvedPDRole != "" {
+			pdHost, pdHostErr := newServePDRoleHost(resolvedPDRole, rt.inKernelModel, servePDRoleDefaultDecodeWorkers)
+			if pdHostErr != nil {
+				fmt.Fprintf(os.Stderr, "fak serve: %v\n", pdHostErr)
+				os.Exit(2)
+			}
+			defer pdHost.Close()
+			rt.srv.SetNativePDMetrics(pdHost.Cluster())
+		}
+		catalog, err := evaluateServeFeatures(sf, manifest, featureExplicit, os.Getenv, rt)
+		if err == nil && keepAwakeReleaser != nil {
+			for i := range catalog.Features {
+				if catalog.Features[i].Feature == gateway.FeatureKeepAwake {
+					catalog.Features[i].State = gateway.FeatureConfiguredActive
+					catalog.Features[i].Description = "Process-lifetime OS keep-awake lock acquired."
+				}
 			}
 		}
-	}
-	if err == nil {
-		err = rt.srv.SetFeatureCatalog(catalog)
-	}
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "fak serve: feature catalog unavailable: %v\n", err)
-	}
-	if err := writeServeLaunchEvidence(sf, rt); err != nil {
-		fmt.Fprintf(os.Stderr, "fak serve: launch evidence: %v\n", err)
-		os.Exit(2)
+		if err == nil {
+			err = rt.srv.SetFeatureCatalog(catalog)
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "fak serve: feature catalog unavailable: %v\n", err)
+		}
+		if err := writeServeLaunchEvidence(sf, rt); err != nil {
+			fmt.Fprintf(os.Stderr, "fak serve: launch evidence: %v\n", err)
+			os.Exit(2)
+		}
 	}
 	rt.addStartupMessage(serveDurabilityStartupMessage(durability))
 	exitCode = rt.run(sf)

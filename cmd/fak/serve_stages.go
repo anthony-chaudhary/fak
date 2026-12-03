@@ -15,6 +15,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -83,6 +84,10 @@ type serveRuntime struct {
 	epRole                epDecodeRole
 	epCoord               *fakmodel.EPDecodeCoordinator
 	inKernelTok           *tokenizer.Tokenizer
+	preloadedInk2Tok      *tokenizer.Tokenizer
+	standbyWaitAndLoad    func() error
+	standbyConn           net.Conn
+	standbyRestoreStart   time.Time
 	warmDiskModelIdentity string
 	// inkling2Planner serves an inkling2_loop GGUF, which has no *fakmodel.Model.
 	inkling2Planner agent.Planner
@@ -977,6 +982,30 @@ func (rt *serveRuntime) run(sf *serveFlags) int {
 		}()
 	}
 	defer startServePprof(os.Getenv, os.Stderr)()
+	if rt.standbyWaitAndLoad != nil {
+		ln, err := net.Listen("tcp", *sf.addr)
+		if err != nil {
+			must(err)
+		}
+		serveErrCh := make(chan error, 1)
+		go func() {
+			serveErrCh <- rt.srv.Serve(ctx, ln)
+		}()
+		if err := rt.standbyWaitAndLoad(); err != nil {
+			must(err)
+		}
+		rt.standbyWaitAndLoad = nil
+		if rt.standbyConn != nil {
+			fmt.Fprintf(rt.standbyConn, "ready %.3f\n", time.Since(rt.standbyRestoreStart).Seconds()*1000)
+			rt.standbyConn.Close()
+			rt.standbyConn = nil
+		}
+		if err := <-serveErrCh; err != nil && !errors.Is(err, http.ErrServerClosed) {
+			must(err)
+		}
+		persistServeExitObservations("http")
+		return serveExitCode(ctx, os.Stderr)
+	}
 	if err := rt.srv.ListenAndServe(ctx, *sf.addr); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		must(err)
 	}

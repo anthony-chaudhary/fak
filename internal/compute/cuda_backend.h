@@ -1239,6 +1239,16 @@ void fcuda_session_flash_attention_f32(fcuda_session_t *s, const float *dQ, cons
 void fcuda_session_kv_write(fcuda_session_t *s, float *dstBase, const float *src, int offset, int n);
 int fcuda_session_argmax_f32(fcuda_session_t *s, const float *dLogits, int n);
 
+int fcuda_vmm_available(void);
+size_t fcuda_vmm_granularity(void);
+int fcuda_vmm_slab_create(size_t bytes, void **base_ptr, int *export_fd);
+int fcuda_vmm_slab_import(int export_fd, size_t bytes, void **base_ptr);
+int fcuda_vmm_slab_release(void *base_ptr, size_t bytes);
+int fcuda_vmm_h2d_copy(void *dst_device, const void *src_host, size_t bytes);
+int fcuda_slab_pinned_alloc(size_t bytes, void **host_ptr);
+void fcuda_slab_pinned_free(void *host_ptr);
+int fcuda_slab_h2d_multistream(void *dst_slab, const void *pinned_host_slab, size_t bytes, int num_streams);
+
 #ifdef __cplusplus
 }
 #endif

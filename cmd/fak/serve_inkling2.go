@@ -1073,17 +1073,21 @@ func resolveServeInkling2ContextFlags(sf *serveFlags, lookup func(string) (strin
 // On Apple Silicon the native Metal target holds the one resident model.
 func (rt *serveRuntime) loadInkling2LoopModel(sf *serveFlags) bool {
 	path := *sf.ggufPath
-	if !serveIsInkling2GGUF(path) {
-		return false
-	}
-	if err := fakmodel.RefuseInkling2LoopBackend(serveInkling2LoopBackendName(rt.chatBackend, rt.useMetal)); err != nil {
-		fmt.Fprintln(os.Stderr, "fak serve:", err)
-		os.Exit(2)
-	}
-	metal, _, err := serveInkling2MetalPathOf(path, rt.chatBackend, rt.useMetal)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(2)
+	var metal bool
+	var err error
+	if rt.preloadedInk2Tok == nil {
+		if !serveIsInkling2GGUF(path) {
+			return false
+		}
+		if err = fakmodel.RefuseInkling2LoopBackend(serveInkling2LoopBackendName(rt.chatBackend, rt.useMetal)); err != nil {
+			fmt.Fprintln(os.Stderr, "fak serve:", err)
+			os.Exit(2)
+		}
+		metal, _, err = serveInkling2MetalPathOf(path, rt.chatBackend, rt.useMetal)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
 	}
 	requestedCtx, fitAuto, envLookup := resolveServeInkling2ContextFlags(sf, os.LookupEnv)
 	contextTokens := ggufload.Inkling2LoopResidentContext
@@ -1127,12 +1131,28 @@ func (rt *serveRuntime) loadInkling2LoopModel(sf *serveFlags) bool {
 		}
 		placement = inkling2ServeResidentPlacement(m.Arch, m.HP.Layers, m.HP.Hidden, m.HP.Passes, sz)
 	default:
-		l, err := loadServeInkling2(path, rt.chatBackend, os.Stderr)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "fak serve: inkling2 load:", err)
-			os.Exit(2)
+		var (
+			m         *ggufload.Inkling2LoopModel
+			placement string
+		)
+		if keeperSock := strings.TrimSpace(os.Getenv("FAK_WEIGHT_KEEPER_SOCK")); keeperSock != "" && rt.chatBackend != nil && rt.chatBackend.Name() == "cuda" {
+			km, _, kerr := loadInkling2FromWeightKeeper(keeperSock, path, rt.chatBackend)
+			if kerr == nil {
+				m = km
+				placement = "inkling2 placement: vmm-slab attach from weight-keeper"
+			} else {
+				fmt.Fprintf(os.Stderr, "fak serve: weight-keeper attach failed (%v), falling back to standard load\n", kerr)
+			}
 		}
-		m := l.Model
+		if m == nil {
+			l, err := loadServeInkling2(path, rt.chatBackend, os.Stderr)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "fak serve: inkling2 load:", err)
+				os.Exit(2)
+			}
+			m = l.Model
+			placement = l.Placement
+		}
 		served := *sf.model
 		if served == "mock" || served == "" {
 			served = serveInkling2LoopDefaultModelID
@@ -1169,7 +1189,7 @@ func (rt *serveRuntime) loadInkling2LoopModel(sf *serveFlags) bool {
 			return errors.Join(cerr, m.Close())
 		}
 		placement = fmt.Sprintf("%s looped forward on %s: layers=%d hidden=%d passes=%d; %s; envelope(max_ctx=%d kv_dtype=%s default_chunk=%d min_chunk=%d target_concurrency=%d long_ctx_c1_threshold=%d)",
-			m.Arch, rt.chatBackend.Name(), m.HP.Layers, m.HP.Hidden, m.HP.Passes, l.Placement,
+			m.Arch, rt.chatBackend.Name(), m.HP.Layers, m.HP.Hidden, m.HP.Passes, placement,
 			env.MaxCtx, env.KVDtype, env.DefaultChunk, env.MinChunk, env.TargetConcurrency, env.LongCtxC1Threshold)
 	}
 	loadDur := time.Since(tLoad)
@@ -1181,7 +1201,10 @@ func (rt *serveRuntime) loadInkling2LoopModel(sf *serveFlags) bool {
 		return closeErr
 	}
 	// only the first split shard carries the tokenizer
-	tok, ok := resolveServeTokenizer(*sf.tokPath, serveInkling2ShardSet(path)[0], rt.addStartupMessage)
+	tok, ok := rt.preloadedInk2Tok, rt.preloadedInk2Tok != nil
+	if !ok {
+		tok, ok = resolveServeTokenizer(*sf.tokPath, serveInkling2ShardSet(path)[0], rt.addStartupMessage)
+	}
 	if !ok {
 		_ = closeModel()
 		fmt.Fprintln(os.Stderr, "fak serve: inkling2_loop needs the GGUF's embedded tokenizer or --tokenizer")
