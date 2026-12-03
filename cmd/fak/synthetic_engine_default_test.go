@@ -168,8 +168,8 @@ func TestDefaultSyscallEngineAvoidsSyntheticGeneratedTokens(t *testing.T) {
 	if strings.Contains(string(payload), "generated_tokens") {
 		t.Fatalf("default result contains synthetic generated_tokens: %s", payload)
 	}
-	if res.Meta["engine"] != "mock" {
-		t.Fatalf("default result engine = %q, want mock", res.Meta["engine"])
+	if res.Meta["engine"] != engine.EchoEngineID {
+		t.Fatalf("default result engine = %q, want %q", res.Meta["engine"], engine.EchoEngineID)
 	}
 }
 

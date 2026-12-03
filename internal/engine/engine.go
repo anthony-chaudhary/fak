@@ -65,7 +65,7 @@ func (m *Mock) Complete(ctx context.Context, c *abi.ToolCall) (*abi.Result, erro
 		Payload: ref,
 		Status:  abi.StatusOK,
 		Meta: map[string]string{
-			"engine":        "mock",
+			"engine":        EchoEngineID,
 			"input_tokens":  itoa(u.InputTokens),
 			"output_tokens": itoa(u.OutputTokens),
 		},
@@ -235,9 +235,20 @@ func itoa(n int) string {
 // OpenAI-compatible client is internal/agent's HTTPPlanner, not this package.
 var MockEngine = &Mock{}
 
+// EchoEngineID is the canonical id of the deterministic tool-dispatch echo driver.
+// MockEngineAlias is the deprecated legacy id, kept as a compatibility alias until
+// the migration window closes (parent #11081); it is not a canonical identity.
+const (
+	EchoEngineID    = "echo"
+	MockEngineAlias = "mock"
+)
+
 func init() {
 	RegisterResidencyGate()
-	abi.RegisterEngine("mock", MockEngine)
+	abi.RegisterEngine(EchoEngineID, MockEngine)
+	// Deprecated compatibility alias: explicit legacy configs naming "mock" still
+	// resolve to the same driver; results always report EchoEngineID.
+	abi.RegisterEngine(MockEngineAlias, MockEngine)
 	abi.RegisterCapability("engine.route")
 	abi.RegisterCapability("engine.residency")
 	abi.RegisterCapability("engine.openai")

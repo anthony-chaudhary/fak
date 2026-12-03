@@ -59,8 +59,8 @@ func TestMockCompleteStatusAndUsage(t *testing.T) {
 	if res.Status != abi.StatusOK {
 		t.Fatalf("Mock status = %v, want StatusOK", res.Status)
 	}
-	if res.Meta["engine"] != "mock" {
-		t.Fatalf("Mock engine meta = %q, want mock", res.Meta["engine"])
+	if res.Meta["engine"] != engine.EchoEngineID {
+		t.Fatalf("Mock engine meta = %q, want %s", res.Meta["engine"], engine.EchoEngineID)
 	}
 	in, err := strconv.Atoi(res.Meta["input_tokens"])
 	if err != nil {
@@ -77,6 +77,26 @@ func TestMockCompleteStatusAndUsage(t *testing.T) {
 	body := resolvePayload(t, ctx, res.Payload)
 	if !strings.Contains(string(body), "search") {
 		t.Fatalf("mock payload missing tool name: %s", body)
+	}
+}
+
+// TestEchoEngineCompatibilityAlias: the canonical "echo" id and the deprecated
+// "mock" alias resolve to the same driver, and results report canonical echo.
+func TestEchoEngineCompatibilityAlias(t *testing.T) {
+	canon := abi.Engine(engine.EchoEngineID)
+	legacy := abi.Engine(engine.MockEngineAlias)
+	if canon == nil || legacy == nil {
+		t.Fatalf("registry missing engine: echo=%v mock=%v", canon, legacy)
+	}
+	if canon != legacy {
+		t.Fatalf("alias %q does not resolve to the %q driver", engine.MockEngineAlias, engine.EchoEngineID)
+	}
+	res, err := legacy.Complete(context.Background(), inlineCall("search", `{}`))
+	if err != nil {
+		t.Fatalf("Complete via alias: %v", err)
+	}
+	if res.Meta["engine"] != "echo" {
+		t.Fatalf("meta engine via alias = %q, want echo", res.Meta["engine"])
 	}
 }
 

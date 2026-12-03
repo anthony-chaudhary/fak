@@ -2964,6 +2964,7 @@ var engineDriverRole = map[string]map[string]string{
 	},
 	"batcher":    {"engine": "the continuous-batching lifecycle driver wrapping ContinuousBatcher (mini-sglang port)"},
 	"dynamo":     {"engine": "the Dynamo EngineDriver adapter for ridden P/D serving pools"},
+	"echo":       {"engine": "the canonical deterministic tool-dispatch echo driver (compatibility alias: mock)"},
 	"inkernel":   {"modelengine": "the in-kernel Go model-fusion engine (dogfood default)"},
 	"fakread":    {"agent": "the read-only engine for fak_read gateway calls"},
 	"llm-d":      {"engine": "the llm-d EngineDriver adapter for ridden Kubernetes P/D serving pools"},
