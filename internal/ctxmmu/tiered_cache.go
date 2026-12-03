@@ -147,6 +147,7 @@ type PromptEntry struct {
 	LastAccess  time.Time    `json:"last_access"`
 	AccessCount int64        `json:"access_count"`
 	node        *TrieNode    `json:"-"`
+	anchors     []int        `json:"-"` // lengths of resident strict-prefix entries (reusable-depth ladder)
 }
 
 // Len returns the number of tokens in the prompt entry.
@@ -186,6 +187,13 @@ type TieredCacheConfig struct {
 	HiCache                HiCacheTierOptions `json:"hicache,omitempty"`
 	DiskStore              *blobfs.Store      `json:"-"`
 	EnableTransferChecksum bool               `json:"enable_transfer_checksum,omitempty"`
+
+	// LadderRetainDepth > 0 makes pressure sheds keep each lineage's deepest N rungs
+	// before interior rungs. 0 = flat whole-entry role-then-LRU eviction.
+	LadderRetainDepth int `json:"ladder_retain_depth,omitempty"`
+	// MinSlotTokens > 0 refuses a shorter prompt when the cache is full and every
+	// resident entry is at least 4x longer. 0 = no guard.
+	MinSlotTokens int `json:"min_slot_tokens,omitempty"`
 }
 
 // TieredCacheSpillStats reports single-node NVMe spillover and integrity metrics
@@ -413,7 +421,9 @@ func (c *TieredPromptCache) shouldEvict(additionalTokens int, additionalBytes in
 func (c *TieredPromptCache) evictOne() bool {
 	var targetID string
 
-	if len(c.assistantLRU) > 0 {
+	if id := c.ladderVictimLocked(); id != "" {
+		targetID = id
+	} else if len(c.assistantLRU) > 0 {
 		targetID = c.assistantLRU[0]
 	} else if len(c.userLRU) > 0 {
 		targetID = c.userLRU[0]
@@ -518,6 +528,10 @@ func (c *TieredPromptCache) PutWithID(id string, role PromptRole, tokens []int, 
 		id = fmt.Sprintf("prompt-%d", c.nextID)
 	}
 
+	if c.shortPromptRejectedLocked(tokenCount, byteSize) {
+		return nil, ErrShortPromptRejected
+	}
+
 	// Evict entries under pressure prior to insertion
 	c.evictUnderPressure(tokenCount, byteSize)
 
@@ -539,6 +553,7 @@ func (c *TieredPromptCache) PutWithID(id string, role PromptRole, tokens []int, 
 		AccessCount: 1,
 	}
 
+	entry.anchors = c.ladderAnchorsLocked(entry.Tokens)
 	c.entries[id] = entry
 	c.trie.Insert(entry.Tokens, entry)
 	c.totalTokens += tokenCount
