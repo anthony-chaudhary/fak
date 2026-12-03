@@ -87,7 +87,7 @@ var (
 	reHardcodedSurface   = regexp.MustCompile(`"((?:cmd|internal|pkg|tools|docs)/[A-Za-z0-9_.\-/]+\.[a-z0-9]+)"`)
 	reScoreDefault100    = regexp.MustCompile(`\b(?:score\s*:=\s*100(?:\.0)?|rate\s*:=\s*1\.0)\b`)
 	reVacuousDenomGuard  = regexp.MustCompile(`\b(?:if\s+denom\s*<\s*1\s*\{\s*denom\s*=\s*1|max1\()`)
-	reZeroReturn100      = regexp.MustCompile(`(?s)if\s+(?:!found|total\s*==\s*0|folds\s*==\s*0|totalTools\s*==\s*0)\s*\{[^}]*\b100(?:\.0)?\b`)
+	reZeroReturn100      = regexp.MustCompile(`(?s)if\s+(?:!found|total\s*(?:==\s*0|<=\s*0|<\s*1)|denom\s*(?:==\s*0|<=\s*0|<\s*1)|folds\s*==\s*0|totalTools\s*==\s*0)\s*\{[^}]*\b100(?:\.0)?\b`)
 	reFuncHeader         = regexp.MustCompile(`(?m)^func\s+(?:\([^)]*\)\s*)?(\w+)\s*\(`)
 	reDefaultDenyMention = regexp.MustCompile(`(?i)\b(?:default[- ]den(?:y|ied)|deny[- ]by[- ]default)\b`)
 )

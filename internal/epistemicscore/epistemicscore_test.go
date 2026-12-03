@@ -245,3 +245,42 @@ func TestLiveTreeProducesValidEnvelope(t *testing.T) {
 	}
 	t.Logf("live tree epistemic_debt=%v verdict=%s kpis=%d", p.Corpus[DebtKey], p.Verdict, len(p.KPIs))
 }
+
+func TestNonzeroCoverageZeroDenomBan(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+	}{
+		{
+			name: "total_eq_zero_returns_100",
+			src:  "package badscore\nfunc kpiZeroTotal(total int) float64 {\n\tif total == 0 {\n\t\treturn 100.0\n\t}\n\treturn 50.0\n}\n",
+		},
+		{
+			name: "denom_lt_one_returns_100",
+			src:  "package badscore\nfunc kpiZeroDenom(denom int) float64 {\n\tif denom < 1 {\n\t\treturn 100.0\n\t}\n\treturn 50.0\n}\n",
+		},
+		{
+			name: "denom_le_zero_returns_kpi_100",
+			src:  "package badscore\nimport \"github.com/anthony-chaudhary/fak/pkg/scorecard\"\nfunc kpiZeroDenomKPI(denom int) scorecard.KPI {\n\tif denom <= 0 {\n\t\treturn scorecard.KPI{Key: \"k\", Score: 100.0}\n\t}\n\treturn scorecard.KPI{Key: \"k\", Score: 50.0}\n}\n",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := cleanEpistemicFixture(t)
+			writeFixtureFile(t, root, "internal/badscore/badscore.go", tc.src)
+			p := Build(root)
+			if p.OK {
+				t.Fatalf("expected epistemic_debt > 0 for %s", tc.name)
+			}
+			k := kpiByKey(t, p, "scorecard_nonzero_coverage")
+			if len(k.Defects) == 0 {
+				t.Fatalf("expected scorecard_nonzero_coverage defects for %s, got none", tc.name)
+			}
+			joined := strings.Join(k.Defects, "\n")
+			if !strings.Contains(joined, "0/0 vacuous green") {
+				t.Errorf("expected vacuous green defect, got %q", joined)
+			}
+		})
+	}
+}
