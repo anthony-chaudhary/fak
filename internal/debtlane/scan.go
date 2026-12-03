@@ -105,6 +105,8 @@ func Scan(opts Options) (Report, error) {
 
 	var allLanes []DebtLane
 	var cpMap CriticalPathMap
+	var fakRoot, privRoot string
+	var expandedFindings []FindingProvenance
 	if len(opts.Facts) > 0 {
 		allLanes = make([]DebtLane, len(opts.Facts))
 		copy(allLanes, opts.Facts)
@@ -122,20 +124,39 @@ func Scan(opts Options) (Report, error) {
 			}
 		}
 	} else if targetRepo == "both" {
-		privRoot := resolvePrivateRoot(absRoot, opts.PrivateRoot)
+		fakRoot = absRoot
+		privRoot = resolvePrivateRoot(absRoot, opts.PrivateRoot)
+		if filepath.Base(absRoot) == "fak-private" && opts.PrivateRoot == "" {
+			privRoot = absRoot
+			fakRoot = resolveFakRoot(privRoot, "")
+		}
+		if fakRoot == "" {
+			return Report{}, fmt.Errorf("fak repository not found: specify workspace root or set FAK_ROOT")
+		}
 		if privRoot == "" {
 			return Report{}, fmt.Errorf("fak-private repository not found: specify private root or set FAK_PRIVATE_ROOT")
 		}
-		fakLanes, err := discoverLanesFromDisk(absRoot, privRoot)
+		fakLanes, err := discoverLanesFromDisk(fakRoot, privRoot)
 		if err != nil {
 			return Report{}, fmt.Errorf("scan fak: %w", err)
+		}
+		if opts.ExpandedBreadth {
+			fakExtra, fakFindings := discoverExpandedSurfaces(fakRoot)
+			expandedFindings = append(expandedFindings, fakFindings...)
+			fakLanes = append(fakLanes, fakExtra...)
 		}
 		for i := range fakLanes {
 			fakLanes[i].Repo = "fak"
 		}
-		privLanes, err := discoverLanesFromDisk(privRoot, absRoot)
+
+		privLanes, err := discoverLanesFromDisk(privRoot, fakRoot)
 		if err != nil {
 			return Report{}, fmt.Errorf("scan fak-private: %w", err)
+		}
+		if opts.ExpandedBreadth && filepath.Clean(privRoot) != filepath.Clean(fakRoot) {
+			privExtra, privFindings := discoverExpandedSurfaces(privRoot)
+			expandedFindings = append(expandedFindings, privFindings...)
+			privLanes = append(privLanes, privExtra...)
 		}
 		for i := range privLanes {
 			privLanes[i].Repo = "fak-private"
@@ -167,40 +188,45 @@ func Scan(opts Options) (Report, error) {
 
 		allLanes = append(fakLanes, privLanes...)
 	} else if targetRepo == "fak-private" {
-		privRoot := absRoot
+		privRoot = absRoot
 		if filepath.Base(absRoot) != "fak-private" {
 			privRoot = resolvePrivateRoot(absRoot, opts.PrivateRoot)
 			if privRoot == "" {
 				return Report{}, fmt.Errorf("fak-private repository not found: specify private root or set FAK_PRIVATE_ROOT")
 			}
 		}
-		fakRoot := resolveFakRoot(privRoot, "")
+		fakRoot = resolveFakRoot(privRoot, "")
 		allLanes, err = discoverLanesFromDisk(privRoot, fakRoot)
 		if err != nil {
 			return Report{}, err
+		}
+		if opts.ExpandedBreadth {
+			var extra []DebtLane
+			extra, expandedFindings = discoverExpandedSurfaces(privRoot)
+			allLanes = append(allLanes, extra...)
 		}
 		for i := range allLanes {
 			allLanes[i].Repo = "fak-private"
 		}
 		absRoot = privRoot
 	} else {
-		privRoot := resolvePrivateRoot(absRoot, opts.PrivateRoot)
+		fakRoot = absRoot
+		privRoot = resolvePrivateRoot(absRoot, opts.PrivateRoot)
 		allLanes, err = discoverLanesFromDisk(absRoot, privRoot)
 		if err != nil {
 			return Report{}, err
 		}
-		for i := range allLanes {
-			allLanes[i].Repo = "fak"
+		if opts.ExpandedBreadth {
+			var extra []DebtLane
+			extra, expandedFindings = discoverExpandedSurfaces(absRoot)
+			allLanes = append(allLanes, extra...)
 		}
-	}
-
-	var expandedFindings []FindingProvenance
-	if opts.ExpandedBreadth && len(opts.Facts) == 0 {
-		var extra []DebtLane
-		extra, expandedFindings = discoverExpandedSurfaces(absRoot)
-		for i := range extra {
-			extra[i].Repo = targetRepo
-			allLanes = append(allLanes, extra[i])
+		owningRepo := targetRepo
+		if owningRepo == "" {
+			owningRepo = inferRepoFromRoot(absRoot)
+		}
+		for i := range allLanes {
+			allLanes[i].Repo = owningRepo
 		}
 	}
 
@@ -304,7 +330,10 @@ func Scan(opts Options) (Report, error) {
 		if hotspots[i].MaturityGap != hotspots[j].MaturityGap {
 			return hotspots[i].MaturityGap > hotspots[j].MaturityGap
 		}
-		return hotspots[i].Lane < hotspots[j].Lane
+		if hotspots[i].Lane != hotspots[j].Lane {
+			return hotspots[i].Lane < hotspots[j].Lane
+		}
+		return hotspots[i].Repo < hotspots[j].Repo
 	})
 
 	topN := opts.TopN
@@ -372,13 +401,19 @@ func Scan(opts Options) (Report, error) {
 	scannedFiles := 0
 	for i := range allLanes {
 		unitDir := ""
+		laneRoot := absRoot
+		if allLanes[i].Repo == "fak-private" && privRoot != "" {
+			laneRoot = privRoot
+		} else if allLanes[i].Repo == "fak" && fakRoot != "" {
+			laneRoot = fakRoot
+		}
 		if len(opts.Facts) == 0 {
-			unitDir = filepath.Join(absRoot, allLanes[i].UnitOfWork)
+			unitDir = filepath.Join(laneRoot, allLanes[i].UnitOfWork)
 		}
 		if unitDir != "" {
 			_ = filepath.WalkDir(unitDir, func(p string, d fs.DirEntry, err error) error {
 				if err != nil {
-					rel, _ := filepath.Rel(absRoot, p)
+					rel, _ := filepath.Rel(laneRoot, p)
 					allFindings = append(allFindings, FindingProvenance{
 						Dimension: string(DimCoverageDebt),
 						Surface:   string(classifySurface(allLanes[i].UnitOfWork)),
@@ -391,7 +426,7 @@ func Scan(opts Options) (Report, error) {
 				}
 				if !d.IsDir() {
 					if _, readErr := os.ReadFile(p); readErr != nil {
-						rel, _ := filepath.Rel(absRoot, p)
+						rel, _ := filepath.Rel(laneRoot, p)
 						allFindings = append(allFindings, FindingProvenance{
 							Dimension: string(DimCoverageDebt),
 							Surface:   string(classifySurface(allLanes[i].UnitOfWork)),
@@ -1833,267 +1868,6 @@ func inspectGoPackageEvidence(lane *DebtLane, unitDir string, surfaces ...Surfac
 		}
 	}
 	return findings
-}
-
-func isStandardSurfaceRoot(name string) bool {
-	return name == "internal" || name == "pkg" || name == "platform" || name == "cmd" ||
-		name == "tools" || name == ".claude" || name == ".agents" || name == ".github" ||
-		name == "examples" || name == "docs"
-}
-
-// isSourceBearingRoot reports whether a directory tree contains at least one
-// first-party source file. Unrecognized roots that hold only data (notes, JSON
-// dumps, logs) are not units-of-work and must not be charged an unsupported-root
-// debt lane.
-func isSourceBearingRoot(dir string) bool {
-	sourceExts := map[string]bool{
-		".go": true, ".py": true, ".sh": true, ".ps1": true, ".ts": true,
-		".tsx": true, ".js": true, ".jsx": true, ".rs": true, ".c": true,
-		".h": true, ".cc": true, ".cpp": true, ".java": true, ".rb": true,
-	}
-	found := false
-	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil || found {
-			return nil
-		}
-		if d.IsDir() {
-			if path != dir && shouldSkipDir(d.Name()) {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if sourceExts[strings.ToLower(filepath.Ext(d.Name()))] {
-			found = true
-		}
-		return nil
-	})
-	return found
-}
-
-func discoverExpandedSurfaces(root string) ([]DebtLane, []FindingProvenance) {
-	var extra []DebtLane
-	var allFindings []FindingProvenance
-
-	// 1. cmd/
-	cmdDir := filepath.Join(root, "cmd")
-	if entries, err := os.ReadDir(cmdDir); err == nil {
-		for _, e := range entries {
-			if !e.IsDir() || shouldSkipDir(e.Name()) {
-				continue
-			}
-			unitPath := filepath.Join("cmd", e.Name())
-			absDir := filepath.Join(cmdDir, e.Name())
-			if dirContainsGoFiles(absDir) {
-				ev, findings := inspectCmdEvidence(absDir, unitPath, "cmd_"+e.Name())
-				allFindings = append(allFindings, findings...)
-				score, rung := EvaluateMaturityCurve(ev)
-				bounds := DefaultBoundsAndLimits(CriticalityEnabling)
-				lane := DebtLane{
-					Lane:           "cmd_" + e.Name(),
-					UnitOfWork:     unitPath,
-					Criticality:    CriticalityEnabling,
-					Weight:         2.0,
-					Maturity:       score,
-					MaturityRung:   rung,
-					TargetMaturity: bounds.TargetCeiling,
-					Evidence:       ev,
-					Bounds:         bounds,
-				}
-				lane.MaturityGap = math.Max(0, lane.TargetMaturity-lane.Maturity)
-				lane.DebtPrincipal, lane.CarryingCost, lane.TotalDebt = CalculateDebt(lane.Maturity, lane.TargetMaturity, lane.Weight, lane.Interest, lane.Bounds)
-				lane.Health = EvaluateLaneHealth(lane)
-				extra = append(extra, lane)
-			}
-		}
-	}
-
-	// 2. tools/
-	toolsDir := filepath.Join(root, "tools")
-	if info, err := os.Stat(toolsDir); err == nil && info.IsDir() {
-		ev, findings := inspectToolEvidence(toolsDir, "tools", "tools")
-		if ev.HasCode || len(findings) > 0 {
-			allFindings = append(allFindings, findings...)
-			score, rung := EvaluateMaturityCurve(ev)
-			bounds := DefaultBoundsAndLimits(CriticalityStewardship)
-			lane := DebtLane{
-				Lane:           "tools",
-				UnitOfWork:     "tools",
-				Criticality:    CriticalityStewardship,
-				Weight:         1.5,
-				Maturity:       score,
-				MaturityRung:   rung,
-				TargetMaturity: bounds.TargetCeiling,
-				Evidence:       ev,
-				Bounds:         bounds,
-			}
-			lane.MaturityGap = math.Max(0, lane.TargetMaturity-lane.Maturity)
-			lane.DebtPrincipal, lane.CarryingCost, lane.TotalDebt = CalculateDebt(lane.Maturity, lane.TargetMaturity, lane.Weight, lane.Interest, lane.Bounds)
-			lane.Health = EvaluateLaneHealth(lane)
-			extra = append(extra, lane)
-		}
-	}
-
-	// 3. skills/ (.claude/skills and .agents/skills)
-	seenSkills := make(map[string]bool)
-	for _, skillsRel := range []string{filepath.Join(".claude", "skills"), filepath.Join(".agents", "skills")} {
-		skillsDir := filepath.Join(root, skillsRel)
-		entries, err := os.ReadDir(skillsDir)
-		if err != nil {
-			continue
-		}
-		for _, e := range entries {
-			if !e.IsDir() || shouldSkipDir(e.Name()) {
-				continue
-			}
-			skillDir := filepath.Join(skillsDir, e.Name())
-			unitPath := filepath.Join(skillsRel, e.Name())
-			laneName := "skill_" + e.Name()
-			if seenSkills[laneName] {
-				laneName = "skill_" + strings.ReplaceAll(skillsRel, string(filepath.Separator), "_") + "_" + e.Name()
-			}
-			seenSkills[laneName] = true
-
-			ev, findings := inspectSkillEvidence(skillDir, unitPath, laneName)
-			if ev.Generated {
-				continue
-			}
-			allFindings = append(allFindings, findings...)
-			score, rung := EvaluateMaturityCurve(ev)
-			bounds := DefaultBoundsAndLimits(CriticalityStewardship)
-			lane := DebtLane{
-				Lane:           laneName,
-				UnitOfWork:     unitPath,
-				Criticality:    CriticalityStewardship,
-				Weight:         1.5,
-				Maturity:       score,
-				MaturityRung:   rung,
-				TargetMaturity: bounds.TargetCeiling,
-				Evidence:       ev,
-				Bounds:         bounds,
-			}
-			lane.MaturityGap = math.Max(0, lane.TargetMaturity-lane.Maturity)
-			lane.DebtPrincipal, lane.CarryingCost, lane.TotalDebt = CalculateDebt(lane.Maturity, lane.TargetMaturity, lane.Weight, lane.Interest, lane.Bounds)
-			lane.Health = EvaluateLaneHealth(lane)
-			extra = append(extra, lane)
-		}
-	}
-
-	// 4. workflows/ (.github/workflows)
-	wfDir := filepath.Join(root, ".github", "workflows")
-	if info, err := os.Stat(wfDir); err == nil && info.IsDir() {
-		ev, findings := inspectWorkflowEvidence(wfDir, filepath.Join(".github", "workflows"), "workflows")
-		if ev.HasCode || len(findings) > 0 {
-			allFindings = append(allFindings, findings...)
-			score, rung := EvaluateMaturityCurve(ev)
-			bounds := DefaultBoundsAndLimits(CriticalityStewardship)
-			lane := DebtLane{
-				Lane:           "workflows",
-				UnitOfWork:     filepath.Join(".github", "workflows"),
-				Criticality:    CriticalityStewardship,
-				Weight:         1.5,
-				Maturity:       score,
-				MaturityRung:   rung,
-				TargetMaturity: bounds.TargetCeiling,
-				Evidence:       ev,
-				Bounds:         bounds,
-			}
-			lane.MaturityGap = math.Max(0, lane.TargetMaturity-lane.Maturity)
-			lane.DebtPrincipal, lane.CarryingCost, lane.TotalDebt = CalculateDebt(lane.Maturity, lane.TargetMaturity, lane.Weight, lane.Interest, lane.Bounds)
-			lane.Health = EvaluateLaneHealth(lane)
-			extra = append(extra, lane)
-		}
-	}
-
-	// 5. examples/
-	exDir := filepath.Join(root, "examples")
-	if info, err := os.Stat(exDir); err == nil && info.IsDir() {
-		ev, findings := inspectExampleEvidence(exDir, "examples", "examples")
-		if ev.HasCode || len(findings) > 0 {
-			allFindings = append(allFindings, findings...)
-			score, rung := EvaluateMaturityCurve(ev)
-			bounds := DefaultBoundsAndLimits(CriticalityPeripheral)
-			lane := DebtLane{
-				Lane:           "examples",
-				UnitOfWork:     "examples",
-				Criticality:    CriticalityPeripheral,
-				Weight:         1.0,
-				Maturity:       score,
-				MaturityRung:   rung,
-				TargetMaturity: bounds.TargetCeiling,
-				Evidence:       ev,
-				Bounds:         bounds,
-			}
-			lane.MaturityGap = math.Max(0, lane.TargetMaturity-lane.Maturity)
-			lane.DebtPrincipal, lane.CarryingCost, lane.TotalDebt = CalculateDebt(lane.Maturity, lane.TargetMaturity, lane.Weight, lane.Interest, lane.Bounds)
-			lane.Health = EvaluateLaneHealth(lane)
-			extra = append(extra, lane)
-		}
-	}
-
-	// 6. docs/
-	docsDir := filepath.Join(root, "docs")
-	if info, err := os.Stat(docsDir); err == nil && info.IsDir() {
-		ev, findings := inspectDocEvidence(docsDir, "docs", "docs")
-		if ev.HasCode || len(findings) > 0 {
-			allFindings = append(allFindings, findings...)
-			score, rung := EvaluateMaturityCurve(ev)
-			bounds := DefaultBoundsAndLimits(CriticalityStewardship)
-			lane := DebtLane{
-				Lane:           "docs",
-				UnitOfWork:     "docs",
-				Criticality:    CriticalityStewardship,
-				Weight:         1.5,
-				Maturity:       score,
-				MaturityRung:   rung,
-				TargetMaturity: bounds.TargetCeiling,
-				Evidence:       ev,
-				Bounds:         bounds,
-			}
-			lane.MaturityGap = math.Max(0, lane.TargetMaturity-lane.Maturity)
-			lane.DebtPrincipal, lane.CarryingCost, lane.TotalDebt = CalculateDebt(lane.Maturity, lane.TargetMaturity, lane.Weight, lane.Interest, lane.Bounds)
-			lane.Health = EvaluateLaneHealth(lane)
-			extra = append(extra, lane)
-		}
-	}
-
-	// 7. Unsupported roots
-	if entries, err := os.ReadDir(root); err == nil {
-		for _, e := range entries {
-			if !e.IsDir() || shouldSkipDir(e.Name()) {
-				continue
-			}
-			name := e.Name()
-			if isStandardSurfaceRoot(name) {
-				continue
-			}
-			absDir := filepath.Join(root, name)
-			if !isSourceBearingRoot(absDir) {
-				continue
-			}
-			// Unsupported root found
-			unitPath := name
-			ev, findings := inspectUnsupportedRootEvidence(absDir, unitPath, name)
-			allFindings = append(allFindings, findings...)
-			bounds := DefaultBoundsAndLimits(CriticalityStewardship)
-			lane := DebtLane{
-				Lane:           name,
-				UnitOfWork:     unitPath,
-				Criticality:    CriticalityStewardship,
-				Weight:         1.5,
-				Maturity:       0.0,
-				MaturityRung:   "stub",
-				TargetMaturity: bounds.TargetCeiling,
-				Evidence:       ev,
-				Bounds:         bounds,
-			}
-			lane.MaturityGap = math.Max(0, lane.TargetMaturity-lane.Maturity)
-			lane.DebtPrincipal, lane.CarryingCost, lane.TotalDebt = CalculateDebt(lane.Maturity, lane.TargetMaturity, lane.Weight, lane.Interest, lane.Bounds)
-			lane.Health = EvaluateLaneHealth(lane)
-			extra = append(extra, lane)
-		}
-	}
-
-	return extra, allFindings
 }
 
 // AuditPerformanceProof evaluates whether a performance lane has fresh, fak-native, workload-bound,

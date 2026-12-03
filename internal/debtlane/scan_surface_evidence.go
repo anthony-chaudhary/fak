@@ -640,3 +640,203 @@ func inspectUnsupportedRootEvidence(dir, unitOfWork, laneName string) (Evidence,
 
 	return ev, findings
 }
+
+func inferRepoFromRoot(root string) string {
+	if filepath.Base(filepath.Clean(root)) == "fak-private" {
+		return "fak-private"
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "dos.toml")); err == nil {
+		for _, line := range strings.Split(string(data), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "#") {
+				continue
+			}
+			if idx := strings.Index(trimmed, "#"); idx >= 0 {
+				trimmed = strings.TrimSpace(trimmed[:idx])
+			}
+			if strings.HasPrefix(trimmed, "repository") && strings.Contains(trimmed, "=") {
+				parts := strings.SplitN(trimmed, "=", 2)
+				val := strings.Trim(strings.TrimSpace(parts[1]), `"' `)
+				if val == "fak-private" || val == "fak" {
+					return val
+				}
+			}
+		}
+	}
+	return "fak"
+}
+
+func isStandardSurfaceRoot(name string) bool {
+	return name == "internal" || name == "pkg" || name == "platform" || name == "cmd" ||
+		name == "tools" || name == ".claude" || name == ".agents" || name == ".github" ||
+		name == "examples" || name == "docs"
+}
+
+// isSourceBearingRoot reports whether a directory tree contains at least one
+// first-party source file. Unrecognized roots that hold only data (notes, JSON
+// dumps, logs) are not units-of-work and must not be charged an unsupported-root
+// debt lane.
+func isSourceBearingRoot(dir string) bool {
+	sourceExts := map[string]bool{
+		".go": true, ".py": true, ".sh": true, ".ps1": true, ".ts": true,
+		".tsx": true, ".js": true, ".jsx": true, ".rs": true, ".c": true,
+		".h": true, ".cc": true, ".cpp": true, ".java": true, ".rb": true,
+	}
+	found := false
+	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || found {
+			return nil
+		}
+		if d.IsDir() {
+			if path != dir && shouldSkipDir(d.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if sourceExts[strings.ToLower(filepath.Ext(d.Name()))] {
+			found = true
+		}
+		return nil
+	})
+	return found
+}
+
+func buildExpandedSurfaceLane(laneName, repoName, unitOfWork string, crit Criticality, weight, maturity float64, rung string, ev Evidence) DebtLane {
+	bounds := DefaultBoundsAndLimits(crit)
+	lane := DebtLane{
+		Lane:           laneName,
+		Repo:           repoName,
+		UnitOfWork:     unitOfWork,
+		Criticality:    crit,
+		Weight:         weight,
+		Maturity:       maturity,
+		MaturityRung:   rung,
+		TargetMaturity: bounds.TargetCeiling,
+		Evidence:       ev,
+		Bounds:         bounds,
+	}
+	recomputeLane(&lane)
+	return lane
+}
+
+func discoverExpandedSurfaces(root string) ([]DebtLane, []FindingProvenance) {
+	var extra []DebtLane
+	var allFindings []FindingProvenance
+	repoName := inferRepoFromRoot(root)
+
+	// 1. cmd/
+	cmdDir := filepath.Join(root, "cmd")
+	if entries, err := os.ReadDir(cmdDir); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() || shouldSkipDir(e.Name()) {
+				continue
+			}
+			unitPath := filepath.Join("cmd", e.Name())
+			absDir := filepath.Join(cmdDir, e.Name())
+			if dirContainsGoFiles(absDir) {
+				laneName := "cmd_" + e.Name()
+				ev, findings := inspectCmdEvidence(absDir, unitPath, laneName)
+				allFindings = append(allFindings, findings...)
+				score, rung := EvaluateMaturityCurve(ev)
+				extra = append(extra, buildExpandedSurfaceLane(laneName, repoName, unitPath, CriticalityEnabling, 2.0, score, rung, ev))
+			}
+		}
+	}
+
+	// 2. tools/
+	toolsDir := filepath.Join(root, "tools")
+	if info, err := os.Stat(toolsDir); err == nil && info.IsDir() {
+		ev, findings := inspectToolEvidence(toolsDir, "tools", "tools")
+		if ev.HasCode || len(findings) > 0 {
+			allFindings = append(allFindings, findings...)
+			score, rung := EvaluateMaturityCurve(ev)
+			extra = append(extra, buildExpandedSurfaceLane("tools", repoName, "tools", CriticalityStewardship, 1.5, score, rung, ev))
+		}
+	}
+
+	// 3. skills/ (.claude/skills and .agents/skills)
+	seenSkills := make(map[string]bool)
+	for _, skillsRel := range []string{filepath.Join(".claude", "skills"), filepath.Join(".agents", "skills")} {
+		skillsDir := filepath.Join(root, skillsRel)
+		entries, err := os.ReadDir(skillsDir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir() || shouldSkipDir(e.Name()) {
+				continue
+			}
+			skillDir := filepath.Join(skillsDir, e.Name())
+			unitPath := filepath.Join(skillsRel, e.Name())
+			laneName := "skill_" + e.Name()
+			if seenSkills[laneName] {
+				laneName = "skill_" + strings.ReplaceAll(skillsRel, string(filepath.Separator), "_") + "_" + e.Name()
+			}
+			seenSkills[laneName] = true
+
+			ev, findings := inspectSkillEvidence(skillDir, unitPath, laneName)
+			if ev.Generated {
+				continue
+			}
+			allFindings = append(allFindings, findings...)
+			score, rung := EvaluateMaturityCurve(ev)
+			extra = append(extra, buildExpandedSurfaceLane(laneName, repoName, unitPath, CriticalityStewardship, 1.5, score, rung, ev))
+		}
+	}
+
+	// 4. workflows/ (.github/workflows)
+	wfDir := filepath.Join(root, ".github", "workflows")
+	if info, err := os.Stat(wfDir); err == nil && info.IsDir() {
+		unitPath := filepath.Join(".github", "workflows")
+		ev, findings := inspectWorkflowEvidence(wfDir, unitPath, "workflows")
+		if ev.HasCode || len(findings) > 0 {
+			allFindings = append(allFindings, findings...)
+			score, rung := EvaluateMaturityCurve(ev)
+			extra = append(extra, buildExpandedSurfaceLane("workflows", repoName, unitPath, CriticalityStewardship, 1.5, score, rung, ev))
+		}
+	}
+
+	// 5. examples/
+	exDir := filepath.Join(root, "examples")
+	if info, err := os.Stat(exDir); err == nil && info.IsDir() {
+		ev, findings := inspectExampleEvidence(exDir, "examples", "examples")
+		if ev.HasCode || len(findings) > 0 {
+			allFindings = append(allFindings, findings...)
+			score, rung := EvaluateMaturityCurve(ev)
+			extra = append(extra, buildExpandedSurfaceLane("examples", repoName, "examples", CriticalityPeripheral, 1.0, score, rung, ev))
+		}
+	}
+
+	// 6. docs/
+	docsDir := filepath.Join(root, "docs")
+	if info, err := os.Stat(docsDir); err == nil && info.IsDir() {
+		ev, findings := inspectDocEvidence(docsDir, "docs", "docs")
+		if ev.HasCode || len(findings) > 0 {
+			allFindings = append(allFindings, findings...)
+			score, rung := EvaluateMaturityCurve(ev)
+			extra = append(extra, buildExpandedSurfaceLane("docs", repoName, "docs", CriticalityStewardship, 1.5, score, rung, ev))
+		}
+	}
+
+	// 7. Unsupported roots
+	if entries, err := os.ReadDir(root); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() || shouldSkipDir(e.Name()) {
+				continue
+			}
+			name := e.Name()
+			if isStandardSurfaceRoot(name) {
+				continue
+			}
+			absDir := filepath.Join(root, name)
+			if !isSourceBearingRoot(absDir) {
+				continue
+			}
+			ev, findings := inspectUnsupportedRootEvidence(absDir, name, name)
+			allFindings = append(allFindings, findings...)
+			extra = append(extra, buildExpandedSurfaceLane(name, repoName, name, CriticalityStewardship, 1.5, 0.0, "stub", ev))
+		}
+	}
+
+	return extra, allFindings
+}
