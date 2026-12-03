@@ -15,11 +15,57 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/model"
 )
 
-var (
-	wholeTokenOut    = flag.String("whole-token-witness", "", "write a separate native Metal P32/greedy decode wall-clock witness; no PhaseProfiler")
-	wholeTokenRoute  = flag.String("whole-token-expect", "whole-token", "required executed route: whole-token or per-layer (source-control arm)")
-	wholeTokenPrompt = flag.String("whole-token-prompt-ids", "", "exact comma-separated 32-token prompt for the witness")
+const (
+	// wholeTokenMinPromptTokens and wholeTokenMaxPromptTokens bound the declared
+	// prompt length P for the whole-token witness. P=32 remains the canonical
+	// reference shape (#12858/#12860); parameterizing P across 1..512 keeps
+	// short and medium prompt shapes admissible without silently clamping
+	// out-of-range inputs.
+	wholeTokenMinPromptTokens = 1
+	wholeTokenMaxPromptTokens = 512
+
+	// wholeTokenMinDecodeSteps and wholeTokenMaxDecodeSteps bound the decode
+	// step budget T for a single whole-token witness run. The default upper
+	// bound of 64 preserves the canonical P32/T64 envelope (#12858/#12860) and
+	// keeps interactive/CI wall-clock and GPU-lease residency bounded while
+	// naming the limit in one place. Callers can extend the budget up to
+	// wholeTokenHardMaxDecodeSteps via -whole-token-max-steps without a code
+	// edit while retaining a hard cost ceiling.
+	wholeTokenMinDecodeSteps     = 1
+	wholeTokenMaxDecodeSteps     = 64
+	wholeTokenHardMaxDecodeSteps = 512
 )
+
+var (
+	errWholeTokenPromptOutOfBounds      = errors.New("whole-token prompt length out of bounds")
+	errWholeTokenDecodeStepsOutOfBounds = errors.New("whole-token decode steps out of bounds")
+
+	wholeTokenOut      = flag.String("whole-token-witness", "", "write a separate native whole-token greedy decode wall-clock witness; no PhaseProfiler")
+	wholeTokenRoute    = flag.String("whole-token-expect", "whole-token", "required executed route: whole-token or per-layer (source-control arm)")
+	wholeTokenPrompt   = flag.String("whole-token-prompt-ids", "", "comma-separated prompt token IDs for the witness (1..512 tokens)")
+	wholeTokenMaxSteps = flag.Int("whole-token-max-steps", wholeTokenMaxDecodeSteps, "upper bound on -decode-steps for the whole-token witness (1..512; default 64)")
+)
+
+func wholeTokenStepBudget() (int, error) {
+	limit := wholeTokenMaxDecodeSteps
+	if wholeTokenMaxSteps != nil {
+		limit = *wholeTokenMaxSteps
+	}
+	if limit < wholeTokenMinDecodeSteps || limit > wholeTokenHardMaxDecodeSteps {
+		return 0, fmt.Errorf("%w: max-steps=%d outside %d..%d", errWholeTokenDecodeStepsOutOfBounds, limit, wholeTokenMinDecodeSteps, wholeTokenHardMaxDecodeSteps)
+	}
+	return limit, nil
+}
+
+func validateWholeTokenShape(promptLen, steps, maxSteps int) error {
+	if promptLen < wholeTokenMinPromptTokens || promptLen > wholeTokenMaxPromptTokens {
+		return fmt.Errorf("%w: got P=%d, allowed %d..%d", errWholeTokenPromptOutOfBounds, promptLen, wholeTokenMinPromptTokens, wholeTokenMaxPromptTokens)
+	}
+	if steps < wholeTokenMinDecodeSteps || steps > maxSteps {
+		return fmt.Errorf("%w: got T=%d, allowed %d..%d", errWholeTokenDecodeStepsOutOfBounds, steps, wholeTokenMinDecodeSteps, maxSteps)
+	}
+	return nil
+}
 
 type wholeTokenReport struct {
 	ModelConfig   *model.Config         `json:"model_config,omitempty"`
@@ -34,6 +80,7 @@ type wholeTokenReport struct {
 	// time. Readback pins every operation receipt to it, so a serialized report
 	// cannot be revalidated under a fabricated capability path.
 	SequencePath string                       `json:"sequence_path"`
+	PromptLen    int                          `json:"prompt_len,omitempty"`
 	Prompt       []int                        `json:"prompt_ids"`
 	Tokens       []int                        `json:"forwarded_token_ids"`
 	GreedyNext   []int                        `json:"greedy_next_token_ids"`
@@ -58,11 +105,18 @@ func validateWholeTokenFlags(f *benchFlags) error {
 		return errors.New("whole-token-expect requires whole-token or per-layer")
 	}
 	ids, err := parsePromptIDs(*wholeTokenPrompt)
-	if err != nil || len(ids) != 32 {
-		return errors.New("whole-token witness requires exactly 32 explicit prompt IDs")
+	if err != nil {
+		return fmt.Errorf("%w: %v", errWholeTokenPromptOutOfBounds, err)
 	}
-	if *f.gguf == "" || !*f.q4k || *f.decodeSteps < 1 || *f.decodeSteps > 64 {
-		return errors.New("whole-token witness requires -gguf -q4k and 1..64 decode steps")
+	maxSteps, err := wholeTokenStepBudget()
+	if err != nil {
+		return err
+	}
+	if err := validateWholeTokenShape(len(ids), *f.decodeSteps, maxSteps); err != nil {
+		return err
+	}
+	if *f.gguf == "" || !*f.q4k {
+		return errors.New("whole-token witness requires -gguf and -q4k")
 	}
 	// Device admission is capability-gated, not Metal-gated: either the legacy
 	// Metal lane (-metal -backend=legacy, whose resolved whole-sequence owner is
@@ -78,9 +132,31 @@ func validateWholeTokenFlags(f *benchFlags) error {
 	} else if *f.metal {
 		return errors.New("-metal selects the legacy Metal path; omit it when naming -backend")
 	}
-	if rawDecodeEnabled() || *f.nativeProfileOut != "" || *f.nativeProfileCompare != "" || *f.nativeProfileReadback != "" || *f.qwenSwapOut != "" || *f.qwenSwapReadback != "" || *f.loadOnly || *f.smoke || *f.verify || *f.preflight || *f.phaseProfile || *f.workloadPath != "" || *f.checkpoint != "" || *f.resume != "" {
-		return errors.New("whole-token witness is exclusive with other benchmark/profile/readback modes")
+	// Composability wall: -preflight (header-only admission) and -smoke (fast
+	// unprofiled forward sanity check) are permitted to compose with the witness.
+	// Mutually destructive modes remain excluded by category:
+	//
+	// 1. Alternate terminal decode / load owners: each owns its own session or
+	//    exits before the witness runs, so combining them would silently drop work.
+	if rawDecodeEnabled() || *f.qwenSwapOut != "" || *f.loadOnly || *f.workloadPath != "" {
+		return errors.New("whole-token witness is exclusive with alternate decode/load/workload owners")
 	}
+	// 2. Profiling / phase-observation modes: attach a PhaseProfiler or per-layer
+	//    instrumentation that violates the unprofiled wall-clock witness contract.
+	if *f.nativeProfileOut != "" || *f.phaseProfile {
+		return errors.New("whole-token witness is exclusive with profiling and phase-observation modes")
+	}
+	// 3. Offline readback / comparison modes: validate serialized artifacts
+	//    without loading a live model session.
+	if *f.nativeProfileCompare != "" || *f.nativeProfileReadback != "" || *f.qwenSwapReadback != "" {
+		return errors.New("whole-token witness is exclusive with offline readback/compare modes")
+	}
+	// 4. Parity verification and multi-cell grid checkpointing: -verify owns a
+	//    Metal-vs-CPU parity exit path; -checkpoint/-resume belong to grid sweeps.
+	if *f.verify || *f.checkpoint != "" || *f.resume != "" {
+		return errors.New("whole-token witness is exclusive with verify and grid checkpoint/resume modes")
+	}
+	// 5. MTP comparison modes: own a separate 4-way MTP comparison runner/readback.
 	if *macbenchMTP || *macbenchMTPAlt || *macbenchMTPDryRun || *macbenchMTPDryRunAlt || *macbenchMTPReadback != "" || *macbenchMTPReadbackAlt != "" {
 		return errors.New("whole-token witness is exclusive with MTP comparison modes")
 	}
@@ -108,7 +184,7 @@ func wholeTokenDeviceIdentity(s *model.Session) string {
 // receipt is not evidence of another operation: decline/fallback must fail the
 // candidate witness, even if an earlier Step successfully used the graph.
 func runWholeToken(s *model.Session, prompt []int, steps int, route string, started time.Time, closeWeights func() error) (report wholeTokenReport, err error) {
-	report = wholeTokenReport{Schema: "fak.whole-token-witness/1", Engine: "fak-native", Device: wholeTokenDeviceIdentity(s), ExpectedRoute: route, Prompt: append([]int(nil), prompt...), Phases: map[string]float64{}}
+	report = wholeTokenReport{Schema: "fak.whole-token-witness/1", Engine: "fak-native", Device: wholeTokenDeviceIdentity(s), ExpectedRoute: route, PromptLen: len(prompt), Prompt: append([]int(nil), prompt...), Phases: map[string]float64{}}
 	report.Phases["load_setup"] = time.Since(started).Seconds()
 	defer func() {
 		if p := recover(); p != nil {
@@ -127,7 +203,14 @@ func runWholeToken(s *model.Session, prompt []int, steps int, route string, star
 			report.Error = err.Error()
 		}
 	}()
-	if s == nil || s.M == nil || s.PhaseProfiler != nil || len(prompt) != 32 || steps < 1 || steps > 64 || (route != "whole-token" && route != "per-layer") {
+	maxSteps, err := wholeTokenStepBudget()
+	if err != nil {
+		return report, err
+	}
+	if err := validateWholeTokenShape(len(prompt), steps, maxSteps); err != nil {
+		return report, err
+	}
+	if s == nil || s.M == nil || s.PhaseProfiler != nil || (route != "whole-token" && route != "per-layer") {
 		return report, errors.New("whole-token witness requires a fresh whole-sequence-capable session without profiler")
 	}
 	// Admission is capability-gated before any prompt byte is consumed: the
@@ -180,8 +263,8 @@ func runWholeToken(s *model.Session, prompt []int, steps int, route string, star
 	}
 	report.Phases["finalize"] = time.Since(t).Seconds()
 	report.Prefill = sequence.WholeSequenceReceipt()
-	if report.Prefill.Tokens != 32 || !report.Prefill.CompletedWait {
-		return report, errors.New("missing physical P32 prefill receipt")
+	if report.Prefill.Tokens != len(prompt) || !report.Prefill.CompletedWait {
+		return report, fmt.Errorf("missing physical P%d prefill receipt: got tokens=%d completed_wait=%v", len(prompt), report.Prefill.Tokens, report.Prefill.CompletedWait)
 	}
 	for i := 0; i < steps; i++ {
 		t = time.Now()

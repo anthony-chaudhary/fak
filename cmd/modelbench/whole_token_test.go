@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -569,5 +570,164 @@ func TestWholeTokenControlUsesConfiguredBlockCountAndRecordsSelector(t *testing.
 		if !keys[key] {
 			t.Fatalf("unrecorded control %s", key)
 		}
+	}
+}
+
+func makeWholeTokenPrompt(n, vocab int) []int {
+	prompt := make([]int, n)
+	for i := range prompt {
+		prompt[i] = (i*19 + 7) % vocab
+	}
+	return prompt
+}
+
+func makeWholeTokenPromptCSV(n int) string {
+	parts := make([]string, n)
+	for i := range parts {
+		parts[i] = strconv.Itoa(i + 1)
+	}
+	return strings.Join(parts, ",")
+}
+
+// TestWholeTokenShapeGeneralization verifies the parameterized whole-token
+// witness envelope: P in 1..512 (P=1, P=32, P=64 and over-bound P refusal),
+// the named decode-step budget (and over-bound T refusal), composition with
+// -preflight and -smoke, and continued refusal of mutually exclusive modes.
+func TestWholeTokenShapeGeneralization(t *testing.T) {
+	cfg := wholeTokenFixtureCfg()
+	m := model.NewSynthetic(cfg)
+	t.Cleanup(func() { _ = m.CloseWeights() })
+
+	// 1. Parameterized prompt lengths P=2, P=32, P=64 execute end-to-end on the
+	// backend whole-sequence lane, record PromptLen == P, and assert
+	// Prefill.Tokens == len(prompt).
+	for _, pLen := range []int{2, 32, 64} {
+		be := &wholeTokenSequenceBackend{wholeTokenBackendFixture: wholeTokenBackendFixture{Backend: compute.Default(), m: m}}
+		report, err := runWholeToken(m.NewBackendSession(be), makeWholeTokenPrompt(pLen, cfg.VocabSize), 2, "whole-token", time.Now(), nil)
+		if err != nil {
+			t.Fatalf("P=%d whole-token run failed: %v", pLen, err)
+		}
+		if report.PromptLen != pLen || len(report.Prompt) != pLen {
+			t.Fatalf("P=%d report recorded prompt_len=%d len(prompt)=%d", pLen, report.PromptLen, len(report.Prompt))
+		}
+		if report.Prefill.Tokens != pLen || !report.Prefill.CompletedWait {
+			t.Fatalf("P=%d prefill receipt = %+v, want Tokens=%d CompletedWait=true", pLen, report.Prefill, pLen)
+		}
+		if len(report.Tokens) != 2 || len(report.Operations) != 2 {
+			t.Fatalf("P=%d decode steps = tokens:%d ops:%d, want 2", pLen, len(report.Tokens), len(report.Operations))
+		}
+	}
+
+	// P=1 is admitted by the whole-token shape envelope (PromptLen == 1, never
+	// refused as out-of-bounds). On the backend fixture, internal/model's
+	// tryQwen35SequencePrefill requires len(ids) >= 2, so FinalizeWholeSequence
+	// honestly reports executed=false rather than fabricating a P1 prefill receipt.
+	{
+		be := &wholeTokenSequenceBackend{wholeTokenBackendFixture: wholeTokenBackendFixture{Backend: compute.Default(), m: m}}
+		report, err := runWholeToken(m.NewBackendSession(be), makeWholeTokenPrompt(1, cfg.VocabSize), 2, "whole-token", time.Now(), nil)
+		if errors.Is(err, errWholeTokenPromptOutOfBounds) {
+			t.Fatalf("P=1 was refused by shape envelope: %v", err)
+		}
+		if report.PromptLen != 1 || len(report.Prompt) != 1 {
+			t.Fatalf("P=1 report recorded prompt_len=%d len(prompt)=%d", report.PromptLen, len(report.Prompt))
+		}
+		if err == nil {
+			if report.Prefill.Tokens != 1 || !report.Prefill.CompletedWait {
+				t.Fatalf("P=1 prefill receipt = %+v, want Tokens=1 CompletedWait=true", report.Prefill)
+			}
+		} else if !strings.Contains(err.Error(), "resident handoff executed=false") {
+			t.Fatalf("P=1 unexpected error: %v", err)
+		}
+	}
+
+	// 2. Out-of-bounds prompt lengths (P=0 and P=wholeTokenMaxPromptTokens+1)
+	// are refused with a typed error before any backend work executes.
+	for _, badP := range []int{0, wholeTokenMaxPromptTokens + 1} {
+		be := &wholeTokenSequenceBackend{wholeTokenBackendFixture: wholeTokenBackendFixture{Backend: compute.Default(), m: m}}
+		_, err := runWholeToken(m.NewBackendSession(be), makeWholeTokenPrompt(badP, cfg.VocabSize), 2, "whole-token", time.Now(), nil)
+		if !errors.Is(err, errWholeTokenPromptOutOfBounds) {
+			t.Fatalf("P=%d err = %v, want errWholeTokenPromptOutOfBounds", badP, err)
+		}
+		if be.sequenceCalls != 0 || be.gdnCalls != 0 {
+			t.Fatalf("P=%d refused run still executed: sequence=%d gdn=%d", badP, be.sequenceCalls, be.gdnCalls)
+		}
+	}
+
+	// 3. Flag validation: save and restore package-level flags cleanly.
+	origOut, origRoute, origPrompt, origMaxSteps := *wholeTokenOut, *wholeTokenRoute, *wholeTokenPrompt, *wholeTokenMaxSteps
+	t.Cleanup(func() {
+		*wholeTokenOut, *wholeTokenRoute, *wholeTokenPrompt, *wholeTokenMaxSteps = origOut, origRoute, origPrompt, origMaxSteps
+	})
+
+	newValidFlags := func() *benchFlags {
+		f := testCompleteBenchFlags()
+		*f.gguf, *f.q4k, *f.decodeSteps = "model.gguf", true, 4
+		*f.backendName, *f.metal = "vulkan", false
+		return f
+	}
+
+	*wholeTokenOut = "witness.json"
+	*wholeTokenRoute = "whole-token"
+	*wholeTokenMaxSteps = wholeTokenMaxDecodeSteps
+
+	// Valid prompt lengths at the flag boundary (P=1, P=32, P=64).
+	for _, pLen := range []int{1, 32, 64} {
+		*wholeTokenPrompt = makeWholeTokenPromptCSV(pLen)
+		if err := validateWholeTokenFlags(newValidFlags()); err != nil {
+			t.Fatalf("validateWholeTokenFlags refused P=%d: %v", pLen, err)
+		}
+	}
+
+	// Over-bound prompt length refused with typed error at the flag boundary.
+	*wholeTokenPrompt = makeWholeTokenPromptCSV(wholeTokenMaxPromptTokens + 1)
+	if err := validateWholeTokenFlags(newValidFlags()); !errors.Is(err, errWholeTokenPromptOutOfBounds) {
+		t.Fatalf("over-bound P err = %v, want errWholeTokenPromptOutOfBounds", err)
+	}
+
+	// Over-bound decode steps refused with typed error under default budget,
+	// extendable up to wholeTokenHardMaxDecodeSteps via -whole-token-max-steps.
+	*wholeTokenPrompt = makeWholeTokenPromptCSV(32)
+	overT := newValidFlags()
+	*overT.decodeSteps = wholeTokenMaxDecodeSteps + 1
+	if err := validateWholeTokenFlags(overT); !errors.Is(err, errWholeTokenDecodeStepsOutOfBounds) {
+		t.Fatalf("over-bound T err = %v, want errWholeTokenDecodeStepsOutOfBounds", err)
+	}
+	*wholeTokenMaxSteps = 128
+	if err := validateWholeTokenFlags(overT); err != nil {
+		t.Fatalf("extended -whole-token-max-steps=128 refused T=%d: %v", *overT.decodeSteps, err)
+	}
+	*wholeTokenMaxSteps = wholeTokenHardMaxDecodeSteps + 1
+	if err := validateWholeTokenFlags(overT); !errors.Is(err, errWholeTokenDecodeStepsOutOfBounds) {
+		t.Fatalf("over hard max-steps err = %v, want errWholeTokenDecodeStepsOutOfBounds", err)
+	}
+	*wholeTokenMaxSteps = wholeTokenMaxDecodeSteps
+
+	// 4. Composed-mode acceptance: -preflight and -smoke compose cleanly.
+	withPreflight := newValidFlags()
+	*withPreflight.preflight = true
+	if err := validateWholeTokenFlags(withPreflight); err != nil {
+		t.Fatalf("-preflight composition refused: %v", err)
+	}
+	withSmoke := newValidFlags()
+	*withSmoke.smoke = true
+	if err := validateWholeTokenFlags(withSmoke); err != nil {
+		t.Fatalf("-smoke composition refused: %v", err)
+	}
+
+	// 5. Still-excluded modes remain refused.
+	withPhaseProfile := newValidFlags()
+	*withPhaseProfile.phaseProfile = true
+	if err := validateWholeTokenFlags(withPhaseProfile); err == nil {
+		t.Fatal("-phase-profile was admitted alongside whole-token witness")
+	}
+	withNativeProfile := newValidFlags()
+	*withNativeProfile.nativeProfileOut = "profile.json"
+	if err := validateWholeTokenFlags(withNativeProfile); err == nil {
+		t.Fatal("-native-performance-profile was admitted alongside whole-token witness")
+	}
+	withCheckpoint := newValidFlags()
+	*withCheckpoint.checkpoint = "ckpt.json"
+	if err := validateWholeTokenFlags(withCheckpoint); err == nil {
+		t.Fatal("-checkpoint was admitted alongside whole-token witness")
 	}
 }

@@ -93,7 +93,7 @@ func parseFlags() *benchFlags {
 		prefillSizesCSV:       flag.String("prefill-sizes", "16,64,256", "comma-separated prompt lengths for prefill timings"),
 		prefillReps:           flag.Int("prefill-reps", 5, "reps per prefill size (median)"),
 		decodeReps:            flag.Int("decode-reps", 5, "reps for decode (median over per-token)"),
-		decodeSteps:           flag.Int("decode-steps", 32, "tokens to decode"),
+		decodeSteps:           flag.Int("decode-steps", 32, fmt.Sprintf("tokens to decode (default 32; whole-token witness defaults to 1..%d, extendable via -whole-token-max-steps)", wholeTokenMaxDecodeSteps)),
 		decodePrompt:          flag.Int("decode-prompt", 16, "prompt length before decode"),
 		quant:                 flag.Bool("quant", false, "use the Q8_0 quantized forward path (else f32)"),
 		metal:                 flag.Bool("metal", false, "run prefill projections on the Metal GPU backend (auto-compiled on darwin/arm64+cgo, no build tag needed; implies -quant for the Q8 weight store; with -q4k, routes Q4_K tensors through MetalQ4K)"),
