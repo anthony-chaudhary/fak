@@ -11,7 +11,13 @@ package gateway
 // reasons.
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
@@ -269,6 +275,476 @@ func TestGatewaySubagentDepthAdjudicationServedOperationNames(t *testing.T) {
 			}
 			if after := srv.k.Counters().EngineCalls; after != before {
 				t.Fatalf("admission dispatched the fixture engine: calls %d -> %d", before, after)
+			}
+		})
+	}
+}
+
+// TestSessionDepthFromRequest verifies header extraction precedence and monotonic
+// context preservation at the HTTP boundary (#14534).
+// fak-test:runtime fast est=50ms lane=default
+func TestSessionDepthFromRequest(t *testing.T) {
+	if got := sessionDepthFromRequest(nil); got != 0 {
+		t.Fatalf("nil request depth = %d, want 0", got)
+	}
+	for _, tc := range []struct {
+		name   string
+		depth  string
+		parent string
+		want   int
+	}{
+		{name: "no_headers", want: 0},
+		{name: "explicit_zero", depth: "0", want: 0},
+		{name: "explicit_one", depth: "1", want: 1},
+		{name: "explicit_whitespace", depth: "  3 ", want: 3},
+		{name: "parent_fallback", parent: "sess-root-42", want: 1},
+		{name: "explicit_overrides_parent", depth: "2", parent: "sess-child-1", want: 2},
+		{name: "negative_ignored_no_parent", depth: "-1", want: 0},
+		{name: "negative_falls_back_to_parent", depth: "-1", parent: "sess-root", want: 1},
+		{name: "malformed_falls_back_to_parent", depth: "abc", parent: "sess-root", want: 1},
+		{name: "whitespace_parent_ignored", parent: "   ", want: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			if tc.depth != "" {
+				req.Header.Set(SessionDepthHeader, tc.depth)
+			}
+			if tc.parent != "" {
+				req.Header.Set(ParentSessionHeader, tc.parent)
+			}
+			if got := sessionDepthFromRequest(req); got != tc.want {
+				t.Fatalf("sessionDepthFromRequest() = %d, want %d", got, tc.want)
+			}
+		})
+	}
+
+	preStamped := WithSessionDepth(context.Background(), 2)
+	reqLow := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	reqLow.Header.Set(SessionDepthHeader, "0")
+	if got := sessionDepthFrom(withSessionDepthFromRequest(preStamped, reqLow)); got != 2 {
+		t.Fatalf("pre-stamped depth downgraded to %d, want 2", got)
+	}
+	reqHigh := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	reqHigh.Header.Set(SessionDepthHeader, "3")
+	if got := sessionDepthFrom(withSessionDepthFromRequest(preStamped, reqHigh)); got != 3 {
+		t.Fatalf("higher header depth = %d, want 3", got)
+	}
+}
+
+// TestHTTPServedBoundarySubagentDepthRule proves X-Fak-Session-Depth and
+// X-Fak-Parent-Session-Id enforce SubagentDepthRule end-to-end across every HTTP
+// served-request wire — buffered and streaming OpenAI Chat Completions, OpenAI
+// Responses, buffered and planner-streaming Anthropic Messages, and buffered and
+// streaming Gemini generateContent (#14534).
+// fak-test:runtime fast est=200ms lane=default
+func TestHTTPServedBoundarySubagentDepthRule(t *testing.T) {
+	newHTTPDepthServer := func(t *testing.T, maxDepth int, stream bool) *Server {
+		t.Helper()
+		abi.ResetForTest()
+		abi.RegisterRegionBackend(inlineBackend{})
+		abi.RegisterEngine("mock", engine.MockEngine)
+		adjPolicy := adjudicator.Policy{Allow: map[string]bool{"task": true, "fak_read": true}}
+		registerTestAdjudicator(t, 0, adjudicator.New(adjPolicy))
+		rt := policy.Runtime{
+			SubagentDepth: &policy.SubagentDepthRule{MaxDepth: maxDepth},
+			Adjudicator:   adjPolicy,
+		}
+		srv, err := New(Config{EngineID: "mock", Model: "fixture", PolicyRuntime: &rt})
+		if err != nil {
+			t.Fatalf("New server: %v", err)
+		}
+		t.Cleanup(srv.Close)
+		comp := &agent.Completion{
+			Message: agent.Message{
+				Role: agent.RoleAssistant,
+				ToolCalls: []agent.ToolCall{
+					{ID: "call_spawn", Type: "function", Function: agent.Func{Name: "task", Arguments: `{}`}},
+					{ID: "call_read", Type: "function", Function: agent.Func{Name: "fak_read", Arguments: `{"path":"README.md"}`}},
+				},
+			},
+			FinishReason: "tool_calls",
+		}
+		if stream {
+			srv.planner = &recordingStreamingPlanner{recordingPlanner: recordingPlanner{comp: comp}}
+		} else {
+			srv.planner = &recordingPlanner{comp: comp}
+		}
+		return srv
+	}
+
+	type wireCase struct {
+		name   string
+		path   string
+		stream bool
+		body   string
+	}
+	wires := []wireCase{
+		{
+			name: "chat_completions_buffered",
+			path: "/v1/chat/completions",
+			body: `{"model":"fixture","messages":[{"role":"user","content":"go"}],"tools":[{"type":"function","function":{"name":"task","parameters":{"type":"object"}}},{"type":"function","function":{"name":"fak_read","parameters":{"type":"object"}}}]}`,
+		},
+		{
+			name:   "chat_completions_stream",
+			path:   "/v1/chat/completions",
+			stream: true,
+			body:   `{"model":"fixture","stream":true,"messages":[{"role":"user","content":"go"}],"tools":[{"type":"function","function":{"name":"task","parameters":{"type":"object"}}},{"type":"function","function":{"name":"fak_read","parameters":{"type":"object"}}}]}`,
+		},
+		{
+			name: "responses_buffered",
+			path: "/v1/responses",
+			body: `{"model":"fixture","input":"go","tools":[{"type":"function","name":"task","parameters":{"type":"object"}},{"type":"function","name":"fak_read","parameters":{"type":"object"}}]}`,
+		},
+		{
+			name: "anthropic_messages_buffered",
+			path: "/v1/messages",
+			body: `{"model":"fixture","max_tokens":256,"messages":[{"role":"user","content":"go"}],"tools":[{"name":"task","input_schema":{"type":"object"}},{"name":"fak_read","input_schema":{"type":"object"}}]}`,
+		},
+		{
+			name:   "anthropic_messages_planner_stream",
+			path:   "/v1/messages",
+			stream: true,
+			body:   `{"model":"fixture","max_tokens":256,"stream":true,"messages":[{"role":"user","content":"go"}],"tools":[{"name":"task","input_schema":{"type":"object"}},{"name":"fak_read","input_schema":{"type":"object"}}]}`,
+		},
+		{
+			name: "gemini_generate_content_buffered",
+			path: "/v1beta/models/fixture:generateContent",
+			body: `{"contents":[{"role":"user","parts":[{"text":"go"}]}],"tools":[{"functionDeclarations":[{"name":"task","parameters":{"type":"object"}},{"name":"fak_read","parameters":{"type":"object"}}]}]}`,
+		},
+		{
+			name: "gemini_stream_generate_content",
+			path: "/v1beta/models/fixture:streamGenerateContent",
+			body: `{"contents":[{"role":"user","parts":[{"text":"go"}]}],"tools":[{"functionDeclarations":[{"name":"task","parameters":{"type":"object"}},{"name":"fak_read","parameters":{"type":"object"}}]}]}`,
+		},
+	}
+
+	for _, wc := range wires {
+		t.Run(wc.name, func(t *testing.T) {
+			for _, hc := range []struct {
+				name      string
+				maxDepth  int
+				headers   map[string]string
+				wantSpawn bool
+			}{
+				{
+					name:      "root_allows_spawn",
+					maxDepth:  1,
+					wantSpawn: true,
+				},
+				{
+					name:      "explicit_depth_1_refuses_spawn",
+					maxDepth:  1,
+					headers:   map[string]string{SessionDepthHeader: "1"},
+					wantSpawn: false,
+				},
+				{
+					name:      "parent_session_fallback_refuses_spawn",
+					maxDepth:  1,
+					headers:   map[string]string{ParentSessionHeader: "sess-parent-opencode"},
+					wantSpawn: false,
+				},
+				{
+					name:      "parent_session_depth_1_allowed_under_cap_2",
+					maxDepth:  2,
+					headers:   map[string]string{ParentSessionHeader: "sess-parent-opencode"},
+					wantSpawn: true,
+				},
+				{
+					name:      "explicit_depth_2_overrides_parent_and_refuses_under_cap_2",
+					maxDepth:  2,
+					headers:   map[string]string{SessionDepthHeader: "2", ParentSessionHeader: "sess-child-1"},
+					wantSpawn: false,
+				},
+			} {
+				t.Run(hc.name, func(t *testing.T) {
+					srv := newHTTPDepthServer(t, hc.maxDepth, wc.stream)
+					ts := httptest.NewServer(srv.Handler())
+					defer ts.Close()
+
+					req, err := http.NewRequest(http.MethodPost, ts.URL+wc.path, strings.NewReader(wc.body))
+					if err != nil {
+						t.Fatal(err)
+					}
+					req.Header.Set("Content-Type", "application/json")
+					for k, v := range hc.headers {
+						req.Header.Set(k, v)
+					}
+					resp, err := http.DefaultClient.Do(req)
+					if err != nil {
+						t.Fatalf("POST %s: %v", wc.path, err)
+					}
+					rawBytes, _ := io.ReadAll(resp.Body)
+					resp.Body.Close()
+					if resp.StatusCode != http.StatusOK {
+						t.Fatalf("status = %d, body = %s", resp.StatusCode, rawBytes)
+					}
+					body := string(rawBytes)
+					survived := responseSurvivedTools(t, wc.path, wc.stream, body)
+					if !survived["fak_read"] {
+						t.Fatalf("non-spawn tool fak_read missing from surviving tool calls (%v): %s", survived, body)
+					}
+					hasCallSpawn := survived["task"]
+					if hasCallSpawn != hc.wantSpawn {
+						t.Fatalf("spawn survival = %v, want %v (survived=%v); body = %s", hasCallSpawn, hc.wantSpawn, survived, body)
+					}
+					if !hc.wantSpawn && !strings.Contains(body, ReasonSubagentDepthExceeded) {
+						t.Fatalf("refused response missing %s witness; body = %s", ReasonSubagentDepthExceeded, body)
+					}
+				})
+			}
+		})
+	}
+}
+
+// responseSurvivedTools extracts the set of tool names that actually survived to
+// the client-facing response wire (excluding the fak.adjudications audit block).
+func responseSurvivedTools(t *testing.T, path string, stream bool, raw string) map[string]bool {
+	t.Helper()
+	out := make(map[string]bool)
+	switch {
+	case path == "/v1/chat/completions" && !stream:
+		var doc struct {
+			Choices []struct {
+				Message struct {
+					ToolCalls []struct {
+						Function struct {
+							Name string `json:"name"`
+						} `json:"function"`
+					} `json:"tool_calls"`
+				} `json:"message"`
+			} `json:"choices"`
+		}
+		if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+			t.Fatalf("unmarshal chat response: %v\n%s", err, raw)
+		}
+		for _, c := range doc.Choices {
+			for _, tc := range c.Message.ToolCalls {
+				if tc.Function.Name != "" {
+					out[tc.Function.Name] = true
+				}
+			}
+		}
+	case path == "/v1/chat/completions" && stream:
+		for _, line := range strings.Split(raw, "\n") {
+			line = strings.TrimSpace(line)
+			if !strings.HasPrefix(line, "data:") {
+				continue
+			}
+			payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+			if payload == "" || payload == "[DONE]" {
+				continue
+			}
+			var chunk struct {
+				Choices []struct {
+					Delta struct {
+						ToolCalls []struct {
+							Function struct {
+								Name string `json:"name"`
+							} `json:"function"`
+						} `json:"tool_calls"`
+					} `json:"delta"`
+				} `json:"choices"`
+			}
+			if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
+				t.Fatalf("unmarshal chat stream chunk %q: %v", payload, err)
+			}
+			for _, c := range chunk.Choices {
+				for _, tc := range c.Delta.ToolCalls {
+					if tc.Function.Name != "" {
+						out[tc.Function.Name] = true
+					}
+				}
+			}
+		}
+	case path == "/v1/responses":
+		var doc struct {
+			Output []struct {
+				Type string `json:"type"`
+				Name string `json:"name"`
+			} `json:"output"`
+		}
+		if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+			t.Fatalf("unmarshal responses body: %v\n%s", err, raw)
+		}
+		for _, item := range doc.Output {
+			if item.Type == "function_call" && item.Name != "" {
+				out[item.Name] = true
+			}
+		}
+	case path == "/v1/messages" && !stream:
+		var doc struct {
+			Content []struct {
+				Type string `json:"type"`
+				Name string `json:"name"`
+			} `json:"content"`
+		}
+		if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+			t.Fatalf("unmarshal anthropic response: %v\n%s", err, raw)
+		}
+		for _, b := range doc.Content {
+			if b.Type == "tool_use" && b.Name != "" {
+				out[b.Name] = true
+			}
+		}
+	case path == "/v1/messages" && stream:
+		for _, frame := range readAnthropicSSE(t, strings.NewReader(raw)) {
+			var ev struct {
+				Type         string `json:"type"`
+				ContentBlock struct {
+					Type string `json:"type"`
+					Name string `json:"name"`
+				} `json:"content_block"`
+			}
+			if err := json.Unmarshal([]byte(frame.data), &ev); err == nil &&
+				ev.Type == "content_block_start" && ev.ContentBlock.Type == "tool_use" && ev.ContentBlock.Name != "" {
+				out[ev.ContentBlock.Name] = true
+			}
+		}
+	case strings.HasPrefix(path, "/v1beta/"):
+		payload := strings.TrimSpace(raw)
+		if strings.HasPrefix(payload, "data:") {
+			payload = strings.TrimSpace(strings.TrimPrefix(payload, "data:"))
+		}
+		var doc struct {
+			Candidates []struct {
+				Content struct {
+					Parts []struct {
+						FunctionCall *struct {
+							Name string `json:"name"`
+						} `json:"functionCall"`
+					} `json:"parts"`
+				} `json:"content"`
+			} `json:"candidates"`
+		}
+		if err := json.Unmarshal([]byte(payload), &doc); err != nil {
+			t.Fatalf("unmarshal gemini payload %q: %v", payload, err)
+		}
+		for _, c := range doc.Candidates {
+			for _, p := range c.Content.Parts {
+				if p.FunctionCall != nil && p.FunctionCall.Name != "" {
+					out[p.FunctionCall.Name] = true
+				}
+			}
+		}
+	default:
+		t.Fatalf("unhandled wire path %q stream=%v", path, stream)
+	}
+	return out
+}
+
+// TestAnthropicPassthroughLiveStreamSubagentDepthHeaders verifies the flagship
+// Claude Code / OpenCode live SSE passthrough (/v1/messages stream:true fronting an
+// Anthropic upstream) enforces SubagentDepthRule from both X-Fak-Session-Depth and
+// X-Fak-Parent-Session-Id (#14534).
+// fak-test:runtime fast est=100ms lane=default
+func TestAnthropicPassthroughLiveStreamSubagentDepthHeaders(t *testing.T) {
+	abi.ResetForTest()
+	abi.RegisterRegionBackend(inlineBackend{})
+	abi.RegisterEngine("mock", engine.MockEngine)
+	adjPolicy := adjudicator.Policy{Allow: map[string]bool{"task": true, "fak_read": true}}
+	registerTestAdjudicator(t, 0, adjudicator.New(adjPolicy))
+
+	upstreamSSE := strings.Join([]string{
+		`event: message_start`,
+		`data: {"type":"message_start","message":{"id":"msg_depth","type":"message","role":"assistant","model":"claude-test","content":[],"stop_reason":null,"usage":{"input_tokens":8,"output_tokens":0}}}`,
+		``,
+		`event: content_block_start`,
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tu_spawn","name":"task","input":{}}}`,
+		``,
+		`event: content_block_delta`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}`,
+		``,
+		`event: content_block_stop`,
+		`data: {"type":"content_block_stop","index":0}`,
+		``,
+		`event: content_block_start`,
+		`data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"tu_read","name":"fak_read","input":{}}}`,
+		``,
+		`event: content_block_delta`,
+		`data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"README.md\"}"}}`,
+		``,
+		`event: content_block_stop`,
+		`data: {"type":"content_block_stop","index":1}`,
+		``,
+		`event: message_delta`,
+		`data: {"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":4}}`,
+		``,
+		`event: message_stop`,
+		`data: {"type":"message_stop"}`,
+		``,
+	}, "\n")
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, upstreamSSE)
+	}))
+	defer upstream.Close()
+
+	rt := policy.Runtime{
+		SubagentDepth: &policy.SubagentDepthRule{MaxDepth: 1},
+		Adjudicator:   adjPolicy,
+	}
+	srv, err := New(Config{
+		EngineID:      "mock",
+		Model:         "claude-test",
+		BaseURL:       upstream.URL,
+		Provider:      "anthropic",
+		APIKey:        "configured-key",
+		PolicyRuntime: &rt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.Close)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	inbound := []byte(`{"model":"claude-test","max_tokens":256,"stream":true,` +
+		`"tools":[{"name":"task","input_schema":{"type":"object"}},{"name":"fak_read","input_schema":{"type":"object"}}],` +
+		`"messages":[{"role":"user","content":"go"}]}`)
+
+	for _, tc := range []struct {
+		name      string
+		headers   map[string]string
+		wantSpawn bool
+	}{
+		{name: "root_relays_spawn", wantSpawn: true},
+		{name: "session_depth_1_drops_spawn", headers: map[string]string{SessionDepthHeader: "1"}, wantSpawn: false},
+		{name: "parent_session_id_drops_spawn", headers: map[string]string{ParentSessionHeader: "claude-ultra-parent"}, wantSpawn: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, _ := http.NewRequest(http.MethodPost, ts.URL+"/v1/messages", bytes.NewReader(inbound))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("x-api-key", "caller-key")
+			for k, v := range tc.headers {
+				req.Header.Set(k, v)
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatalf("POST /v1/messages: %v", err)
+			}
+			frames := readAnthropicSSE(t, resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("status = %d", resp.StatusCode)
+			}
+			var all strings.Builder
+			for _, f := range frames {
+				all.WriteString(f.data)
+				all.WriteByte('\n')
+			}
+			got := all.String()
+			if !strings.Contains(got, `"name":"fak_read"`) {
+				t.Fatalf("non-spawn fak_read tool_use missing from passthrough stream: %s", got)
+			}
+			hasSpawnBlock := strings.Contains(got, `"name":"task"`)
+			if hasSpawnBlock != tc.wantSpawn {
+				t.Fatalf("task tool_use block present = %v, want %v; stream = %s", hasSpawnBlock, tc.wantSpawn, got)
+			}
+			if !tc.wantSpawn && !strings.Contains(got, ReasonSubagentDepthExceeded) {
+				t.Fatalf("passthrough stream missing %s refusal note: %s", ReasonSubagentDepthExceeded, got)
 			}
 		})
 	}

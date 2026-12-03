@@ -177,6 +177,7 @@ func (s *Server) handleGeminiGenerateContent(w http.ResponseWriter, r *http.Requ
 		writeSessionRefusal(w, sessionTurn.state)
 		return
 	}
+	r = r.WithContext(ctx)
 
 	if len(req.Messages) > 0 {
 		req.Messages = CanonicalizePromptOrder(req.Messages)

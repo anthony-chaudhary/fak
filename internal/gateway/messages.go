@@ -245,6 +245,7 @@ func (s *Server) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 	if !admitted {
 		return
 	}
+	r = r.WithContext(ctx)
 	req.Messages = messages
 	applySessionPaceToAnthropicRequest(req, sessionTurn)
 	s.injectGuardRecoveryPrompt(req, reqTrace)

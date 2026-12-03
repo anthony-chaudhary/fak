@@ -85,6 +85,10 @@ func (s *Server) beginServedRequest(w http.ResponseWriter, r *http.Request) (con
 	bindRequestPhaseContext(r, ctx)
 	// Carry the harness launch session id for prefix-reuse attribution on every wire.
 	ctx = withPrefixReuseSession(ctx, harnessSessionID(r))
+	// Stamp the caller's subagent depth (X-Fak-Session-Depth, else 1 when
+	// X-Fak-Parent-Session-Id is non-empty, else 0) so SubagentDepthRule enforces
+	// the fan-out cap across every served HTTP wire (#14534).
+	ctx = withSessionDepthFromRequest(ctx, r)
 	if principalFromContext(ctx) == "" {
 		if _, scoped := agent.PrefixCacheIdentityFromContext(ctx); !scoped && s != nil {
 			if spec, configured := s.agentWarm.configuration(); configured {

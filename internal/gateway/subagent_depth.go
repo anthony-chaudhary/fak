@@ -1,20 +1,36 @@
 package gateway
 
-import "context"
+import (
+	"context"
+	"net/http"
+	"strconv"
+	"strings"
+)
+
+const (
+	// SessionDepthHeader carries the caller's explicit subagent depth (non-negative integer).
+	SessionDepthHeader = "X-Fak-Session-Depth"
+	// ParentSessionHeader identifies the parent session when a subagent omits SessionDepthHeader.
+	ParentSessionHeader = "X-Fak-Parent-Session-Id"
+)
 
 // subagent_depth.go — the gateway-side half of the subagent fan-out depth cap
-// (issue #12631, the policy rule is internal/policy/subagent_depth.go). The rule
-// itself is policy-bound and lives in internal/policy; what was missing is the
-// SESSION-DEPTH carrier at the adjudication seam: the proxy sees only a stream of
-// tool_use calls, not the spawn tree, so a child at depth N could propose another
-// `task` call and nothing at the seam said "stop". This file adds that carrier.
+// (issue #12631, HTTP boundary wired in #14534; the policy rule is
+// internal/policy/subagent_depth.go). The rule itself is policy-bound and lives in
+// internal/policy; what was missing is the SESSION-DEPTH carrier at the adjudication
+// seam: the proxy sees only a stream of tool_use calls, not the spawn tree, so a
+// child at depth N could propose another `task` call and nothing at the seam said
+// "stop". This file adds that carrier and extracts it on the HTTP served-request
+// boundary.
 //
 // The carrier is a context value, the same shape as WithPrincipal (tool_routing.go):
 // a host embedding the gateway stamps the depth of the session whose turn it is
-// adjudicating, and adjudicateProposed (adjudicate_proposed.go) reads it back to
-// evaluate SubagentDepthRule.AdmitChildOf. Absent value => depth 0 (the root), so
-// the default deployment — which stamps nothing — behaves exactly as before: a root
-// coordinator may spawn a child, and that child's own turn is stamped depth 1.
+// adjudicating, or beginServedRequest derives it from X-Fak-Session-Depth /
+// X-Fak-Parent-Session-Id on inbound HTTP requests, and adjudicateProposed
+// (adjudicate_proposed.go) reads it back to evaluate SubagentDepthRule.AdmitChildOf.
+// Absent value => depth 0 (the root), so the default deployment — which stamps
+// nothing — behaves exactly as before: a root coordinator may spawn a child, and
+// that child's own turn is stamped depth 1.
 
 // sessionDepthContextKey scopes the session-depth value. A struct key (not a
 // string) so no unrelated context value can collide with it.
@@ -44,4 +60,33 @@ func sessionDepthFrom(ctx context.Context) int {
 		return 0
 	}
 	return depth
+}
+
+// sessionDepthFromRequest extracts the caller's session depth from HTTP headers:
+// if X-Fak-Session-Depth parses as a non-negative integer d, return d;
+// else if X-Fak-Parent-Session-Id is non-empty, return 1; else return 0.
+func sessionDepthFromRequest(r *http.Request) int {
+	if r == nil {
+		return 0
+	}
+	if raw := strings.TrimSpace(r.Header.Get(SessionDepthHeader)); raw != "" {
+		if d, err := strconv.Atoi(raw); err == nil && d >= 0 {
+			return d
+		}
+	}
+	if strings.TrimSpace(r.Header.Get(ParentSessionHeader)) != "" {
+		return 1
+	}
+	return 0
+}
+
+// withSessionDepthFromRequest binds the request's HTTP-derived session depth onto
+// ctx without downgrading a higher depth already stamped in-process via
+// WithSessionDepth.
+func withSessionDepthFromRequest(ctx context.Context, r *http.Request) context.Context {
+	reqDepth := sessionDepthFromRequest(r)
+	if prev := sessionDepthFrom(ctx); prev > reqDepth {
+		return ctx
+	}
+	return WithSessionDepth(ctx, reqDepth)
 }
