@@ -1,6 +1,7 @@
 package dojo
 
 import (
+	"fmt"
 	"sort"
 	"sync"
 )
@@ -114,4 +115,98 @@ func Run(scenarios []Scenario, levers []Lever, band CalibBand) ([]Episode, []Run
 		}
 	}
 	return episodes, errs
+}
+
+// LoopDecision is the automated KEEP/REVERT verdict emitted by the dojo loop gate.
+type LoopDecision string
+
+const (
+	DecisionKeep   LoopDecision = "KEEP"
+	DecisionRevert LoopDecision = "REVERT"
+)
+
+// RunGateResult records the automated FoldCalibrable KEEP/REVERT decision for a
+// candidate dojo run against a baseline episode slice, with no plan-mode scaffold.
+type RunGateResult struct {
+	Decision  LoopDecision `json:"decision"`
+	Kept      bool         `json:"kept"`
+	Baseline  FoldResult   `json:"baseline"`
+	Candidate FoldResult   `json:"candidate"`
+	Delta     float64      `json:"delta"`
+	EstDelta  float64      `json:"estimate_delta"`
+	Reason    string       `json:"reason"`
+	Episodes  []Episode    `json:"episodes,omitempty"`
+	Errors    []RunError   `json:"errors,omitempty"`
+}
+
+// EvaluateKeepRevert applies the automated FoldCalibrable KEEP/REVERT gate:
+// any non-floor estimate regression, floor-breach regression, or non-improving
+// fold auto-reverts to baseline.
+func EvaluateKeepRevert(baseline, candidate []Episode) RunGateResult {
+	baseFold := FoldCalibrable(baseline)
+	candFold := FoldCalibrable(candidate)
+	delta := candFold.Value - baseFold.Value
+	estDelta := candFold.EstimateMeanCalibErr - baseFold.EstimateMeanCalibErr
+
+	res := RunGateResult{
+		Baseline:  baseFold,
+		Candidate: candFold,
+		Delta:     delta,
+		EstDelta:  estDelta,
+		Episodes:  baseline,
+	}
+
+	switch {
+	case candFold.Measured == 0 || candFold.EstimateCount == 0:
+		res.Decision = DecisionRevert
+		res.Reason = "REVERT: candidate produced no measured non-floor estimates; retaining baseline"
+	case candFold.FloorBreachErr > baseFold.FloorBreachErr:
+		res.Decision = DecisionRevert
+		res.Reason = fmt.Sprintf("REVERT: floor breach regressed %.4g -> %.4g; auto-reverted to baseline", baseFold.FloorBreachErr, candFold.FloorBreachErr)
+	case baseFold.Measured == 0:
+		if candFold.FloorBreachErr > 0 {
+			res.Decision = DecisionRevert
+			res.Reason = fmt.Sprintf("REVERT: initial baseline has floor breach %.4g", candFold.FloorBreachErr)
+		} else {
+			res.Decision = DecisionKeep
+			res.Kept = true
+			res.Episodes = candidate
+			res.Reason = "KEEP: initial measured baseline admitted with zero floor breach"
+		}
+	case baseFold.EstimateCount > 0 && candFold.EstimateMeanCalibErr > baseFold.EstimateMeanCalibErr:
+		res.Decision = DecisionRevert
+		res.Reason = fmt.Sprintf("REVERT: non-floor FoldCalibrable regressed %.4g -> %.4g (delta %+.4g); auto-reverted to baseline", baseFold.EstimateMeanCalibErr, candFold.EstimateMeanCalibErr, estDelta)
+	case candFold.Value >= baseFold.Value:
+		res.Decision = DecisionRevert
+		res.Reason = fmt.Sprintf("REVERT: FoldCalibrable did not strictly improve (%.4g -> %.4g, delta %+.4g); retaining baseline", baseFold.Value, candFold.Value, delta)
+	default:
+		res.Decision = DecisionKeep
+		res.Kept = true
+		res.Episodes = candidate
+		res.Reason = fmt.Sprintf("KEEP: non-floor FoldCalibrable improved %.4g -> %.4g (delta %+.4g)", baseFold.EstimateMeanCalibErr, candFold.EstimateMeanCalibErr, estDelta)
+	}
+	return res
+}
+
+// RunWithGate executes levers across scenarios and gates the resulting episodes
+// through EvaluateKeepRevert so non-floor FoldCalibrable regressions or runner
+// errors auto-revert to baseline without plan-mode scaffolds.
+func RunWithGate(scenarios []Scenario, levers []Lever, band CalibBand, baseline []Episode) RunGateResult {
+	candEpisodes, errs := Run(scenarios, levers, band)
+	if len(errs) > 0 {
+		baseFold := FoldCalibrable(baseline)
+		candFold := FoldCalibrable(candEpisodes)
+		return RunGateResult{
+			Decision:  DecisionRevert,
+			Kept:      false,
+			Baseline:  baseFold,
+			Candidate: candFold,
+			Delta:     candFold.Value - baseFold.Value,
+			EstDelta:  candFold.EstimateMeanCalibErr - baseFold.EstimateMeanCalibErr,
+			Reason:    fmt.Sprintf("REVERT: %d lever error(s) during run; retaining baseline", len(errs)),
+			Episodes:  baseline,
+			Errors:    errs,
+		}
+	}
+	return EvaluateKeepRevert(baseline, candEpisodes)
 }
