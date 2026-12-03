@@ -1446,7 +1446,7 @@ func SearchTools(descriptors []map[string]any, req ToolsSearchRequest) (ToolsSea
 		}
 	}
 
-	ranked := s.rankToolNamesByIntent(req.Query)
+	ranked := rankToolNamesByIntentFromDescriptors(descriptors, req.Query)
 	result := make([]map[string]any, 0, len(ranked))
 	for _, name := range ranked {
 		t, ok := byName[name]
