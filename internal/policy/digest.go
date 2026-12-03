@@ -2,6 +2,7 @@ package policy
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"os"
@@ -33,6 +34,23 @@ type Policy struct {
 func ComputeContentDigest(manifestBytes []byte) string {
 	sum := sha256.Sum256(manifestBytes)
 	return hex.EncodeToString(sum[:])
+}
+
+// DomainSeparatedDigest computes a length-prefixed, domain-separated SHA-256
+// hex digest over domain and parts, preventing concatenation collisions.
+func DomainSeparatedDigest(domain string, parts ...[]byte) string {
+	h := sha256.New()
+	var lenBuf [8]byte
+	writePart := func(b []byte) {
+		binary.BigEndian.PutUint64(lenBuf[:], uint64(len(b)))
+		_, _ = h.Write(lenBuf[:])
+		_, _ = h.Write(b)
+	}
+	writePart([]byte(domain))
+	for _, part := range parts {
+		writePart(part)
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // ComputeRulesetDigest computes the deterministic SHA-256 content digest of a Manifest.
