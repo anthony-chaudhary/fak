@@ -29,8 +29,17 @@ import (
 	"strings"
 )
 
-// RecoverySchema versions the RecoveryReport JSON emitted by the CLI.
-const RecoverySchema = "guard-verdict-rsi.recovery/1"
+const (
+	// RecoverySchema versions the RecoveryReport JSON emitted by the CLI.
+	RecoverySchema = "guard-verdict-rsi.recovery/1"
+	// TopPriorityClearRateMax is the ClearRate() ceiling below which a refusal
+	// token with WastedRows >= TopPriorityMinWastedRows is ranked as a top-priority
+	// guard-rsi repair target.
+	TopPriorityClearRateMax = 0.25
+	// TopPriorityMinWastedRows is the minimum wasted rows for top-priority
+	// guard-rsi repair targets.
+	TopPriorityMinWastedRows = 10
+)
 
 // ReasonRecovery aggregates every refusal episode attributed to one reason token
 // (the token of the episode's FIRST refusal — the fix hint the agent acted on).
@@ -61,6 +70,24 @@ func (r ReasonRecovery) ClearRate() float64 {
 // clear rate fell below 0.80.
 func (r ReasonRecovery) IsFailing() bool {
 	return r.WastedRows > 0 || (r.Retried() > 0 && r.ClearRate() < 0.80)
+}
+
+// IsTopPriorityRepairTarget reports whether this refusal token meets the
+// severe guard-rsi repair criteria: ClearRate() < 0.25 and WastedRows >= 10.
+func (r ReasonRecovery) IsTopPriorityRepairTarget() bool {
+	return r.WastedRows >= TopPriorityMinWastedRows && r.ClearRate() < TopPriorityClearRateMax
+}
+
+// TopPriorityRepairTargets returns all ReasonRecovery entries in rep that
+// satisfy IsTopPriorityRepairTarget() (ClearRate() < 0.25 and WastedRows >= 10).
+func TopPriorityRepairTargets(rep RecoveryReport) []ReasonRecovery {
+	var out []ReasonRecovery
+	for _, r := range rep.ByReason {
+		if r.IsTopPriorityRepairTarget() {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // WorstFailingReason returns the worst-ranked ReasonRecovery token in rep that
@@ -138,10 +165,15 @@ func FoldRecovery(paths []string) RecoveryReport {
 	for _, r := range byReason {
 		rep.ByReason = append(rep.ByReason, *r)
 	}
-	// Worst first: most wasted rows, then most loops, then most refusals; name
-	// breaks ties so the order is deterministic.
+	// Worst first: top-priority repair targets (ClearRate < 0.25 && WastedRows >= 10),
+	// then most wasted rows, then most loops, then most refusals; name breaks ties
+	// so the order is deterministic.
 	sort.Slice(rep.ByReason, func(i, j int) bool {
 		a, b := rep.ByReason[i], rep.ByReason[j]
+		aTop, bTop := a.IsTopPriorityRepairTarget(), b.IsTopPriorityRepairTarget()
+		if aTop != bTop {
+			return aTop
+		}
 		if a.WastedRows != b.WastedRows {
 			return a.WastedRows > b.WastedRows
 		}

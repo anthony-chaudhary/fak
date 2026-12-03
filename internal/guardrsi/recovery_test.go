@@ -175,3 +175,41 @@ func TestRecoverySurfacesWorstClearRateBelow80(t *testing.T) {
 		t.Fatal("WorstFailingReason should return false when all tokens have ClearRate >= 0.80 and WastedRows == 0")
 	}
 }
+
+func TestRecoveryRanksTopPriorityRepairTargetsFirst(t *testing.T) {
+	var rows []map[string]any
+	// HIGH_WASTE_HIGH_CLEAR: 12 wasted rows, but 3/4 = 75% ClearRate (>= 0.25) -> NOT top-priority
+	for i := 0; i < 3; i++ {
+		d := string(rune('a' + i))
+		rows = append(rows, row("Bash", d, "DENY", "HIGH_WASTE_HIGH_CLEAR"), row("Bash", d, "ALLOW", "NONE"))
+	}
+	rows = append(rows, row("Bash", "loop-hi", "DENY", "HIGH_WASTE_HIGH_CLEAR"))
+	for i := 0; i < 12; i++ {
+		rows = append(rows, row("Bash", "loop-hi", "DENY", "HIGH_WASTE_HIGH_CLEAR"))
+	}
+
+	// TOP_PRIORITY_TOKEN: 10 wasted rows, 0/1 = 0% ClearRate (< 0.25) -> top-priority
+	rows = append(rows, row("Bash", "loop-top", "DENY", "TOP_PRIORITY_TOKEN"))
+	for i := 0; i < 10; i++ {
+		rows = append(rows, row("Bash", "loop-top", "DENY", "TOP_PRIORITY_TOKEN"))
+	}
+
+	p := writeJournal(t, rows)
+	rep := FoldRecovery([]string{p})
+	if len(rep.ByReason) != 2 {
+		t.Fatalf("got %d reasons, want 2", len(rep.ByReason))
+	}
+	if rep.ByReason[0].Reason != "TOP_PRIORITY_TOKEN" {
+		t.Fatalf("ByReason[0] = %+v, want TOP_PRIORITY_TOKEN ranked first", rep.ByReason[0])
+	}
+	if !rep.ByReason[0].IsTopPriorityRepairTarget() {
+		t.Fatalf("expected TOP_PRIORITY_TOKEN to satisfy IsTopPriorityRepairTarget")
+	}
+	if rep.ByReason[1].IsTopPriorityRepairTarget() {
+		t.Fatalf("expected HIGH_WASTE_HIGH_CLEAR not to satisfy IsTopPriorityRepairTarget")
+	}
+	targets := TopPriorityRepairTargets(rep)
+	if len(targets) != 1 || targets[0].Reason != "TOP_PRIORITY_TOKEN" {
+		t.Fatalf("TopPriorityRepairTargets = %+v, want [TOP_PRIORITY_TOKEN]", targets)
+	}
+}
