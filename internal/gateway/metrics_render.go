@@ -1515,20 +1515,6 @@ func (s *Server) writeToolPageMetrics(b *strings.Builder) {
 	writeCounter(b, "fak_gateway_tool_page_dedup_hits_total", "WITNESSED (fak authored): tool-schema Register calls that deduped to an existing content-hashed page (#2440). Keyed by content hash, never by name, so it climbs each turn a tool schema is re-advertised unchanged — the witness that the ctxmmu owning the tool catalog stopped the per-turn schema re-injection churn instead of re-inflating identical bytes.", dedupHits)
 }
 
-// writeCompactionMetrics renders the history-compaction family, split along what fak CONTROLS
-// versus what it can only OBSERVE — keep the two apart or a provider-side miss reads as a fak
-// bug it cannot support:
-//   - WITNESSED (fak authored): attempts{fired|bailed|off}, bail_reason, dropped_turns, shed.
-//     A turn counts `fired` only when the protected-prefix bytes it shipped were byte-identical
-//     to the input (else it bails to `prefix_mismatch`). These describe what fak SENT.
-//   - OBSERVED (provider-reported, relayed verbatim): cache_read_tokens / post_fire_cache_read.
-//     fak attributes nothing to itself here; it forwards the upstream's number.
-//
-// The single fak-fault signal is bail_reason{reason="prefix_mismatch"}>0. A cratered cache_read
-// while fires climb is NOT that bug — the shipped prefix was byte-identical, so the provider
-// missed for a reason fak does not control (cache TTL expiry, eviction, or the client moving its
-// own breakpoint). Reading the crater as "the splice broke the cache" is the conflation this
-// split exists to prevent.
 // writeLlamaSoftSlotMetrics publishes the soft llama-server slot decisions
 // (agent/llama_soft_slot.go). All zero unless --llama-soft-slot is on.
 func writeLlamaSoftSlotMetrics(b *strings.Builder) {
