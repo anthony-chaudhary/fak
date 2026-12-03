@@ -84,3 +84,32 @@ func (r *LoopDepthRule) ClampLoopDepth(scope string, requested int) (granted int
 	}
 	return requested, false
 }
+
+// TemporalBoundsRule configures typed temporal drift, staleness, and causal-parent
+// bounds for multi-agent handoffs, separating soft-warn from hard-close thresholds.
+type TemporalBoundsRule struct {
+	SoftFutureDriftMS     int64 `json:"soft_future_drift_ms,omitempty"`
+	HardFutureDriftMS     int64 `json:"hard_future_drift_ms,omitempty"`
+	SoftStalenessMS       int64 `json:"soft_staleness_ms,omitempty"`
+	HardStalenessMS       int64 `json:"hard_staleness_ms,omitempty"`
+	RequireCausalParent   bool  `json:"require_causal_parent,omitempty"`
+	SoftWarnMissingParent bool  `json:"soft_warn_missing_parent,omitempty"`
+}
+
+// CompileTemporalBounds validates a TemporalBoundsRule at policy load.
+func CompileTemporalBounds(r *TemporalBoundsRule) (*TemporalBoundsRule, error) {
+	if r == nil {
+		return nil, nil
+	}
+	if r.SoftFutureDriftMS < 0 || r.HardFutureDriftMS < 0 || r.SoftStalenessMS < 0 || r.HardStalenessMS < 0 {
+		return nil, fmt.Errorf("temporal_bounds: durations must be non-negative")
+	}
+	if r.SoftFutureDriftMS > 0 && r.HardFutureDriftMS > 0 && r.HardFutureDriftMS < r.SoftFutureDriftMS {
+		return nil, fmt.Errorf("temporal_bounds: hard_future_drift_ms (%d) must be >= soft_future_drift_ms (%d)", r.HardFutureDriftMS, r.SoftFutureDriftMS)
+	}
+	if r.SoftStalenessMS > 0 && r.HardStalenessMS > 0 && r.HardStalenessMS < r.SoftStalenessMS {
+		return nil, fmt.Errorf("temporal_bounds: hard_staleness_ms (%d) must be >= soft_staleness_ms (%d)", r.HardStalenessMS, r.SoftStalenessMS)
+	}
+	cp := *r
+	return &cp, nil
+}

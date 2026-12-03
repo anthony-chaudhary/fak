@@ -98,3 +98,103 @@ func (f *LifecycleFSM) CanTransition(event LifecycleEvent) bool {
 func (f *LifecycleFSM) IsTerminal() bool {
 	return f.State == StateFinished
 }
+
+// TemporalBoundSeverity distinguishes hard-closing walls from soft advisory warns.
+type TemporalBoundSeverity string
+
+const (
+	TemporalSeverityOpen      TemporalBoundSeverity = "open"
+	TemporalSeveritySoftWarn  TemporalBoundSeverity = "soft_warn"
+	TemporalSeverityHardClose TemporalBoundSeverity = "hard_close"
+)
+
+// TemporalWallKind names the typed temporal/causal wall that triggered.
+type TemporalWallKind string
+
+const (
+	TemporalWallFutureDrift         TemporalWallKind = "future_drift"
+	TemporalWallStaleness           TemporalWallKind = "staleness"
+	TemporalWallCausalParentMissing TemporalWallKind = "causal_parent_missing"
+)
+
+// TemporalBoundsConfig configures soft-warn and hard-close thresholds for
+// clock drift, event staleness, and causal-parent lineage checks.
+type TemporalBoundsConfig struct {
+	SoftFutureDrift       time.Duration
+	HardFutureDrift       time.Duration
+	SoftStaleness         time.Duration
+	HardStaleness         time.Duration
+	RequireCausalParent   bool
+	SoftWarnMissingParent bool
+}
+
+// TemporalFinding records a single temporal or causal wall evaluation outcome.
+type TemporalFinding struct {
+	Wall     TemporalWallKind      `json:"wall"`
+	Severity TemporalBoundSeverity `json:"severity"`
+	Detail   string                `json:"detail"`
+}
+
+// TemporalEvaluation aggregates all temporal/causal wall findings, separating
+// hard closes (Allowed=false) from soft warns (Allowed=true).
+type TemporalEvaluation struct {
+	Allowed    bool              `json:"allowed"`
+	HardClosed bool              `json:"hard_closed"`
+	SoftWarned bool              `json:"soft_warned"`
+	Findings   []TemporalFinding `json:"findings,omitempty"`
+}
+
+// EvaluateTemporalBounds evaluates future drift, staleness, and causal_parent_missing
+// walls in a single pass, separating hard closes from soft warns.
+func EvaluateTemporalBounds(now, eventAt time.Time, causalParentID string, knownParents map[string]bool, cfg TemporalBoundsConfig) TemporalEvaluation {
+	out := TemporalEvaluation{Allowed: true}
+	record := func(wall TemporalWallKind, sev TemporalBoundSeverity, detail string) {
+		out.Findings = append(out.Findings, TemporalFinding{
+			Wall:     wall,
+			Severity: sev,
+			Detail:   detail,
+		})
+		if sev == TemporalSeverityHardClose {
+			out.HardClosed = true
+			out.Allowed = false
+		} else if sev == TemporalSeveritySoftWarn {
+			out.SoftWarned = true
+		}
+	}
+
+	if !eventAt.IsZero() && !now.IsZero() {
+		drift := eventAt.Sub(now)
+		if drift > 0 {
+			if cfg.HardFutureDrift > 0 && drift > cfg.HardFutureDrift {
+				record(TemporalWallFutureDrift, TemporalSeverityHardClose, fmt.Sprintf("future drift %s exceeds hard bound %s", drift, cfg.HardFutureDrift))
+			} else if cfg.SoftFutureDrift > 0 && drift > cfg.SoftFutureDrift {
+				record(TemporalWallFutureDrift, TemporalSeveritySoftWarn, fmt.Sprintf("future drift %s exceeds soft bound %s", drift, cfg.SoftFutureDrift))
+			}
+		}
+
+		age := now.Sub(eventAt)
+		if age > 0 {
+			if cfg.HardStaleness > 0 && age > cfg.HardStaleness {
+				record(TemporalWallStaleness, TemporalSeverityHardClose, fmt.Sprintf("staleness %s exceeds hard bound %s", age, cfg.HardStaleness))
+			} else if cfg.SoftStaleness > 0 && age > cfg.SoftStaleness {
+				record(TemporalWallStaleness, TemporalSeveritySoftWarn, fmt.Sprintf("staleness %s exceeds soft bound %s", age, cfg.SoftStaleness))
+			}
+		}
+	}
+
+	if cfg.RequireCausalParent {
+		missing := causalParentID == ""
+		if !missing && knownParents != nil {
+			missing = !knownParents[causalParentID]
+		}
+		if missing {
+			sev := TemporalSeverityHardClose
+			if cfg.SoftWarnMissingParent {
+				sev = TemporalSeveritySoftWarn
+			}
+			record(TemporalWallCausalParentMissing, sev, "causal_parent_missing: required causal parent is absent or unknown")
+		}
+	}
+
+	return out
+}
