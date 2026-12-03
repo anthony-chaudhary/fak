@@ -17,6 +17,8 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
+	"strings"
 )
 
 // CurveSchema is the pinned schema id for a curve report. Downstream consumers
@@ -224,12 +226,26 @@ func (s State) classify(obj Objective, methods []MethodCurve, progress []CurvePo
 	// more turns than its declared turn budget. One W3 progress point per scored
 	// turn (the stop-hook writes one per turn), so the point count is the turns
 	// spent on the detour.
-	if obj.ParentID != "" && objectiveOpen(obj.Status) && obj.Budget.Turns > 0 && turns > obj.Budget.Turns {
+	if obj.ParentID != "" && objectiveOpen(obj.Status) {
 		if parent, ok := s.Objectives[obj.ParentID]; ok && parent.Status == StatusPaused {
-			return SignalDetourOverrun, fmt.Sprintf(
-				"detour ran %d turns past a %d-turn budget while parent %q is paused",
-				turns-obj.Budget.Turns, obj.Budget.Turns, obj.ParentID)
+			if obj.Budget.Turns > 0 && turns > obj.Budget.Turns {
+				return SignalDetourOverrun, fmt.Sprintf(
+					"detour ran %d turns past a %d-turn budget while parent %q is paused",
+					turns-obj.Budget.Turns, obj.Budget.Turns, obj.ParentID)
+			}
+			if spent := objectiveTokensSpent(s.Scores, obj.ID); spent > 0 {
+				if (obj.Budget.Tokens > 0 && spent >= obj.Budget.Tokens) ||
+					(parent.Budget.Tokens > 0 && DetourTokenOverrun(spent, parent.Budget.Tokens)) {
+					return SignalDetourOverrun, fmt.Sprintf(
+						"detour burned %d tokens (>=20%% session token budget) while parent %q is paused",
+						spent, obj.ParentID)
+				}
+			}
 		}
+	}
+	// Hard STALL transition within 1 turn when consecutive apology/retry loops trip.
+	if hasMethod(methods, ApologyRepeatScorerMethod) {
+		return SignalStall, "consecutive apology/retry loop detected (hard STALL)"
 	}
 	// DRIFT (single-step, fast path): the witnessed progress curve declined past
 	// the epsilon band in one step. Kept first so the four pinned golden shapes
@@ -263,6 +279,23 @@ func curveFlat(progress []CurvePoint) bool {
 	}
 	d := progress[len(progress)-1].Value - progress[len(progress)-2].Value
 	return math.Abs(d) <= curveFlatEpsilon
+}
+
+func objectiveTokensSpent(scores []ScoreRow, objectiveID string) int {
+	total := 0
+	for _, row := range scores {
+		if row.ObjectiveID != objectiveID {
+			continue
+		}
+		for _, ref := range row.Evidence {
+			if strings.HasPrefix(ref.Ref, "tokens=") {
+				if n, err := strconv.Atoi(strings.TrimPrefix(ref.Ref, "tokens=")); err == nil && n > 0 {
+					total += n
+				}
+			}
+		}
+	}
+	return total
 }
 
 // CurveReportFor wraps one objective's curve in a schema-pinned report — the

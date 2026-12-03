@@ -12,6 +12,14 @@ import (
 // apology-repeat loop is detected.
 const BlockedAlternativeMessage = "Identical call blocked. Do not retry without modifying arguments or reading error diagnostics."
 
+// ApologyRepeatScorerMethod identifies W2 score rows emitted when consecutive
+// apology/retry loops trip a hard STALL curve transition.
+const ApologyRepeatScorerMethod = "apology-repeat"
+
+// DefaultApologyRepeatStallThreshold is the minimum consecutive apology/retry
+// turns required to trigger a hard STALL curve transition.
+const DefaultApologyRepeatStallThreshold = 2
+
 var defaultApologyPatterns = []string{
 	"apolog",             // covers apologize, apologizes, apologized, apologizing, apology, apologies, apologetic, apologise
 	"sorry",              // covers sorry, i'm sorry, i am sorry
@@ -98,10 +106,11 @@ func DetectApologyRepeat(prevTool string, prevArgs string, prevFailed bool, curr
 // ApologyRepeatTracker tracks consecutive tool calls and execution outcomes
 // across turn boundaries to identify apology-repeat loops.
 type ApologyRepeatTracker struct {
-	mu         sync.Mutex
-	lastTool   string
-	lastArgs   string
-	lastFailed bool
+	mu                 sync.Mutex
+	lastTool           string
+	lastArgs           string
+	lastFailed         bool
+	consecutiveRepeats int
 }
 
 // NewApologyRepeatTracker creates an initialized ApologyRepeatTracker.
@@ -116,6 +125,9 @@ func (t *ApologyRepeatTracker) RecordOutcome(tool string, args string, failed bo
 	t.lastTool = tool
 	t.lastArgs = args
 	t.lastFailed = failed
+	if !failed {
+		t.consecutiveRepeats = 0
+	}
 }
 
 // Check evaluates whether currTool and currArgs accompanied by currText
@@ -125,8 +137,51 @@ func (t *ApologyRepeatTracker) Check(currText string, currTool string, currArgs 
 	prevTool := t.lastTool
 	prevArgs := t.lastArgs
 	prevFailed := t.lastFailed
+	isRepeat, alt := DetectApologyRepeat(prevTool, prevArgs, prevFailed, currText, currTool, currArgs)
+	if isRepeat {
+		t.consecutiveRepeats++
+	} else {
+		t.consecutiveRepeats = 0
+	}
 	t.mu.Unlock()
-	return DetectApologyRepeat(prevTool, prevArgs, prevFailed, currText, currTool, currArgs)
+	return isRepeat, alt
+}
+
+// ConsecutiveRepeats returns the number of consecutive apology-repeat turns detected.
+func (t *ApologyRepeatTracker) ConsecutiveRepeats() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.consecutiveRepeats
+}
+
+// ShouldTriggerStall reports whether consecutive apology-repeat turns reached
+// DefaultApologyRepeatStallThreshold (>=2 consecutive turns).
+func (t *ApologyRepeatTracker) ShouldTriggerStall() bool {
+	return t.ConsecutiveRepeats() >= DefaultApologyRepeatStallThreshold
+}
+
+// ScoreRow emits a W2 score row for ApologyRepeatScorerMethod when the tracker
+// has reached DefaultApologyRepeatStallThreshold, triggering a hard STALL curve transition.
+func (t *ApologyRepeatTracker) ScoreRow(objectiveID string) (ScoreRow, bool) {
+	t.mu.Lock()
+	repeats := t.consecutiveRepeats
+	tool := t.lastTool
+	t.mu.Unlock()
+	if repeats < DefaultApologyRepeatStallThreshold || strings.TrimSpace(objectiveID) == "" {
+		return ScoreRow{}, false
+	}
+	return ScoreRow{
+		ObjectiveID: objectiveID,
+		Value:       0,
+		Method:      ApologyRepeatScorerMethod,
+		Version:     "1",
+		Witness:     W2,
+		Evidence: []EvidenceRef{{
+			Kind:   "apology-repeat",
+			Ref:    tool,
+			Detail: "consecutive apology/retry turns reached stall threshold",
+		}},
+	}, true
 }
 
 // Reset clears the tracker's recorded state.
@@ -136,6 +191,7 @@ func (t *ApologyRepeatTracker) Reset() {
 	t.lastTool = ""
 	t.lastArgs = ""
 	t.lastFailed = false
+	t.consecutiveRepeats = 0
 }
 
 // LastCall returns the last recorded tool, arguments, and failure status.

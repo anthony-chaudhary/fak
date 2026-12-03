@@ -289,3 +289,37 @@ func TestApologyRepeat(t *testing.T) {
 		}
 	})
 }
+
+func TestApologyRepeatHardStallTransition(t *testing.T) {
+	tracker := NewApologyRepeatTracker()
+	tracker.RecordOutcome("bash", `{"command":"go test"}`, true)
+	if repeat, _ := tracker.Check("Sorry, retrying", "bash", `{"command":"go test"}`); !repeat {
+		t.Fatal("expected 1st repeat")
+	}
+	if tracker.ShouldTriggerStall() {
+		t.Fatal("1 repeat must not trip >=2 consecutive threshold yet")
+	}
+	tracker.RecordOutcome("bash", `{"command":"go test"}`, true)
+	if repeat, _ := tracker.Check("I apologize, trying again", "bash", `{"command":"go test"}`); !repeat {
+		t.Fatal("expected 2nd consecutive repeat")
+	}
+	if tracker.ConsecutiveRepeats() != 2 || !tracker.ShouldTriggerStall() {
+		t.Fatalf("consecutive=%d shouldStall=%v, want 2/true", tracker.ConsecutiveRepeats(), tracker.ShouldTriggerStall())
+	}
+	row, ok := tracker.ScoreRow("obj-1")
+	if !ok {
+		t.Fatal("expected ScoreRow when ShouldTriggerStall is true")
+	}
+	st := State{
+		Objectives: map[string]Objective{"obj-1": {ID: "obj-1", Statement: "ship", Status: StatusActive}},
+		Scores: []ScoreRow{
+			{ObjectiveID: "obj-1", Value: 0.2, Method: CommitScorerMethod, Version: "1", Witness: W3},
+			{ObjectiveID: "obj-1", Value: 0.5, Method: CommitScorerMethod, Version: "1", Witness: W3},
+			row,
+		},
+	}
+	oc, ok := st.CurveFor("obj-1")
+	if !ok || oc.Signal != SignalStall {
+		t.Fatalf("curve = %+v, ok = %v; want hard STALL transition within 1 turn", oc, ok)
+	}
+}
