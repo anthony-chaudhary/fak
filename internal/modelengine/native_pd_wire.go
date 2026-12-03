@@ -39,6 +39,7 @@ import (
 	"log"
 	"math"
 	"net"
+	"os"
 	"sync"
 	"time"
 
@@ -77,6 +78,11 @@ const (
 	// PDWireMaxPromptTokens caps the prompt a single handoff may carry, the same
 	// bound the physical proof used.
 	PDWireMaxPromptTokens = 8192
+	// DefaultPDWireReadTimeout is the default total time PDWireServer allows a
+	// peer to deliver pre-admission framing (header, KV frame, and logits frame)
+	// before aborting the connection. Independent of SetHandoffTimeout, which
+	// bounds admitted decode time after framing succeeds.
+	DefaultPDWireReadTimeout = 30 * time.Second
 )
 
 var (
@@ -527,19 +533,25 @@ func (c *PDWireClient) readStreamedReply(conn net.Conn, connCtx context.Context,
 // re-prefill), and replies with the generated tokens. Configure it once and
 // do not mutate it while it serves.
 type PDWireServer struct {
-	cluster  *NativePDCluster
-	timeout  time.Duration // per-handoff bound; zero = unbounded
-	listener net.Listener
-	mu       sync.Mutex
-	wg       sync.WaitGroup
-	closed   bool
-	conns    map[net.Conn]context.CancelFunc
+	cluster     *NativePDCluster
+	timeout     time.Duration // per-handoff bound; zero = unbounded
+	readTimeout time.Duration // pre-admission framing read bound; zero = unbounded
+	listener    net.Listener
+	mu          sync.Mutex
+	wg          sync.WaitGroup
+	closed      bool
+	conns       map[net.Conn]context.CancelFunc
 }
 
 // NewPDWireServer builds the receiver path over cluster. Every accepted
-// connection is served until the listener is closed.
+// connection is served until the listener is closed. Pre-admission framing
+// reads default to DefaultPDWireReadTimeout; admitted handoff timeout defaults
+// to zero (unbounded) unless configured via SetHandoffTimeout.
 func NewPDWireServer(cluster *NativePDCluster) *PDWireServer {
-	return &PDWireServer{cluster: cluster}
+	return &PDWireServer{
+		cluster:     cluster,
+		readTimeout: DefaultPDWireReadTimeout,
+	}
 }
 
 // SetHandoffTimeout bounds how long one admitted handoff may take before the
@@ -548,6 +560,18 @@ func NewPDWireServer(cluster *NativePDCluster) *PDWireServer {
 func (s *PDWireServer) SetHandoffTimeout(d time.Duration) {
 	s.mu.Lock()
 	s.timeout = d
+	s.mu.Unlock()
+}
+
+// SetReadTimeout bounds the total time a peer has to deliver pre-admission
+// framing (header, KV frame, and logits frame) before the server aborts the
+// connection. It does not alter SetHandoffTimeout, which bounds admitted decode
+// time after framing and validation succeed. NewPDWireServer defaults to
+// DefaultPDWireReadTimeout; a non-positive duration disables the server-side
+// pre-admission read deadline.
+func (s *PDWireServer) SetReadTimeout(d time.Duration) {
+	s.mu.Lock()
+	s.readTimeout = d
 	s.mu.Unlock()
 }
 
@@ -674,9 +698,22 @@ func pdWireErrorClass(err error) string {
 }
 
 func (s *PDWireServer) serveHandoff(ctx context.Context, conn net.Conn) error {
+	rt := s.preAdmissionReadTimeout()
+	if rt > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := conn.SetReadDeadline(time.Now().Add(rt)); err != nil {
+			return preferContextError(ctx, err)
+		}
+		if err := ctx.Err(); err != nil {
+			_ = conn.SetDeadline(time.Now())
+			return err
+		}
+	}
 	headerRaw, err := pdWireReadFrame(conn, pdWireMaxHeaderBytes)
 	if err != nil {
-		return preferContextError(ctx, err)
+		return pdWireReadError(ctx, err)
 	}
 	var header pdWireHeader
 	if err := json.Unmarshal(headerRaw, &header); err != nil {
@@ -691,11 +728,25 @@ func (s *PDWireServer) serveHandoff(ctx context.Context, conn net.Conn) error {
 	}
 	kvFrame, err := pdWireReadFrame(conn, pdWireMaxKVFrameBytes)
 	if err != nil {
-		return preferContextError(ctx, err)
+		return pdWireReadError(ctx, err)
 	}
 	logitsRaw, err := pdWireReadFrame(conn, pdWireMaxLogitsBytes)
 	if err != nil {
-		return preferContextError(ctx, err)
+		return pdWireReadError(ctx, err)
+	}
+	if rt > 0 {
+		// Clear the pre-admission read deadline before admitted decode so
+		// SetHandoffTimeout remains the sole server-side bound for decode.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := conn.SetReadDeadline(time.Time{}); err != nil {
+			return preferContextError(ctx, err)
+		}
+		if err := ctx.Err(); err != nil {
+			_ = conn.SetDeadline(time.Now())
+			return err
+		}
 	}
 	logits, err := pdWireDecodeFloat32(logitsRaw)
 	if err != nil {
@@ -894,6 +945,12 @@ func (s *PDWireServer) handoffTimeout() time.Duration {
 	return s.timeout
 }
 
+func (s *PDWireServer) preAdmissionReadTimeout() time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.readTimeout
+}
+
 // replyError sends the closed-code error reply, matching the fak-pdbench/v1
 // convention that a failed handoff still terminates with a structured frame
 // whenever the socket allows it.
@@ -961,6 +1018,21 @@ func interruptConnOnCancel(ctx context.Context, conn net.Conn) {
 func preferContextError(ctx context.Context, err error) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
+	}
+	return err
+}
+
+// pdWireReadError prefers context cancellation over transport errors and maps
+// server-side pre-admission read deadline expirations onto
+// context.DeadlineExceeded so diagnostics classify them deterministically as
+// deadline_exceeded.
+func pdWireReadError(ctx context.Context, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	var netErr net.Error
+	if errors.Is(err, os.ErrDeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
+		return fmt.Errorf("modelengine: P/D wire pre-admission read: %w", context.DeadlineExceeded)
 	}
 	return err
 }
