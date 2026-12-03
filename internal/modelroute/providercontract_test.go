@@ -17,7 +17,7 @@ func TestDefaultProviderContractsAreCompleteAndDeterministic(t *testing.T) {
 	if err := ValidateProviderContracts(contracts); err != nil {
 		t.Fatal(err)
 	}
-	if len(contracts) != 3 || contracts[0].Provider != "anthropic" || contracts[1].Provider != "openai" || contracts[2].Provider != "openrouter" {
+	if len(contracts) != 4 || contracts[0].Provider != "anthropic" || contracts[1].Provider != "openai" || contracts[2].Provider != "openrouter" || contracts[3].Provider != "router" {
 		t.Fatalf("registry ordering/coverage = %+v", contracts)
 	}
 	for _, contract := range contracts {
@@ -137,4 +137,16 @@ func TestProviderRetryFactsMatchCopiedSDKBaselines(t *testing.T) {
 			t.Fatalf("%s copied baseline license missing: %v", provider, err)
 		}
 	}
+}
+
+func TestRouterProviderContractListed(t *testing.T) {
+	for _, c := range DefaultProviderContracts() {
+		if c.Provider == "router" {
+			if c.Endpoint.Value != "https://api.router.com/v1" || c.AuthEnv.Value != "ROUTER_API_KEY" {
+				t.Fatalf("bad router contract: %+v", c)
+			}
+			return
+		}
+	}
+	t.Fatal("router contract not listed")
 }

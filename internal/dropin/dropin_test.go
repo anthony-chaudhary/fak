@@ -220,3 +220,12 @@ func TestKnownAgentsAreRecognized(t *testing.T) {
 		}
 	}
 }
+
+func TestRouterDropinMapping(t *testing.T) {
+	if got := DefaultBaseURL("router"); got != "https://api.router.com/v1" {
+		t.Fatalf("base url = %q", got)
+	}
+	if got := CredentialEnv("router"); got != "ROUTER_API_KEY" {
+		t.Fatalf("cred env = %q", got)
+	}
+}

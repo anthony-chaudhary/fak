@@ -88,9 +88,20 @@ func DefaultBaseURL(provider string) string {
 		return "https://api.openai.com/v1"
 	case "gemini":
 		return "https://generativelanguage.googleapis.com/v1beta"
+	case "router":
+		return "https://api.router.com/v1"
 	default:
 		return ""
 	}
+}
+
+// CredentialEnv names the API-key environment variable a provider's upstream
+// reads. router.com maps to ROUTER_API_KEY; others return "".
+func CredentialEnv(provider string) string {
+	if provider == "router" {
+		return "ROUTER_API_KEY"
+	}
+	return ""
 }
 
 // EnvVar picks the env var that points the child agent at the gateway. An explicit

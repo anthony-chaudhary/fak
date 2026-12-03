@@ -65,6 +65,7 @@ var providerContracts = []ProviderContract{
 	openAIProviderContract(),
 	anthropicProviderContract(),
 	openRouterProviderContract(),
+	routerProviderContract(),
 }
 
 // DefaultProviderContracts returns a detached, deterministically ordered registry snapshot.
@@ -219,6 +220,22 @@ func openRouterProviderContract() ProviderContract {
 		RetryStatusCodes: known("408,409,429,5xx", sdk), RateLimitHeaders: unknown[string](sdk), SessionResume: notApplicable[string](sdk),
 		SupportMaturity: known("production", docs),
 		ServiceTiers:    known(ServiceTierContract{Supported: []ServiceTierBinding{{Mode: ServiceModeStandard}, {Mode: ServiceModeFast, WireValue: "priority"}}, RequestField: "provider.sort", RealizedField: "", CacheOnSwitch: "preserved", PremiumPrice: KnowledgeUnknown, Fallback: "provider_may_realize_default"}, FactSource{URL: docs.URL, Ref: docs.Ref, Path: "provider-selection", ObservedAt: docs.ObservedAt}),
+	}
+}
+
+func routerProviderContract() ProviderContract {
+	docs := FactSource{URL: "https://api.router.com/v1/models", Ref: "observed-2026-12-03", Path: "live catalog and Responses API", ObservedAt: "2026-12-03"}
+	return ProviderContract{
+		Provider: RouterProviderKey, Family: RouterProviderKey, ModelScope: "*",
+		Endpoint:   known(RouterOpenAIBaseURL, docs),
+		AuthEnv:    known(RouterAPIKeyEnv, docs),
+		APIDialect: known("openai-responses", docs), ContextTokens: unknown[int](docs), MaxOutputTokens: unknown[int](docs),
+		ToolCalls: unknown[bool](docs), ParallelToolCalls: unknown[bool](docs), StructuredOutput: unknown[bool](docs), StreamingEvents: unknown[string](docs),
+		PromptCaching:   known(false, docs),
+		CacheTTLSeconds: notApplicable[int](docs), MaxCacheBreakpoints: notApplicable[int](docs), UsageDetails: notApplicable[string](docs),
+		RetryStatusCodes: unknown[string](docs), RateLimitHeaders: unknown[string](docs), SessionResume: notApplicable[string](docs),
+		SupportMaturity: unknown[string](docs),
+		ServiceTiers:    unknown[ServiceTierContract](docs),
 	}
 }
 
