@@ -15,6 +15,8 @@ import (
 func killSignal(pid int) error {
 	if err := syscall.Kill(-pid, syscall.SIGKILL); err == nil {
 		return nil
+	} else if errors.Is(err, syscall.EPERM) && groupSignalEPERMExited(pid) {
+		return nil
 	} else if !errors.Is(err, syscall.ESRCH) {
 		return err
 	}
