@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -40,6 +41,26 @@ func ComputeContentDigest(manifestBytes []byte) string {
 // hex digest over domain and parts, preventing concatenation collisions.
 func DomainSeparatedDigest(domain string, parts ...[]byte) string {
 	h := sha256.New()
+	var lenBuf [8]byte
+	writePart := func(b []byte) {
+		binary.BigEndian.PutUint64(lenBuf[:], uint64(len(b)))
+		_, _ = h.Write(lenBuf[:])
+		_, _ = h.Write(b)
+	}
+	writePart([]byte(domain))
+	for _, part := range parts {
+		writePart(part)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// KeyedContentDigest computes a length-prefixed, domain-separated HMAC-SHA-256
+// hex digest using key (falling back to DomainSeparatedDigest if key is empty).
+func KeyedContentDigest(key []byte, domain string, parts ...[]byte) string {
+	if len(key) == 0 {
+		return DomainSeparatedDigest(domain, parts...)
+	}
+	h := hmac.New(sha256.New, key)
 	var lenBuf [8]byte
 	writePart := func(b []byte) {
 		binary.BigEndian.PutUint64(lenBuf[:], uint64(len(b)))
