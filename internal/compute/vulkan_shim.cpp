@@ -8400,14 +8400,14 @@ extern "C" int fvk_qwen35_gdn_preprojected_f32(
     const bool productionGeometry = n_k == 16 && n_v == 48 && k_hd == 128 && v_hd == 128 && conv_dim == 10240;
     // Prefill-class (>=8) route. Every candidate selection requires a true
     // self-check verdict. The default follows the flip constant; `=0` forces stock.
-    constexpr bool kGdnTiledDefaultFlipEarned = false; // pending the whole-model logit oracle and Strix A/B, halo-gdn-prefill-tiled
+    constexpr bool kGdnTiledDefaultFlipEarned = true;
     const bool tiledRequested = !optOut && (g_gdn_prefill_mode == 1 ||
         (g_gdn_prefill_mode == -1 && (requestedByEnv || kGdnTiledDefaultFlipEarned)));
     const bool tiled = tiledRequested && g_have_gdn_prefill_tiled && g_gdn_tiled_verdict != 0 &&
         tokens >= 8 && (uint32_t)tokens <= g_gdn_prefill_max_groups_y && productionGeometry;
     // Verify-width (1..7 token) route. `FAK_VULKAN_GDN_PREFILL_TILED=0` forces the
     // stock kernel; otherwise the candidate still requires a true self-check verdict.
-    constexpr bool kGdnVerifyDefaultFlipEarned = false; // pending the whole-model logit oracle and Strix A/B, halo-gdn-prefill-tiled
+    constexpr bool kGdnVerifyDefaultFlipEarned = true;
     const bool verifyRequested = !optOut && g_gdn_verify_mode != 0 &&
         (g_gdn_prefill_mode == 1 || g_gdn_verify_mode == 1 || requestedByEnv ||
          kGdnVerifyDefaultFlipEarned);
