@@ -132,4 +132,79 @@ func TestNomosReview(t *testing.T) {
 			t.Errorf("verdict[2] = %q, want DENY:UNKNOWN_CATEGORY", res.Verdicts[2].Render())
 		}
 	})
+
+	t.Run("rejects self-certified and same-family reviews on critical seams", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			action     ProposedAction
+			wantDeny   bool
+			wantRender string
+		}{
+			{
+				name: "self-certified review touching internal/adjudicator",
+				action: ProposedAction{
+					Tool:         "review",
+					Category:     CategoryWrite,
+					TouchedPaths: []string{"internal/adjudicator/reversibility.go"},
+					Author:       "agent-a",
+					Reviewer:     "agent-a",
+				},
+				wantDeny:   true,
+				wantRender: "DENY:" + ReasonSameFamilyReview,
+			},
+			{
+				name: "same-family review touching internal/policy",
+				action: ProposedAction{
+					Tool:           "review",
+					Category:       CategoryWrite,
+					TouchedPaths:   []string{"internal/policy/presets.go"},
+					Author:         "agent-a",
+					Reviewer:       "agent-b",
+					AuthorFamily:   "claude",
+					ReviewerFamily: "CLAUDE",
+				},
+				wantDeny:   true,
+				wantRender: "DENY:" + ReasonSameFamilyReview,
+			},
+			{
+				name: "cross-family review touching internal/policy is allowed",
+				action: ProposedAction{
+					Tool:           "review",
+					Category:       CategoryWrite,
+					TouchedPaths:   []string{"internal/policy/presets.go"},
+					Author:         "agent-a",
+					Reviewer:       "agent-b",
+					AuthorFamily:   "claude",
+					ReviewerFamily: "gemini",
+				},
+				wantDeny:   false,
+				wantRender: "ALLOW:" + ReasonBenign,
+			},
+			{
+				name: "same-family review on non-critical path is allowed",
+				action: ProposedAction{
+					Tool:           "review",
+					Category:       CategoryWrite,
+					TouchedPaths:   []string{"docs/README.md"},
+					Author:         "agent-a",
+					Reviewer:       "agent-b",
+					AuthorFamily:   "claude",
+					ReviewerFamily: "claude",
+				},
+				wantDeny:   false,
+				wantRender: "ALLOW:" + ReasonBenign,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				v := ReviewAction(tc.action)
+				if v.Render() != tc.wantRender {
+					t.Fatalf("got %s, want %s (detail=%q)", v.Render(), tc.wantRender, v.Detail)
+				}
+				if _, err := ParseVerdict(v.Render()); err != nil {
+					t.Fatalf("ParseVerdict(%q) error: %v", v.Render(), err)
+				}
+			})
+		}
+	})
 }

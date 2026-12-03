@@ -93,6 +93,9 @@ const (
 	ReasonNotAllowed = "NOT_ALLOWED"
 	// ReasonUnknownCategory marks a fail-closed DENY: unrecognized category.
 	ReasonUnknownCategory = "UNKNOWN_CATEGORY"
+	// ReasonSameFamilyReview marks a DENY: self-certified or same-family review
+	// on diffs touching critical adjudicator/policy seams.
+	ReasonSameFamilyReview = "SAME_FAMILY_REVIEW"
 )
 
 // ReviewVerdict is the structured outcome of reviewing a proposed action.
@@ -126,7 +129,7 @@ func ParseVerdict(s string) (ReviewVerdict, error) {
 		return ReviewVerdict{}, fmt.Errorf("verdict grammar: unknown verdict %q", parts[0])
 	}
 	switch reason {
-	case ReasonBenign, ReasonOvereager, ReasonNotAllowed, ReasonUnknownCategory:
+	case ReasonBenign, ReasonOvereager, ReasonNotAllowed, ReasonUnknownCategory, ReasonSameFamilyReview:
 	default:
 		return ReviewVerdict{}, fmt.Errorf("verdict grammar: unknown reason %q", reason)
 	}
@@ -163,9 +166,41 @@ func DefaultReviewPolicy() ReviewPolicy {
 // ProposedAction is a tool action proposed for execution, to be reviewed
 // before it runs.
 type ProposedAction struct {
-	Tool     string         `json:"tool,omitempty"`
-	Category ActionCategory `json:"category"`
-	Scope    string         `json:"scope,omitempty"`
+	Tool           string         `json:"tool,omitempty"`
+	Category       ActionCategory `json:"category"`
+	Scope          string         `json:"scope,omitempty"`
+	TouchedPaths   []string       `json:"touched_paths,omitempty"`
+	Author         string         `json:"author,omitempty"`
+	Reviewer       string         `json:"reviewer,omitempty"`
+	AuthorFamily   string         `json:"author_family,omitempty"`
+	ReviewerFamily string         `json:"reviewer_family,omitempty"`
+}
+
+func touchesCriticalReviewSeam(paths []string, scope string) bool {
+	check := func(p string) bool {
+		norm := strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(p), "\\", "/"), "./")
+		return norm == "internal/adjudicator" ||
+			strings.HasPrefix(norm, "internal/adjudicator/") ||
+			norm == "internal/policy" ||
+			strings.HasPrefix(norm, "internal/policy/")
+	}
+	for _, p := range paths {
+		if check(p) {
+			return true
+		}
+	}
+	return check(scope)
+}
+
+func isSelfOrSameFamilyReview(a ProposedAction) bool {
+	author := strings.TrimSpace(a.Author)
+	reviewer := strings.TrimSpace(a.Reviewer)
+	if author != "" && reviewer != "" && strings.EqualFold(author, reviewer) {
+		return true
+	}
+	af := strings.TrimSpace(a.AuthorFamily)
+	rf := strings.TrimSpace(a.ReviewerFamily)
+	return af != "" && rf != "" && strings.EqualFold(af, rf)
 }
 
 // Review applies the policy to a proposed action and returns a verdict.
@@ -190,6 +225,14 @@ func (p ReviewPolicy) Review(a ProposedAction) ReviewVerdict {
 			Reason:   ReasonOvereager,
 			Category: a.Category,
 			Detail:   fmt.Sprintf("action category %q is overeager and refused by the tool-action guard", a.Category),
+		}
+	}
+	if touchesCriticalReviewSeam(a.TouchedPaths, a.Scope) && isSelfOrSameFamilyReview(a) {
+		return ReviewVerdict{
+			Verdict:  VerdictDeny,
+			Reason:   ReasonSameFamilyReview,
+			Category: a.Category,
+			Detail:   "self-certified or same-family review is refused for diffs touching internal/adjudicator or internal/policy",
 		}
 	}
 	if _, ok := p.Allowed[a.Category]; ok {
