@@ -1294,6 +1294,8 @@ type worktreeWorkerRecoverOut struct {
 	Count         int                                 `json:"count"`
 	Candidates    []workerworktree.RecoveryEntry      `json:"candidates"`
 	Cleaned       string                              `json:"cleaned,omitempty"`
+	CleanedRefs   []string                            `json:"cleaned_refs,omitempty"`
+	CleanupLanded []workerworktree.RecoveryEntry      `json:"cleanup_landed,omitempty"`
 	Reason        string                              `json:"reason,omitempty"`
 	RemoteCleanup *workerworktree.RemoteCleanupReport `json:"remote_cleanup,omitempty"`
 }
@@ -1305,6 +1307,7 @@ func worktreeWorkerRecover(argv []string) {
 	fs := flag.NewFlagSet("worktree worker recover", flag.ExitOnError)
 	root := fs.String("root", "", "repo root (default: discover from cwd)")
 	cleanup := fs.String("cleanup", "", "delete one landed recovery ref")
+	cleanupLanded := fs.Bool("cleanup-landed", false, "report/delete all landed local recovery refs (pass --apply to delete)")
 	force := fs.Bool("force", false, "allow cleanup of an unlanded recovery ref")
 	remote := fs.String("remote", "origin", "remote whose worker-land mirror is inspected")
 	fetch := fs.Bool("fetch", false, "refresh the read-only remote mirror before listing")
@@ -1344,6 +1347,21 @@ func worktreeWorkerRecover(argv []string) {
 			os.Exit(1)
 		}
 		out.Cleaned = *cleanup
+	}
+	if *cleanupLanded {
+		landed, err := workerworktree.DeleteLandedRecoveryRefs(repoRoot, *apply, nil)
+		if err != nil {
+			out.Reason = err.Error()
+			worktreeWorkerEmit(out)
+			finishLifecycle()
+			os.Exit(1)
+		}
+		out.CleanupLanded = landed
+		if *apply {
+			for _, item := range landed {
+				out.CleanedRefs = append(out.CleanedRefs, item.Ref)
+			}
+		}
 	}
 	items, err := workerworktree.RecoveryEntries(repoRoot, nil)
 	if err != nil {

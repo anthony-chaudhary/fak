@@ -349,10 +349,14 @@ func runGuardStopHook(stderr io.Writer, stdin io.Reader, argv []string) (exit in
 	rec.Session = parseHookSessionID(payload)
 	rec.StopHookActive = active
 	transcriptPath := parseHookTranscriptPath(payload)
+	statePath := refusalRestatementStatePath(rec.Session)
+	if statePath != "" {
+		reapStaleGuardRefusalState(filepath.Dir(statePath), time.Now(), guardRefusalStateMaxAge)
+	}
 	if result := refusalRestatementCheck(refusalRestatementInput{
 		SessionID:      rec.Session,
 		TranscriptPath: transcriptPath,
-		StatePath:      refusalRestatementStatePath(rec.Session),
+		StatePath:      statePath,
 		Head:           guardStopGitHead(),
 	}); result.Blocked {
 		fmt.Fprintf(stderr, "fak guard stop-hook: %s count=%d; allowing terminal blocked-state without another continuation\n", result.Reason, result.Count)
@@ -1231,6 +1235,31 @@ func refusalRestatementStatePath(sessionID string) string {
 func guardStopGitHead() string {
 	return gitHeadFromCommand(exec.Command("git", "rev-parse", "HEAD"))
 }
+
+const guardRefusalStateMaxAge = 24 * time.Hour
+
+func reapStaleGuardRefusalState(baseDir string, now time.Time, maxAge time.Duration) {
+	if baseDir == "" || maxAge <= 0 {
+		return
+	}
+	entries, err := os.ReadDir(baseDir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		if now.Sub(info.ModTime()) > maxAge {
+			_ = os.Remove(filepath.Join(baseDir, entry.Name()))
+		}
+	}
+}
+
 func refusalSafeSessionID(s string) string {
 	var b strings.Builder
 	for _, r := range s {

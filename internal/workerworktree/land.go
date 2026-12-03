@@ -1010,6 +1010,16 @@ func landIsolatedProspectivePrepared(root, wtPath, diff, msgFile string, paths [
 	// One verify checkout serves every attempt; close covers every return below.
 	cand := newTopologyCandidateSession(root, git)
 	defer cand.close()
+	type anchoredRecovery struct {
+		ref string
+		sha string
+	}
+	var anchoredRefs []anchoredRecovery
+	cleanupAnchoredRefs := func() {
+		for _, entry := range anchoredRefs {
+			_, _ = run(git, root, []string{"update-ref", "-d", entry.ref, entry.sha})
+		}
+	}
 	for attempt := 1; attempt <= attempts; attempt++ {
 		var treeSHA string
 		if attempt > 1 {
@@ -1198,6 +1208,7 @@ func landIsolatedProspectivePrepared(root, wtPath, diff, msgFile string, paths [
 			finishRecovery()
 			return isolatedLandReconciliationResult(wtPath, Result{Reason: "isolated land recovery anchor failed — trunk unchanged", Detail: anchorErr.Error(), RecoveryRef: recoveryRef}), true
 		}
+		anchoredRefs = append(anchoredRefs, anchoredRecovery{ref: recoveryRef, sha: newCommit})
 		var remoteReceipt *RemoteReadback
 		if cfg.recoveryRemote != "" {
 			receipt := PublishRecoveryRef(root, cfg.recoveryRemote, recoveryRef, newCommit, git)
@@ -1344,6 +1355,7 @@ func landIsolatedProspectivePrepared(root, wtPath, diff, msgFile string, paths [
 			}
 		}
 		if skipSharedSync {
+			cleanupAnchoredRefs()
 			finishSync()
 			return Result{OK: true, Code: LandResultSuccess, Applied: true, Committed: true, CommitSHA: newCommit,
 				Reason: "isolated-index land " + shortSHA(newCommit) + " (race-free, #3547)",
@@ -1355,6 +1367,7 @@ func landIsolatedProspectivePrepared(root, wtPath, diff, msgFile string, paths [
 			// paths must still reach the root, and any peer gap stays reported.
 			sync = sync.withWorkerRetry(syncSharedCheckout(git, root, oldHEAD, newCommit, paths), paths)
 		}
+		cleanupAnchoredRefs()
 		finishSync()
 		return withSharedSync(Result{OK: true, Code: LandResultSuccess, Applied: true, Committed: true, CommitSHA: newCommit,
 			Reason: "isolated-index land " + shortSHA(newCommit) + " (race-free, #3547)",

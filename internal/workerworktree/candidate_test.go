@@ -232,3 +232,76 @@ func TestParseTopologyCandidateOwner(t *testing.T) {
 // new candidate is created, and the new one is gone, unregistered, afterwards.
 
 func noGit(string, []string) (int, string) { return 0, "" }
+
+func TestSweepTopologyCandidatesIncludesWitnessQuarantine(t *testing.T) {
+	parent := t.TempDir()
+	now := time.Now()
+	start := now.Add(-time.Hour)
+	token := strconv.FormatInt(start.UnixMilli(), 36)
+	deadQ := filepath.Join(parent, ".fak-witness-quarantine-"+witnessTransientDirPrefix+"200-"+token+"-2")
+	liveQ := filepath.Join(parent, ".fak-witness-quarantine-"+witnessTransientDirPrefix+"100-"+token+"-1")
+	for _, p := range []string{deadQ, liveQ} {
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report := SweepTopologyCandidates("", parent, noGit, CandidateSweepOptions{
+		Now:          now,
+		LegacyMaxAge: 2 * time.Hour,
+		Apply:        true,
+		ProcessAlive: func(pid int) bool { return pid == 100 },
+		ProcessStart: func(pid int) (time.Time, bool) { return start, true },
+	})
+	if report.WouldReap != 1 || report.Reaped != 1 {
+		t.Fatalf("expected 1 quarantine dir reaped, got %+v", report)
+	}
+	if _, err := os.Stat(deadQ); !os.IsNotExist(err) {
+		t.Fatalf("dead quarantine dir still exists: %v", err)
+	}
+	if _, err := os.Stat(liveQ); err != nil {
+		t.Fatalf("live quarantine dir should be kept: %v", err)
+	}
+}
+
+func TestSweepLockedCandidateRegistrationsUnlocksDeadInitializingWorkerWorktree(t *testing.T) {
+	root, parent := newSiblingTopologyRepo(t)
+	deadWT := filepath.Join(parent, DirName("tools", "dead0001"))
+	liveWT := filepath.Join(parent, DirName("tools", "live0002"))
+	for _, wt := range []string{deadWT, liveWT} {
+		mustGit(t, root, "worktree", "add", "--detach", wt, "HEAD")
+		mustGit(t, root, "worktree", "lock", "--reason", "initializing", wt)
+		if err := os.RemoveAll(wt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writeOwnerStamp(deadWT, OwnerStamp{PID: 2147483647, CreatedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeOwnerStamp(liveWT, OwnerStamp{PID: os.Getpid(), CreatedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, root, "worktree", "prune")
+	listWorkerWorktrees := func() []string {
+		var res []string
+		for _, line := range strings.Split(mustGit(t, root, "worktree", "list", "--porcelain"), "\n") {
+			if p, ok := strings.CutPrefix(strings.TrimSpace(line), "worktree "); ok && IsWorkerWorktree(p) {
+				res = append(res, p)
+			}
+		}
+		return res
+	}
+	if got := listWorkerWorktrees(); len(got) != 2 {
+		t.Fatalf("locked registrations should survive plain prune, got %v", got)
+	}
+	report := SweepTopologyCandidates(root, parent, nil, CandidateSweepOptions{
+		Apply:        true,
+		ProcessAlive: func(pid int) bool { return pid == os.Getpid() },
+	})
+	if report.Reaped != 1 || report.WouldReap != 1 || len(report.Failures) != 0 {
+		t.Fatalf("sweep did not unlock exactly dead worker registration: %+v", report)
+	}
+	got := listWorkerWorktrees()
+	if len(got) != 1 || !strings.Contains(got[0], filepath.Base(liveWT)) {
+		t.Fatalf("want only live worker registration kept, got %v", got)
+	}
+}

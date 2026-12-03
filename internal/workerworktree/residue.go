@@ -242,11 +242,7 @@ func registeredWorktreePaths(repo string) (map[string]bool, error) {
 }
 
 func defaultWorkerBaseDir() string {
-	base := os.Getenv("LOCALAPPDATA")
-	if base == "" {
-		base = os.TempDir()
-	}
-	return filepath.Join(base, "Fleet", "worker-worktrees")
+	return DefaultRoot()
 }
 func pathKey(p string) string { a, _ := filepath.Abs(p); return strings.ToLower(filepath.Clean(a)) }
 func residueSidecarExists(base, name string) bool {
@@ -291,6 +287,13 @@ func zipDirectory(root, dst string) error {
 	walkErr := filepath.Walk(root, func(path string, info os.FileInfo, e error) error {
 		if e != nil {
 			return e
+		}
+		name := info.Name()
+		if strings.HasPrefix(name, ".gocache") || strings.HasPrefix(name, ".gotmp") {
+			if info.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
 		}
 		if info.IsDir() {
 			return nil

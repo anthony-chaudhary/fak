@@ -1,6 +1,9 @@
 package workerworktree
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -236,5 +239,88 @@ func TestRecoveryMirrorStampFailurePreservesPrior(t *testing.T) {
 				t.Fatalf("updates=%d want=%d", updates, want)
 			}
 		})
+	}
+}
+
+func TestDeleteLandedRecoveryRefsDryRunAndApply(t *testing.T) {
+	landedRef := RecoveryRefPrefix + "wt-a/aaa1111"
+	unlandedRef := RecoveryRefPrefix + "wt-b/bbb2222"
+	var deleted []string
+	runner := func(_ string, args []string) (int, string) {
+		switch gitVerb(args) {
+		case "for-each-ref":
+			if len(args) > 0 && args[len(args)-1] == RecoveryRefPrefix {
+				return 0, landedRef + "\x00aaa1111\n" + unlandedRef + "\x00bbb2222\n"
+			}
+			return 0, ""
+		case "rev-parse":
+			if len(args) >= 3 && args[2] == landedRef {
+				return 0, "aaa1111"
+			}
+			return 0, "bbb2222"
+		case "merge-base":
+			if len(args) >= 3 && args[2] == "aaa1111" {
+				return 0, ""
+			}
+			return 1, ""
+		case "update-ref":
+			if len(args) >= 3 && args[1] == "-d" {
+				deleted = append(deleted, args[2])
+				return 0, ""
+			}
+		}
+		return 0, ""
+	}
+	dry, err := DeleteLandedRecoveryRefs("/repo", false, runner)
+	if err != nil {
+		t.Fatalf("dry-run error = %v", err)
+	}
+	if len(dry) != 1 || dry[0].Ref != landedRef || len(deleted) != 0 {
+		t.Fatalf("dry-run = %+v deleted=%v", dry, deleted)
+	}
+	applied, err := DeleteLandedRecoveryRefs("/repo", true, runner)
+	if err != nil {
+		t.Fatalf("apply error = %v", err)
+	}
+	if len(applied) != 1 || applied[0].Ref != landedRef || len(deleted) != 1 || deleted[0] != landedRef {
+		t.Fatalf("apply = %+v deleted=%v", applied, deleted)
+	}
+}
+
+func TestLandIsolatedCleansUpAbandonedAndLandedRecoveryRefs(t *testing.T) {
+	msgFile := filepath.Join(t.TempDir(), "msg.txt")
+	if err := os.WriteFile(msgFile, []byte("fix: cas retry cleanup\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	g := isolatedHappyFake()
+	casAttempts := 0
+	var deletedRefs []string
+	runner := func(repo string, args []string) (int, string) {
+		if gitVerb(args) == "update-ref" {
+			if len(args) >= 3 && args[1] == "-d" {
+				deletedRefs = append(deletedRefs, args[2])
+				return 0, ""
+			}
+			if len(args) >= 2 && args[1] != "--create-reflog" {
+				casAttempts++
+				if casAttempts == 1 {
+					return 1, "cannot lock ref 'refs/heads/main': expected old"
+				}
+			}
+		}
+		return g.run(repo, args)
+	}
+	envRunner := func(repo string, env map[string]string, args []string) (int, string) {
+		if gitVerb(args) == "commit-tree" {
+			return 0, fmt.Sprintf("cand%04d0000000000000000000000000000000", casAttempts+1)
+		}
+		return g.runEnv(repo, env, args)
+	}
+	res, handled := landIsolated("/repo", "/wt/fak-worker-wt-tools-abc", "diff --git a/x b/x\n", msgFile, []string{"x"}, nil, runner, envRunner)
+	if !handled || !res.OK || !res.Committed {
+		t.Fatalf("expected CAS retry to succeed: handled=%v res=%+v", handled, res)
+	}
+	if len(deletedRefs) != 2 {
+		t.Fatalf("expected both abandoned CAS-retry ref and landed ref deleted, got %v", deletedRefs)
 	}
 }

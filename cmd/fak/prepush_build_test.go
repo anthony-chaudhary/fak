@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1978,5 +1979,40 @@ func TestPrepushWorkflowArchiveTipSnapshotsOnlyWorkflows(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(rel))); err == nil {
 			t.Errorf("workflow snapshot carried %s, which the gate does not read", rel)
 		}
+	}
+}
+
+func TestPrepushBuildReapsDeadOwnerTempDirs(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	start := now.Add(-time.Hour)
+	token := strconv.FormatInt(start.UnixMilli(), 36)
+
+	deadOwner := filepath.Join(dir, prepushBuildTempPrefix+"200-"+token+"-abc")
+	liveOwner := filepath.Join(dir, prepushBuildTempPrefix+"100-"+token+"-def")
+	legacyOld := filepath.Join(dir, prepushBuildTempPrefix+"999999")
+	legacyFresh := filepath.Join(dir, prepushBuildTempPrefix+"888888")
+	for _, p := range []string{deadOwner, liveOwner, legacyOld, legacyFresh} {
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldTime := now.Add(-3 * time.Hour)
+	if err := os.Chtimes(legacyOld, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	reapStalePrepushBuildDirs(dir, now, func(pid int) bool { return pid == 100 }, func(int) (time.Time, bool) { return start, true })
+
+	if _, err := os.Stat(deadOwner); !os.IsNotExist(err) {
+		t.Fatalf("dead-owner temp dir should be reaped, err=%v", err)
+	}
+	if _, err := os.Stat(legacyOld); !os.IsNotExist(err) {
+		t.Fatalf("old legacy temp dir should be reaped, err=%v", err)
+	}
+	if _, err := os.Stat(liveOwner); err != nil {
+		t.Fatalf("live-owner temp dir should be kept: %v", err)
+	}
+	if _, err := os.Stat(legacyFresh); err != nil {
+		t.Fatalf("fresh legacy temp dir should be kept: %v", err)
 	}
 }

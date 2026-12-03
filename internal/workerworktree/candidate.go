@@ -63,10 +63,12 @@ const (
 	candidateSweepLandLimit = 2
 )
 
+const witnessQuarantinePrefix = ".fak-witness-quarantine-"
+
 // topologyCandidatePrefixes is every verify-checkout family the one owner-aware
 // sweep collects. Both producers name their checkout through
 // OwnerNamedScratchPattern, so the same pid/start identity parsing applies to each.
-var topologyCandidatePrefixes = []string{topologyCandidatePrefix, execWitnessCandidatePrefix, witnessTransientDirPrefix}
+var topologyCandidatePrefixes = []string{topologyCandidatePrefix, execWitnessCandidatePrefix, witnessTransientDirPrefix, witnessQuarantinePrefix}
 
 // candidateOwner is the creator identity encoded in a candidate name. Start is the
 // process start time in Unix milliseconds, or 0 on a platform that exposes none.
@@ -114,6 +116,14 @@ func parseTopologyCandidateOwner(name string) (candidateOwner, bool) {
 	for _, prefix := range topologyCandidatePrefixes {
 		if r, ok := strings.CutPrefix(name, prefix); ok {
 			rest, found = r, true
+			if prefix == witnessQuarantinePrefix {
+				for _, inner := range []string{topologyCandidatePrefix, execWitnessCandidatePrefix, witnessTransientDirPrefix, witnessSnapshotPoolPrefix} {
+					if innerRest, ok := strings.CutPrefix(rest, inner); ok {
+						rest = innerRest
+						break
+					}
+				}
+			}
 			break
 		}
 	}
@@ -347,8 +357,16 @@ func sweepLockedCandidateRegistrations(root string, git GitRunner, opts Candidat
 			continue
 		}
 		wt := filepath.Dir(filepath.Clean(strings.TrimSpace(string(gitdir))))
-		if !isTopologyCandidateName(filepath.Base(wt)) {
+		isCand := isTopologyCandidateName(filepath.Base(wt))
+		isWorker := !isCand && IsWorkerWorktree(wt)
+		if !isCand && !isWorker {
 			continue
+		}
+		if isWorker {
+			lockBody, readErr := os.ReadFile(filepath.Join(adminDir, "locked"))
+			if readErr != nil || strings.TrimSpace(string(lockBody)) != "initializing" {
+				continue
+			}
 		}
 		if _, err := os.Stat(wt); !os.IsNotExist(err) {
 			continue
@@ -359,7 +377,28 @@ func sweepLockedCandidateRegistrations(root string, git GitRunner, opts Candidat
 			age = 0
 		}
 		item.AgeSec = int64(age / time.Second)
-		if owner, ok := parseTopologyCandidateOwner(filepath.Base(wt)); ok {
+		if isWorker {
+			alive := opts.ProcessAlive
+			if alive == nil {
+				alive = processalive.Check
+			}
+			if live, ok := OwnerProcessLive(wt, alive); ok {
+				if stamp, err := readOwnerStamp(wt); err == nil {
+					item.OwnerPID = stamp.PID
+				}
+				if live {
+					item.Reason = "locked_registration_owner_process_live"
+				} else {
+					item.Eligible = true
+					item.Reason = "locked_registration_owner_exited"
+				}
+			} else if age < opts.LegacyMaxAge {
+				item.Reason = "locked_registration_too_young"
+			} else {
+				item.Eligible = true
+				item.Reason = fmt.Sprintf("locked_registration_legacy_stale: directory gone, lock untouched for %s", age.Round(time.Second))
+			}
+		} else if owner, ok := parseTopologyCandidateOwner(filepath.Base(wt)); ok {
 			item.OwnerPID = owner.PID
 			state := candidateOwnerState(owner, opts)
 			item.Eligible = state != "owner_process_live"

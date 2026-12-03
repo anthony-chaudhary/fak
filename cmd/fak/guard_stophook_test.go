@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/jsonlledger"
 	"github.com/anthony-chaudhary/fak/internal/sessionctl"
@@ -884,5 +885,35 @@ func writeGuardStopHookHandoff(t *testing.T, path string, steps []taskmgr.Handof
 	}
 	if err := os.WriteFile(path, append(b, '\n'), 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestGuardTempReapsStaleRefusalState(t *testing.T) {
+	dir := t.TempDir()
+	stale := filepath.Join(dir, "stale-session.json")
+	fresh := filepath.Join(dir, "fresh-session.json")
+	other := filepath.Join(dir, "notes.txt")
+	for _, p := range []string{stale, fresh, other} {
+		if err := os.WriteFile(p, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now()
+	oldTime := now.Add(-25 * time.Hour)
+	if err := os.Chtimes(stale, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(other, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	reapStaleGuardRefusalState(dir, now, guardRefusalStateMaxAge)
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("stale json should be reaped, err=%v", err)
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Fatalf("fresh json should be kept: %v", err)
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Fatalf("non-json file should be kept: %v", err)
 	}
 }

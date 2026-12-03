@@ -2996,3 +2996,36 @@ func TestWorktreeWorkerLandLegacyPreparedRouting(t *testing.T) {
 		t.Fatalf("legacy output changed to prepared wrapper: %s", stdout.String())
 	}
 }
+
+func TestWorktreeWorkerRecoverCleanupLanded(t *testing.T) {
+	repo, _, base, _ := newPreparedCLIWorkerFixture(t, false)
+	landedRef := workerworktree.RecoveryRefPrefix + "fak-worker-wt-tools-a/" + base
+	worktreeWorkerTestGit(t, repo, "update-ref", landedRef, base)
+
+	// Unlanded commit: create an orphan commit off base not reachable from HEAD.
+	tree := strings.TrimSpace(worktreeWorkerTestGit(t, repo, "rev-parse", base+"^{tree}"))
+	unlanded := strings.TrimSpace(worktreeWorkerTestGit(t, repo, "commit-tree", tree, "-m", "unlanded"))
+	unlandedRef := workerworktree.RecoveryRefPrefix + "fak-worker-wt-tools-b/" + unlanded
+	worktreeWorkerTestGit(t, repo, "update-ref", unlandedRef, unlanded)
+
+	dry, err := workerworktree.DeleteLandedRecoveryRefs(repo, false, nil)
+	if err != nil {
+		t.Fatalf("dry DeleteLandedRecoveryRefs: %v", err)
+	}
+	if len(dry) != 1 || dry[0].Ref != landedRef {
+		t.Fatalf("dry = %+v, want [%s]", dry, landedRef)
+	}
+	applied, err := workerworktree.DeleteLandedRecoveryRefs(repo, true, nil)
+	if err != nil {
+		t.Fatalf("apply DeleteLandedRecoveryRefs: %v", err)
+	}
+	if len(applied) != 1 || applied[0].Ref != landedRef {
+		t.Fatalf("applied = %+v, want [%s]", applied, landedRef)
+	}
+	if err := exec.Command("git", "-C", repo, "rev-parse", "--verify", landedRef).Run(); err == nil {
+		t.Fatalf("landed ref %s should have been deleted", landedRef)
+	}
+	if err := exec.Command("git", "-C", repo, "rev-parse", "--verify", unlandedRef).Run(); err != nil {
+		t.Fatalf("unlanded ref %s should be preserved: %v", unlandedRef, err)
+	}
+}

@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,8 +24,11 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/committedbuildwitness"
 	"github.com/anthony-chaudhary/fak/internal/committedtree"
 	"github.com/anthony-chaudhary/fak/internal/hooks"
+	"github.com/anthony-chaudhary/fak/internal/processalive"
+	"github.com/anthony-chaudhary/fak/internal/processstart"
 	"github.com/anthony-chaudhary/fak/internal/procguard"
 	"github.com/anthony-chaudhary/fak/internal/windowgate"
+	"github.com/anthony-chaudhary/fak/internal/workerworktree"
 	"github.com/anthony-chaudhary/fak/internal/workflowlint"
 	"github.com/anthony-chaudhary/fak/pkg/sysproc"
 )
@@ -1115,8 +1119,11 @@ func prepushArchiveTip(r, sha string) (string, error) {
 
 // prepushArchiveTipPaths is prepushArchiveTip limited to the given path prefixes; with none it
 // snapshots the whole committed tree.
+const prepushBuildTempPrefix = "fak-prepush-build-"
+
 func prepushArchiveTipPaths(r, sha string, paths ...string) (string, error) {
-	dir, err := os.MkdirTemp("", "fak-prepush-build-*")
+	reapStalePrepushBuildDirs(os.TempDir(), time.Now(), processalive.Check, processstart.Start)
+	dir, err := os.MkdirTemp("", workerworktree.OwnerNamedScratchPattern(prepushBuildTempPrefix))
 	if err != nil {
 		return "", err
 	}
@@ -1127,6 +1134,46 @@ func prepushArchiveTipPaths(r, sha string, paths ...string) (string, error) {
 		return "", err
 	}
 	return dir, nil
+}
+
+func reapStalePrepushBuildDirs(tempDir string, now time.Time, alive func(int) bool, startFn func(int) (time.Time, bool)) {
+	if tempDir == "" {
+		return
+	}
+	entries, err := os.ReadDir(tempDir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), prepushBuildTempPrefix) {
+			continue
+		}
+		rest := strings.TrimPrefix(entry.Name(), prepushBuildTempPrefix)
+		parts := strings.Split(rest, "-")
+		if len(parts) == 3 && parts[2] != "" {
+			if pid, err := strconv.Atoi(parts[0]); err == nil && pid > 0 {
+				if start, err := strconv.ParseInt(parts[1], 36, 64); err == nil && start >= 0 {
+					dead := alive != nil && !alive(pid)
+					if !dead && start > 0 && startFn != nil {
+						if started, known := startFn(pid); known && started.UnixMilli() != start {
+							dead = true
+						}
+					}
+					if dead {
+						_ = os.RemoveAll(filepath.Join(tempDir, entry.Name()))
+					}
+					continue
+				}
+			}
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		if now.Sub(info.ModTime()) > workerworktree.LegacyCandidateMaxAge {
+			_ = os.RemoveAll(filepath.Join(tempDir, entry.Name()))
+		}
+	}
 }
 
 // prepushWorkflowTreePath is the only subtree the workflow gate reads: workflowlint.CheckTree walks

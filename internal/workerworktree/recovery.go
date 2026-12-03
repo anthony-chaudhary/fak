@@ -446,3 +446,28 @@ func DeleteRecoveryRef(root, ref string, force bool, git GitRunner) error {
 	}
 	return nil
 }
+
+// DeleteLandedRecoveryRefs finds all local worker-land recovery refs that are
+// already reachable from HEAD and, when apply is true, deletes them.
+func DeleteLandedRecoveryRefs(root string, apply bool, git GitRunner) ([]RecoveryEntry, error) {
+	entries, err := RecoveryEntries(root, git)
+	if err != nil {
+		return nil, err
+	}
+	var landed []RecoveryEntry
+	for _, entry := range entries {
+		if entry.State != "LANDED" {
+			continue
+		}
+		if rc, _ := run(git, root, []string{"rev-parse", "--verify", entry.Ref}); rc != 0 {
+			continue
+		}
+		if apply {
+			if err := DeleteRecoveryRef(root, entry.Ref, false, git); err != nil {
+				return landed, err
+			}
+		}
+		landed = append(landed, entry)
+	}
+	return landed, nil
+}
