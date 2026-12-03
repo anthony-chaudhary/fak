@@ -442,3 +442,54 @@ func TestInterventionExecutor_InvalidAction(t *testing.T) {
 		t.Errorf("expected error executing invalid action")
 	}
 }
+
+func TestAutoInjectTransitionNudges_StallAndDriftSingleLine(t *testing.T) {
+	ledgerPath := filepath.Join(t.TempDir(), "trajctl.jsonl")
+	var delivered []string
+	exec := &InterventionExecutor{
+		LedgerPath: ledgerPath,
+		SessionID:  "sess-1",
+		RunID:      "run-1",
+		SteerDeliver: func(sessionID, text string) error {
+			if strings.Contains(text, "\n") || strings.Contains(text, "\r") {
+				t.Errorf("nudge must be single-line, got %q", text)
+			}
+			delivered = append(delivered, text)
+			return nil
+		},
+	}
+
+	state := trajctl.Fold([]trajctl.Row{
+		trajctl.ObjectiveRecord(trajctl.Objective{ID: "obj-stall", Statement: "fix\nbuild", Status: trajctl.StatusActive}),
+		trajctl.ScoreRecord(trajctl.ScoreRow{ObjectiveID: "obj-stall", Method: trajctl.CommitScorerMethod, Value: 0.5, Witness: trajctl.W3}),
+		trajctl.ScoreRecord(trajctl.ScoreRow{ObjectiveID: "obj-stall", Method: trajctl.CommitScorerMethod, Value: 0.5, Witness: trajctl.W3}),
+		trajctl.ScoreRecord(trajctl.ScoreRow{ObjectiveID: "obj-stall", Method: trajctl.ActivityDivergenceScorerMethod, Value: 0.9, Witness: trajctl.W2}),
+
+		trajctl.ObjectiveRecord(trajctl.Objective{ID: "obj-drift", Statement: "land\npatch", Status: trajctl.StatusActive}),
+		trajctl.ScoreRecord(trajctl.ScoreRow{ObjectiveID: "obj-drift", Method: trajctl.CommitScorerMethod, Value: 0.8, Witness: trajctl.W3}),
+		trajctl.ScoreRecord(trajctl.ScoreRow{ObjectiveID: "obj-drift", Method: trajctl.CommitScorerMethod, Value: 0.4, Witness: trajctl.W3}),
+
+		trajctl.ObjectiveRecord(trajctl.Objective{ID: "obj-ok", Statement: "healthy task", Status: trajctl.StatusActive}),
+		trajctl.ScoreRecord(trajctl.ScoreRow{ObjectiveID: "obj-ok", Method: trajctl.CommitScorerMethod, Value: 0.2, Witness: trajctl.W3}),
+		trajctl.ScoreRecord(trajctl.ScoreRow{ObjectiveID: "obj-ok", Method: trajctl.CommitScorerMethod, Value: 0.6, Witness: trajctl.W3}),
+	})
+
+	results, err := exec.AutoInjectTransitionNudges(context.Background(), state)
+	if err != nil {
+		t.Fatalf("AutoInjectTransitionNudges: %v", err)
+	}
+	if len(results) != 2 || len(delivered) != 2 {
+		t.Fatalf("got %d results / %d delivered, want 2 (STALL + DRIFT, skipping HEALTHY)", len(results), len(delivered))
+	}
+
+	// Re-folding with the persisted steers must not re-fire nudges for the same episode.
+	folded := trajctl.Fold(trajctl.ReadLedgerFile(ledgerPath))
+	state.Steers = append(state.Steers, folded.Steers...)
+	results2, err := exec.AutoInjectTransitionNudges(context.Background(), state)
+	if err != nil {
+		t.Fatalf("second AutoInjectTransitionNudges: %v", err)
+	}
+	if len(results2) != 0 {
+		t.Fatalf("expected 0 duplicate nudges on already-steered episode, got %d", len(results2))
+	}
+}

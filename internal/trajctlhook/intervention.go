@@ -241,6 +241,97 @@ func (e *InterventionExecutor) Execute(ctx context.Context, c StepClassification
 	return res, nil
 }
 
+// singleLine collapses newlines and runs of whitespace into single spaces so
+// injected corrective nudges always fit on one line.
+func singleLine(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
+
+// FormatSingleLineNudge builds a single-line corrective nudge for STALL or
+// DRIFT curve transitions. Returns "" for other signals.
+func FormatSingleLineNudge(oc trajctl.ObjectiveCurve, obj trajctl.Objective) string {
+	detail := singleLine(oc.Detail)
+	stmt := singleLine(obj.Statement)
+	switch oc.Signal {
+	case trajctl.SignalStall:
+		if detail == "" {
+			detail = "no progress across recent turns"
+		}
+		if stmt != "" {
+			return fmt.Sprintf("[trajctl:STALL] %s (%s): %s — stop repeating and verify or change approach", oc.ObjectiveID, stmt, detail)
+		}
+		return fmt.Sprintf("[trajctl:STALL] %s: %s — stop repeating and verify or change approach", oc.ObjectiveID, detail)
+	case trajctl.SignalDrift:
+		if detail == "" {
+			detail = "progress declining"
+		}
+		if stmt != "" {
+			return fmt.Sprintf("[trajctl:DRIFT] %s: %s — re-anchor to objective: %s", oc.ObjectiveID, detail, stmt)
+		}
+		return fmt.Sprintf("[trajctl:DRIFT] %s: %s — re-anchor to objective", oc.ObjectiveID, detail)
+	default:
+		return ""
+	}
+}
+
+// AutoInjectTransitionNudges inspects open objective curves in state and
+// auto-injects a single-line corrective nudge for each newly armed STALL or
+// DRIFT transition. Already-nudged objectives are skipped via DecideNudge.
+func (e *InterventionExecutor) AutoInjectTransitionNudges(ctx context.Context, state trajctl.State) ([]InterventionResult, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	report := state.OpenCurves()
+	var results []InterventionResult
+	for _, oc := range report.Objectives {
+		if oc.Signal != trajctl.SignalStall && oc.Signal != trajctl.SignalDrift {
+			continue
+		}
+		dec := state.DecideNudge(oc)
+		if dec.Action != trajctl.ActionNudge {
+			continue
+		}
+		nudge := FormatSingleLineNudge(oc, state.Objectives[oc.ObjectiveID])
+		if nudge == "" {
+			continue
+		}
+		var deliverErr error
+		delivered := false
+		if e.SteerDeliver != nil && e.SessionID != "" {
+			deliverErr = e.SteerDeliver(e.SessionID, nudge)
+			delivered = (deliverErr == nil)
+		}
+		d := trajctl.SteerDecision{
+			ObjectiveID: oc.ObjectiveID,
+			Action:      trajctl.ActionNudge,
+			Signal:      oc.Signal,
+			Reason:      singleLine(oc.Detail),
+			Packet:      nudge,
+			Delivered:   delivered,
+			SessionID:   e.SessionID,
+			RunID:       e.RunID,
+		}
+		if deliverErr != nil {
+			d.DeliverErr = deliverErr.Error()
+		}
+		if e.State != nil {
+			e.State.Steers = append(e.State.Steers, d)
+		}
+		if e.LedgerPath != "" {
+			_ = trajctl.Append(e.LedgerPath, trajctl.SteerRecord(d))
+		}
+		results = append(results, InterventionResult{
+			Action:   ActionSteer,
+			Executed: delivered || e.SteerDeliver == nil,
+			Details:  nudge,
+			Guidance: nudge,
+			State:    string(oc.Signal),
+			Err:      deliverErr,
+		})
+	}
+	return results, nil
+}
+
 func formatRetryDetails(guidance string, negativeConstraints []string) string {
 	var b strings.Builder
 	b.WriteString("RETRY STEP with constraints:")
