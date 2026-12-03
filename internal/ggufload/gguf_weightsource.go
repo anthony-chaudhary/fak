@@ -230,6 +230,9 @@ func NewWeightSource(f *File, r io.ReaderAt, size int64) (*WeightSource, error) 
 		byName[t.Name] = i
 		hasEngramAux = hasEngramAux || deepSeek41EngramAuxTensor(t.Name)
 	}
+	if err := f.validateType43Dialect(); err != nil {
+		return nil, err
+	}
 	s := &WeightSource{File: f, r: r, size: size, byName: byName}
 	if arch, _ := f.String("general.architecture"); hasEngramAux && archIsDeepSeek41(canonicalGGUFArch(arch)) {
 		// Each source owns its lazy binding, even when callers reuse a parsed header.
@@ -405,6 +408,12 @@ func (s *WeightSource) TensorBytes(name string) ([]byte, TensorInfo, error) {
 	info, ok := s.Tensor(name)
 	if !ok {
 		return nil, TensorInfo{}, fmt.Errorf("gguf: missing tensor %s", name)
+	}
+	if _, err := tensorElems(info); err != nil {
+		return nil, info, err
+	}
+	if err := s.validateTensorType43Dialect(info); err != nil {
+		return nil, info, err
 	}
 	n, err := tensorPayloadBytes(info)
 	if err != nil {

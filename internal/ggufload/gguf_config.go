@@ -155,6 +155,9 @@ func readHeaderLayout(r io.Reader, mapped int64, layout *ggufHeaderLayout) (*Fil
 		tensors[i].FileOffset = int64(data + tensors[i].Offset)
 	}
 	retypeQ2_0Group64(tensors, mapped-int64(data), align)
+	if err := validateFileType43Dialect(meta, tensors); err != nil {
+		return nil, err
+	}
 
 	return &File{
 		Version:          ver,
@@ -169,6 +172,9 @@ func readHeaderLayout(r io.Reader, mapped int64, layout *ggufHeaderLayout) (*Fil
 // GGUF keys (embedding_length, block_count, head counts, feed_forward_length, ...) and erroring
 // when a required key is missing.
 func (f *File) Config() (model.Config, error) {
+	if err := f.validateType43Dialect(); err != nil {
+		return model.Config{}, err
+	}
 	if f.isV41DSparkGGUF() {
 		return f.configV41DSparkGGUF()
 	}

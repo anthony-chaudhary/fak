@@ -693,6 +693,14 @@ func checkDTypes(out *ManifestPreflight, f *File, cfg model.Config, configValid 
 	gaps := map[gap][]string{}
 	tiers := map[string]bool{}
 	for _, t := range f.Tensors {
+		if err := f.validateType43DialectForTensor(t); err != nil {
+			dtype := "TensorType(43)"
+			out.DTypes[dtype]++
+			g := gap{OpHostDequant, dtype}
+			gaps[g] = append(gaps[g], t.Name)
+			tiers[TierHost] = true
+			continue
+		}
 		out.DTypes[t.Type.String()]++
 		if configValid && manifestEngramAuxConsumed(f, cfg, t) {
 			continue
@@ -795,6 +803,9 @@ func MergeShardHeaders(first *File, rest ...*File) (*File, error) {
 	}
 	if want, ok := first.Uint64("split.tensors.count"); ok && want != uint64(len(merged.Tensors)) {
 		return nil, fmt.Errorf("gguf: merged %d tensors, split.tensors.count says %d", len(merged.Tensors), want)
+	}
+	if err := merged.validateType43Dialect(); err != nil {
+		return nil, err
 	}
 	return &merged, nil
 }

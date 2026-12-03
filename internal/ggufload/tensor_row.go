@@ -36,6 +36,12 @@ func (s *WeightSource) TensorRowF32(name string, row int) ([]float32, TensorInfo
 	if width > maxTensorRowF32Bytes/4 {
 		return nil, info, fmt.Errorf("%w: tensor %s row would decode to more than %d bytes", ErrTensorRow, name, maxTensorRowF32Bytes)
 	}
+	if _, err := tensorElems(info); err != nil {
+		return nil, info, fmt.Errorf("%w: %v", ErrTensorRow, err)
+	}
+	if err := s.validateTensorType43Dialect(info); err != nil {
+		return nil, info, fmt.Errorf("%w: %w", ErrTensorRow, err)
+	}
 	rowInfo := info
 	rowInfo.Dims = []uint64{width}
 	rowBytes, err := tensorPayloadBytes(rowInfo)

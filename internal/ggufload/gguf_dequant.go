@@ -56,6 +56,9 @@ func tensorPayloadBytes(t TensorInfo) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
+	if err := checkBareTensorType43Name(t); err != nil {
+		return 0, err
+	}
 	traits, ok := tensorTypeTraits(t.Type)
 	if !ok {
 		return 0, fmt.Errorf("gguf: tensor %s type %s: %w", t.Name, t.Type, ErrNoSimplePayload)
@@ -246,6 +249,9 @@ func dequantF32Into(scratch []float32, t TensorInfo, raw []byte) ([]float32, err
 func dequantF32IntoLimited(scratch []float32, t TensorInfo, raw []byte, workerLimit int) ([]float32, error) {
 	elems, err := tensorElems(t)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkBareTensorType43Name(t); err != nil {
 		return nil, err
 	}
 	if elems > uint64(math.MaxInt) {
