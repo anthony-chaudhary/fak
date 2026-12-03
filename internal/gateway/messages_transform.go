@@ -213,3 +213,30 @@ func (s *Server) readAnthropicMessagesRequest(w http.ResponseWriter, r *http.Req
 	}
 	return req, true
 }
+
+func applySessionPaceToAnthropicRequest(req *agent.AnthropicMessagesRequest, turn servedSessionTurn) {
+	if req == nil {
+		return
+	}
+	cap := turn.maxTokensFor(req.MaxTokens)
+	if cap <= 0 || cap == req.MaxTokens {
+		return
+	}
+	req.MaxTokens = cap
+	if len(req.Raw) == 0 {
+		return
+	}
+	// Cap max_tokens in req.Raw by a TARGETED byte splice, NOT a full unmarshal/re-marshal.
+	// On the Anthropic passthrough req.Raw is forwarded byte-for-byte to preserve the client's
+	// prompt-cache prefix; re-marshalling a map[string]json.RawMessage sorts the top-level keys
+	// (Go map marshal is key-sorted), reordering everything before the messages array and
+	// BUSTING the cached prefix on every paced turn (#774 / the F13 cache-bust). spliceMaxTokens
+	// replaces only the integer after the existing "max_tokens" key, leaving every other byte —
+	// and thus the cached prefix — untouched. If the key is absent or the body cannot be safely
+	// spliced, leave req.Raw alone: the decoded req.MaxTokens above already carries the cap for
+	// any non-passthrough re-build, and on passthrough the client's original max_tokens riding
+	// through unchanged is strictly safer than a cache-busting rewrite.
+	if out, ok := spliceMaxTokens(req.Raw, cap); ok {
+		req.Raw = out
+	}
+}
