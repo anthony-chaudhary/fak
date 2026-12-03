@@ -24,6 +24,57 @@ type AuditDegenerateCycle struct {
 	FirstOffset int    `json:"first_offset"`
 }
 
+// DegenerateCycleSignature is the structured, deduplicable signature exported
+// for downstream learners (such as platform/trajlearn) to auto-file guard tickets.
+type DegenerateCycleSignature struct {
+	Kind        string `json:"kind"`
+	Signature   string `json:"signature"`
+	DedupeKey   string `json:"dedupe_key"`
+	Channel     string `json:"channel"`
+	TurnIndex   int    `json:"turn_index"`
+	SpanTokens  int    `json:"span_tokens"`
+	RepeatCount int    `json:"repeat_count"`
+	FirstOffset int    `json:"first_offset"`
+}
+
+// Signature converts a detected cycle into a structured DegenerateCycleSignature.
+func (c AuditDegenerateCycle) Signature() DegenerateCycleSignature {
+	ch := strings.TrimSpace(c.Channel)
+	if ch == "" {
+		ch = "unknown"
+	}
+	sig := fmt.Sprintf("degenerate_cycle:%s:span-%d", ch, c.SpanTokens)
+	return DegenerateCycleSignature{
+		Kind:        "degenerate_cycle",
+		Signature:   sig,
+		DedupeKey:   fmt.Sprintf("%s:turn-%d", sig, c.TurnIndex),
+		Channel:     ch,
+		TurnIndex:   c.TurnIndex,
+		SpanTokens:  c.SpanTokens,
+		RepeatCount: c.RepeatCount,
+		FirstOffset: c.FirstOffset,
+	}
+}
+
+// ExportDegenerateCycleSignatures converts detected cycles into structured,
+// deduplicated signatures ordered by first appearance.
+func ExportDegenerateCycleSignatures(cycles []AuditDegenerateCycle) []DegenerateCycleSignature {
+	if len(cycles) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(cycles))
+	out := make([]DegenerateCycleSignature, 0, len(cycles))
+	for _, c := range cycles {
+		sig := c.Signature()
+		if _, dup := seen[sig.DedupeKey]; dup {
+			continue
+		}
+		seen[sig.DedupeKey] = struct{}{}
+		out = append(out, sig)
+	}
+	return out
+}
+
 type cycleToken struct {
 	text   string
 	offset int

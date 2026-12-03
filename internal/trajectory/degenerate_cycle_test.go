@@ -170,3 +170,23 @@ func TestAuditDegenerateCycleChannelsAndDedup(t *testing.T) {
 		}
 	})
 }
+
+func TestDegenerateCycleSignatureExport(t *testing.T) {
+	t.Parallel()
+	loopPhrase := "Let me check the configuration file and verify every single flag in the handler before proceeding. "
+	cycles := ScanDegenerateCycles(3, strings.Repeat(loopPhrase, 4), "")
+	if len(cycles) != 1 {
+		t.Fatalf("ScanDegenerateCycles = %d, want 1", len(cycles))
+	}
+	// Duplicate entry in input must deduplicate in ExportDegenerateCycleSignatures.
+	sigs := ExportDegenerateCycleSignatures([]AuditDegenerateCycle{cycles[0], cycles[0]})
+	if len(sigs) != 1 {
+		t.Fatalf("ExportDegenerateCycleSignatures = %d, want 1", len(sigs))
+	}
+	if sigs[0].Kind != "degenerate_cycle" || sigs[0].Channel != "reasoning" || sigs[0].TurnIndex != 3 {
+		t.Fatalf("unexpected signature: %+v", sigs[0])
+	}
+	if !strings.HasPrefix(sigs[0].Signature, "degenerate_cycle:reasoning:span-") {
+		t.Fatalf("unexpected signature string: %q", sigs[0].Signature)
+	}
+}
