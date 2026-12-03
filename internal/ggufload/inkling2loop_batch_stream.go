@@ -1143,13 +1143,14 @@ func finishLive(lanes []inkling2BatchLane, err error) {
 // request with no Done is dropped, since nothing could hear its result.
 func admitLanes(b *inkling2Batch, lanes []inkling2BatchLane, results []Inkling2LoopBatchResult,
 	admit func(int) (Inkling2LoopBatchRequest, bool), headroom, maxCtx int) error {
+	admitted := false
 	for i := range lanes {
 		if !lanes[i].done {
 			continue
 		}
 		req, ok := admit(b.ctx)
 		if !ok {
-			return nil
+			break
 		}
 		if req.Done == nil {
 			continue
@@ -1174,6 +1175,22 @@ func admitLanes(b *inkling2Batch, lanes []inkling2BatchLane, results []Inkling2L
 		}
 		if err := b.restoreLane(i, &lanes[i]); err != nil {
 			return err
+		}
+		admitted = true
+	}
+	if admitted {
+		decoding := false
+		for i := range lanes {
+			if !lanes[i].done && b.pos[i] >= len(lanes[i].req.Prompt) {
+				decoding = true
+				break
+			}
+		}
+		if !decoding {
+			keep, _ := prefillHooks(lanes)
+			if err := b.prefillBranches(lanes, keep); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1092,5 +1093,61 @@ func TestInkling2AdmitCohortUsesLastArenaEstimateToShedProactively(t *testing.T)
 	e.admitCohortMemory(e.lastArenaBytes)
 	if shedNeed != 300 {
 		t.Fatalf("shed need = %d, want 300 (700+600-1000)", shedNeed)
+	}
+}
+
+// fak-test:runtime fast est=10ms
+func TestInkling2BatchInflightBypassSkipsGapWhenLone(t *testing.T) {
+	var inflight atomic.Int64
+	inflight.Store(1)
+	adm := inkling2Admission{gap: 80 * time.Millisecond, maxWait: 100 * time.Millisecond, max: 4, clock: inkling2RealClock{}}
+	var widths []int
+	e := newInkling2LoopBatchEngineWith(func(_ context.Context, prompt []int, maxNew int, _ map[int]bool, emit func(int) bool) (agent.Inkling2LoopGeneration, error) {
+		widths = append(widths, 1)
+		emit(42)
+		return agent.Inkling2LoopGeneration{Generated: 1, Width: 1}, nil
+	}, func(reqs []ggufload.Inkling2LoopBatchRequest) ([]ggufload.Inkling2LoopBatchResult, error) {
+		widths = append(widths, len(reqs))
+		out := make([]ggufload.Inkling2LoopBatchResult, len(reqs))
+		for i, r := range reqs {
+			r.Emit(42)
+			out[i] = ggufload.Inkling2LoopBatchResult{Generated: 1}
+		}
+		return out, nil
+	}, adm, 4096)
+	e.inflightRequests = inflight.Load
+	go e.run()
+	t.Cleanup(func() { _ = e.Close() })
+
+	t0 := time.Now()
+	if _, err := e.Generate(context.Background(), []int{1, 2, 3}, 1, nil, func(int) bool { return true }); err != nil {
+		t.Fatalf("lone Generate: %v", err)
+	}
+	if elapsed := time.Since(t0); elapsed >= 40*time.Millisecond {
+		t.Fatalf("lone request waited %s (expected < 40ms with gap bypass)", elapsed)
+	}
+
+	// When inflight > 1, the admission gap still coalesces concurrent arrivals.
+	inflight.Store(2)
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i := range 2 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			if idx == 1 {
+				time.Sleep(5 * time.Millisecond)
+			}
+			_, errs[idx] = e.Generate(context.Background(), []int{1, 2, 3}, 1, nil, func(int) bool { return true })
+		}(i)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent[%d] Generate: %v", i, err)
+		}
+	}
+	if len(widths) < 2 || widths[len(widths)-1] != 2 {
+		t.Fatalf("expected coalesced cohort width=2 when inflight>1, got widths=%v", widths)
 	}
 }

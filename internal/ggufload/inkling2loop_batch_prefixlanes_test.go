@@ -1,6 +1,7 @@
 package ggufload
 
 import (
+	"context"
 	"reflect"
 	"testing"
 )
@@ -138,5 +139,62 @@ func TestInkling2CohortPrefixStoreSharesPeersBranch(t *testing.T) {
 	}
 	if r.embedded != len(p1)+(len(p2)-len(sys))+2 {
 		t.Fatalf("embedded %d tokens, want p1 whole, p2's tail and one step each", r.embedded)
+	}
+}
+
+// fak-test:runtime fast est=5ms
+func TestInkling2CohortAdmitLanesPrefillsBranchAndReusesPrefix(t *testing.T) {
+	t.Setenv("FAK_INKLING2_COHORT_SHARED_PREFIX", "0")
+	prompt := prefixPrompt(80, 10)
+	d := newFakeInk2Cohort()
+	bt := NewInkling2LoopCohorts(fakeInk2CohortModel(), d)
+	bt.store = &inkling2PrefixStore{capBytes: 1 << 26, minTokens: inkling2PrefixMinDefault}
+	defer bt.Close()
+
+	// First request runs as C=1; second and third requests with the same prompt
+	// are admitted into the running C=1 cohort via admitLanes.
+	admitted := 0
+	var r2, r3 Inkling2LoopBatchResult
+	admit := func(int) (Inkling2LoopBatchRequest, bool) {
+		admitted++
+		switch admitted {
+		case 1:
+			return Inkling2LoopBatchRequest{
+				Context:   context.Background(),
+				Prompt:    prompt,
+				MaxTokens: 2,
+				Emit:      func(int) bool { return true },
+				Done:      func(res Inkling2LoopBatchResult) { r2 = res },
+			}, true
+		case 2:
+			return Inkling2LoopBatchRequest{
+				Context:   context.Background(),
+				Prompt:    prompt,
+				MaxTokens: 2,
+				Emit:      func(int) bool { return true },
+				Done:      func(res Inkling2LoopBatchResult) { r3 = res },
+			}, true
+		default:
+			return Inkling2LoopBatchRequest{}, false
+		}
+	}
+	res, err := bt.GenerateAdmitting([]Inkling2LoopBatchRequest{{
+		Context:   context.Background(),
+		Prompt:    prompt,
+		MaxTokens: 3,
+		Emit:      func(int) bool { return true },
+		Done:      func(Inkling2LoopBatchResult) {},
+	}}, admit)
+	if err != nil {
+		t.Fatalf("GenerateAdmitting: %v", err)
+	}
+	if len(res) != 1 || res[0].Err != nil || r2.Err != nil || r3.Err != nil {
+		t.Fatalf("unexpected errors: res=%+v r2=%+v r3=%+v", res, r2, r3)
+	}
+	if r3.Restored != len(prompt)-1 {
+		t.Fatalf("3rd admitted request Restored=%d, want %d (prompt[:len-1] checkpointed by admitLanes)", r3.Restored, len(prompt)-1)
+	}
+	if s := bt.PrefixStats(); s.Hits < 1 {
+		t.Fatalf("expected at least 1 prefix hit across admitted requests, got %+v", s)
 	}
 }

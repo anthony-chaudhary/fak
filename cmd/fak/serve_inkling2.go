@@ -1228,6 +1228,9 @@ func (rt *serveRuntime) loadInkling2LoopModel(sf *serveFlags) bool {
 	}
 	rt.inkling2Planner, rt.inkling2Close, rt.inkling2Metal, rt.inkling2MaxPromptTokens = planner, closeModel, metal, contextTokens
 	rt.inkling2ServeStatus = newInkling2ServeStatusProvider(*sf.model, solvedEnv, gen)
+	if batchEng, ok := gen.(*inkling2LoopBatchEngine); ok {
+		rt.inkling2SetInflight = func(fn func() int64) { batchEng.inflightRequests = fn }
+	}
 	rt.inkling2SpecDecode = decode
 	rt.startupPhases = append(rt.startupPhases, gateway.StartupPhase{Name: "model-load", Dur: loadDur})
 	rt.addStartupMessage(newServeStartupMessage("serve", "inkling2-loop", "info",

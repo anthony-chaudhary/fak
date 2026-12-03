@@ -94,6 +94,8 @@ type serveRuntime struct {
 	inkling2MaxPromptTokens int
 	// inkling2ServeStatus supplies the solved Inkling-2 envelope and autotune counters to /v1/serve/status and /metrics.
 	inkling2ServeStatus func() gateway.ServeStatusSnapshot
+	// inkling2SetInflight binds the gateway's active HTTP request counter to the batch engine.
+	inkling2SetInflight func(func() int64)
 	// inkling2SpecDecode records the active Inkling-2 decode banner for startup diagnostics.
 	inkling2SpecDecode string
 

@@ -356,17 +356,20 @@ type inkling2LoopBatchEngine struct {
 	specContendedCohort bool
 	// checkpointUnavailable reads the scalar lane's swallowed-checkpoint count; nil when unset.
 	checkpointUnavailable func() uint64
-	scalarOpen            inkling2LoopSessionOpener
-	scalarClose           func() error
-	scalarDropSlots       func() error
-	cohortsClose          func()
-	life                  sync.Mutex
-	closed                bool
-	quit                  chan struct{}
-	done                  chan struct{}
-	senders               sync.WaitGroup
-	closeOnce             sync.Once
-	closeErr              error
+	// inflightRequests reports the server's active HTTP request count; when <= 1
+	// and the engine queues are empty, a lone arrival skips the admission gap.
+	inflightRequests func() int64
+	scalarOpen       inkling2LoopSessionOpener
+	scalarClose      func() error
+	scalarDropSlots  func() error
+	cohortsClose     func()
+	life             sync.Mutex
+	closed           bool
+	quit             chan struct{}
+	done             chan struct{}
+	senders          sync.WaitGroup
+	closeOnce        sync.Once
+	closeErr         error
 }
 
 // Inkling2AutotuneStats captures live cohort/autotune counters from an
@@ -614,7 +617,16 @@ func (e *inkling2LoopBatchEngine) run() {
 				first = r
 			}
 		}
-		if group := e.admission.collect(first, e.queue); len(group) > 0 {
+		var group []*inkling2QueuedRequest
+		if e.pending == nil && len(e.deferred) == 0 && len(e.queue) == 0 &&
+			e.inflightRequests != nil && e.inflightRequests() <= 1 {
+			if inkling2RowLive(first) {
+				group = []*inkling2QueuedRequest{first}
+			}
+		} else {
+			group = e.admission.collect(first, e.queue)
+		}
+		if len(group) > 0 {
 			e.execute(group)
 		}
 	}

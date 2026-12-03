@@ -416,6 +416,9 @@ func (rt *serveRuntime) buildGateway(sf *serveFlags) (result *gateway.DurableCon
 		})
 	}
 	rt.srv = srv
+	if rt.inkling2SetInflight != nil {
+		rt.inkling2SetInflight(srv.InflightRequests)
+	}
 	armSetupComplete = true
 	return controlIngress, nil
 }

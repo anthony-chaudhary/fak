@@ -1365,3 +1365,11 @@ func (s *Server) MemoryGovernor() *macobs.MemoryGovernor {
 	defer s.memoryGovernorMu.RUnlock()
 	return s.memoryGovernor
 }
+
+// InflightRequests returns the number of HTTP requests currently in flight on Server.
+func (s *Server) InflightRequests() int64 {
+	if s == nil || s.metrics == nil {
+		return 0
+	}
+	return atomic.LoadInt64(&s.metrics.inflight)
+}
