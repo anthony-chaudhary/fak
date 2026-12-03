@@ -187,6 +187,53 @@ kernel void q2_0_g128_gemm(device const uchar* W [[buffer(0)]],
         Y[(long)t * out + o] = acc;
     }
 }
+
+// q2_0_exp_or_dequant_pair: exponent-OR dequantizes two 2-bit codes from packed bits
+// into a half2 {code0, code1} in [0, 3] using a single 0x64006400u (1024.0h) mask.
+inline half2 q2_0_exp_or_dequant_pair(uint twoCodesPackedLowBits) {
+    uint bits = (twoCodesPackedLowBits & 0x00030003u) | 0x64006400u;
+    return as_type<half2>(bits) - half2(1024.0h);
+}
+
+// q2_0_g128_fewrow_gemm: affine-2bit few-row GEMM using exponent-OR dequantization
+// and per-group scale*sum(qx) + bias*sum(x) factoring.
+kernel void q2_0_g128_fewrow_gemm(device const uchar* W [[buffer(0)]],
+                                  device const float* X [[buffer(1)]],
+                                  device float*       Y [[buffer(2)]],
+                                  constant int&    nblk [[buffer(3)]],
+                                  constant int&     out [[buffer(4)]],
+                                  constant float&  bias [[buffer(5)]],
+                                  uint2 tg [[threadgroup_position_in_grid]],
+                                  uint  lid [[thread_index_in_threadgroup]]) {
+    uint o = tg.x;
+    uint t = tg.y;
+    if (o >= (uint)out) return;
+    device const uchar* row = W + (long)o * nblk * 34;
+    device const float* xs  = X + (long)t * nblk * 128;
+    float acc = 0.0f;
+    for (int b = (int)lid; b < nblk; b += 32) {
+        device const uchar* blk = row + (long)b * 34;
+        device const float* xb  = xs + (long)b * 128;
+        float scale = (float)(*(device const half*)blk);
+        device const uchar* qs = blk + 2;
+        float sum_qx = 0.0f;
+        float sum_x  = 0.0f;
+        for (int i = 0; i < 32; i++) {
+            uchar packed = qs[i];
+            int k = i * 4;
+            half2 lo = q2_0_exp_or_dequant_pair((uint)(packed & 0x3u) | (((uint)((packed >> 2) & 0x3u)) << 16));
+            half2 hi = q2_0_exp_or_dequant_pair((uint)((packed >> 4) & 0x3u) | (((uint)((packed >> 6) & 0x3u)) << 16));
+            float x0 = xb[k + 0], x1 = xb[k + 1], x2 = xb[k + 2], x3 = xb[k + 3];
+            sum_qx += (float)lo.x * x0 + (float)lo.y * x1 + (float)hi.x * x2 + (float)hi.y * x3;
+            sum_x  += x0 + x1 + x2 + x3;
+        }
+        acc += scale * sum_qx + bias * sum_x;
+    }
+    acc = simd_sum(acc);
+    if (lid == 0) {
+        Y[(long)t * out + o] = acc;
+    }
+}
 )MSL";
 
 static id<MTLComputePipelineState> psoQ2Gemv;
