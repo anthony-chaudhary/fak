@@ -509,6 +509,8 @@ func (ev *launchGenEval) declValue(d *launchGenDecl) (launchGenVal, error) {
 		if d.frame.kind != launchGenFrameFunc || d.frame.assigned[d.name] {
 			return launchGenVal{}, fmt.Errorf("%w: %s is assigned or not function-local", launchGenErrUnresolved, d.name)
 		}
+	case launchGenDeclConst, launchGenDeclEnum:
+		// No pre-check: their value comes from initValue below.
 	}
 	if ev.isActive(d) {
 		return launchGenVal{}, fmt.Errorf("%w: %s depends on itself", launchGenErrUnresolved, d.name)
