@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
 )
@@ -108,4 +109,162 @@ func (a *Adjudicator) CircuitBreakerState(sessionID string) (tool string, reason
 		return entry.tool, entry.reason, entry.count, entry.tripped
 	}
 	return "", 0, 0, false
+}
+
+// BudgetWallConfig configures sliding-window multi-step budget walls for a session.
+// Zero values disable the corresponding wall.
+type BudgetWallConfig struct {
+	Window               time.Duration
+	MaxVolumeBytes       int64
+	MaxSensitivity       int
+	MaxNovelty           int
+	MaxEntriesPerSession int
+}
+
+// BudgetCheckResult reports whether a proposed step fits within all active
+// sliding-window budget walls and the projected totals if committed.
+type BudgetCheckResult struct {
+	Allowed      bool
+	ViolatedWall string
+	VolumeBytes  int64
+	Sensitivity  int
+	Novelty      int
+}
+
+type budgetEvent struct {
+	at          time.Time
+	volumeBytes int64
+	sensitivity int
+	noveltyKey  string
+}
+
+// SlidingBudgetTracker enforces per-session sliding-window budgets for
+// volume_bytes, weighted sensitivity, and target novelty. Spend is committed
+// only on allow via Commit so denied calls never consume budget.
+type SlidingBudgetTracker struct {
+	mu       sync.Mutex
+	cfg      BudgetWallConfig
+	sessions map[string][]budgetEvent
+}
+
+// NewSlidingBudgetTracker constructs a tracker with the given config.
+func NewSlidingBudgetTracker(cfg BudgetWallConfig) *SlidingBudgetTracker {
+	if cfg.Window <= 0 {
+		cfg.Window = 60 * time.Second
+	}
+	if cfg.MaxEntriesPerSession <= 0 {
+		cfg.MaxEntriesPerSession = 1024
+	}
+	return &SlidingBudgetTracker{
+		cfg:      cfg,
+		sessions: make(map[string][]budgetEvent),
+	}
+}
+
+func (t *SlidingBudgetTracker) pruneLocked(sessionID string, now time.Time) []budgetEvent {
+	events := t.sessions[sessionID]
+	if len(events) == 0 {
+		return nil
+	}
+	cutoff := now.Add(-t.cfg.Window)
+	idx := 0
+	for idx < len(events) && events[idx].at.Before(cutoff) {
+		idx++
+	}
+	if idx > 0 {
+		events = append([]budgetEvent(nil), events[idx:]...)
+		if len(events) == 0 {
+			delete(t.sessions, sessionID)
+		} else {
+			t.sessions[sessionID] = events
+		}
+	}
+	return events
+}
+
+func (t *SlidingBudgetTracker) summarize(events []budgetEvent, nextNoveltyKey string, nextVolume int64, nextSensitivity int) (int64, int, int) {
+	var vol int64 = nextVolume
+	sens := nextSensitivity
+	seen := make(map[string]struct{}, len(events)+1)
+	for _, ev := range events {
+		vol += ev.volumeBytes
+		sens += ev.sensitivity
+		if ev.noveltyKey != "" {
+			seen[ev.noveltyKey] = struct{}{}
+		}
+	}
+	if nextNoveltyKey != "" {
+		seen[nextNoveltyKey] = struct{}{}
+	}
+	return vol, sens, len(seen)
+}
+
+// Evaluate checks whether adding (volumeBytes, sensitivity, noveltyKey) at now
+// would exceed any configured sliding-window wall without mutating state.
+func (t *SlidingBudgetTracker) Evaluate(now time.Time, sessionID, noveltyKey string, volumeBytes int64, sensitivity int) BudgetCheckResult {
+	if t == nil || sessionID == "" {
+		return BudgetCheckResult{Allowed: true}
+	}
+	if volumeBytes < 0 {
+		volumeBytes = 0
+	}
+	if sensitivity < 0 {
+		sensitivity = 0
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	events := t.pruneLocked(sessionID, now)
+	vol, sens, nov := t.summarize(events, noveltyKey, volumeBytes, sensitivity)
+
+	res := BudgetCheckResult{
+		Allowed:     true,
+		VolumeBytes: vol,
+		Sensitivity: sens,
+		Novelty:     nov,
+	}
+	if t.cfg.MaxVolumeBytes > 0 && vol > t.cfg.MaxVolumeBytes {
+		res.Allowed = false
+		res.ViolatedWall = "volume_bytes"
+		return res
+	}
+	if t.cfg.MaxSensitivity > 0 && sens > t.cfg.MaxSensitivity {
+		res.Allowed = false
+		res.ViolatedWall = "sensitivity"
+		return res
+	}
+	if t.cfg.MaxNovelty > 0 && nov > t.cfg.MaxNovelty {
+		res.Allowed = false
+		res.ViolatedWall = "novelty"
+		return res
+	}
+	return res
+}
+
+// Commit records an allowed call's spend into the session's sliding window.
+// Callers must invoke Commit only when the adjudication verdict is Allow.
+func (t *SlidingBudgetTracker) Commit(now time.Time, sessionID, noveltyKey string, volumeBytes int64, sensitivity int) {
+	if t == nil || sessionID == "" {
+		return
+	}
+	if volumeBytes < 0 {
+		volumeBytes = 0
+	}
+	if sensitivity < 0 {
+		sensitivity = 0
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	events := t.pruneLocked(sessionID, now)
+	events = append(events, budgetEvent{
+		at:          now,
+		volumeBytes: volumeBytes,
+		sensitivity: sensitivity,
+		noveltyKey:  noveltyKey,
+	})
+	if len(events) > t.cfg.MaxEntriesPerSession {
+		events = events[len(events)-t.cfg.MaxEntriesPerSession:]
+	}
+	t.sessions[sessionID] = events
 }

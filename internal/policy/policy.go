@@ -26,6 +26,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
 	"github.com/anthony-chaudhary/fak/internal/adjudicator"
@@ -168,6 +169,37 @@ type Manifest struct {
 	// only — NOT an adjudicator.Policy field; wiring it into the live pathscope read
 	// hot path is the named promotion step (see the doc fence, #2358 owns inheritance).
 	MountView []MountRule `json:"mount_view,omitempty"`
+	// BudgetWall configures optional sliding-window multi-step budgets
+	// (volume_bytes, weighted sensitivity, target novelty) committed only on allow.
+	BudgetWall *BudgetWallRule `json:"budget_wall,omitempty"`
+}
+
+// BudgetWallRule declares sliding-window multi-step budget bounds in a manifest.
+type BudgetWallRule struct {
+	WindowSeconds  int   `json:"window_seconds,omitempty"`
+	MaxVolumeBytes int64 `json:"max_volume_bytes,omitempty"`
+	MaxSensitivity int   `json:"max_sensitivity,omitempty"`
+	MaxNovelty     int   `json:"max_novelty,omitempty"`
+}
+
+// CompileBudgetWall validates and converts a BudgetWallRule into adjudicator.BudgetWallConfig.
+func CompileBudgetWall(r *BudgetWallRule) (adjudicator.BudgetWallConfig, error) {
+	if r == nil {
+		return adjudicator.BudgetWallConfig{}, nil
+	}
+	if r.WindowSeconds < 0 || r.MaxVolumeBytes < 0 || r.MaxSensitivity < 0 || r.MaxNovelty < 0 {
+		return adjudicator.BudgetWallConfig{}, fmt.Errorf("budget_wall: negative bounds are not permitted")
+	}
+	win := time.Duration(r.WindowSeconds) * time.Second
+	if win == 0 {
+		win = 60 * time.Second
+	}
+	return adjudicator.BudgetWallConfig{
+		Window:         win,
+		MaxVolumeBytes: r.MaxVolumeBytes,
+		MaxSensitivity: r.MaxSensitivity,
+		MaxNovelty:     r.MaxNovelty,
+	}, nil
 }
 
 // EgressRule is the manifest's network-egress block.
