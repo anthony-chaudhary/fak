@@ -658,6 +658,7 @@ func TestSpeculativePenaltyScratchReuseMatchesClone(t *testing.T) {
 	}
 
 	ref := m.NewSession()
+	defer ref.Close()
 	last := ref.Prefill(prompt)
 	sim := append([]int32(nil), counts...)
 	want := make([]int, 4)
@@ -669,6 +670,7 @@ func TestSpeculativePenaltyScratchReuseMatchesClone(t *testing.T) {
 	draft := []int{want[0], want[1], want[2], (want[3] + 1) % cfg.VocabSize}
 
 	target := m.NewSession()
+	defer target.Close()
 	lastLogits := target.Prefill(prompt)
 	res, err := ParallelVerifyKernel(context.Background(), target, prompt, NewLinearProposal(draft, nil), lastLogits, sanitizer, counts)
 	if err != nil {
@@ -678,48 +680,61 @@ func TestSpeculativePenaltyScratchReuseMatchesClone(t *testing.T) {
 		t.Fatalf("verify = accepted %v correction %d, want %v correction %d", res.AcceptedTokens, res.CorrectionToken, want[:3], want[3])
 	}
 
-	// A first-token rejection skips verify rows entirely. Match the boundary in
-	// both arms, then reject at token two so row work and rollback are identical.
+	allocSanitizer := NewRepetitionPenaltySanitizer(1e6, 0)
 	allocationRef := m.NewSession()
 	allocationLogits := allocationRef.Prefill(prompt)
 	boundary := argmaxF32(allocationLogits)
+	nextLogits := allocationRef.Step(boundary)
+	allocationRef.Close()
+	plainNext := argmaxF32(nextLogits)
 	allocationCounts := make([]int32, cfg.VocabSize)
-	allocationCounts[(boundary+1)%cfg.VocabSize] = 1 // penalize only a nonwinner
-	if argmaxF32(sanitizer.ApplyPenalty(allocationLogits, allocationCounts)) != boundary {
+	if plainNext == boundary {
+		allocationCounts[(boundary+1)%cfg.VocabSize] = 1
+	} else {
+		allocationCounts[plainNext] = 1
+	}
+	if argmaxF32(allocSanitizer.ApplyPenalty(allocationLogits, allocationCounts)) != boundary {
 		t.Fatal("allocation fixture changed the boundary winner")
 	}
-	nextLogits := allocationRef.Step(boundary)
 	nextCounts := append([]int32(nil), allocationCounts...)
 	nextCounts[boundary]++
-	plainNext := argmaxF32(nextLogits)
-	penalizedNext := argmaxF32(sanitizer.ApplyPenalty(nextLogits, nextCounts))
-	allocationRef.Close()
+	penalizedNext := argmaxF32(allocSanitizer.ApplyPenalty(nextLogits, nextCounts))
+	if penalizedNext == plainNext {
+		t.Fatalf("allocation fixture failed to separate plain (%d) and penalized (%d) correction tokens", plainNext, penalizedNext)
+	}
 	rejected := 0
 	for rejected == plainNext || rejected == penalizedNext {
 		rejected++
 	}
-	const k = 6
-	verifyRows := make([]int, k)
-	for i := range verifyRows {
-		verifyRows[i] = rejected
-	}
-	verifyRows[0] = boundary
-	run := func(s *RepetitionPenaltySanitizer) float64 {
-		return testing.AllocsPerRun(5, func() {
-			sess := m.NewSession()
-			ll := sess.Prefill(prompt)
-			got, err := ParallelVerifyKernel(context.Background(), sess, prompt, NewLinearProposal(verifyRows, nil), ll, s, allocationCounts)
-			if err != nil {
-				t.Fatalf("ParallelVerifyKernel: %v", err)
-			}
-			if len(got.TargetLogits) != k || got.NumAccepted != 1 {
-				t.Fatalf("allocation fixture verified %d rows and accepted %d tokens, want %d and 1", len(got.TargetLogits), got.NumAccepted, k)
-			}
-		})
-	}
-	plain, penalized := run(nil), run(sanitizer)
-	if extra := penalized - plain; extra > 1 {
-		t.Fatalf("penalty allocs/round = %v over plain, want at most 1 scratch row (k=%d)", extra, k)
+	expectedCounts := append([]int32(nil), allocationCounts...)
+	for _, k := range []int{2, 6, 12} {
+		verifyRows := make([]int, k)
+		for i := range verifyRows {
+			verifyRows[i] = rejected
+		}
+		verifyRows[0] = boundary
+		run := func(s *RepetitionPenaltySanitizer, wantCorrection int) float64 {
+			return testing.AllocsPerRun(5, func() {
+				sess := m.NewSession()
+				defer sess.Close()
+				ll := sess.Prefill(prompt)
+				got, err := ParallelVerifyKernel(context.Background(), sess, prompt, NewLinearProposal(verifyRows, nil), ll, s, allocationCounts)
+				if err != nil {
+					t.Fatalf("ParallelVerifyKernel: %v", err)
+				}
+				if len(got.TargetLogits) != k || got.NumAccepted != 1 || got.RollbackKVCount != k-1 || got.CorrectionToken != wantCorrection {
+					t.Fatalf("k=%d verify = rows %d accepted %d rollback %d correction %d, want %d 1 %d %d",
+						k, len(got.TargetLogits), got.NumAccepted, got.RollbackKVCount, got.CorrectionToken, k, k-1, wantCorrection)
+				}
+				if !reflect.DeepEqual(allocationCounts, expectedCounts) {
+					t.Fatalf("ParallelVerifyKernel mutated caller counts at k=%d", k)
+				}
+			})
+		}
+		plain, penalized := run(nil, plainNext), run(allocSanitizer, penalizedNext)
+		if extra := penalized - plain; extra > 2 {
+			t.Fatalf("k=%d penalty allocs/round = %v over plain, want at most 2 setup allocs (1 scratch row + 1 detached counts)", k, extra)
+		}
 	}
 }
 
