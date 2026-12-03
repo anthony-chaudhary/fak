@@ -86,6 +86,7 @@ const (
 	LossMalformedJSONL      EventIntegrityLoss = "malformed_jsonl"
 	LossTruncatedFinalRow   EventIntegrityLoss = "truncated_final_row"
 	LossMissingSequence     EventIntegrityLoss = "missing_sequence"
+	LossOutOfOrderSequence  EventIntegrityLoss = "out_of_order_sequence"
 	LossUnmatchedStart      EventIntegrityLoss = "unmatched_start"
 	LossUnmatchedCompletion EventIntegrityLoss = "unmatched_completion"
 	LossOrphanedToolCall    EventIntegrityLoss = "orphaned_tool_call"
@@ -205,7 +206,7 @@ func newEventIntegrityReport() EventIntegrityReport {
 }
 
 var allEventIntegrityLosses = []EventIntegrityLoss{
-	LossMalformedJSONL, LossTruncatedFinalRow, LossMissingSequence,
+	LossMalformedJSONL, LossTruncatedFinalRow, LossMissingSequence, LossOutOfOrderSequence,
 	LossUnmatchedStart, LossUnmatchedCompletion, LossOrphanedToolCall,
 	LossOrphanedToolResult, LossTimestampRegression,
 }
@@ -249,6 +250,18 @@ func analyzeSequences(events []observedEvent, report *EventIntegrityReport, limi
 		byConversation[event.event.ConversationID] = append(byConversation[event.event.ConversationID], event)
 	}
 	for conversation, group := range byConversation {
+		var maxSeq uint64
+		for _, item := range group {
+			seq := item.event.Sequence
+			if seq == 0 {
+				continue
+			}
+			if seq <= maxSeq {
+				report.add(LossOutOfOrderSequence, limit, sampleFor(item, fmt.Sprintf("sequence %d out of order after %d", seq, maxSeq)))
+			} else {
+				maxSeq = seq
+			}
+		}
 		sort.Slice(group, func(i, j int) bool { return group[i].event.Sequence < group[j].event.Sequence })
 		expected := uint64(1)
 		for _, item := range group {

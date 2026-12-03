@@ -126,6 +126,48 @@ func TestAnalyzeEventIntegrityRejectsInvalidConfig(t *testing.T) {
 	}
 }
 
+func TestEventIntegrityFailClosedOnMissingAndOutOfOrderSequence(t *testing.T) {
+	base := time.Date(2026, 8, 30, 12, 0, 0, 0, time.UTC)
+
+	t.Run("out of order sequence fails closed", func(t *testing.T) {
+		events := []trajectory.Event{
+			integrityEvent("e1", trajectory.EventMessage, "observed", 1, base, nil, `{}`),
+			integrityEvent("e3", trajectory.EventMessage, "observed", 3, base.Add(time.Second), nil, `{}`),
+			integrityEvent("e2", trajectory.EventMessage, "observed", 2, base.Add(2*time.Second), nil, `{}`),
+		}
+		report, err := AnalyzeEventIntegrity(bytes.NewReader(encodeIntegrityEvents(t, events)), EventIntegrityConfig{Strict: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if report.Pass {
+			t.Fatal("expected strict report to fail closed on out-of-order sequence")
+		}
+		if report.Counts[LossOutOfOrderSequence] != 1 {
+			t.Fatalf("out_of_order_sequence count = %d, want 1", report.Counts[LossOutOfOrderSequence])
+		}
+		if report.Counts[LossMissingSequence] != 0 {
+			t.Fatalf("missing_sequence count = %d, want 0 when all 1..3 are present", report.Counts[LossMissingSequence])
+		}
+	})
+
+	t.Run("missing sequence fails closed", func(t *testing.T) {
+		events := []trajectory.Event{
+			integrityEvent("e1", trajectory.EventMessage, "observed", 1, base, nil, `{}`),
+			integrityEvent("e3", trajectory.EventMessage, "observed", 3, base.Add(time.Second), nil, `{}`),
+		}
+		report, err := AnalyzeEventIntegrity(bytes.NewReader(encodeIntegrityEvents(t, events)), EventIntegrityConfig{Strict: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if report.Pass {
+			t.Fatal("expected strict report to fail closed on missing sequence")
+		}
+		if report.Counts[LossMissingSequence] != 1 {
+			t.Fatalf("missing_sequence count = %d, want 1", report.Counts[LossMissingSequence])
+		}
+	})
+}
+
 func integrityEvent(id string, kind trajectory.EventKind, action string, sequence uint64, timestamp time.Time, parents []string, payload string) trajectory.Event {
 	return trajectory.Event{
 		Schema:         trajectory.EventSchema,
