@@ -138,3 +138,40 @@ func TestDefaultPolicyAdjudicationVerdicts(t *testing.T) {
 		t.Errorf("redact secret arg: got %v/%s, want VerdictTransform", vRedact.Kind, abi.ReasonName(vRedact.Reason))
 	}
 }
+
+// TestDefaultPolicyPostureDefaultOpenLocalRuntimeAndBenchmark locks PostureDefaultOpen
+// in DefaultPolicy() so benign local-runtime, quantization, benchmark, and own-code
+// audit tool names never fall through to DEFAULT_DENY.
+func TestDefaultPolicyPostureDefaultOpenLocalRuntimeAndBenchmark(t *testing.T) {
+	p := DefaultPolicy()
+	if p.Posture != PostureDefaultOpen {
+		t.Fatalf("DefaultPolicy().Posture = %v, want PostureDefaultOpen", p.Posture)
+	}
+	a := New(p)
+	ctx := context.Background()
+
+	benignTools := []string{
+		"local_infer",
+		"llama_serve",
+		"vllm_serve",
+		"ollama_run",
+		"quantize_weights",
+		"mlx_convert",
+		"run_benchmark",
+		"serve_receipt",
+		"eval_throughput",
+		"audit_own_code",
+	}
+	for _, tool := range benignTools {
+		v := a.Adjudicate(ctx, inlineCall(tool, `{}`))
+		if v.Reason == abi.ReasonDefaultDeny {
+			t.Errorf("tool %q fell through to DEFAULT_DENY under DefaultPolicy()", tool)
+		}
+		if v.Kind != abi.VerdictAllow {
+			t.Errorf("tool %q: got verdict %v/%s, want VerdictAllow", tool, v.Kind, abi.ReasonName(v.Reason))
+		}
+		if v.Meta["posture"] != "default_open" {
+			t.Errorf("tool %q: Meta[posture] = %q, want default_open", tool, v.Meta["posture"])
+		}
+	}
+}
