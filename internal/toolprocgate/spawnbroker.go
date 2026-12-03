@@ -1,6 +1,7 @@
 package toolprocgate
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -74,6 +75,9 @@ type SpawnGrant struct {
 	Backend      string             `json:"backend"`
 	Envelope     CapabilityEnvelope `json:"capability_envelope"`
 	Audit        SpawnAudit         `json:"audit"`
+	// HostGrant is the sanitized shared host-capacity grant charged for a
+	// classified heavy child; nil for light children or stores-less brokers.
+	HostGrant *HostGrantMetadata `json:"host_grant,omitempty"`
 }
 
 type SpawnAudit struct {
@@ -95,7 +99,11 @@ type SpawnAudit struct {
 
 type SpawnDeniedError struct {
 	Audit SpawnAudit
+	// Cause carries the typed capacity refusal (e.g. hostgrant.ErrFull).
+	Cause error `json:"-"`
 }
+
+func (e SpawnDeniedError) Unwrap() error { return e.Cause }
 
 func (e SpawnDeniedError) Error() string {
 	if e.Audit.Reason == "" {
@@ -105,6 +113,7 @@ func (e SpawnDeniedError) Error() string {
 }
 
 type SpawnBroker struct {
+	host   *hostGrantConfig
 	mu     sync.Mutex
 	audits []SpawnAudit
 	leaks  []LeakEvent
@@ -115,10 +124,20 @@ func NewSpawnBroker() *SpawnBroker {
 }
 
 func (b *SpawnBroker) Admit(attempt SpawnAttempt) (SpawnGrant, error) {
-	return b.admitAt(attempt, time.Now().UnixMilli())
+	return b.AdmitContext(context.Background(), attempt)
+}
+
+// AdmitContext is Admit with cancellation: a context cancelled before launch
+// never leaves a host grant charged.
+func (b *SpawnBroker) AdmitContext(ctx context.Context, attempt SpawnAttempt) (SpawnGrant, error) {
+	return b.admitAtContext(ctx, attempt, time.Now().UnixMilli())
 }
 
 func (b *SpawnBroker) admitAt(attempt SpawnAttempt, atMS int64) (SpawnGrant, error) {
+	return b.admitAtContext(context.Background(), attempt, atMS)
+}
+
+func (b *SpawnBroker) admitAtContext(ctx context.Context, attempt SpawnAttempt, atMS int64) (SpawnGrant, error) {
 	audit := auditForAttempt(attempt)
 	normalized, err := normalizeSpawnAttempt(attempt)
 	if err != nil {
@@ -142,6 +161,18 @@ func (b *SpawnBroker) admitAt(attempt SpawnAttempt, atMS int64) (SpawnGrant, err
 	grant.Env = withGrantMetadataEnv(grant.Env, grant)
 	grant.GrantID = "spawn_" + shortDigest(grantIDMaterial(grant))
 	grant.Env = withGrantMetadataEnv(grant.Env, grant)
+
+	hg, herr := b.acquireHostGrant(ctx, normalized)
+	if herr != nil {
+		audit.Verdict = SpawnVerdictDeny
+		audit.Reason = hostGrantReason(herr)
+		b.appendAuditAndLeak(audit, atMS)
+		return SpawnGrant{}, SpawnDeniedError{Audit: audit, Cause: herr}
+	}
+	if hg != nil {
+		grant.HostGrant = hg
+		grant.Env = withHostGrantEnv(grant.Env, hg)
+	}
 
 	audit = auditForGrant(grant, SpawnVerdictAllow, "")
 	grant.Audit = audit
