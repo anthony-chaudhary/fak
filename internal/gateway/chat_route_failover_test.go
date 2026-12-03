@@ -1013,3 +1013,128 @@ func TestChatTemplateRejectedErrorDoesNotLeakAccount(t *testing.T) {
 		t.Fatalf("err=%q, want typed code %s", msg, CodeChatTemplateRequestRejected)
 	}
 }
+
+type hedgeStreamPlanner struct {
+	model string
+	fn    func(ctx context.Context, sink agent.StreamSink) (*agent.Completion, error)
+}
+
+func (p *hedgeStreamPlanner) Model() string { return p.model }
+func (p *hedgeStreamPlanner) Complete(context.Context, []agent.Message, []agent.ToolDef, ...agent.SampleOpt) (*agent.Completion, error) {
+	return nil, errors.New("unexpected Complete")
+}
+func (p *hedgeStreamPlanner) StreamingSupported() bool { return true }
+func (p *hedgeStreamPlanner) CompleteStream(ctx context.Context, sink agent.StreamSink, _ []agent.Message, _ []agent.ToolDef, _ ...agent.SampleOpt) (*agent.Completion, error) {
+	return p.fn(ctx, sink)
+}
+
+// fak-test:runtime fast est=50ms
+func TestChatRouteFailoverTTFTOutlierHedge(t *testing.T) {
+	circuit := newRouteCircuitTracker(30*time.Second, nil)
+	for _, d := range []time.Duration{5 * time.Millisecond, 6 * time.Millisecond, 7 * time.Millisecond, 8 * time.Millisecond, 10 * time.Millisecond} {
+		circuit.recordTTFT(d)
+	}
+	if p95 := circuit.ttftP95(); p95 != 10*time.Millisecond {
+		t.Fatalf("ttftP95 = %v, want 10ms", p95)
+	}
+
+	var primaryHits, siblingHits atomic.Int32
+	fp := &failoverPlanner{
+		requestedModel: "default",
+		candidates: []failoverCandidate{
+			{
+				target: modelroute.Target{Account: "acct-slow", Kind: modelroute.KindOpenAI, UpstreamModel: "m"},
+				planner: &hedgeStreamPlanner{
+					model: "m",
+					fn: func(ctx context.Context, sink agent.StreamSink) (*agent.Completion, error) {
+						primaryHits.Add(1)
+						select {
+						case <-time.After(250 * time.Millisecond):
+							_ = sink("slow")
+							return &agent.Completion{Message: agent.Message{Role: agent.RoleAssistant, Content: "slow"}}, nil
+						case <-ctx.Done():
+							return nil, ctx.Err()
+						}
+					},
+				},
+			},
+			{
+				target: modelroute.Target{Account: "acct-fast", Kind: modelroute.KindOpenAI, UpstreamModel: "m"},
+				planner: &hedgeStreamPlanner{
+					model: "m",
+					fn: func(ctx context.Context, sink agent.StreamSink) (*agent.Completion, error) {
+						siblingHits.Add(1)
+						_ = sink("fast")
+						return &agent.Completion{Message: agent.Message{Role: agent.RoleAssistant, Content: "fast"}}, nil
+					},
+				},
+			},
+		},
+		circuit: circuit,
+	}
+
+	var out strings.Builder
+	comp, err := fp.CompleteStream(context.Background(), func(s string) error {
+		out.WriteString(s)
+		return nil
+	}, []agent.Message{{Role: agent.RoleUser, Content: "hi"}}, nil)
+	if err != nil {
+		t.Fatalf("CompleteStream failed: %v", err)
+	}
+	if out.String() != "fast" || comp.Message.Content != "fast" {
+		t.Fatalf("got out=%q content=%q, want fast", out.String(), comp.Message.Content)
+	}
+	if primaryHits.Load() != 1 || siblingHits.Load() != 1 {
+		t.Fatalf("hits primary=%d sibling=%d, want 1/1", primaryHits.Load(), siblingHits.Load())
+	}
+	if cooling, _ := circuit.isCoolingDown("acct-slow"); cooling {
+		t.Fatalf("hedged TTFT outlier must not cool acct-slow")
+	}
+}
+
+// fak-test:runtime fast est=20ms
+func TestChatRouteFailoverHedgePreservesTemplateRejectionNoCooldown(t *testing.T) {
+	circuit := newRouteCircuitTracker(30*time.Second, nil)
+	templateErr := &agent.UpstreamStatusError{
+		Status: http.StatusInternalServerError,
+		Body:   `{"error":{"code":500,"message":"Jinja Exception: Unexpected message role."}}`,
+	}
+	var siblingHits atomic.Int32
+	fp := &failoverPlanner{
+		requestedModel: "default",
+		hedgeDelay:     50 * time.Millisecond,
+		candidates: []failoverCandidate{
+			{
+				target: modelroute.Target{Account: "acct-primary", Kind: modelroute.KindLocal, UpstreamModel: "m"},
+				planner: &hedgeStreamPlanner{
+					model: "m",
+					fn: func(context.Context, agent.StreamSink) (*agent.Completion, error) {
+						return nil, templateErr
+					},
+				},
+			},
+			{
+				target: modelroute.Target{Account: "acct-sibling", Kind: modelroute.KindOpenAI, UpstreamModel: "m"},
+				planner: &hedgeStreamPlanner{
+					model: "m",
+					fn: func(context.Context, agent.StreamSink) (*agent.Completion, error) {
+						siblingHits.Add(1)
+						return &agent.Completion{Message: agent.Message{Role: agent.RoleAssistant, Content: "ok"}}, nil
+					},
+				},
+			},
+		},
+		circuit: circuit,
+	}
+
+	_, err := fp.CompleteStream(context.Background(), func(string) error { return nil }, []agent.Message{{Role: agent.RoleUser, Content: "hi"}}, nil)
+	if err == nil || !strings.Contains(err.Error(), CodeChatTemplateRequestRejected) {
+		t.Fatalf("err=%v, want %s", err, CodeChatTemplateRequestRejected)
+	}
+	if siblingHits.Load() != 0 {
+		t.Fatalf("siblingHits=%d, want 0 on deterministic template rejection", siblingHits.Load())
+	}
+	if cooling, _ := circuit.isCoolingDown("acct-primary"); cooling {
+		t.Fatalf("CHAT_TEMPLATE_REQUEST_REJECTED must not cool acct-primary")
+	}
+}

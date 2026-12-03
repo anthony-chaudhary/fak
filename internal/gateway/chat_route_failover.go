@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -56,10 +57,11 @@ type routeCircuitSnapshot struct {
 // routeCircuitTracker tracks per-account health, cooldown windows, and failover
 // counters across routed chat requests.
 type routeCircuitTracker struct {
-	mu       sync.Mutex
-	cooldown time.Duration
-	now      func() time.Time
-	accounts map[string]*accountCircuitState
+	mu          sync.Mutex
+	cooldown    time.Duration
+	now         func() time.Time
+	accounts    map[string]*accountCircuitState
+	ttftSamples []time.Duration
 }
 
 func newRouteCircuitTracker(cooldown time.Duration, now func() time.Time) *routeCircuitTracker {
@@ -191,6 +193,46 @@ func (t *routeCircuitTracker) recordTemplateSkip(accountID string) {
 	st := t.ensureAccountLocked(accountID)
 	st.totalTemplateSkips++
 	st.lastReason = CodeChatTemplateRequestRejected
+}
+
+const maxTTFTSamples = 64
+
+func (t *routeCircuitTracker) recordTTFT(d time.Duration) {
+	if t == nil || d <= 0 {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(t.ttftSamples) >= maxTTFTSamples {
+		copy(t.ttftSamples, t.ttftSamples[1:])
+		t.ttftSamples[len(t.ttftSamples)-1] = d
+		return
+	}
+	t.ttftSamples = append(t.ttftSamples, d)
+}
+
+func (t *routeCircuitTracker) ttftP95() time.Duration {
+	if t == nil {
+		return 0
+	}
+	t.mu.Lock()
+	n := len(t.ttftSamples)
+	if n < 5 {
+		t.mu.Unlock()
+		return 0
+	}
+	cp := make([]time.Duration, n)
+	copy(cp, t.ttftSamples)
+	t.mu.Unlock()
+	sort.Slice(cp, func(i, j int) bool { return cp[i] < cp[j] })
+	idx := (95*n + 99) / 100
+	if idx > 0 {
+		idx--
+	}
+	if idx >= n {
+		idx = n - 1
+	}
+	return cp[idx]
 }
 
 func (t *routeCircuitTracker) snapshot() routeCircuitSnapshot {
@@ -376,6 +418,7 @@ type failoverPlanner struct {
 	residencyFloor string
 	candidates     []failoverCandidate
 	circuit        *routeCircuitTracker
+	hedgeDelay     time.Duration
 }
 
 var (
@@ -548,6 +591,19 @@ func (p *failoverPlanner) CompleteStream(ctx context.Context, sink agent.StreamS
 			}
 			overflowFrom = ""
 		}
+		if hedgeAfter := p.effectiveHedgeDelay(); hedgeAfter > 0 {
+			if sibling, hasSibling := p.warmHedgeSibling(ordered, i, minContextTokens); hasSibling {
+				comp, hedgedErr, shouldFailover := p.completeStreamHedged(ctx, sink, messages, tools, opts, cand, sibling, i+1 < len(ordered), hedgeAfter)
+				if hedgedErr == nil {
+					return comp, nil
+				}
+				if !shouldFailover {
+					return nil, hedgedErr
+				}
+				lastErr = hedgedErr
+				continue
+			}
+		}
 		var emitted atomic.Bool
 		var wrappedSink agent.StreamSink
 		if sink != nil {
@@ -602,4 +658,174 @@ func (p *failoverPlanner) CompleteStream(ctx context.Context, sink agent.StreamS
 		return nil, agent.ErrStreamingUnsupported
 	}
 	return nil, lastErr
+}
+
+func (p *failoverPlanner) effectiveHedgeDelay() time.Duration {
+	if p.hedgeDelay > 0 {
+		return p.hedgeDelay
+	}
+	if p.circuit != nil {
+		return p.circuit.ttftP95()
+	}
+	return 0
+}
+
+func (p *failoverPlanner) warmHedgeSibling(ordered []failoverCandidate, excludeIdx, minContextTokens int) (failoverCandidate, bool) {
+	for j, cand := range ordered {
+		if j == excludeIdx {
+			continue
+		}
+		if minContextTokens > 0 && !cand.target.FitsContext(minContextTokens) {
+			continue
+		}
+		if p.checkResidency(cand) != nil {
+			continue
+		}
+		if p.circuit != nil {
+			if down, _ := p.circuit.isCoolingDown(cand.target.Account); down {
+				continue
+			}
+		}
+		if sp, ok := cand.planner.(agent.StreamingPlanner); ok && sp.StreamingSupported() {
+			return cand, true
+		}
+	}
+	return failoverCandidate{}, false
+}
+
+type hedgeAttemptResult struct {
+	idx  int
+	cand failoverCandidate
+	comp *agent.Completion
+	err  error
+	ttft time.Duration
+}
+
+func (p *failoverPlanner) completeStreamHedged(
+	ctx context.Context,
+	sink agent.StreamSink,
+	messages []agent.Message,
+	tools []agent.ToolDef,
+	opts []agent.SampleOpt,
+	primary, sibling failoverCandidate,
+	singleAttempt bool,
+	hedgeAfter time.Duration,
+) (*agent.Completion, error, bool) {
+	var winnerMu sync.Mutex
+	winner := -1
+	primaryCtx, cancelPrimary := context.WithCancel(ctx)
+	hedgeCtx, cancelHedge := context.WithCancel(ctx)
+	defer cancelPrimary()
+	defer cancelHedge()
+
+	firstByteCh := make(chan struct{})
+	var firstByteOnce sync.Once
+	results := make(chan hedgeAttemptResult, 2)
+
+	runAttempt := func(idx int, cand failoverCandidate, callParent context.Context, cancelOther context.CancelFunc) {
+		sp := cand.planner.(agent.StreamingPlanner)
+		started := time.Now()
+		var ttft time.Duration
+		var ttftOnce sync.Once
+		claimWin := func() bool {
+			winnerMu.Lock()
+			defer winnerMu.Unlock()
+			if winner == -1 {
+				winner = idx
+				firstByteOnce.Do(func() { close(firstByteCh) })
+				cancelOther()
+				return true
+			}
+			return winner == idx
+		}
+		var wrappedSink agent.StreamSink
+		if sink != nil {
+			wrappedSink = func(part string) error {
+				if part != "" {
+					ttftOnce.Do(func() { ttft = time.Since(started) })
+					if !claimWin() {
+						return context.Canceled
+					}
+				}
+				return sink(part)
+			}
+		}
+		callCtx := agent.WithSerialStreamBoundary(callParent, func() {
+			ttftOnce.Do(func() { ttft = time.Since(started) })
+			claimWin()
+		})
+		comp, err := sp.CompleteStream(callCtx, wrappedSink, messages, tools, candidateSampleOpts(cand, opts, singleAttempt)...)
+		if err == nil {
+			claimWin()
+		}
+		results <- hedgeAttemptResult{idx: idx, cand: cand, comp: comp, err: err, ttft: ttft}
+	}
+
+	go runAttempt(0, primary, primaryCtx, cancelHedge)
+
+	launched := 1
+	timer := time.NewTimer(hedgeAfter)
+	defer timer.Stop()
+
+	var primaryEarly *hedgeAttemptResult
+	select {
+	case <-firstByteCh:
+	case res := <-results:
+		primaryEarly = &res
+	case <-timer.C:
+		launched = 2
+		go runAttempt(1, sibling, hedgeCtx, cancelPrimary)
+	case <-ctx.Done():
+		cancelPrimary()
+		<-results
+		return nil, ctx.Err(), false
+	}
+
+	var collected [2]*hedgeAttemptResult
+	if primaryEarly != nil {
+		collected[0] = primaryEarly
+	}
+	remaining := launched
+	if primaryEarly != nil {
+		remaining--
+	}
+	for i := 0; i < remaining; i++ {
+		res := <-results
+		collected[res.idx] = &res
+	}
+
+	winnerMu.Lock()
+	winIdx := winner
+	winnerMu.Unlock()
+
+	if winIdx >= 0 && collected[winIdx] != nil && collected[winIdx].err == nil {
+		winRes := collected[winIdx]
+		if p.circuit != nil {
+			p.circuit.recordSuccess(winRes.cand.target.Account)
+			p.circuit.recordTTFT(winRes.ttft)
+			if winIdx == 1 {
+				p.circuit.recordFailover(primary.target.Account, sibling.target.Account)
+			}
+		}
+		return winRes.comp, nil, false
+	}
+
+	for _, res := range collected {
+		if res != nil && res.err != nil && isChatTemplateRequestRejection(res.err) {
+			return nil, p.skipChatTemplateRejection(res.cand, res.err), false
+		}
+	}
+	if winIdx >= 0 && collected[winIdx] != nil && collected[winIdx].err != nil {
+		return nil, collected[winIdx].err, false
+	}
+	var lastErr error
+	for _, res := range collected {
+		if res != nil && res.err != nil {
+			lastErr = res.err
+			if p.circuit != nil && isFailoverEligibleError(res.err) {
+				p.circuit.recordFailure(res.cand.target.Account, res.err)
+			}
+		}
+	}
+	return nil, lastErr, isFailoverEligibleError(lastErr)
 }
