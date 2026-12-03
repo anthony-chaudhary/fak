@@ -312,6 +312,9 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	stampLoopDepthReceipt(&resp, loopDepth)
 	resp.ServiceTier = serviceTier.echo(comp.ServiceTier)
 	if stream != nil {
+		if s.liveIntegrity != nil && s.liveIntegrity.Mode() != LiveIntegrityOff {
+			SetLiveIntegrityHeaders(w, s.liveIntegrity.Flags(reqTrace))
+		}
 		stream.liveIntegrity = s.liveIntegrity
 		stream.sessionID = reqTrace
 		timePhase(sessionTurn.turnCost, turncost.PhaseStream, func() {
@@ -319,7 +322,7 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	s.liveIntegrity.ObserveChatTurn(reqTrace, "openai_chat_completions", finish, asst.Content, asst.ToolCalls)
+	s.liveIntegrity.ObserveChatTurnHeaders(w, reqTrace, "openai_chat_completions", finish, asst.Content, asst.ToolCalls)
 	writeJSON(w, http.StatusOK, resp)
 }
 

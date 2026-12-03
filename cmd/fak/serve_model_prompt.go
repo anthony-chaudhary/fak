@@ -57,6 +57,11 @@ func parseServeArgs(fs *flag.FlagSet, sf *serveFlags, argv []string) error {
 			return fmt.Errorf("fak serve: --workspace-admission: %w", err)
 		}
 	}
+	if sf.liveIntegrity != nil && *sf.liveIntegrity != "" {
+		if _, err := gateway.ParseLiveIntegrityMode(*sf.liveIntegrity); err != nil {
+			return fmt.Errorf("fak serve: --live-integrity: %w", err)
+		}
+	}
 
 	// Consume leading "model" keyword if present (e.g. `fak serve model --gguf ...` or `fak serve model <ref>`)
 	if len(posArgs) > 0 && strings.EqualFold(posArgs[0], "model") {

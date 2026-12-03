@@ -334,3 +334,26 @@ func isServeVulkan(sf *serveFlags) bool {
 	backend, err := resolveServeChatBackend(*sf.backendName)
 	return err == nil && backend != nil && backend.Name() == "vulkan"
 }
+
+// resolveServeLiveIntegrity maps the --live-integrity flag + FAK_LIVE_INTEGRITY
+// env onto the gateway LiveIntegrityMode posture. The default is off.
+func resolveServeLiveIntegrity(mode string, explicit map[string]bool, getenv func(string) string) (string, error) {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	if explicit != nil && explicit["live-integrity"] {
+		parsed, err := gateway.ParseLiveIntegrityMode(mode)
+		if err != nil {
+			return "", err
+		}
+		return string(parsed), nil
+	}
+	if raw := strings.TrimSpace(getenv("FAK_LIVE_INTEGRITY")); raw != "" {
+		parsed, err := gateway.ParseLiveIntegrityMode(raw)
+		if err != nil {
+			return "", fmt.Errorf("FAK_LIVE_INTEGRITY: %v", err)
+		}
+		return string(parsed), nil
+	}
+	return string(gateway.LiveIntegrityOff), nil
+}

@@ -326,6 +326,7 @@ func (s *Server) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 		CacheCreationInputTokens: turn.Usage.CacheCreationInputTokens,
 	}, turn.Stop, time.Since(began), compacted, contextEvent, principalFromContext(r.Context()))
 
+	s.observeLiveIntegrityMessages(w, reqTrace, turn.Stop, turn.Blocks)
 	writeJSON(w, http.StatusOK, anthropicMessageResponse{
 		ID: turn.ID, Type: "message", Role: "assistant", Model: turn.Model,
 		Content: turn.Blocks, StopReason: turn.Stop, StopSequence: nil, Usage: turn.Usage,

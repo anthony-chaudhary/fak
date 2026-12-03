@@ -181,6 +181,10 @@ func (rt *serveRuntime) buildGateway(sf *serveFlags) (result *gateway.DurableCon
 	if err != nil {
 		return nil, err
 	}
+	liveIntegrityMode, err := resolveServeLiveIntegrity(*sf.liveIntegrity, rt.explicitFlags, os.Getenv)
+	if err != nil {
+		return nil, err
+	}
 	if ctxPagingMode == gateway.CtxPagingOff && chatElideMode == gateway.ChatToolResultElideOff {
 		startupMessages = append(startupMessages, gateway.StartupMessage{Source: "serve", Kind: "context-plane", Level: "info", Text: "context plane: raw — no oversize paging, no tool-result elision, no restore-tool injection (re-arm with --ctx-paging on / --chat-elide / the --elide-* and --compact-* levers)"})
 	} else {
@@ -191,6 +195,7 @@ func (rt *serveRuntime) buildGateway(sf *serveFlags) (result *gateway.DurableCon
 		WorkspaceAdmission:           wsAdmissionMode,
 		WorkspaceAdmissionPermissive: *sf.workspaceAdmissionPermissive,
 		ToolGuard:                    toolGuardMode,
+		LiveIntegrityMode:            liveIntegrityMode,
 		CtxPaging:                    ctxPagingMode,
 		ChatToolResultElide:          chatElideMode,
 		EngineID:                     *sf.engineID,

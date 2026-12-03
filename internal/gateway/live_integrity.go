@@ -457,11 +457,73 @@ func SetLiveIntegrityHeaders(w http.ResponseWriter, flags []string) {
 	w.Header().Set(HeaderLiveIntegrityFlags, FormatLiveIntegrityFlags(flags))
 }
 
-// ObserveChatTurn records a completed chat turn without blocking. Strict no-op when off.
-func (t *LiveIntegrityTap) ObserveChatTurn(sessionID, wire, finishReason, content string, calls []agent.ToolCall) {
+func mergeLiveIntegrityFlags(existing []string, signals []LiveIntegritySignal) []string {
+	if len(existing) == 0 && len(signals) == 0 {
+		return nil
+	}
+	set := make(map[string]struct{}, len(existing)+len(signals))
+	for _, f := range existing {
+		if f != "" {
+			set[f] = struct{}{}
+		}
+	}
+	for _, s := range signals {
+		if s.Kind != "" {
+			set[s.Kind] = struct{}{}
+		}
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(set))
+	for k := range set {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ObserveAndSetHeaders records obs asynchronously and, when mode is advisory or
+// enforce, writes X-Fak-Integrity-Flags on w if any session or single-turn
+// execution_integrity signals are present.
+func (t *LiveIntegrityTap) ObserveAndSetHeaders(w http.ResponseWriter, obs LiveIntegrityObservation) {
 	if t == nil || t.mode == LiveIntegrityOff {
 		return
 	}
+	t.Observe(obs)
+	if w == nil {
+		return
+	}
+	flags := mergeLiveIntegrityFlags(t.Flags(obs.SessionID), detectLiveIntegritySignals(obs, nil, 0))
+	SetLiveIntegrityHeaders(w, flags)
+}
+
+// ObserveChatTurnHeaders records a completed chat turn asynchronously and sets
+// X-Fak-Integrity-Flags on w when findings occur in advisory/enforce mode.
+func (t *LiveIntegrityTap) ObserveChatTurnHeaders(w http.ResponseWriter, sessionID, wire, finishReason, content string, calls []agent.ToolCall) {
+	if t == nil || t.mode == LiveIntegrityOff {
+		return
+	}
+	obs := chatTurnObservation(sessionID, wire, finishReason, content, calls)
+	t.ObserveAndSetHeaders(w, obs)
+}
+
+func (t *LiveIntegrityTap) sessionStats() (sessions int, maxTurns int) {
+	if t == nil || t.mode == LiveIntegrityOff {
+		return 0, 0
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	sessions = len(t.sessions)
+	for _, sess := range t.sessions {
+		if len(sess.turns) > maxTurns {
+			maxTurns = len(sess.turns)
+		}
+	}
+	return sessions, maxTurns
+}
+
+func chatTurnObservation(sessionID, wire, finishReason, content string, calls []agent.ToolCall) LiveIntegrityObservation {
 	var toolCalls []string
 	if len(calls) > 0 {
 		toolCalls = make([]string, len(calls))
@@ -469,13 +531,21 @@ func (t *LiveIntegrityTap) ObserveChatTurn(sessionID, wire, finishReason, conten
 			toolCalls[i] = tc.Function.Name
 		}
 	}
-	t.Observe(LiveIntegrityObservation{
+	return LiveIntegrityObservation{
 		SessionID:     sessionID,
 		Wire:          wire,
 		FinishReason:  finishReason,
 		ToolCalls:     toolCalls,
 		AssistantText: content,
-	})
+	}
+}
+
+// ObserveChatTurn records a completed chat turn without blocking. Strict no-op when off.
+func (t *LiveIntegrityTap) ObserveChatTurn(sessionID, wire, finishReason, content string, calls []agent.ToolCall) {
+	if t == nil || t.mode == LiveIntegrityOff {
+		return
+	}
+	t.Observe(chatTurnObservation(sessionID, wire, finishReason, content, calls))
 }
 
 func (s *Server) observeLiveIntegrityPassthrough(sessionID string, p *anthropicPassthrough) {
@@ -499,5 +569,35 @@ func (s *Server) observeLiveIntegrityPassthrough(sessionID string, p *anthropicP
 		FinishReason:   p.finishReason,
 		ToolCalls:      toolCalls,
 		ToolErrorCount: errCount,
+	})
+}
+
+func (s *Server) observeLiveIntegrityMessages(w http.ResponseWriter, sessionID, stopReason string, blocks []agent.AnthropicBlockOut) {
+	if s == nil || s.liveIntegrity == nil || s.liveIntegrity.Mode() == LiveIntegrityOff {
+		return
+	}
+	var toolCalls []string
+	var text strings.Builder
+	for _, b := range blocks {
+		switch b.Type {
+		case "text":
+			if b.Text != "" {
+				if text.Len() > 0 {
+					text.WriteByte('\n')
+				}
+				text.WriteString(b.Text)
+			}
+		case "tool_use":
+			if b.Name != "" {
+				toolCalls = append(toolCalls, b.Name)
+			}
+		}
+	}
+	s.liveIntegrity.ObserveAndSetHeaders(w, LiveIntegrityObservation{
+		SessionID:     sessionID,
+		Wire:          "anthropic_messages",
+		FinishReason:  stopReason,
+		ToolCalls:     toolCalls,
+		AssistantText: text.String(),
 	})
 }
