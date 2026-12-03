@@ -44,20 +44,20 @@ func TestReverseLookupSupportsEveryLocatorKind(t *testing.T) {
 }
 
 func TestReverseLookupUnknownNeverFabricatesMatch(t *testing.T) {
-	got, err := publicIndex.ReverseLookup(ReverseGoSymbol, "DefinitelyAbsent")
+	got, err := publicIndex().ReverseLookup(ReverseGoSymbol, "DefinitelyAbsent")
 	if !errors.Is(err, ErrReverseNotFound) {
 		t.Fatalf("error = %v", err)
 	}
 	if len(got.Matches) != 0 {
 		t.Fatalf("matches = %#v", got.Matches)
 	}
-	if _, err := publicIndex.ReverseLookup("guess", "anything"); !errors.Is(err, ErrReverseKindInvalid) {
+	if _, err := publicIndex().ReverseLookup("guess", "anything"); !errors.Is(err, ErrReverseKindInvalid) {
 		t.Fatalf("invalid kind error = %v", err)
 	}
 }
 
 func TestReverseLookupResultsAreDeterministic(t *testing.T) {
-	got, err := publicIndex.ReverseLookup(ReverseReasonCode, "SOURCE_CURRENT")
+	got, err := publicIndex().ReverseLookup(ReverseReasonCode, "SOURCE_CURRENT")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -190,7 +190,7 @@ type CoverageSelfCheckReport struct {
 
 func CoverageSelfCheck() CoverageSelfCheckReport {
 	fixture := fstest.MapFS{"public/widget.go": {Data: []byte("package public\n\ntype AgentKernel struct{}\ntype NewlyExportedTerm struct{}\n")}}
-	index := publicIndex
+	index := publicIndex()
 	surfaces := []PublicTerminologySurface{{Locator: "public", Kind: "go_package"}}
 	before, beforeErr := InventoryCoverage(fixture, surfaces, index, nil)
 	classifiedIndex, classifiedErr := NewClassifiedIndex(publicEntries, []TermClassification{{Term: "NewlyExportedTerm", Classification: ClassificationIncidental, Reason: ClassificationReasonLocalImplementation}})

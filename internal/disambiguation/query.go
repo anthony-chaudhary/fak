@@ -3,6 +3,7 @@ package disambiguation
 import (
 	"errors"
 	"fmt"
+	"sync"
 )
 
 // QuerySchemaVersion identifies the canonical-identity query response contract.
@@ -33,7 +34,7 @@ type QueryResponse struct {
 // canonical-only so callers that require canonical ownership cannot silently
 // broaden their lookup to aliases.
 func Query(canonicalTerm string) (QueryResponse, error) {
-	entry, ok, ambiguous := publicIndex.queryCanonical(canonicalTerm)
+	entry, ok, ambiguous := publicIndex().queryCanonical(canonicalTerm)
 	if ambiguous {
 		return QueryResponse{}, fmt.Errorf("%w: %q", ErrScopeRequired, canonicalTerm)
 	}
@@ -47,8 +48,8 @@ func Query(canonicalTerm string) (QueryResponse, error) {
 // declared aliases. The returned entry always carries the canonical identity;
 // MatchedAlias records the exact alias used and is empty for canonical input.
 func Resolve(term string) (QueryResponse, error) {
-	entry, matchedAlias, ok := publicIndex.resolve(term)
-	if publicIndex.ambiguous(term) {
+	entry, matchedAlias, ok := publicIndex().resolve(term)
+	if publicIndex().ambiguous(term) {
 		return QueryResponse{}, fmt.Errorf("%w: %q", ErrScopeRequired, term)
 	}
 	if !ok {
@@ -80,9 +81,9 @@ func resolveScoped(term string, scope Scope, allowAlias bool) (QueryResponse, er
 	var matchedAlias string
 	var ok bool
 	if allowAlias {
-		entry, matchedAlias, ok = publicIndex.resolveScoped(term, scope)
+		entry, matchedAlias, ok = publicIndex().resolveScoped(term, scope)
 	} else {
-		for _, candidate := range publicIndex.canonical[term] {
+		for _, candidate := range publicIndex().canonical[term] {
 			if candidate.Scope == scope {
 				entry, ok = cloneEntry(candidate), true
 				break
@@ -683,7 +684,7 @@ var publicEntries = []Entry{
 	},
 }
 
-var publicIndex = mustNewIndex(publicEntries)
+var publicIndex = sync.OnceValue(func() *Index { return mustNewIndex(publicEntries) })
 
 func mustNewIndex(entries []Entry) *Index {
 	index, err := NewIndex(entries)

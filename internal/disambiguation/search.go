@@ -47,7 +47,7 @@ type SearchResponse struct {
 // Search discovers exact canonical, exact alias, and prefix matches in the
 // public terminology index.
 func Search(term string) SearchResponse {
-	return publicIndex.Search(term)
+	return publicIndex().Search(term)
 }
 
 // Search discovers terms in this index. Exact matches outrank prefixes, but all

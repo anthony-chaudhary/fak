@@ -8,7 +8,7 @@ import (
 
 func TestInventoryCoverageDetectsAndClearsExportedTerm(t *testing.T) {
 	fixture := fstest.MapFS{"api/terms.go": {Data: []byte("package api\n\ntype AgentKernel struct{}\ntype NewlyIntroducedTerm struct{}\n")}}
-	index := publicIndex
+	index := publicIndex()
 	surfaces := []PublicTerminologySurface{{Locator: "api", Kind: "go_package"}}
 	got, err := InventoryCoverage(fixture, surfaces, index, nil)
 	if err != nil {

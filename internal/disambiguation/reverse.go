@@ -48,7 +48,7 @@ type ReverseLookupResponse struct {
 
 // ReverseLookup finds canonical identities from a public source locator.
 func ReverseLookup(kind ReverseLocatorKind, value string) (ReverseLookupResponse, error) {
-	return publicIndex.ReverseLookup(kind, value)
+	return publicIndex().ReverseLookup(kind, value)
 }
 
 // ReverseLookup finds entries carrying the exact locator. Source paths also
