@@ -5,11 +5,13 @@
 package toolgrammar
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // Dialect specifies the markup or syntax dialect for tool call grammar compilation.
@@ -254,10 +256,104 @@ type CompiledGrammar struct {
 	IncludeToolTag bool
 }
 
+type compileCacheKey struct {
+	schemaHash     [32]byte
+	toolName       string
+	dialect        Dialect
+	vocabType      VocabType
+	rootRule       string
+	includeToolTag bool
+	whitespace     string
+}
+
+const maxCompileCacheEntries = 4096
+
+var (
+	compileCacheMu     sync.RWMutex
+	compileCache       = make(map[compileCacheKey]*CompiledGrammar)
+	compileCacheHits   uint64
+	compileCacheMisses uint64
+)
+
+// CompileCacheStats returns the cumulative cache hits and misses.
+func CompileCacheStats() (hits, misses uint64) {
+	compileCacheMu.RLock()
+	hits, misses = compileCacheHits, compileCacheMisses
+	compileCacheMu.RUnlock()
+	return hits, misses
+}
+
+// ClearCompileCache clears the pre-compiled grammar cache.
+func ClearCompileCache() {
+	compileCacheMu.Lock()
+	clear(compileCache)
+	compileCacheHits = 0
+	compileCacheMisses = 0
+	compileCacheMu.Unlock()
+}
+
+func makeCompileCacheKey(schemaBytes []byte, opts GrammarOptions) compileCacheKey {
+	dialect := opts.Dialect
+	if dialect == "" {
+		dialect = opts.Format
+	}
+	if dialect == "" {
+		dialect = DialectDSML
+	}
+	rootRule := opts.RootRule
+	if rootRule == "" {
+		rootRule = "root"
+	}
+	return compileCacheKey{
+		schemaHash:     sha256.Sum256(schemaBytes),
+		toolName:       opts.ToolName,
+		dialect:        dialect,
+		vocabType:      opts.VocabType,
+		rootRule:       rootRule,
+		includeToolTag: opts.IncludeToolTag,
+		whitespace:     opts.Whitespace,
+	}
+}
+
+func cloneCompiledGrammar(cg *CompiledGrammar) *CompiledGrammar {
+	if cg == nil {
+		return nil
+	}
+	cp := *cg
+	if len(cg.Branches) > 0 {
+		cp.Branches = make([]BranchDef, len(cg.Branches))
+		for i, b := range cg.Branches {
+			cp.Branches[i] = b
+			if len(b.Parameters) > 0 {
+				cp.Branches[i].Parameters = make([]ParameterDef, len(b.Parameters))
+				copy(cp.Branches[i].Parameters, b.Parameters)
+			}
+		}
+	}
+	return &cp
+}
+
+// Precompile compiles and caches a JSON Schema into a CompiledGrammar per (ToolName, Dialect, VocabType).
+func Precompile(schemaBytes []byte, opts GrammarOptions) (*CompiledGrammar, error) {
+	return Compile(schemaBytes, opts)
+}
+
 // Compile compiles a JSON Schema into a CompiledGrammar with structured metadata.
+// Repeated calls for the same (schema, ToolName, Dialect, VocabType, ...) hit the in-memory cache.
 func Compile(schemaBytes []byte, opts GrammarOptions) (*CompiledGrammar, error) {
 	if len(schemaBytes) == 0 {
 		return nil, fmt.Errorf("%w: empty schema bytes", ErrInvalidSchema)
+	}
+
+	key := makeCompileCacheKey(schemaBytes, opts)
+	compileCacheMu.RLock()
+	cached := compileCache[key]
+	compileCacheMu.RUnlock()
+	if cached != nil {
+		compileCacheMu.Lock()
+		compileCacheHits++
+		compileCacheMu.Unlock()
+		return cloneCompiledGrammar(cached), nil
 	}
 
 	var root rawSchema
@@ -324,7 +420,7 @@ func Compile(schemaBytes []byte, opts GrammarOptions) (*CompiledGrammar, error) 
 
 	ebnf, ruleCount := generateEBNF(dialect, opts.VocabType, toolName, rootRule, discProp, branches, opts.IncludeToolTag, opts.Whitespace)
 
-	return &CompiledGrammar{
+	cg := &CompiledGrammar{
 		EBNF:           ebnf,
 		Dialect:        dialect,
 		VocabType:      opts.VocabType,
@@ -333,7 +429,17 @@ func Compile(schemaBytes []byte, opts GrammarOptions) (*CompiledGrammar, error) 
 		Branches:       branches,
 		RuleCount:      ruleCount,
 		IncludeToolTag: opts.IncludeToolTag,
-	}, nil
+	}
+
+	compileCacheMu.Lock()
+	if len(compileCache) >= maxCompileCacheEntries {
+		clear(compileCache)
+	}
+	compileCache[key] = cloneCompiledGrammar(cg)
+	compileCacheMisses++
+	compileCacheMu.Unlock()
+
+	return cg, nil
 }
 
 // CompileDiscriminatedUnionGrammar compiles a JSON Schema describing a tool

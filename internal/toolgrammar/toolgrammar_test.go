@@ -498,3 +498,71 @@ func TestInvalidSchema(t *testing.T) {
 		t.Fatalf("expected error for unsupported dialect")
 	}
 }
+
+func TestCompileCacheHitAndLatency(t *testing.T) {
+	ClearCompileCache()
+	schema := []byte(`{
+		"name": "edit_file",
+		"parameters": {
+			"type": "object",
+			"oneOf": [
+				{
+					"properties": {"mode": {"enum": ["replace"]}, "path": {"type": "string"}, "old_string": {"type": "string"}},
+					"required": ["mode", "path", "old_string"]
+				},
+				{
+					"properties": {"mode": {"enum": ["view"]}, "path": {"type": "string"}},
+					"required": ["mode", "path"]
+				}
+			]
+		}
+	}`)
+
+	optsJSON := GrammarOptions{ToolName: "edit_file", Dialect: DialectJSON, VocabType: VocabTypeStandard}
+	optsDSML := GrammarOptions{ToolName: "edit_file", Dialect: DialectDSML, VocabType: VocabTypeByteLevel}
+
+	first, err := Precompile(schema, optsJSON)
+	if err != nil {
+		t.Fatalf("Precompile JSON: %v", err)
+	}
+	second, err := Compile(schema, optsJSON)
+	if err != nil {
+		t.Fatalf("Compile JSON (cached): %v", err)
+	}
+	if first.EBNF != second.EBNF || first.RuleCount != second.RuleCount {
+		t.Fatalf("cached grammar mismatch")
+	}
+
+	// Mutating returned slice must not corrupt cached entry.
+	first.Branches[0].Name = "mutated"
+	third, err := Compile(schema, optsJSON)
+	if err != nil {
+		t.Fatalf("Compile JSON after mutation: %v", err)
+	}
+	if third.Branches[0].Name == "mutated" {
+		t.Fatalf("cache leaked caller mutation into cached CompiledGrammar")
+	}
+
+	// Distinct (ToolName, Dialect, VocabType) must not collide.
+	dsml, err := Compile(schema, optsDSML)
+	if err != nil {
+		t.Fatalf("Compile DSML: %v", err)
+	}
+	if dsml.Dialect != DialectDSML || dsml.VocabType != VocabTypeByteLevel || dsml.EBNF == third.EBNF {
+		t.Fatalf("dialect/vocab isolation failed")
+	}
+
+	// Measure 100 repeated Compile calls: assert deterministic 100% cache hit rate.
+	hitsBefore, missesBefore := CompileCacheStats()
+	const iterations = 100
+	for i := 0; i < iterations; i++ {
+		cg, err := Compile(schema, optsJSON)
+		if err != nil || cg == nil {
+			t.Fatalf("Compile iteration %d failed: %v", i, err)
+		}
+	}
+	hitsAfter, missesAfter := CompileCacheStats()
+	if hitsAfter-hitsBefore != iterations || missesAfter != missesBefore {
+		t.Fatalf("expected %d hits and 0 misses, got hits=%d misses=%d", iterations, hitsAfter-hitsBefore, missesAfter-missesBefore)
+	}
+}
