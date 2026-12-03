@@ -464,3 +464,32 @@ func TestProductLockV2_CanonicalLF(t *testing.T) {
 		}
 	})
 }
+
+func TestPinnedAdaptersV2_AllFiveHarnesses(t *testing.T) {
+	pins := PinnedAdaptersV2()
+	if len(pins) != 5 {
+		t.Fatalf("PinnedAdaptersV2 len = %d, want 5", len(pins))
+	}
+	wantHarnesses := map[string]bool{"codex": true, "claude": true, "opencode": true, "antigravity": true, "pi": true}
+	for _, p := range pins {
+		if !wantHarnesses[p.Harness] {
+			t.Fatalf("unexpected harness %q", p.Harness)
+		}
+		delete(wantHarnesses, p.Harness)
+		if err := ValidateAdapterPin(p.Harness, p.Version, p.Digest); err != nil {
+			t.Fatalf("ValidateAdapterPin(%q) unexpected error: %v", p.Harness, err)
+		}
+	}
+	if len(wantHarnesses) != 0 {
+		t.Fatalf("missing pinned harnesses: %v", wantHarnesses)
+	}
+	if err := ValidateAdapterPin("codex", "0.0.0", pins[0].Digest); err == nil || !strings.Contains(err.Error(), "adapter drift") {
+		t.Fatalf("expected adapter drift on version mismatch, got %v", err)
+	}
+	if err := ValidateAdapterPin("codex", pins[0].Version, "sha256:bad"); err == nil || !strings.Contains(err.Error(), "unpinned adapter") {
+		t.Fatalf("expected unpinned adapter on malformed digest, got %v", err)
+	}
+	if err := ValidateAdapterPin("unknown-harness", "1.0.0", pins[0].Digest); err == nil {
+		t.Fatal("expected error for unknown harness")
+	}
+}

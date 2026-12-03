@@ -80,3 +80,39 @@ func TestVerifyDeviationsAndRender(t *testing.T) {
 		t.Fatalf("expected runtime decisions in rendered output:\n%s", rendered)
 	}
 }
+
+func TestVerifyCatchesUnpinnedAdapterDriftBeforeLaunch(t *testing.T) {
+	lock := harnessresolve.Lock{ID: "lock-adapter-1"}
+	pins := harnessresolve.PinnedAdaptersV2()
+	for _, p := range pins {
+		obs := Observation{
+			Schema: ObservationSchema,
+			LockID: lock.ID,
+			RunID:  "run-pin-ok",
+			Capabilities: []Capability{{
+				Capability: "adapter:" + p.Harness,
+				Source:     "harnessresolve",
+				Value:      p.Version,
+				Ref:        p.Digest,
+			}},
+		}
+		if _, err := Verify(lock, obs); err != nil {
+			t.Fatalf("pinned adapter %q rejected: %v", p.Harness, err)
+		}
+	}
+
+	drifted := Observation{
+		Schema: ObservationSchema,
+		LockID: lock.ID,
+		RunID:  "run-pin-drift",
+		Capabilities: []Capability{{
+			Capability: "adapter:codex",
+			Source:     "harnessresolve",
+			Value:      pins[0].Version,
+			Ref:        "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+		}},
+	}
+	if _, err := Verify(lock, drifted); err == nil || !strings.Contains(err.Error(), "unpinned adapter drift") {
+		t.Fatalf("expected unpinned adapter drift error, got %v", err)
+	}
+}

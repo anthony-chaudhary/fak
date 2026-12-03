@@ -90,6 +90,12 @@ func Verify(lock harnessresolve.Lock, observation Observation) (Report, error) {
 		if _, exists := observed[capability.Capability]; exists {
 			return Report{}, fmt.Errorf("runtime capability %q is duplicated", capability.Capability)
 		}
+		if strings.HasPrefix(capability.Capability, "adapter:") {
+			harness := strings.TrimPrefix(capability.Capability, "adapter:")
+			if err := harnessresolve.ValidateAdapterPin(harness, capability.Value, capability.Ref); err != nil {
+				return Report{}, fmt.Errorf("unpinned adapter drift before launch: %w", err)
+			}
+		}
 		observed[capability.Capability] = capability
 	}
 	report := Report{Schema: ReportSchema, Verdict: "verified", LockID: lock.ID, RunID: observation.RunID, Events: append([]Event(nil), observation.Events...)}

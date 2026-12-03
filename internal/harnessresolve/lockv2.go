@@ -177,6 +177,72 @@ func VerifyLockV2(lock ProductLockV2) error {
 	return nil
 }
 
+// PinnedAdapter records the pinned adapter version and SHA-256 digest for one
+// of the 5 supported harnesses so harnessverify catches unpinned adapter drift.
+type PinnedAdapter struct {
+	Harness string `json:"harness"`
+	Version string `json:"version"`
+	Digest  string `json:"digest"`
+}
+
+const pinnedAdapterVersionV2 = "1.0.0"
+
+var pinnedHarnessNamesV2 = []string{"codex", "claude", "opencode", "antigravity", "pi"}
+
+func adapterPinDigest(harness, version string) string {
+	sum := sha256.Sum256([]byte("fak-harness-adapter-v2:" + harness + "@" + version))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// PinnedAdaptersV2 returns the pinned adapter versions and SHA-256 digests for
+// all 5 supported harnesses (codex, claude, opencode, antigravity, pi).
+func PinnedAdaptersV2() []PinnedAdapter {
+	out := make([]PinnedAdapter, 0, len(pinnedHarnessNamesV2))
+	for _, h := range pinnedHarnessNamesV2 {
+		out = append(out, PinnedAdapter{
+			Harness: h,
+			Version: pinnedAdapterVersionV2,
+			Digest:  adapterPinDigest(h, pinnedAdapterVersionV2),
+		})
+	}
+	return out
+}
+
+// PinnedAdapterFor looks up the pinned adapter entry for a harness name.
+func PinnedAdapterFor(harness string) (PinnedAdapter, bool) {
+	norm := strings.ToLower(strings.TrimSpace(harness))
+	for _, h := range pinnedHarnessNamesV2 {
+		if h == norm {
+			return PinnedAdapter{
+				Harness: h,
+				Version: pinnedAdapterVersionV2,
+				Digest:  adapterPinDigest(h, pinnedAdapterVersionV2),
+			}, true
+		}
+	}
+	return PinnedAdapter{}, false
+}
+
+// ValidateAdapterPin verifies that an observed harness adapter's version and
+// SHA-256 digest match the pinned entry in PinnedAdaptersV2.
+func ValidateAdapterPin(harness, version, digest string) error {
+	pinned, ok := PinnedAdapterFor(harness)
+	if !ok {
+		return fmt.Errorf("unpinned adapter harness %q", harness)
+	}
+	if strings.TrimSpace(version) != pinned.Version {
+		return fmt.Errorf("adapter drift for %q: version %q != pinned %q", pinned.Harness, version, pinned.Version)
+	}
+	normDigest := strings.ToLower(strings.TrimSpace(digest))
+	if !strings.HasPrefix(normDigest, "sha256:") || len(normDigest) != len("sha256:")+64 {
+		return fmt.Errorf("unpinned adapter digest for %q: %q must be sha256:<64-hex>", pinned.Harness, digest)
+	}
+	if normDigest != pinned.Digest {
+		return fmt.Errorf("adapter drift for %q: digest %s != pinned %s", pinned.Harness, normDigest, pinned.Digest)
+	}
+	return nil
+}
+
 func preserveSecretLeakType(data []byte, err error) error {
 	if err == nil || !strings.Contains(err.Error(), publiclockv2.SecretPlaintextLeakError) {
 		return err
