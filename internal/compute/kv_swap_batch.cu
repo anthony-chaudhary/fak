@@ -192,3 +192,100 @@ extern "C" size_t fcuda_kv_swap_batch_launches(void) {
 extern "C" size_t fcuda_kv_swap_dma_copies(void) {
   return g_ksb_dma_copies;
 }
+
+// Scatter-gather device copy for many small KV fragments in one launch.
+// Uses a 16-byte vector path when src, dst, and size are 16-byte aligned,
+// and falls back to a byte loop otherwise, up to 8 blocks per fragment.
+#define KSB_GATHER_THREADS 256
+#define KSB_GATHER_MAX_BLOCKS_PER_FRAG 8
+#define KSB_GATHER_MAX_FRAG_BYTES (128 * 1024)
+
+__global__ void k_ksb_gather_fragments(
+    const int64_t *__restrict__ src_addrs,
+    const int64_t *__restrict__ dst_addrs,
+    const int64_t *__restrict__ sizes,
+    int64_t n_frags,
+    int blocks_per_frag) {
+  const int64_t frag = (int64_t)(blockIdx.x / blocks_per_frag);
+  if (frag >= n_frags) return;
+  const int sub_blk = blockIdx.x % blocks_per_frag;
+  const int64_t tid = (int64_t)sub_blk * KSB_GATHER_THREADS + (int64_t)threadIdx.x;
+  const int64_t stride = (int64_t)blocks_per_frag * KSB_GATHER_THREADS;
+
+  const uintptr_t src_addr = (uintptr_t)__ldg(src_addrs + frag);
+  const uintptr_t dst_addr = (uintptr_t)__ldg(dst_addrs + frag);
+  const int64_t size = __ldg(sizes + frag);
+  if (size <= 0) return;
+
+  if (((src_addr | dst_addr | (uintptr_t)size) & 15) == 0) {
+    const uint4 *__restrict__ src4 = (const uint4 *)src_addr;
+    uint4 *__restrict__ dst4 = (uint4 *)dst_addr;
+    const int64_t vecs = size >> 4;
+    for (int64_t i = tid; i < vecs; i += stride) {
+      dst4[i] = src4[i];
+    }
+    return;
+  }
+
+  const unsigned char *__restrict__ sb = (const unsigned char *)src_addr;
+  unsigned char *__restrict__ db = (unsigned char *)dst_addr;
+  for (int64_t i = tid; i < size; i += stride) {
+    db[i] = sb[i];
+  }
+}
+
+extern "C" int fcuda_kv_swap_gather_fragments(
+    const int64_t *src_addrs, const int64_t *dst_addrs, const int64_t *sizes, int64_t n,
+    const void *host_slab, size_t host_slab_bytes) {
+  int64_t max_size = 0;
+  bool aligned = true;
+  if (!ksb_validate(src_addrs, dst_addrs, sizes, n, &max_size, &aligned)) return -1;
+  if (!host_slab || host_slab_bytes == 0) return -1;
+  if (n == 0) return 0;
+  if (g_capture_open) return -2;
+  (void)cudaGetLastError();
+  void *mapped = NULL;
+  if (cudaHostGetDevicePointer(&mapped, (void *)host_slab, 0) != cudaSuccess || mapped != host_slab) {
+    (void)cudaGetLastError();
+    return -4;
+  }
+
+  int blocks_per_frag = (int)((max_size + 4095) / 4096);
+  if (blocks_per_frag < 1) blocks_per_frag = 1;
+  if (blocks_per_frag > KSB_GATHER_MAX_BLOCKS_PER_FRAG) blocks_per_frag = KSB_GATHER_MAX_BLOCKS_PER_FRAG;
+
+  const size_t desc_bytes = (size_t)n * sizeof(int64_t);
+  void *dSrc = fcuda_malloc(desc_bytes);
+  void *dDst = fcuda_malloc(desc_bytes);
+  void *dSizes = fcuda_malloc(desc_bytes);
+  int status = 0;
+  cudaError_t e = cudaSuccess;
+  if (!dSrc || !dDst || !dSizes) {
+    fcuda_free(dSrc); fcuda_free(dDst); fcuda_free(dSizes);
+    return -3;
+  }
+  fcuda_ts_untimed_transfer();
+  if ((e = cudaMemcpy(dSrc, src_addrs, desc_bytes, cudaMemcpyHostToDevice)) != cudaSuccess) { status = (int)e; goto done; }
+  g_h2d_bytes += desc_bytes;
+  fcuda_ts_untimed_transfer();
+  if ((e = cudaMemcpy(dDst, dst_addrs, desc_bytes, cudaMemcpyHostToDevice)) != cudaSuccess) { status = (int)e; goto done; }
+  g_h2d_bytes += desc_bytes;
+  fcuda_ts_untimed_transfer();
+  if ((e = cudaMemcpy(dSizes, sizes, desc_bytes, cudaMemcpyHostToDevice)) != cudaSuccess) { status = (int)e; goto done; }
+  g_h2d_bytes += desc_bytes;
+  {
+    const unsigned int grid = (unsigned int)(n * (int64_t)blocks_per_frag);
+    FCUDA_TS("k_ksb_gather_fragments", grid,
+             k_ksb_gather_fragments<<<grid, KSB_GATHER_THREADS, 0, g_stream>>>(
+                 (const int64_t *)dSrc, (const int64_t *)dDst, (const int64_t *)dSizes,
+                 n, blocks_per_frag));
+    if ((e = cudaGetLastError()) != cudaSuccess) { status = (int)e; goto done; }
+  }
+  if ((e = cudaStreamSynchronize(g_stream)) != cudaSuccess) { status = (int)e; goto done; }
+  ++g_ksb_launches;
+done:
+  fcuda_free(dSrc);
+  fcuda_free(dDst);
+  fcuda_free(dSizes);
+  return status;
+}

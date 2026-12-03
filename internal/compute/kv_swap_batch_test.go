@@ -401,3 +401,34 @@ func TestSwapBlocksBatchMatchesPerBlockCopy(t *testing.T) {
 		f.assertImages(t)
 	})
 }
+
+func TestKVSwapBatchGatherFragmentsByteMatch(t *testing.T) {
+	f := newKsbFixture(t, ksbHostVA)
+	// Mix 16-byte aligned fragments, odd unaligned fragments, zero-length
+	// fragments, and multi-block (>4 KiB) fragments in both directions.
+	moves := []ksbMove{
+		{toDevice: true, srcOff: 0, dstOff: 0, size: 16},
+		{toDevice: true, srcOff: 64, dstOff: 128, size: 256},
+		{toDevice: true, srcOff: 512 + 3, dstOff: 1024 + 5, size: 77},
+		{toDevice: true, srcOff: 2048, dstOff: 4096, size: 0},
+		{toDevice: true, srcOff: 8192, dstOff: 16384, size: 32768},
+		{toDevice: false, srcOff: 65536, dstOff: 65536, size: 16384},
+		{toDevice: false, srcOff: 90000 + 7, dstOff: 90000 + 1, size: 513},
+	}
+	f.oracle(moves)
+
+	res, err := KVSwapGatherFragments(f.space, f.blocks(moves))
+	if err != nil {
+		t.Fatalf("KVSwapGatherFragments: %v", err)
+	}
+	if res.Fragments != len(moves) {
+		t.Fatalf("Fragments = %d, want %d", res.Fragments, len(moves))
+	}
+	if res.Vector16Count != 4 || res.ByteLoopCount != 2 {
+		t.Fatalf("Vector16Count=%d ByteLoopCount=%d, want 4 and 2", res.Vector16Count, res.ByteLoopCount)
+	}
+	if res.BlocksPerFrag != 8 {
+		t.Fatalf("BlocksPerFrag = %d, want 8", res.BlocksPerFrag)
+	}
+	f.assertImages(t)
+}

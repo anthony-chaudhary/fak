@@ -404,3 +404,91 @@ func KVSwapBatch(space *KVSwapSpace, blocks []KVSwapBlock, opts KVSwapBatchOptio
 	}
 	return KVSwapBatchResult{Route: KVSwapRouteDMA, Copies: copies}, nil
 }
+
+const (
+	// KVSwapGatherThreads is the CTA width for scatter-gather fragment copies.
+	KVSwapGatherThreads = 256
+	// KVSwapGatherMaxBlocksPerFrag caps multi-block assignment per fragment.
+	KVSwapGatherMaxBlocksPerFrag = 8
+	// KVSwapGatherMaxFragBytes is the upper bound where single-launch gather
+	// beats per-fragment async copies.
+	KVSwapGatherMaxFragBytes = 128 * 1024
+)
+
+// KVSwapGatherResult reports how a scatter-gather fragment batch was moved.
+type KVSwapGatherResult struct {
+	Fragments     int
+	BlocksPerFrag int
+	Vector16Count int
+	ByteLoopCount int
+}
+
+// KVSwapGatherFragments models k_ksb_gather_fragments: moves N independent
+// (src, dst, size) fragments host<->GPU or GPU<->GPU in one launch, taking a
+// 16-byte vector path when src, dst, and size are 16-byte aligned and a byte
+// loop otherwise.
+func KVSwapGatherFragments(space *KVSwapSpace, blocks []KVSwapBlock) (KVSwapGatherResult, error) {
+	if !space.UVAEquivalent() {
+		return KVSwapGatherResult{}, ErrKVSwapUVAMismatch
+	}
+	d, err := BuildKVSwapDescriptors(blocks)
+	if err != nil {
+		return KVSwapGatherResult{}, err
+	}
+	if d.Len() == 0 {
+		return KVSwapGatherResult{}, nil
+	}
+	src, dst, err := kvSwapResolveAll(space, d, true)
+	if err != nil {
+		return KVSwapGatherResult{}, err
+	}
+
+	var maxSize int64
+	for _, sz := range d.Sizes {
+		if sz > maxSize {
+			maxSize = sz
+		}
+	}
+	blocksPerFrag := int((maxSize + 4095) / 4096)
+	if blocksPerFrag < 1 {
+		blocksPerFrag = 1
+	}
+	if blocksPerFrag > KVSwapGatherMaxBlocksPerFrag {
+		blocksPerFrag = KVSwapGatherMaxBlocksPerFrag
+	}
+
+	res := KVSwapGatherResult{
+		Fragments:     d.Len(),
+		BlocksPerFrag: blocksPerFrag,
+	}
+	stride := blocksPerFrag * KVSwapGatherThreads
+
+	for j := 0; j < d.Len(); j++ {
+		sz := d.Sizes[j]
+		if sz <= 0 {
+			continue
+		}
+		if (uint64(d.SrcAddrs[j])|uint64(d.DstAddrs[j])|uint64(sz))&15 == 0 {
+			res.Vector16Count++
+			vecs := int(sz >> 4)
+			for tid := 0; tid < stride; tid++ {
+				for idx := tid; idx < vecs; idx += stride {
+					off := idx * 16
+					lo := binary.LittleEndian.Uint64(src[j][off:])
+					hi := binary.LittleEndian.Uint64(src[j][off+8:])
+					binary.LittleEndian.PutUint64(dst[j][off:], lo)
+					binary.LittleEndian.PutUint64(dst[j][off+8:], hi)
+				}
+			}
+			continue
+		}
+		res.ByteLoopCount++
+		nBytes := int(sz)
+		for tid := 0; tid < stride; tid++ {
+			for idx := tid; idx < nBytes; idx += stride {
+				dst[j][idx] = src[j][idx]
+			}
+		}
+	}
+	return res, nil
+}
