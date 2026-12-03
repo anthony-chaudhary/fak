@@ -14,7 +14,16 @@ func estimateVulkanStreamedExperts(in PreflightInput) (preflightEstimate, error)
 		in.StreamedExpertDeviceRingBytes <= 0 || in.StreamedDenseWorkingSetBytes <= 0 {
 		return preflightEstimate{}, fmt.Errorf("%w: streamed preflight requires Vulkan mixed weights and positive ring and dense working-set bounds", ErrQ4KLoadEstimateUnsupported)
 	}
-	s := in.Source
+	return estimateStreamedExpertsForStoragePlan(in.Source, storagePlanFromVulkanMixedInput(in))
+}
+
+func estimateStreamedExpertsForStoragePlan(s *WeightSource, storagePlan PreflightStoragePlan) (preflightEstimate, error) {
+	if err := storagePlan.Validate(); err != nil {
+		return preflightEstimate{}, err
+	}
+	if !storagePlan.StreamedExperts {
+		return preflightEstimate{}, fmt.Errorf("%w: streamed preflight requires StreamedExperts storage plan", ErrQ4KLoadEstimateUnsupported)
+	}
 	if s == nil || s.File == nil {
 		return preflightEstimate{}, fmt.Errorf("%w: streamed preflight requires a weight source", ErrQ4KLoadEstimateUnsupported)
 	}
@@ -22,14 +31,15 @@ func estimateVulkanStreamedExperts(in PreflightInput) (preflightEstimate, error)
 	if err != nil {
 		return preflightEstimate{}, err
 	}
-	if in.ResidentQ2KEmbedding {
+	residentQ2KEmbedding := storagePlan.EmbeddingStorage == EmbeddingStorageResidentQ2KHost
+	if residentQ2KEmbedding {
 		if err := s.validateResidentQ2KEmbedding(cfg); err != nil {
 			return preflightEstimate{}, err
 		}
 	}
-	opts := []Q4KLoadOption{WithDenseKQuantResident(false), WithDenseQ2KResident(true),
-		WithStreamedExperts(0), WithStreamedExpertDeviceRing(in.StreamedExpertDeviceRingBytes),
-		WithStreamedDenseQ4KWorkingSet(in.StreamedDenseWorkingSetBytes), WithQ2KEmbeddingResident(in.ResidentQ2KEmbedding)}
+	opts := []Q4KLoadOption{WithDenseKQuantResident(false), WithDenseQ2KResident(storagePlan.retainsDType(TensorQ2_K)),
+		WithStreamedExperts(0), WithStreamedExpertDeviceRing(storagePlan.StreamedExpertDeviceRingBytes),
+		WithStreamedDenseQ4KWorkingSet(storagePlan.StreamedDenseWorkingSetBytes), WithQ2KEmbeddingResident(residentQ2KEmbedding)}
 	o, err := resolveQ4KLoadOptions(cfg, opts)
 	if err != nil {
 		return preflightEstimate{}, err
@@ -52,7 +62,7 @@ func estimateVulkanStreamedExperts(in PreflightInput) (preflightEstimate, error)
 	if len(unstageable) > 0 {
 		return preflightEstimate{}, fmt.Errorf("%w: unstageable routed expert slabs: %s", ErrQ4KLoadEstimateUnsupported, strings.Join(unstageable, ", "))
 	}
-	if err := tier.SetDeviceRingBudget(in.StreamedExpertDeviceRingBytes); err != nil {
+	if err := tier.SetDeviceRingBudget(storagePlan.StreamedExpertDeviceRingBytes); err != nil {
 		return preflightEstimate{}, err
 	}
 	peak, err := s.EstimateStreamedExpertHostLoadPeak(opts...)
@@ -65,7 +75,7 @@ func estimateVulkanStreamedExperts(in PreflightInput) (preflightEstimate, error)
 			streamed[fused.Name] = true
 		}
 	}
-	deviceBytes := in.StreamedExpertDeviceRingBytes
+	deviceBytes := storagePlan.StreamedExpertDeviceRingBytes
 	var readBytes, gatheredBytes, hostQ8Alignment int64
 	for _, info := range s.File.Tensors {
 		if streamed[info.Name] || (archShipsMTPOrVisionSidecar(cfg.ModelType) && glmMoeDsaMTPOrVisionTensor(info.Name)) {
@@ -107,7 +117,7 @@ func estimateVulkanStreamedExperts(in PreflightInput) (preflightEstimate, error)
 			return preflightEstimate{}, err
 		}
 		packedDeviceBytes := ch.packed
-		if in.ResidentQ2KEmbedding && info.Type == TensorQ2_K && info.Name == "token_embd.weight" {
+		if residentQ2KEmbedding && info.Type == TensorQ2_K && info.Name == "token_embd.weight" {
 			packedDeviceBytes = 0
 		}
 		for _, n := range []int64{ch.stream, packedDeviceBytes, ch.f32} {

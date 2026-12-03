@@ -50,6 +50,132 @@ const (
 // witnessed number.
 const defaultAssumedGiBPerSec = 0.5
 
+// StorageFallbackPolicy describes how non-retained tensors are converted and stored
+// during a header-only preflight estimate.
+type StorageFallbackPolicy string
+
+const (
+	// StorageFallbackQ8OrF32 dequantizes non-retained tensors and stores eligible 2D
+	// quantized weights (and tied embeddings) as Q8, while keeping non-quantized
+	// tensors (and tied embeddings) as F32.
+	StorageFallbackQ8OrF32 StorageFallbackPolicy = "q8_or_f32"
+	// StorageFallbackF32 stores all non-retained tensors as F32 without Q8 conversion.
+	StorageFallbackF32 StorageFallbackPolicy = "f32"
+)
+
+// EmbeddingStoragePolicy describes how token_embd.weight is represented in a
+// preflight storage plan.
+type EmbeddingStoragePolicy string
+
+const (
+	// EmbeddingStorageConvert routes token_embd.weight through the plan's fallback
+	// conversion policy (F32, plus Q8 when tied).
+	EmbeddingStorageConvert EmbeddingStoragePolicy = "convert"
+	// EmbeddingStorageResidentQ2KHost keeps a Q2_K token_embd.weight packed in host
+	// memory only, with no persistent whole-table device allocation.
+	EmbeddingStorageResidentQ2KHost EmbeddingStoragePolicy = "resident_q2k_host"
+)
+
+// PreflightStoragePlan is an explicit, backend-neutral description of how a
+// header-only preflight estimate accounts for retained packed formats, fallback
+// conversion/quantization, embedding representation, streamed-dense lifecycle,
+// single-residency host release, and bounded expert-ring streaming.
+//
+// Matching estimates under a PreflightStoragePlan prove estimator composition only;
+// loader wiring, backend qualification whitelists, and device probes still govern
+// runtime admission.
+type PreflightStoragePlan struct {
+	// RetainedDTypes lists tensor formats that remain packed when eligible
+	// (supported values: TensorQ4_K, TensorQ2_K).
+	RetainedDTypes []TensorType
+	// FallbackConversion specifies how non-retained tensors are converted/stored.
+	FallbackConversion StorageFallbackPolicy
+	// EmbeddingStorage specifies how token_embd.weight is stored.
+	EmbeddingStorage EmbeddingStoragePolicy
+	// StreamedDenseQ4K models lazy file-range dense Q4_K weights that omit a
+	// persistent host copy and contribute a one-tensor session staging peak.
+	StreamedDenseQ4K bool
+	// SingleResidencyQ4K models immediate host-copy release after device upload for
+	// eligible resident Q4_K weights.
+	SingleResidencyQ4K bool
+	// StreamedExperts enables bounded-ring routed-expert streaming with a bounded
+	// dense working set.
+	StreamedExperts bool
+	// StreamedExpertDeviceRingBytes bounds the device ring for streamed routed experts.
+	// Required (> 0) iff StreamedExperts is true.
+	StreamedExpertDeviceRingBytes int64
+	// StreamedDenseWorkingSetBytes bounds the streamed dense working set.
+	// Required (> 0) iff StreamedExperts is true.
+	StreamedDenseWorkingSetBytes int64
+}
+
+func (p PreflightStoragePlan) retainsDType(t TensorType) bool {
+	for _, dt := range p.RetainedDTypes {
+		if dt == t {
+			return true
+		}
+	}
+	return false
+}
+
+// Validate checks that the storage plan is unambiguous and supported by the pure
+// preflight estimators. Invalid or unsupported combinations fail closed.
+func (p PreflightStoragePlan) Validate() error {
+	if len(p.RetainedDTypes) == 0 {
+		return fmt.Errorf("%w: storage plan requires at least one retained dtype", ErrQ4KLoadEstimateUnsupported)
+	}
+	seen := make(map[TensorType]bool, len(p.RetainedDTypes))
+	for _, dt := range p.RetainedDTypes {
+		switch dt {
+		case TensorQ4_K, TensorQ2_K:
+		default:
+			return fmt.Errorf("%w: storage plan retained dtype %v is unsupported", ErrQ4KLoadEstimateUnsupported, dt)
+		}
+		if seen[dt] {
+			return fmt.Errorf("%w: storage plan lists duplicate retained dtype %v", ErrQ4KLoadEstimateUnsupported, dt)
+		}
+		seen[dt] = true
+	}
+	switch p.FallbackConversion {
+	case StorageFallbackQ8OrF32, StorageFallbackF32:
+	default:
+		return fmt.Errorf("%w: storage plan fallback conversion %q is unsupported", ErrQ4KLoadEstimateUnsupported, p.FallbackConversion)
+	}
+	switch p.EmbeddingStorage {
+	case EmbeddingStorageConvert, EmbeddingStorageResidentQ2KHost:
+	default:
+		return fmt.Errorf("%w: storage plan embedding storage %q is unsupported", ErrQ4KLoadEstimateUnsupported, p.EmbeddingStorage)
+	}
+	if p.StreamedDenseQ4K && !p.retainsDType(TensorQ4_K) {
+		return fmt.Errorf("%w: streamed dense Q4_K requires TensorQ4_K in retained dtypes", ErrQ4KLoadEstimateUnsupported)
+	}
+	if p.SingleResidencyQ4K && !p.retainsDType(TensorQ4_K) {
+		return fmt.Errorf("%w: single-residency Q4_K requires TensorQ4_K in retained dtypes", ErrQ4KLoadEstimateUnsupported)
+	}
+	if !p.StreamedExperts {
+		if p.StreamedExpertDeviceRingBytes != 0 || p.StreamedDenseWorkingSetBytes != 0 {
+			return fmt.Errorf("%w: streamed expert bounds require StreamedExperts", ErrQ4KLoadEstimateUnsupported)
+		}
+		return nil
+	}
+	if p.StreamedExpertDeviceRingBytes <= 0 || p.StreamedDenseWorkingSetBytes <= 0 {
+		return fmt.Errorf("%w: streamed experts require positive ring and dense working-set bounds", ErrQ4KLoadEstimateUnsupported)
+	}
+	if p.SingleResidencyQ4K {
+		return fmt.Errorf("%w: streamed experts cannot be combined with single-residency Q4_K", ErrQ4KLoadEstimateUnsupported)
+	}
+	if p.StreamedDenseQ4K {
+		return fmt.Errorf("%w: streamed experts cannot be combined with lazy dense Q4_K streaming", ErrQ4KLoadEstimateUnsupported)
+	}
+	if !p.retainsDType(TensorQ4_K) {
+		return fmt.Errorf("%w: streamed experts require TensorQ4_K in retained dtypes", ErrQ4KLoadEstimateUnsupported)
+	}
+	if p.FallbackConversion != StorageFallbackQ8OrF32 {
+		return fmt.Errorf("%w: streamed experts require %q fallback conversion", ErrQ4KLoadEstimateUnsupported, StorageFallbackQ8OrF32)
+	}
+	return nil
+}
+
 // PreflightInput carries the already-parsed header facts plus the load regime. The caller does
 // the single header-only OpenWeights and passes the result (or the open error) in, so this
 // classifier stays pure.
@@ -59,6 +185,11 @@ type PreflightInput struct {
 	Source   *WeightSource   // the header-only weight source (nil iff OpenErr != nil)
 	Backend  compute.Backend // the resolved compute backend (may be nil for the legacy/cpu-ref floor)
 	Headroom float64         // fraction of the device budget reserved for KV/scratch (passed to FitOnDevice)
+
+	// StoragePlan optionally selects a validated backend-neutral storage plan for
+	// estimation instead of the legacy boolean load-regime flags. Runtime-facing
+	// backend qualification guards remain in effect.
+	StoragePlan *PreflightStoragePlan
 
 	// Load-regime flags select which byte estimate to use, matching loadModel's dispatch:
 	// lean/q4k load the raw quantized payload (EstimateLoadBytes); the default GGUF path
@@ -238,7 +369,7 @@ func BuildModelPreflight(in PreflightInput) ModelPreflight {
 // after the generic per-scope checks. That contract distinguishes a split device/host aperture,
 // credits a reported dedicated VRAM carve-out, and still bounds the simultaneous physical pool.
 func refuseIntegratedVulkanUnifiedMemory(in PreflightInput, plan compute.MemoryPlan) error {
-	if !in.VulkanMixedQ4K || in.Backend == nil || in.Backend.Name() != "vulkan" ||
+	if (!in.VulkanMixedQ4K && in.StoragePlan == nil) || in.Backend == nil || in.Backend.Name() != "vulkan" ||
 		!strings.HasPrefix(in.Backend.Tier(), "integrated:") || plan.DeviceTotal() <= 0 || plan.HostTotal() <= 0 {
 		return nil
 	}
@@ -253,9 +384,61 @@ type preflightEstimate struct {
 	stagingBytes        int64
 }
 
-// estimateLoadFor selects the memory plan matching loadModel's dispatch. The Vulkan mixed
-// regime is the only multi-pool plan; all older regimes retain their prior plan and total.
+func hasLegacyStorageFlags(in PreflightInput) bool {
+	return in.Lean || in.Q4K || in.OffloadExperts ||
+		in.VulkanMixedQ4K || in.CUDAResidentQ4K ||
+		in.StreamedExperts || in.StreamedExpertDeviceRingBytes != 0 || in.StreamedDenseWorkingSetBytes != 0 ||
+		in.StreamedDenseQ4K || in.SingleResidencyQ4K || in.ResidentQ2KEmbedding
+}
+
+// storagePlanFromVulkanMixedInput translates the legacy Vulkan mixed/streamed
+// PreflightInput flags into the exact equivalent backend-neutral PreflightStoragePlan.
+func storagePlanFromVulkanMixedInput(in PreflightInput) PreflightStoragePlan {
+	emb := EmbeddingStorageConvert
+	if in.ResidentQ2KEmbedding {
+		emb = EmbeddingStorageResidentQ2KHost
+	}
+	return PreflightStoragePlan{
+		RetainedDTypes:                []TensorType{TensorQ4_K, TensorQ2_K},
+		FallbackConversion:            StorageFallbackQ8OrF32,
+		EmbeddingStorage:              emb,
+		StreamedDenseQ4K:              in.StreamedDenseQ4K,
+		SingleResidencyQ4K:            in.SingleResidencyQ4K,
+		StreamedExperts:               in.StreamedExperts,
+		StreamedExpertDeviceRingBytes: in.StreamedExpertDeviceRingBytes,
+		StreamedDenseWorkingSetBytes:  in.StreamedDenseWorkingSetBytes,
+	}
+}
+
+// estimateLoadForStoragePlan computes the header-only memory plan purely from
+// the weight source and a validated PreflightStoragePlan, without inspecting
+// backend branding or runtime qualification whitelists.
+func estimateLoadForStoragePlan(s *WeightSource, plan PreflightStoragePlan) (preflightEstimate, error) {
+	if err := plan.Validate(); err != nil {
+		return preflightEstimate{}, err
+	}
+	if plan.StreamedExperts {
+		return estimateStreamedExpertsForStoragePlan(s, plan)
+	}
+	return estimateMixedForStoragePlan(s, plan)
+}
+
+// estimateLoadFor selects the memory plan matching loadModel's dispatch. Explicit
+// storage plans and legacy Vulkan flags route through the validated storage-plan
+// estimator while preserving all runtime-facing backend qualification guards.
 func estimateLoadFor(in PreflightInput) (preflightEstimate, error) {
+	if in.StoragePlan != nil {
+		if hasLegacyStorageFlags(in) {
+			return preflightEstimate{}, fmt.Errorf("%w: explicit storage plan cannot be combined with legacy regime flags", ErrQ4KLoadEstimateUnsupported)
+		}
+		if err := in.StoragePlan.Validate(); err != nil {
+			return preflightEstimate{}, err
+		}
+		if in.StoragePlan.StreamedExperts && (in.Backend == nil || in.Backend.Name() != "vulkan") {
+			return preflightEstimate{}, fmt.Errorf("%w: streamed preflight requires Vulkan runtime qualification", ErrQ4KLoadEstimateUnsupported)
+		}
+		return estimateLoadForStoragePlan(in.Source, *in.StoragePlan)
+	}
 	var plan compute.MemoryPlan
 	var err error
 	if in.StreamedExperts || in.StreamedExpertDeviceRingBytes != 0 || in.StreamedDenseWorkingSetBytes != 0 {
@@ -263,7 +446,7 @@ func estimateLoadFor(in PreflightInput) (preflightEstimate, error) {
 	}
 	switch {
 	case in.VulkanMixedQ4K:
-		return estimateVulkanMixedQ4K(in.Source, in.ResidentQ2KEmbedding, in.StreamedDenseQ4K, in.SingleResidencyQ4K)
+		return estimateLoadForStoragePlan(in.Source, storagePlanFromVulkanMixedInput(in))
 	case in.CUDAResidentQ4K:
 		plan, err = in.Source.EstimateQ4KLoadMemoryPlan(WithDenseKQuantResident(false))
 		if errors.Is(err, ErrQ4KLoadEstimateUnsupported) {
@@ -287,23 +470,39 @@ func estimateLoadFor(in PreflightInput) (preflightEstimate, error) {
 	}, nil
 }
 
-// estimateVulkanMixedQ4K mirrors modelbench's dense Vulkan loader: eligible Q4_K and Q2_K
-// matmul weights remain packed, while unsupported formats are dequantized, canonicalized,
-// and stored as Q8 or f32. The header-only plan conservatively includes page-aligned host
-// backing, the device copy, and the largest W raw+two-f32 worker windows. With streamed Q4_K,
-// eligible tensors are lazy file ranges: their persistent host copy and load-worker window
-// disappear, while the largest one-tensor HAL materialization window remains. Loader and HAL
+// estimateVulkanMixedQ4K preserves the legacy dense mixed-Vulkan estimator entry point
+// by translating its boolean flags into an explicit PreflightStoragePlan.
+func estimateVulkanMixedQ4K(s *WeightSource, residentQ2KEmbedding, streamedDenseQ4K, singleResidencyQ4K bool) (preflightEstimate, error) {
+	return estimateLoadForStoragePlan(s, storagePlanFromVulkanMixedInput(PreflightInput{
+		VulkanMixedQ4K:       true,
+		ResidentQ2KEmbedding: residentQ2KEmbedding,
+		StreamedDenseQ4K:     streamedDenseQ4K,
+		SingleResidencyQ4K:   singleResidencyQ4K,
+	}))
+}
+
+// estimateMixedForStoragePlan computes the dense mixed-format header-only estimate
+// from a validated PreflightStoragePlan: eligible retained dtypes remain packed, while
+// non-retained formats follow plan.FallbackConversion (Q8/F32 or F32). The header-only
+// plan conservatively includes page-aligned host backing, the device copy, and the
+// largest W raw+two-f32 worker windows. With streamed dense Q4_K, eligible Q4_K tensors
+// are lazy file ranges: their persistent host copy and load-worker window disappear,
+// while the largest one-tensor HAL materialization window remains. Loader and HAL
 // staging are phase-disjoint, so the peak is their maximum rather than their sum. W is
 // loadWorkers(), the exact runtime concurrency including FAK_GGUF_LOAD_WORKERS. Split/MoE/
 // unknown layouts fail closed until they share their exact transform and sharding contract.
 //
-// singleResidencyQ4K is the already-resolved release decision (the caller combines the
-// FAK_Q4K_FREE_CPU knob with the backend's integrated/unified-memory tier). When true, every
-// eligible resident Q4_K tensor drops its host packed copy right after its device upload, so on a
-// shared physical pool those host bytes are a transient phase rather than a steady-state resident
-// alongside the device copy: they are NOT charged to hostResident, and the device demand is intact.
-// When false (the default, or a discrete device) the accounting is byte-identical to before.
-func estimateVulkanMixedQ4K(s *WeightSource, residentQ2KEmbedding, streamedDenseQ4K, singleResidencyQ4K bool) (preflightEstimate, error) {
+// When plan.SingleResidencyQ4K is true, every eligible resident Q4_K tensor drops its
+// host packed copy right after its device upload, so on a shared physical pool those
+// host bytes are a transient phase rather than a steady-state resident alongside the
+// device copy: they are NOT charged to hostResident, and the device demand is intact.
+func estimateMixedForStoragePlan(s *WeightSource, storagePlan PreflightStoragePlan) (preflightEstimate, error) {
+	if err := storagePlan.Validate(); err != nil {
+		return preflightEstimate{}, err
+	}
+	if storagePlan.StreamedExperts {
+		return preflightEstimate{}, fmt.Errorf("%w: dense mixed estimator received streamed-experts storage plan", ErrQ4KLoadEstimateUnsupported)
+	}
 	if s == nil || s.File == nil {
 		return preflightEstimate{}, fmt.Errorf("gguf: mixed Vulkan estimate has no weight source")
 	}
@@ -317,11 +516,15 @@ func estimateVulkanMixedQ4K(s *WeightSource, residentQ2KEmbedding, streamedDense
 	if cfg.IsMoE() {
 		return preflightEstimate{}, fmt.Errorf("gguf: mixed Vulkan estimate does not yet support MoE tensor splitting")
 	}
+	residentQ2KEmbedding := storagePlan.EmbeddingStorage == EmbeddingStorageResidentQ2KHost
 	if residentQ2KEmbedding {
 		if err := s.validateResidentQ2KEmbedding(cfg); err != nil {
 			return preflightEstimate{}, err
 		}
 	}
+	retainQ4K := storagePlan.retainsDType(TensorQ4_K)
+	retainQ2K := storagePlan.retainsDType(TensorQ2_K)
+	useQ8Fallback := storagePlan.FallbackConversion == StorageFallbackQ8OrF32
 
 	var readBytes, hostPacked, hostQ8, hostF32Logical, deviceBytes int64
 	loadStaging := make([]int64, 0, len(s.File.Tensors))
@@ -377,11 +580,11 @@ func estimateVulkanMixedQ4K(s *WeightSource, residentQ2KEmbedding, streamedDense
 			continue
 		}
 
-		retainedQ4K := info.Type == TensorQ4_K && model.ResidentQ4KEligible(cfg, canon)
+		retainedQ4K := retainQ4K && info.Type == TensorQ4_K && model.ResidentQ4KEligible(cfg, canon)
 		retained := retainedQ4K ||
-			(info.Type == TensorQ2_K && model.ResidentKQuantEligible(cfg, canon))
+			(retainQ2K && info.Type == TensorQ2_K && model.ResidentKQuantEligible(cfg, canon))
 		if retained {
-			if streamedDenseQ4K && retainedQ4K {
+			if storagePlan.StreamedDenseQ4K && retainedQ4K {
 				alloc, err := conservativePageAllocation(payloadBytes)
 				if err != nil {
 					return preflightEstimate{}, fmt.Errorf("gguf: mixed Vulkan estimate tensor %s: %w", info.Name, err)
@@ -389,7 +592,7 @@ func estimateVulkanMixedQ4K(s *WeightSource, residentQ2KEmbedding, streamedDense
 				if alloc > sessionStagingMax {
 					sessionStagingMax = alloc
 				}
-			} else if singleResidencyQ4K && retainedQ4K {
+			} else if storagePlan.SingleResidencyQ4K && retainedQ4K {
 				// Single residency on a unified-memory APU: the tensor IS read into a resident
 				// host packed copy during load (so its load-worker window is real and charged),
 				// but weightHALQ4K drops that copy right after the device upload, so at steady
@@ -425,8 +628,8 @@ func estimateVulkanMixedQ4K(s *WeightSource, residentQ2KEmbedding, streamedDense
 		}
 		loadStaging = append(loadStaging, stage)
 
-		q8Weight := model.IsQuantWeight(canon) && len(shape) == 2
-		tiedEmbedding := cfg.TieWordEmbeddings && canon == "model.embed_tokens.weight" && len(shape) == 2
+		q8Weight := useQ8Fallback && model.IsQuantWeight(canon) && len(shape) == 2
+		tiedEmbedding := useQ8Fallback && cfg.TieWordEmbeddings && canon == "model.embed_tokens.weight" && len(shape) == 2
 		if q8Weight || tiedEmbedding {
 			q8Logical, q8Host, err := estimateQ8Allocation(info.Name, shape)
 			if err != nil {
@@ -491,7 +694,7 @@ func estimateVulkanMixedQ4K(s *WeightSource, residentQ2KEmbedding, streamedDense
 	}
 	if stagingBytes > 0 {
 		detail := fmt.Sprintf("gguf-vulkan-mixed-load-staging-w%d", workers)
-		if streamedDenseQ4K {
+		if storagePlan.StreamedDenseQ4K {
 			detail = fmt.Sprintf("gguf-vulkan-mixed-phase-staging-w%d", workers)
 		}
 		plan = append(plan, compute.MemoryDemand{Class: compute.MemoryScratchpad, Scope: compute.MemoryScopeHost, Bytes: stagingBytes, Detail: detail, DType: compute.F32.String()})
