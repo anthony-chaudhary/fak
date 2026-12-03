@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"sync"
 	"testing"
 )
 
@@ -342,6 +343,96 @@ func BenchmarkHostExpertPackedIQ2XXS(b *testing.B) {
 			var bufs []float32
 			for i := 0; i < b.N; i++ {
 				bufs = kQuantPackedRowsInto(q, x, y, workers, bufs)
+			}
+		})
+	}
+}
+
+// hostPackedDRAMSlabBytes is the packed working set of the DRAM benchmark. It
+// is well past any last-level cache, so every projection streams from memory,
+// as a decode token's host-spilled experts do.
+const hostPackedDRAMSlabBytes = 768 << 20
+
+// hostPackedBandwidthSink keeps the read-bandwidth reduction observable.
+var hostPackedBandwidthSink uint64
+
+// BenchmarkHostExpertPackedIQ2XXSDRAM judges the packed host GEMV against the
+// host's own read bandwidth. Each op contracts one distinct IQ2_XXS gate
+// projection (I=2304, H=5120) from a rotation larger than the LLC, so MB/s is
+// packed bytes streamed from DRAM per second. membw/workers=N reads the same
+// projection bytes with the same worker split and no arithmetic: the ceiling.
+// Run it on the target host, not a shared box.
+func BenchmarkHostExpertPackedIQ2XXSDRAM(b *testing.B) {
+	const H, I = 5120, 2304
+	nblk := H / qkK
+	one := I * nblk * kindIQ2XXS.blockBytes()
+	count := max(1, hostPackedDRAMSlabBytes/one)
+	slab := hostPackedRaw(kindIQ2XXS, I*count, nblk, 0x2545f491)
+	tensors := make([]*kQuantTensor, count)
+	for i := range tensors {
+		tensors[i] = &kQuantTensor{out: I, in: H, nblk: nblk, kind: kindIQ2XXS, raw: slab[i*one : (i+1)*one : (i+1)*one]}
+	}
+	x := hostPackedInput(H, 0.2)
+	b.Logf("projection %d bytes, rotation %d projections (%d MiB), GOMAXPROCS %d", one, count, count*one>>20, runtime.GOMAXPROCS(0))
+	maxWorkers := runtime.GOMAXPROCS(0)
+	workerCounts := []int{}
+	for _, w := range []int{1, 2, 4, 8, 16, 32, 64} {
+		if w < maxWorkers {
+			workerCounts = append(workerCounts, w)
+		}
+	}
+	workerCounts = append(workerCounts, maxWorkers)
+	// dequant-fdot is the pre-device-order host math on one worker: SIMD block
+	// dequant, then fdot. Its gap to packed/workers=1 is what the device kernel's
+	// fma order costs on the host.
+	b.Run("dequant-fdot/workers=1", func(b *testing.B) {
+		b.SetBytes(int64(one))
+		y := make([]float32, I)
+		buf := make([]float32, H)
+		bb, rb := kindIQ2XXS.blockBytes(), nblk*kindIQ2XXS.blockBytes()
+		for i := 0; i < b.N; i++ {
+			raw := tensors[i%count].raw
+			for o := 0; o < I; o++ {
+				row := raw[o*rb : (o+1)*rb]
+				for blk := 0; blk < nblk; blk++ {
+					kQuantDequantSuperBlock(buf[blk*qkK:(blk+1)*qkK], row[blk*bb:(blk+1)*bb], kindIQ2XXS)
+				}
+				y[o] = fdot(buf, x)
+			}
+		}
+	})
+	for _, workers := range workerCounts {
+		b.Run(fmt.Sprintf("membw/workers=%d", workers), func(b *testing.B) {
+			b.SetBytes(int64(one))
+			parts := make([]uint64, workers)
+			chunk := (one/8 + workers - 1) / workers * 8
+			for i := 0; i < b.N; i++ {
+				raw := tensors[i%count].raw
+				var wg sync.WaitGroup
+				wg.Add(workers)
+				for w := 0; w < workers; w++ {
+					go func(w int) {
+						defer wg.Done()
+						lo, hi := min(w*chunk, one), min((w+1)*chunk, one)
+						var acc uint64
+						for p := lo; p+8 <= hi; p += 8 {
+							acc ^= binary.LittleEndian.Uint64(raw[p:])
+						}
+						parts[w] = acc
+					}(w)
+				}
+				wg.Wait()
+				for _, v := range parts {
+					hostPackedBandwidthSink ^= v
+				}
+			}
+		})
+		b.Run(fmt.Sprintf("packed/workers=%d", workers), func(b *testing.B) {
+			b.SetBytes(int64(one))
+			y := make([]float32, I)
+			var bufs []float32
+			for i := 0; i < b.N; i++ {
+				bufs = kQuantPackedRowsInto(tensors[i%count], x, y, workers, bufs)
 			}
 		})
 	}
