@@ -2,6 +2,7 @@ package agent
 
 import (
 	"errors"
+	"math"
 	"strings"
 	"testing"
 
@@ -299,4 +300,57 @@ func TestExpertSpillBudgetPreservesKnownZero(t *testing.T) {
 			t.Error("refused AUTO replaced the prior placement")
 		}
 	})
+}
+
+func TestExpertBankMissModelZipfWaterFilled(t *testing.T) {
+	m, err := NewExpertBankMissModel(64, 8, 1.0)
+	if err != nil {
+		t.Fatalf("NewExpertBankMissModel: %v", err)
+	}
+	probs := m.WaterFilledProbs()
+	if len(probs) != 64 {
+		t.Fatalf("probs len = %d, want 64", len(probs))
+	}
+	var sum float64
+	for i, p := range probs {
+		if p < 0 || p > 1.0+1e-12 {
+			t.Fatalf("p[%d] = %v out of [0,1]", i, p)
+		}
+		if i > 0 && p > probs[i-1]+1e-12 {
+			t.Fatalf("probs not non-increasing at %d: %v > %v", i, p, probs[i-1])
+		}
+		sum += p
+	}
+	if math.Abs(sum-8.0) > 1e-9 {
+		t.Fatalf("sum(p_j) = %v, want 8.0", sum)
+	}
+
+	if got := m.ColdShare(0); got != 1.0 {
+		t.Fatalf("ColdShare(0) = %v, want 1.0", got)
+	}
+	if got := m.ColdShare(64); got != 0.0 {
+		t.Fatalf("ColdShare(64) = %v, want 0.0", got)
+	}
+	if m.ColdShare(16) >= m.ColdShare(8) {
+		t.Fatalf("ColdShare not decreasing: m(16)=%v >= m(8)=%v", m.ColdShare(16), m.ColdShare(8))
+	}
+
+	if d0 := m.DistinctExperts(0); d0 != 0 {
+		t.Fatalf("D(0) = %v, want 0", d0)
+	}
+	if d1 := m.DistinctExperts(1); math.Abs(d1-8.0) > 1e-9 {
+		t.Fatalf("D(1) = %v, want 8.0", d1)
+	}
+	d10 := m.DistinctExperts(10)
+	if d10 <= 8.0 || d10 > 64.0 {
+		t.Fatalf("D(10) = %v out of (8, 64]", d10)
+	}
+
+	s, miss := m.SizeResidentBank(0.20)
+	if s <= 0 || s >= 64 || miss > 0.20+1e-12 {
+		t.Fatalf("SizeResidentBank(0.20) = (%d, %v), want s in (0,64) and miss <= 0.20", s, miss)
+	}
+	if prev := m.ColdShare(s - 1); prev <= 0.20+1e-12 {
+		t.Fatalf("SizeResidentBank(%d) not minimal: m(%d) = %v <= 0.20", s, s-1, prev)
+	}
 }

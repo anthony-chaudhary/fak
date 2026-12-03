@@ -3,6 +3,7 @@ package agent
 import (
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -198,4 +199,153 @@ func (p *InKernelPlanner) applyExpertSpill(s *model.Session) {
 		return
 	}
 	s.ApplyExpertSpillPlacement(*p.expertSpill)
+}
+
+// ExpertBankMissModel is a closed-form Zipf water-filled miss model for sizing
+// a resident MoE expert bank before load.
+type ExpertBankMissModel struct {
+	TotalExperts   int
+	ActivePerToken int
+	ZipfAlpha      float64
+	probs          []float64 // water-filled per-token activation probabilities p_j
+}
+
+// NewExpertBankMissModel constructs a Zipf water-filled expert-bank miss model.
+// Each rank j in [0, totalExperts) has unnormalized weight (j+1)^(-alpha), and
+// water-filling scales and caps p_j in [0, 1] such that sum_j p_j = activePerToken.
+func NewExpertBankMissModel(totalExperts, activePerToken int, zipfAlpha float64) (*ExpertBankMissModel, error) {
+	if totalExperts <= 0 {
+		return nil, fmt.Errorf("expert miss model: totalExperts must be > 0, got %d", totalExperts)
+	}
+	if activePerToken <= 0 || activePerToken > totalExperts {
+		return nil, fmt.Errorf("expert miss model: activePerToken %d must be in [1, %d]", activePerToken, totalExperts)
+	}
+	if zipfAlpha < 0 || math.IsNaN(zipfAlpha) || math.IsInf(zipfAlpha, 0) {
+		return nil, fmt.Errorf("expert miss model: invalid zipfAlpha %v", zipfAlpha)
+	}
+
+	weights := make([]float64, totalExperts)
+	var suffixSum float64
+	for j := 0; j < totalExperts; j++ {
+		w := math.Pow(float64(j+1), -zipfAlpha)
+		weights[j] = w
+		suffixSum += w
+	}
+
+	probs := make([]float64, totalExperts)
+	k := float64(activePerToken)
+	// Water-fill: weights are non-increasing, so saturated experts (p_j == 1)
+	// form a prefix [0, c). Find the smallest c where lambda * weights[c] <= 1.
+	c := 0
+	for c < totalExperts {
+		rem := k - float64(c)
+		if rem <= 0 || suffixSum <= 0 {
+			break
+		}
+		lambda := rem / suffixSum
+		if lambda*weights[c] <= 1.0+1e-12 {
+			for j := c; j < totalExperts; j++ {
+				p := lambda * weights[j]
+				if p > 1.0 {
+					p = 1.0
+				}
+				probs[j] = p
+			}
+			break
+		}
+		probs[c] = 1.0
+		suffixSum -= weights[c]
+		c++
+	}
+
+	return &ExpertBankMissModel{
+		TotalExperts:   totalExperts,
+		ActivePerToken: activePerToken,
+		ZipfAlpha:      zipfAlpha,
+		probs:          probs,
+	}, nil
+}
+
+// WaterFilledProbs returns a copy of the water-filled per-token activation
+// probabilities p_j ordered from hottest (j=0) to coldest (j=E-1).
+func (m *ExpertBankMissModel) WaterFilledProbs() []float64 {
+	if m == nil {
+		return nil
+	}
+	out := make([]float64, len(m.probs))
+	copy(out, m.probs)
+	return out
+}
+
+// ColdShare returns m(s), the expected fraction of active expert slots that miss
+// a resident bank holding the s hottest experts.
+func (m *ExpertBankMissModel) ColdShare(resident int) float64 {
+	if m == nil || m.ActivePerToken <= 0 {
+		return 1.0
+	}
+	if resident <= 0 {
+		return 1.0
+	}
+	if resident >= m.TotalExperts {
+		return 0.0
+	}
+	var cold float64
+	for j := resident; j < m.TotalExperts; j++ {
+		cold += m.probs[j]
+	}
+	share := cold / float64(m.ActivePerToken)
+	if share < 0 {
+		return 0
+	}
+	if share > 1 {
+		return 1
+	}
+	return share
+}
+
+// DistinctExperts returns D(r), the expected number of distinct experts
+// activated across r independent tokens.
+func (m *ExpertBankMissModel) DistinctExperts(tokens int) float64 {
+	if m == nil || tokens <= 0 {
+		return 0
+	}
+	r := float64(tokens)
+	var d float64
+	for _, p := range m.probs {
+		if p >= 1.0 {
+			d += 1.0
+		} else if p > 0 {
+			d += 1.0 - math.Pow(1.0-p, r)
+		}
+	}
+	return d
+}
+
+// SizeResidentBank returns the smallest resident expert count s in [0, E]
+// whose cold share m(s) <= maxColdShare, along with the resulting m(s).
+func (m *ExpertBankMissModel) SizeResidentBank(maxColdShare float64) (int, float64) {
+	if m == nil {
+		return 0, 1.0
+	}
+	if maxColdShare >= 1.0 {
+		return 0, 1.0
+	}
+	if maxColdShare <= 0.0 {
+		return m.TotalExperts, 0.0
+	}
+	k := float64(m.ActivePerToken)
+	var hot float64
+	for s := 0; s <= m.TotalExperts; s++ {
+		miss := 1.0 - hot/k
+		if miss < 0 {
+			miss = 0
+		}
+		if miss <= maxColdShare+1e-12 {
+			return s, miss
+		}
+		if s < m.TotalExperts {
+			hot += m.probs[s]
+		}
+	}
+	return m.TotalExperts, 0.0
 }
