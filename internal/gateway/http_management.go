@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/agent"
+	"github.com/anthony-chaudhary/fak/internal/binstamp"
 	"github.com/anthony-chaudhary/fak/internal/modelroute"
 	"github.com/anthony-chaudhary/fak/internal/session"
 )
@@ -515,6 +516,9 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 			"planner": "serving-mode (the /v1/chat/completions backend that answers /v1/*)",
 		},
 		"serving": servingModeVerdict(planner),
+	}
+	if commit := strings.TrimSpace(binstamp.Self().Revision); commit != "" {
+		health["engine_commit"] = commit
 	}
 	if r.URL.Query().Get("deep") == "1" {
 		probe, ok := s.planner.(interface {
