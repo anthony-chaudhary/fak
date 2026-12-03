@@ -90,6 +90,7 @@ type dialectExtractor struct {
 var toolCallDialects = []dialectExtractor{
 	{name: "deepseek_dsml", extract: extractDeepSeekDSMLBlocks},
 	{name: "inkling2_invoke_tool_json", extract: extractInkling2ToolBlocks},
+	{name: "ergo_ctrl", extract: extractErgoToolBlocks},
 	{name: "hermes", extract: extractDelimited(hermesToolCallRe)},
 	{name: "function_call_tag", extract: extractDelimited(functionCallTagRe)},
 	{name: "llama_python_tag", extract: extractDelimited(llamaPythonTagRe)},

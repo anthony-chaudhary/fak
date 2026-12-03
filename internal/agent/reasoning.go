@@ -14,6 +14,7 @@ type ReasoningParser func(string) (reasoning, content string)
 // splitReasoning, which reproduces the current segmentation byte-for-byte.
 const (
 	ReasoningParserQwen3 = "qwen3"
+	ReasoningParserErgo  = "ergo"
 )
 
 // reasoningParsers is the name -> parser registry. ReasoningParserQwen3 reuses
@@ -21,6 +22,7 @@ const (
 // selection cannot drift from the default behavior.
 var reasoningParsers = map[string]ReasoningParser{
 	ReasoningParserQwen3: splitReasoning,
+	ReasoningParserErgo:  splitErgoReasoning,
 }
 
 // LookupReasoningParser resolves a named reasoning parser (e.g. "qwen3") to its
@@ -50,7 +52,7 @@ func SelectReasoningParser(name string) ReasoningParser {
 // ValidReasoningParsers returns the supported named reasoning-parser selectors.
 // Mirrors ValidReasoningProfiles in effort_budget.go.
 func ValidReasoningParsers() []string {
-	return []string{ReasoningParserQwen3}
+	return []string{ReasoningParserQwen3, ReasoningParserErgo}
 }
 
 // splitReasoning is the preserving sibling of StripReasoning (reasoning_strip.go):
