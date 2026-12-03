@@ -262,3 +262,121 @@ func lastOverlayRow(path string) (OverlayRow, bool) {
 	}
 	return OverlayRow{}, false
 }
+
+// BatchActionKind names one machine-paced operator transition over a steerpr Unit.
+type BatchActionKind string
+
+const (
+	BatchActionAck      BatchActionKind = "ack"
+	BatchActionPause    BatchActionKind = "pause"
+	BatchActionResume   BatchActionKind = "resume"
+	BatchActionRedirect BatchActionKind = "redirect"
+)
+
+// BatchTransition is one queued ack / pause / resume / redirect transition for a unit.
+type BatchTransition struct {
+	Leaf   string          `json:"leaf"`
+	Action BatchActionKind `json:"action"`
+	Note   string          `json:"note,omitempty"`
+	Issue  string          `json:"issue,omitempty"`
+}
+
+// BatchReceipt records the outcome of executing one BatchTransition.
+type BatchReceipt struct {
+	Leaf    string          `json:"leaf"`
+	Action  BatchActionKind `json:"action"`
+	Applied bool            `json:"applied"`
+	Reason  string          `json:"reason,omitempty"`
+}
+
+// BatchResult summarizes a machine-paced batch transition pass.
+type BatchResult struct {
+	Processed  int            `json:"processed"`
+	Acked      int            `json:"acked"`
+	Paused     int            `json:"paused"`
+	Resumed    int            `json:"resumed"`
+	Redirected int            `json:"redirected"`
+	Skipped    int            `json:"skipped"`
+	Duration   time.Duration  `json:"duration"`
+	Receipts   []BatchReceipt `json:"receipts"`
+}
+
+// RunBatchTransitions executes a slice of ack/pause/resume/redirect transitions
+// against the unit ledgers under root in a single machine-paced pass.
+func RunBatchTransitions(root, by string, units []Unit, transitions []BatchTransition, now time.Time) (BatchResult, error) {
+	start := time.Now()
+	unitByLeaf := make(map[string]Unit, len(units))
+	for _, u := range units {
+		unitByLeaf[u.Leaf] = u
+	}
+
+	ackPath := AckLedgerPath(root)
+	pausePath := PauseLedgerPath(root)
+	redirectPath := RedirectLedgerPath(root)
+	existingAcks := LoadAcks(ackPath)
+
+	res := BatchResult{Receipts: make([]BatchReceipt, 0, len(transitions))}
+	for _, tr := range transitions {
+		res.Processed++
+		u, ok := unitByLeaf[tr.Leaf]
+		if !ok {
+			res.Skipped++
+			res.Receipts = append(res.Receipts, BatchReceipt{Leaf: tr.Leaf, Action: tr.Action, Applied: false, Reason: "unknown_unit"})
+			continue
+		}
+		shas := UnitSHAs(u)
+		switch tr.Action {
+		case BatchActionAck:
+			if _, already := AckFor(existingAcks, tr.Leaf, shas); already {
+				res.Skipped++
+				res.Receipts = append(res.Receipts, BatchReceipt{Leaf: tr.Leaf, Action: tr.Action, Applied: false, Reason: "already_acked"})
+				continue
+			}
+			ack, err := NewAck(tr.Leaf, by, shas, tr.Note, now)
+			if err != nil {
+				return res, err
+			}
+			if err := AppendAck(ackPath, ack); err != nil {
+				return res, err
+			}
+			existingAcks = append(existingAcks, ack)
+			res.Acked++
+			res.Receipts = append(res.Receipts, BatchReceipt{Leaf: tr.Leaf, Action: tr.Action, Applied: true})
+		case BatchActionPause:
+			p, err := NewPause(tr.Leaf, by, tr.Note, tr.Issue, now)
+			if err != nil {
+				return res, err
+			}
+			if err := AppendPause(pausePath, p); err != nil {
+				return res, err
+			}
+			res.Paused++
+			res.Receipts = append(res.Receipts, BatchReceipt{Leaf: tr.Leaf, Action: tr.Action, Applied: true})
+		case BatchActionResume:
+			r, err := NewResume(tr.Leaf, by, tr.Issue, now)
+			if err != nil {
+				return res, err
+			}
+			if err := AppendPause(pausePath, r); err != nil {
+				return res, err
+			}
+			res.Resumed++
+			res.Receipts = append(res.Receipts, BatchReceipt{Leaf: tr.Leaf, Action: tr.Action, Applied: true})
+		case BatchActionRedirect:
+			rd, err := NewRedirect(tr.Leaf, by, tr.Note, shas, u.Band, tr.Issue, now)
+			if err != nil {
+				return res, err
+			}
+			if err := AppendRedirect(redirectPath, rd); err != nil {
+				return res, err
+			}
+			res.Redirected++
+			res.Receipts = append(res.Receipts, BatchReceipt{Leaf: tr.Leaf, Action: tr.Action, Applied: true})
+		default:
+			res.Skipped++
+			res.Receipts = append(res.Receipts, BatchReceipt{Leaf: tr.Leaf, Action: tr.Action, Applied: false, Reason: "unknown_action"})
+		}
+	}
+	res.Duration = time.Since(start)
+	return res, nil
+}

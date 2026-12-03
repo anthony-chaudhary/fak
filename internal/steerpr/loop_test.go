@@ -17,6 +17,7 @@ package steerpr
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -394,4 +395,59 @@ func ledgerLines(s string) []string {
 		}
 	}
 	return out
+}
+
+func TestLoopBatchTransitions(t *testing.T) {
+	root := t.TempDir()
+	now := time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC)
+
+	units := make([]Unit, 0, 10)
+	transitions := make([]BatchTransition, 0, 10)
+	for i := 0; i < 10; i++ {
+		leaf := fmt.Sprintf("leaf-%02d", i)
+		sha := fmt.Sprintf("sha-%02d", i)
+		band := BandCleared
+		action := BatchActionAck
+		note := "batch-ack"
+		if i%3 == 1 {
+			band = BandResidual
+			action = BatchActionPause
+			note = "pause residual unit"
+		} else if i%3 == 2 {
+			band = BandUnverifiable
+			action = BatchActionRedirect
+			note = "redirect unverifiable unit"
+		}
+		units = append(units, Unit{
+			Leaf:    leaf,
+			Band:    band,
+			Commits: []Commit{{SHA: sha, Subject: "fix: unit " + leaf + " (fak " + leaf + ")", Leaf: leaf}},
+		})
+		transitions = append(transitions, BatchTransition{
+			Leaf:   leaf,
+			Action: action,
+			Note:   note,
+			Issue:  fmt.Sprintf("#%d", 1000+i),
+		})
+	}
+
+	res, err := RunBatchTransitions(root, "operator", units, transitions, now)
+	if err != nil {
+		t.Fatalf("RunBatchTransitions: %v", err)
+	}
+	if res.Processed != 10 || res.Acked != 4 || res.Paused != 3 || res.Redirected != 3 || res.Skipped != 0 {
+		t.Fatalf("unexpected batch counts: %+v", res)
+	}
+	if res.Duration >= 90*time.Second {
+		t.Fatalf("batch triage took %v (>=90s)", res.Duration)
+	}
+
+	// Re-running ack on already-acked units is idempotent (skipped cleanly).
+	res2, err := RunBatchTransitions(root, "operator", units, transitions[:1], now)
+	if err != nil {
+		t.Fatalf("re-run RunBatchTransitions: %v", err)
+	}
+	if res2.Skipped != 1 || res2.Receipts[0].Reason != "already_acked" {
+		t.Fatalf("expected idempotent skip on already-acked unit, got %+v", res2)
+	}
 }
