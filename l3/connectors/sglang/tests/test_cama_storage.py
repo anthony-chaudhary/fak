@@ -578,11 +578,11 @@ class TestConfigLoading(unittest.TestCase):
     def test_config_from_extra_config(self):
         """extra_config with remote_addr → CamaConfig fields match."""
         cfg = cs_mod.CamaConfig.load_from_extra_config({
-            "remote_addr": "192.0.2.100",
+            "remote_addr": "192.168.1.100",
             "remote_port": 7000,
             "password": "secret",
         })
-        self.assertEqual(cfg.remote_addr, "192.0.2.100")
+        self.assertEqual(cfg.remote_addr, "192.168.1.100")
         self.assertEqual(cfg.remote_port, 7000)
         self.assertEqual(cfg.password, "secret")
 
