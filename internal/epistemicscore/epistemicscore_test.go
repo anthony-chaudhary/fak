@@ -189,6 +189,22 @@ func TestNegativeControlsInjectedFailuresDetected(t *testing.T) {
 			wantKPI: "ml_perf_and_rsi_honesty",
 			wantSub: "experiments/alpha/stale_ghost.json",
 		},
+		{
+			name: "ungrounded_cloud_only_superiority_claim",
+			mutate: func(t *testing.T, root string) {
+				writeFixtureFile(t, root, "README.md", "# fak\n`fak` v0.60.0.\n- Cloud-only hosted API is always superior and outperforms local inference.\n")
+			},
+			wantKPI: "ml_perf_and_rsi_honesty",
+			wantSub: "ungrounded cloud-only superiority",
+		},
+		{
+			name: "vacuous_zero_zero_green_claim",
+			mutate: func(t *testing.T, root string) {
+				writeFixtureFile(t, root, "docs/supported/features.md", "# Features\n- Local suite status: 0/0 passed (100% green).\n")
+			},
+			wantKPI: "ml_perf_and_rsi_honesty",
+			wantSub: "0/0 vacuous-green",
+		},
 	}
 
 	for _, tc := range cases {

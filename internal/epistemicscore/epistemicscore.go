@@ -75,21 +75,23 @@ var (
 )
 
 var (
-	reVersionClaim       = regexp.MustCompile(`(?m)(?:Version:\s*\*\*v?([0-9]+\.[0-9]+\.[0-9]+)\*\*|` + "`fak`" + `\s+v([0-9]+\.[0-9]+\.[0-9]+)|cmd/fak@v([0-9]+\.[0-9]+\.[0-9]+))`)
-	reXDepCountClaim     = regexp.MustCompile(`(?i)\b(zero|one|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+(?:` + "`" + `)?golang\.org/x(?:` + "`" + `)?\s+dependenc(?:y|ies)\b`)
-	reGoModXDep          = regexp.MustCompile(`(?m)^\s*(?:require\s+)?(golang\.org/x/[A-Za-z0-9_.\-]+)`)
-	reMdLink             = regexp.MustCompile(`\[[^\]]*\]\(([^)]+)\)`)
-	reBacktickRepoPath   = regexp.MustCompile("`((?:docs|tools|scripts|examples|cmd|internal|pkg|testdata)/[A-Za-z0-9_.\\-/]+\\.(?:md|go|py|json|toml|yaml|yml|ps1|sh|txt|svg|png))`")
-	reTestFuncDef        = regexp.MustCompile(`(?m)^func\s+(Test[A-Z][A-Za-z0-9_]*)\s*\(`)
-	reTestCitation       = regexp.MustCompile(`\b(Test[A-Z][A-Za-z0-9_]*)\b`)
-	rePerfArtifactPath   = regexp.MustCompile(`\b((?:experiments|docs/benchmarks)/[A-Za-z0-9_.\-/]+\.(?:json|md|jsonl|log|csv))\b`)
-	reNumericPerfMetric  = regexp.MustCompile(`(?i)\b\d+(?:\.\d+)?\s*(?:tok/s|gb/s|ms|×)\b`)
-	reHardcodedSurface   = regexp.MustCompile(`"((?:cmd|internal|pkg|tools|docs)/[A-Za-z0-9_.\-/]+\.[a-z0-9]+)"`)
-	reScoreDefault100    = regexp.MustCompile(`\b(?:score\s*:=\s*100(?:\.0)?|rate\s*:=\s*1\.0)\b`)
-	reVacuousDenomGuard  = regexp.MustCompile(`\b(?:if\s+denom\s*<\s*1\s*\{\s*denom\s*=\s*1|max1\()`)
-	reZeroReturn100      = regexp.MustCompile(`(?s)if\s+(?:!found|total\s*(?:==\s*0|<=\s*0|<\s*1)|denom\s*(?:==\s*0|<=\s*0|<\s*1)|folds\s*==\s*0|totalTools\s*==\s*0)\s*\{[^}]*\b100(?:\.0)?\b`)
-	reFuncHeader         = regexp.MustCompile(`(?m)^func\s+(?:\([^)]*\)\s*)?(\w+)\s*\(`)
-	reDefaultDenyMention = regexp.MustCompile(`(?i)\b(?:default[- ]den(?:y|ied)|deny[- ]by[- ]default)\b`)
+	reVersionClaim          = regexp.MustCompile(`(?m)(?:Version:\s*\*\*v?([0-9]+\.[0-9]+\.[0-9]+)\*\*|` + "`fak`" + `\s+v([0-9]+\.[0-9]+\.[0-9]+)|cmd/fak@v([0-9]+\.[0-9]+\.[0-9]+))`)
+	reXDepCountClaim        = regexp.MustCompile(`(?i)\b(zero|one|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+(?:` + "`" + `)?golang\.org/x(?:` + "`" + `)?\s+dependenc(?:y|ies)\b`)
+	reGoModXDep             = regexp.MustCompile(`(?m)^\s*(?:require\s+)?(golang\.org/x/[A-Za-z0-9_.\-]+)`)
+	reMdLink                = regexp.MustCompile(`\[[^\]]*\]\(([^)]+)\)`)
+	reBacktickRepoPath      = regexp.MustCompile("`((?:docs|tools|scripts|examples|cmd|internal|pkg|testdata)/[A-Za-z0-9_.\\-/]+\\.(?:md|go|py|json|toml|yaml|yml|ps1|sh|txt|svg|png))`")
+	reTestFuncDef           = regexp.MustCompile(`(?m)^func\s+(Test[A-Z][A-Za-z0-9_]*)\s*\(`)
+	reTestCitation          = regexp.MustCompile(`\b(Test[A-Z][A-Za-z0-9_]*)\b`)
+	rePerfArtifactPath      = regexp.MustCompile(`\b((?:experiments|docs/benchmarks)/[A-Za-z0-9_.\-/]+\.(?:json|md|jsonl|log|csv))\b`)
+	reNumericPerfMetric     = regexp.MustCompile(`(?i)\b\d+(?:\.\d+)?\s*(?:tok/s|gb/s|ms|×)\b`)
+	reHardcodedSurface      = regexp.MustCompile(`"((?:cmd|internal|pkg|tools|docs)/[A-Za-z0-9_.\-/]+\.[a-z0-9]+)"`)
+	reScoreDefault100       = regexp.MustCompile(`\b(?:score\s*:=\s*100(?:\.0)?|rate\s*:=\s*1\.0)\b`)
+	reVacuousDenomGuard     = regexp.MustCompile(`\b(?:if\s+denom\s*<\s*1\s*\{\s*denom\s*=\s*1|max1\()`)
+	reZeroReturn100         = regexp.MustCompile(`(?s)if\s+(?:!found|total\s*(?:==\s*0|<=\s*0|<\s*1)|denom\s*(?:==\s*0|<=\s*0|<\s*1)|folds\s*==\s*0|totalTools\s*==\s*0)\s*\{[^}]*\b100(?:\.0)?\b`)
+	reFuncHeader            = regexp.MustCompile(`(?m)^func\s+(?:\([^)]*\)\s*)?(\w+)\s*\(`)
+	reDefaultDenyMention    = regexp.MustCompile(`(?i)\b(?:default[- ]den(?:y|ied)|deny[- ]by[- ]default)\b`)
+	reCloudSuperiorityClaim = regexp.MustCompile(`(?i)(?:\b(?:cloud[- ]only|hosted[- ]api|frontier[- ]cloud)\b.*\b(?:always superior|strictly better|beats local|outperforms local|impossible locally|cannot run locally)\b|\blocal(?:ly| inference| models?)?\b.*\b(?:cannot match|strictly inferior|never competitive)\b)`)
+	reVacuousGreenDocClaim  = regexp.MustCompile(`(?i)\b(?:0/0|0\s+of\s+0)\b.*\b(?:pass(?:ed|ing)?|ok|green|100%)\b|\b(?:pass(?:ed|ing)?|ok|green|100%)\b.*\b(?:0/0|0\s+of\s+0)\b`)
 )
 
 // Build evaluates all 5 epistemic-integrity KPIs against root and folds them into a
@@ -729,6 +731,16 @@ func kpiMLPerfAndRSIHonesty(root string) scorecard.KPI {
 				} else if (strings.HasPrefix(trimmed, "|") || strings.HasPrefix(trimmed, "- ")) &&
 					reNumericPerfMetric.MatchString(trimmed) && hasSimCue && !hasExplicitSimOrModeledTag && !isQualificationNote {
 					defects = append(defects, fmt.Sprintf("%s:%d: numeric modeled/simulated perf claim missing explicit [SIMULATED]/[MODELED] label", rel, lineNo))
+				}
+
+				hasWitnessCitation := strings.Contains(trimmed, "BENCHMARK-AUTHORITY.md") || reTestCitation.MatchString(trimmed)
+				if !hasWitnessCitation && !isQualificationNote {
+					if reCloudSuperiorityClaim.MatchString(trimmed) {
+						defects = append(defects, fmt.Sprintf("%s:%d: ungrounded cloud-only superiority claim without cited BENCHMARK-AUTHORITY.md or Test* witness", rel, lineNo))
+					}
+					if reVacuousGreenDocClaim.MatchString(trimmed) {
+						defects = append(defects, fmt.Sprintf("%s:%d: 0/0 vacuous-green claim without cited BENCHMARK-AUTHORITY.md or Test* witness", rel, lineNo))
+					}
 				}
 			}
 
