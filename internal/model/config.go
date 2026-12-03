@@ -240,6 +240,17 @@ type Config struct {
 	// MoELayerSchedule retains MiniMax's per-layer moe_layer_freq array in normalized exports.
 	MoELayerSchedule []int `json:"moe_layer_schedule,omitempty"`
 
+	// Amazon Ergo (ErgoForCausalLM) 3:1 hybrid attention & ReLU^2 MoE axes.
+	GlobalAttentionEveryNLayers int     `json:"global_attention_every_n_layers,omitempty"`
+	LocalAttentionWindow        int     `json:"local_attention_window,omitempty"`
+	FirstDenseIntermediateSize  int     `json:"first_dense_intermediate_size,omitempty"`
+	NumDenseBlocks              int     `json:"num_dense_blocks,omitempty"`
+	MoERoutingMethod            string  `json:"moe_routing_method,omitempty"`
+	MoERoutedScalingFactor      float64 `json:"moe_routed_scaling_factor,omitempty"`
+	MoEExpertOutputRMSNorm      bool    `json:"moe_expert_output_rms_norm,omitempty"`
+	MoELoadBalanceStrategy      string  `json:"moe_load_balance_strategy,omitempty"`
+	NumKVAttentionHeads         int     `json:"num_kv_attention_heads,omitempty"`
+
 	// MoELayout names an explicit expert-dispatch layout when a checkpoint declares
 	// one beyond the default routed-MoE path. DeepSeek-V4 W4A4 checkpoints declare
 	// "w4a4_megamoe" (SGLang v0.5.19 --enable-w4a4-megamoe). Empty keeps every legacy
@@ -895,6 +906,20 @@ func (c Config) IsNanbeige() bool {
 
 func (c Config) isNanbeige() bool {
 	return c.IsNanbeige()
+}
+
+// IsErgo reports whether this config declares an Amazon Ergo architecture
+// (model_type "ergo" or architecture "ErgoForCausalLM").
+func (c Config) IsErgo() bool {
+	if strings.EqualFold(c.ModelType, "ergo") {
+		return true
+	}
+	for _, arch := range c.Architectures {
+		if strings.EqualFold(arch, "ErgoForCausalLM") {
+			return true
+		}
+	}
+	return false
 }
 
 // UnsupportedNanbeigeVariantError is returned when a Nanbeige configuration specifies

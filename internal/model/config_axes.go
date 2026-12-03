@@ -161,6 +161,8 @@ func (c *Config) deriveKVHeadAndRopeAxes(h configJSONHints, family string) {
 	}
 	if c.NumKVHeads == 0 {
 		switch {
+		case c.NumKVAttentionHeads > 0:
+			c.NumKVHeads = c.NumKVAttentionHeads
 		case h.MultiQuery != nil && *h.MultiQuery:
 			c.NumKVHeads = 1
 		case h.NumKVHeadsAlt != nil && *h.NumKVHeadsAlt > 0 && *h.NumKVHeadsAlt <= c.NumHeads:
@@ -293,6 +295,12 @@ func (c *Config) deriveMoEAxes(h configJSONHints, family string) {
 	}
 	if c.SharedIntermediateSize == 0 && h.SharedExpertIntermediateAlt != nil && *h.SharedExpertIntermediateAlt > 0 {
 		c.SharedIntermediateSize = *h.SharedExpertIntermediateAlt
+	}
+	if c.FirstKDenseReplace == 0 && c.NumDenseBlocks > 0 {
+		c.FirstKDenseReplace = c.NumDenseBlocks
+	}
+	if c.RoutedScalingFactor == 0 && c.MoERoutedScalingFactor != 0 {
+		c.RoutedScalingFactor = c.MoERoutedScalingFactor
 	}
 	if strings.Contains(family, "mixtral") && c.NumExperts > 0 && h.NormTopKProb == nil {
 		// HF Mixtral does not serialize norm_topk_prob, but MixtralSparseMoeBlock
@@ -429,6 +437,9 @@ func familySlidingWindowPattern(family string) int {
 	if strings.Contains(family, "gptoss") {
 		return 2
 	}
+	if strings.Contains(family, "ergo") {
+		return 4
+	}
 	return 0
 }
 
@@ -438,6 +449,9 @@ func (c *Config) deriveLayerAttentionAxes(family string, slidingWindow *int, use
 	}
 	if defaultPattern := familySlidingWindowPattern(family); defaultPattern > 0 && len(c.LayerTypes) == 0 {
 		pattern := c.SlidingWindowPattern
+		if pattern == 0 && c.GlobalAttentionEveryNLayers > 0 {
+			pattern = c.GlobalAttentionEveryNLayers
+		}
 		if pattern == 0 {
 			pattern = defaultPattern
 		}
@@ -450,13 +464,28 @@ func (c *Config) deriveLayerAttentionAxes(family string, slidingWindow *int, use
 			}
 		}
 	}
-	if len(c.Window) == 0 && slidingWindow != nil && *slidingWindow > 0 && (useSlidingWindow == nil || *useSlidingWindow) {
+	win := 0
+	if slidingWindow != nil && *slidingWindow > 0 {
+		win = *slidingWindow
+	} else if c.LocalAttentionWindow > 0 {
+		win = c.LocalAttentionWindow
+	}
+	if len(c.Window) == 0 && win > 0 && (useSlidingWindow == nil || *useSlidingWindow) {
 		c.Window = make([]int, c.NumLayers)
 		for l := range c.Window {
 			if c.layerType(l) == "full_attention" {
 				c.Window[l] = -1
 			} else {
-				c.Window[l] = *slidingWindow
+				c.Window[l] = win
+			}
+		}
+	}
+	if c.IsErgo() && len(c.LayerTypes) > 0 && len(c.RopeDimPerLayer) == 0 && c.HeadDim > 0 {
+		// Ergo applies RoPE on sliding_attention layers and NoPE (0 rotary dims) on full_attention layers.
+		c.RopeDimPerLayer = make([]int, c.NumLayers)
+		for l := range c.RopeDimPerLayer {
+			if c.layerType(l) == "sliding_attention" {
+				c.RopeDimPerLayer[l] = c.HeadDim
 			}
 		}
 	}
@@ -476,6 +505,12 @@ func (c *Config) deriveRopeThetaPerLayer(family string) {
 	}
 	if rp, ok := c.RopeParameters["sliding_attention"]; ok && rp.RopeTheta != 0 {
 		localTheta = rp.RopeTheta
+	}
+	if c.IsErgo() {
+		if localTheta == 0 {
+			localTheta = c.RopeTheta
+		}
+		fullTheta = 0
 	}
 	if fullTheta == 0 && strings.Contains(family, "gemma3") {
 		fullTheta = 1000000

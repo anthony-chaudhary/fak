@@ -71,6 +71,9 @@ func (e *UnsupportedArchError) Error() string {
 // misleading "fused tensor has N rows, config implies M" from the GDN in_proj
 // (attn_qkv) being mistaken for a standard q/k/v stack.
 func refuseUnsupportedHybridArch(cfg Config, man map[string]tensorMeta) error {
+	if err := refuseErgoNative(cfg); err != nil {
+		return err
+	}
 	if err := refuseQwen4ExpNative(cfg); err != nil {
 		return err
 	}
@@ -163,6 +166,11 @@ const (
 // case order mirrors forwardHiddenRows: gemma4, then MLA/MoE, then MiniMax MSA, then
 // the qwen35 GDN hybrid, with standard GQA as the default.
 func ClassifyForwardPath(cfg Config, man map[string]tensorMeta) (ForwardPathKind, error) {
+	// Ergo has no in-kernel forward yet: fail closed before it can classify as
+	// ForwardAttnSeqGQA or silently fall back to SwiGLU / softmax routing.
+	if err := refuseErgoNative(cfg); err != nil {
+		return "", err
+	}
 	// V4.1 has no generic forward path: refuse here, before it can classify as
 	// ForwardAttnSeqGQA and reach a forward over V4.1 geometry. The load gate
 	// refuses earlier; this is the independent forward-selection seam.
@@ -236,3 +244,42 @@ func (e *Inkling2SafetensorsRefusal) Error() string {
 }
 
 func (e *Inkling2SafetensorsRefusal) Unwrap() error { return e.Err }
+
+// UnsupportedErgoExecutionError is returned when an Amazon Ergo checkpoint
+// (model_type "ergo" / ErgoForCausalLM) is loaded or classified before its
+// ReLU^2 + per-expert RMSNorm + sigmoid_topk MoE forward path is implemented.
+type UnsupportedErgoExecutionError struct {
+	ModelType        string
+	Architecture     string
+	MoERoutingMethod string
+	ExpertRMSNorm    bool
+}
+
+func (e *UnsupportedErgoExecutionError) Error() string {
+	arch := e.ModelType
+	if arch == "" {
+		arch = e.Architecture
+	}
+	if arch == "" {
+		arch = "ergo"
+	}
+	return "model: unsupported architecture " + arch +
+		" (ErgoForCausalLM): ReLU^2 + per-expert RMSNorm + sigmoid_topk MoE forward is not yet implemented" +
+		"; refusing to fall back to SwiGLU or softmax routing."
+}
+
+func refuseErgoNative(cfg Config) error {
+	if !cfg.IsErgo() {
+		return nil
+	}
+	arch := ""
+	if len(cfg.Architectures) > 0 {
+		arch = cfg.Architectures[0]
+	}
+	return &UnsupportedErgoExecutionError{
+		ModelType:        cfg.ModelType,
+		Architecture:     arch,
+		MoERoutingMethod: cfg.MoERoutingMethod,
+		ExpertRMSNorm:    cfg.MoEExpertOutputRMSNorm,
+	}
+}
