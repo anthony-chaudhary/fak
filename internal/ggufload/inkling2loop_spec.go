@@ -9,12 +9,14 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/compute"
+	"github.com/anthony-chaudhary/fak/internal/model"
 )
 
 // inkling2SpecMaxDraft bounds the drafted tokens of one speculative step, so a
@@ -892,4 +894,316 @@ func (d *inkling2HybridDrafter) ObserveCost(w int, dur time.Duration) {
 	if c, ok := d.fallback.(inkling2CostObserver); ok {
 		c.ObserveCost(w, dur)
 	}
+}
+
+// ink2SpecAcceptDevice is an optional compute extension that computes the
+// accepted draft prefix, keep count, updated device position, and next anchor
+// directly on the device without a host decision round-trip.
+type ink2SpecAcceptDevice interface {
+	Ink2SpecVerifyAccept(targetPreds, draftTokens, posDev, keepDev, nextAnchorDev ink2Ref, nDraft int) error
+}
+
+// inkling2SpecVerifyAcceptHost computes the greedy accepted draft prefix,
+// committed token count (accepted+1), and next anchor token on the host.
+func inkling2SpecVerifyAcceptHost(targetPreds, draftTokens []int, nDraft int) (accepted, keep, nextAnchor int) {
+	limit := min(nDraft, len(draftTokens), len(targetPreds))
+	for accepted < limit && draftTokens[accepted] == targetPreds[accepted] {
+		accepted++
+	}
+	keep = accepted + 1
+	if accepted < len(targetPreds) {
+		nextAnchor = targetPreds[accepted]
+	}
+	return accepted, keep, nextAnchor
+}
+
+// verifyAccept dispatches device-side draft acceptance when the backend
+// implements ink2SpecAcceptDevice, writing keep to s.verifyKeep, advancing
+// s.verifyPos, and storing the next anchor token into nextAnchorRef.
+func (s *inkling2Resident) verifyAccept(draftTokensRef, nextAnchorRef ink2Ref, nDraft int) (bool, error) {
+	if s == nil || s.be == nil {
+		return false, nil
+	}
+	ad, ok := s.be.(ink2SpecAcceptDevice)
+	if !ok {
+		return false, nil
+	}
+	if err := ad.Ink2SpecVerifyAccept(s.verifyIdx, draftTokensRef, s.verifyPos, s.verifyKeep, nextAnchorRef, nDraft); err != nil {
+		return true, err
+	}
+	return true, nil
+}
+
+// commitVerifyDevice commits the conv histories for a T-token verify chunk
+// using the keep count already written to s.verifyKeep by verifyAccept.
+func (s *inkling2Resident) commitVerifyDevice(T int) error {
+	if s == nil || s.be == nil {
+		return nil
+	}
+	hp := s.hp
+	vd := s.be.(compute.Inkling2VerifyDevice)
+	kvDim := hp.KVHeads * hp.HeadDim
+	channels := 2*kvDim + 2*hp.Hidden
+	past := hp.ConvKernel - 1
+	gslot, ready := inkling2CommitSlot, &s.keepReady
+	if T != s.specMax {
+		_, gslot = inkling2TailSlots(T)
+		ready = &s.tailKeepReady[T]
+	}
+	if !*ready && s.verifyGraphEligible() {
+		if err := s.dev.Ink2GraphBegin(); err == nil {
+			for slot := range s.hist {
+				s.fail(vd.Ink2PConvCommitDev(s.hist[slot], s.convLog[slot], s.verifyKeep, channels, past, past+T))
+			}
+			s.fail(vd.Ink2GraphEndSlot(gslot))
+			*ready = s.err == nil
+		}
+	}
+	if *ready {
+		s.fail(vd.Ink2GraphLaunchSlot(gslot))
+	} else {
+		for slot := range s.hist {
+			s.fail(vd.Ink2PConvCommitDev(s.hist[slot], s.convLog[slot], s.verifyKeep, channels, past, past+T))
+		}
+	}
+	return s.err
+}
+
+const (
+	inkling2HashU01Min = float32(1.0 / (1 << 24))
+	inkling2HashU01Max = float32(1.0 - 1.0/(1<<24))
+)
+
+// inkling2HashU01 returns a stateless deterministic uniform sample in
+// [2^-24, 1 - 2^-24] from SplitMix64(seed, pos, tok) for graph-captured sampling.
+func inkling2HashU01(seed uint64, pos, tok int32) float32 {
+	key := seed ^ (uint64(uint32(pos)) * 0x9e3779b97f4a7c15) ^ (uint64(uint32(tok)) * 0xbf58476d1ce4e5b9)
+	h := model.SplitMix64(key)
+	// Use top 24 bits to match float32 mantissa precision in [0, 1).
+	u := float32(h>>40) * inkling2HashU01Min
+	if u < inkling2HashU01Min {
+		return inkling2HashU01Min
+	}
+	if u > inkling2HashU01Max {
+		return inkling2HashU01Max
+	}
+	return u
+}
+
+// inkling2HashGumbel returns a stateless Gumbel(0, 1) sample -ln(-ln(u))
+// derived from inkling2HashU01(seed, pos, tok).
+func inkling2HashGumbel(seed uint64, pos, tok int32) float32 {
+	u := float64(inkling2HashU01(seed, pos, tok))
+	return float32(-math.Log(-math.Log(u)))
+}
+
+// inkling2SpecSampleConfig configures stochastic speculative verification.
+// InvTemp <= 0 selects greedy argmax.
+type inkling2SpecSampleConfig struct {
+	Seed    uint64
+	InvTemp float32
+	TopP    float32
+	TopK    int
+}
+
+func (c inkling2SpecSampleConfig) greedy() bool {
+	return c.InvTemp <= 0
+}
+
+func inkling2SoftmaxProbs(logits []float32, invTemp, topP float32, topK int) []float32 {
+	n := len(logits)
+	if n == 0 {
+		return nil
+	}
+	probs := make([]float32, n)
+	maxLogit := float32(math.Inf(-1))
+	for _, v := range logits {
+		sv := v * invTemp
+		if sv > maxLogit {
+			maxLogit = sv
+		}
+	}
+	var sum float64
+	for i, v := range logits {
+		p := math.Exp(float64(v*invTemp - maxLogit))
+		probs[i] = float32(p)
+		sum += p
+	}
+	if sum <= 0 || math.IsNaN(sum) || math.IsInf(sum, 0) {
+		probs[0] = 1
+		return probs
+	}
+	invSum := float32(1.0 / sum)
+	for i := range probs {
+		probs[i] *= invSum
+	}
+	if (topK <= 0 || topK >= n) && (topP <= 0 || topP >= 1) {
+		return probs
+	}
+	type idxProb struct {
+		idx int
+		p   float32
+	}
+	ranked := make([]idxProb, n)
+	for i, p := range probs {
+		ranked[i] = idxProb{idx: i, p: p}
+	}
+	sort.Slice(ranked, func(i, j int) bool {
+		if ranked[i].p != ranked[j].p {
+			return ranked[i].p > ranked[j].p
+		}
+		return ranked[i].idx < ranked[j].idx
+	})
+	limit := n
+	if topK > 0 && topK < limit {
+		limit = topK
+	}
+	if topP > 0 && topP < 1 {
+		var cum float32
+		for i := 0; i < limit; i++ {
+			cum += ranked[i].p
+			if cum >= topP {
+				limit = i + 1
+				break
+			}
+		}
+	}
+	if limit < 1 {
+		limit = 1
+	}
+	kept := make([]float32, n)
+	var keptSum float64
+	for i := 0; i < limit; i++ {
+		kept[ranked[i].idx] = ranked[i].p
+		keptSum += float64(ranked[i].p)
+	}
+	if keptSum > 0 {
+		invKept := float32(1.0 / keptSum)
+		for i := range kept {
+			kept[i] *= invKept
+		}
+	}
+	return kept
+}
+
+func inkling2SampleFromProbsGumbel(probs []float32, seed uint64, pos int32) int {
+	bestIdx := 0
+	bestScore := float32(math.Inf(-1))
+	for v, p := range probs {
+		if p <= 0 {
+			continue
+		}
+		score := float32(math.Log(float64(p))) + inkling2HashGumbel(seed, pos, int32(v))
+		if score > bestScore {
+			bestScore = score
+			bestIdx = v
+		}
+	}
+	return bestIdx
+}
+
+func inkling2ArgmaxLogits(logits []float32) int {
+	bestIdx := 0
+	bestVal := float32(math.Inf(-1))
+	for i, v := range logits {
+		if v > bestVal {
+			bestVal = v
+			bestIdx = i
+		}
+	}
+	return bestIdx
+}
+
+// inkling2SpecVerifySampled performs exact Leviathan/Chen stochastic rejection
+// sampling over K drafted tokens and K+1 target logit rows using stateless
+// SplitMix64 hash-Gumbel sampling (no host RNG). When cfg.InvTemp <= 0, it
+// executes the exact greedy match.
+func inkling2SpecVerifySampled(
+	targetLogits [][]float32,
+	draftTokens []int,
+	draftProbs []float32,
+	draftFullProbs [][]float32,
+	cfg inkling2SpecSampleConfig,
+	basePos int,
+) (accepted int, bonus int, err error) {
+	k := len(draftTokens)
+	if len(targetLogits) != k+1 {
+		return 0, 0, fmt.Errorf("inkling2 spec sample: got %d target rows, want %d", len(targetLogits), k+1)
+	}
+	if cfg.greedy() {
+		for i := 0; i < k; i++ {
+			g := inkling2ArgmaxLogits(targetLogits[i])
+			if g != draftTokens[i] {
+				return i, g, nil
+			}
+		}
+		return k, inkling2ArgmaxLogits(targetLogits[k]), nil
+	}
+	if draftFullProbs == nil && len(draftProbs) != k {
+		return 0, 0, fmt.Errorf("inkling2 spec sample: got %d draft probs, want %d", len(draftProbs), k)
+	}
+	if draftFullProbs != nil && len(draftFullProbs) != k {
+		return 0, 0, fmt.Errorf("inkling2 spec sample: got %d full draft rows, want %d", len(draftFullProbs), k)
+	}
+
+	for i := 0; i < k; i++ {
+		p := inkling2SoftmaxProbs(targetLogits[i], cfg.InvTemp, cfg.TopP, cfg.TopK)
+		d := draftTokens[i]
+		if d < 0 || d >= len(p) {
+			return 0, 0, fmt.Errorf("inkling2 spec sample: draft token %d out of vocab range [0,%d)", d, len(p))
+		}
+		var qd float32
+		if draftFullProbs != nil {
+			if len(draftFullProbs[i]) != len(p) {
+				return 0, 0, fmt.Errorf("inkling2 spec sample: draft row %d vocab %d != target %d", i, len(draftFullProbs[i]), len(p))
+			}
+			qd = draftFullProbs[i][d]
+		} else {
+			qd = draftProbs[i]
+		}
+		pd := p[d]
+		var alpha float32
+		if qd <= 0 {
+			if pd > 0 {
+				alpha = 1
+			}
+		} else {
+			alpha = pd / qd
+			if alpha > 1 {
+				alpha = 1
+			}
+		}
+		u := inkling2HashU01(cfg.Seed, int32(basePos+i), int32(d))
+		if u <= alpha {
+			accepted++
+			continue
+		}
+		// Rejected: sample correction from normalized residual max(0, p - q).
+		res := make([]float32, len(p))
+		var resSum float64
+		for v := range p {
+			var qv float32
+			if draftFullProbs != nil {
+				qv = draftFullProbs[i][v]
+			} else if v == d {
+				qv = qd
+			}
+			diff := p[v] - qv
+			if diff > 0 {
+				res[v] = diff
+				resSum += float64(diff)
+			}
+		}
+		if resSum > 0 {
+			inv := float32(1.0 / resSum)
+			for v := range res {
+				res[v] *= inv
+			}
+			return accepted, inkling2SampleFromProbsGumbel(res, cfg.Seed^0x517cc1b727220a95, int32(basePos+i)), nil
+		}
+		return accepted, inkling2SampleFromProbsGumbel(p, cfg.Seed^0x517cc1b727220a95, int32(basePos+i)), nil
+	}
+
+	pBonus := inkling2SoftmaxProbs(targetLogits[k], cfg.InvTemp, cfg.TopP, cfg.TopK)
+	return accepted, inkling2SampleFromProbsGumbel(pBonus, cfg.Seed, int32(basePos+k)), nil
 }

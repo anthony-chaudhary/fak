@@ -724,3 +724,127 @@ func TestInkling2HybridPromptLookupDrafter(t *testing.T) {
 		t.Fatalf("evicted >8192-token match: draftCalls=%d got=%v, want fallback [999]", fb3.draftCalls, got3)
 	}
 }
+
+type fakeSpecAcceptBackend struct {
+	*fakeSpecBackend
+	acceptCalls int
+	lastNDraft  int
+	simKeep     int
+}
+
+func (f *fakeSpecAcceptBackend) Ink2SpecVerifyAccept(_, _, _, _, _ compute.Ink2Ref, nDraft int) error {
+	f.acceptCalls++
+	f.lastNDraft = nDraft
+	f.keepVal = f.simKeep
+	return nil
+}
+
+func TestInkling2SpecDeviceAcceptAndCommit(t *testing.T) {
+	// 1. Host accept helper computes longest matching prefix, keep=accepted+1, and nextAnchor.
+	acc, keep, anchor := inkling2SpecVerifyAcceptHost([]int{10, 20, 99, 40}, []int{10, 20, 30}, 3)
+	if acc != 2 || keep != 3 || anchor != 99 {
+		t.Fatalf("host accept got (%d,%d,%d), want (2,3,99)", acc, keep, anchor)
+	}
+	accAll, keepAll, anchorAll := inkling2SpecVerifyAcceptHost([]int{5, 6, 7}, []int{5, 6}, 2)
+	if accAll != 2 || keepAll != 3 || anchorAll != 7 {
+		t.Fatalf("host full accept got (%d,%d,%d), want (2,3,7)", accAll, keepAll, anchorAll)
+	}
+
+	// 2. Backend without ink2SpecAcceptDevice returns usedDevice=false cleanly.
+	plain := newFakeSpecBackend()
+	sPlain := &inkling2Resident{be: plain, dev: plain}
+	used, err := sPlain.verifyAccept(ink2Ref{}, ink2Ref{}, 4)
+	if err != nil || used {
+		t.Fatalf("plain backend verifyAccept = (%v, %v), want (false, nil)", used, err)
+	}
+
+	// 3. Backend with ink2SpecAcceptDevice runs device accept and commitVerifyDevice
+	// without rewriting verifyKeep from host.
+	fab := &fakeSpecAcceptBackend{fakeSpecBackend: newFakeSpecBackend(), simKeep: 3}
+	hp := model.Inkling2LoopHParams{Hidden: 32, KVHeads: 2, HeadDim: 8, ConvKernel: 4}
+	s := &inkling2Resident{
+		hp:      hp,
+		be:      fab,
+		dev:     fab,
+		graph:   true,
+		specMax: 5,
+		hist:    []ink2Ref{{Off: 1}},
+		convLog: []ink2Ref{{Off: 2}},
+	}
+	used, err = s.verifyAccept(ink2Ref{Off: 10}, ink2Ref{Off: 20}, 4)
+	if err != nil || !used || fab.acceptCalls != 1 || fab.lastNDraft != 4 {
+		t.Fatalf("device verifyAccept = (%v, %v) calls=%d nDraft=%d, want (true, nil, 1, 4)", used, err, fab.acceptCalls, fab.lastNDraft)
+	}
+	if err := s.commitVerifyDevice(5); err != nil {
+		t.Fatalf("commitVerifyDevice: %v", err)
+	}
+	if len(fab.executed) != 1 || fab.executed[0].keep != 3 {
+		t.Fatalf("commitVerifyDevice executed=%+v, want 1 op with keep=3", fab.executed)
+	}
+}
+
+func TestInkling2SpecHashGumbelAndRejectionSampling(t *testing.T) {
+	// 1. Stateless SplitMix64 hash-U01 is deterministic and bounded in [2^-24, 1-2^-24].
+	u1 := inkling2HashU01(42, 7, 13)
+	u2 := inkling2HashU01(42, 7, 13)
+	if u1 != u2 {
+		t.Fatalf("inkling2HashU01 not deterministic: %v vs %v", u1, u2)
+	}
+	for pos := int32(0); pos < 64; pos++ {
+		u := inkling2HashU01(12345, pos, pos*3)
+		if u < inkling2HashU01Min || u > inkling2HashU01Max {
+			t.Fatalf("u=%v out of [%v, %v]", u, inkling2HashU01Min, inkling2HashU01Max)
+		}
+		g := inkling2HashGumbel(12345, pos, pos*3)
+		if math.IsNaN(float64(g)) || math.IsInf(float64(g), 0) {
+			t.Fatalf("invalid gumbel %v", g)
+		}
+	}
+
+	// 2. Greedy mode (InvTemp <= 0) matches argmax exactly.
+	targetLogits := [][]float32{
+		{0.1, 5.0, 0.2},
+		{0.1, 0.2, 5.0},
+		{5.0, 0.1, 0.2},
+	}
+	acc, bonus, err := inkling2SpecVerifySampled(targetLogits, []int{1, 2}, []float32{0.9, 0.9}, nil, inkling2SpecSampleConfig{Seed: 1, InvTemp: 0}, 0)
+	if err != nil || acc != 2 || bonus != 0 {
+		t.Fatalf("greedy sampled verify = (%d, %d, %v), want (2, 0, nil)", acc, bonus, err)
+	}
+
+	// 3. Exact Leviathan/Chen rejection sampling: when p == q everywhere across many seeds,
+	// every draft token is accepted (alpha = p/q = 1) and bonus token is valid.
+	pLogits := [][]float32{
+		{0.0, 1.0, 2.0, -1.0},
+		{1.0, 0.0, 2.0, 0.5},
+		{0.5, 1.5, 0.0, -0.5},
+	}
+	cfg := inkling2SpecSampleConfig{Seed: 99, InvTemp: 1.0, TopP: 1.0}
+	q0 := inkling2SoftmaxProbs(pLogits[0], cfg.InvTemp, cfg.TopP, cfg.TopK)
+	q1 := inkling2SoftmaxProbs(pLogits[1], cfg.InvTemp, cfg.TopP, cfg.TopK)
+	for seed := uint64(1); seed <= 20; seed++ {
+		c := cfg
+		c.Seed = seed
+		acc, bonus, err := inkling2SpecVerifySampled(pLogits, []int{2, 1}, nil, [][]float32{q0, q1}, c, 10)
+		if err != nil {
+			t.Fatalf("seed %d: %v", seed, err)
+		}
+		if acc != 2 {
+			t.Fatalf("seed %d: p==q accepted %d, want 2", seed, acc)
+		}
+		if bonus < 0 || bonus >= 4 {
+			t.Fatalf("seed %d: invalid bonus %d", seed, bonus)
+		}
+	}
+
+	// 4. When p[draft] == 0 and q[draft] > 0, rejection is guaranteed at step 0 and
+	// correction token is drawn from residual p (never the 0-prob draft token).
+	zeroDraftTarget := [][]float32{
+		{-100.0, 5.0, 4.0},
+		{1.0, 2.0, 3.0},
+	}
+	acc, bonus, err = inkling2SpecVerifySampled(zeroDraftTarget, []int{0}, []float32{0.8}, nil, inkling2SpecSampleConfig{Seed: 7, InvTemp: 1.0}, 0)
+	if err != nil || acc != 0 || bonus == 0 {
+		t.Fatalf("zero-prob draft = (%d, %d, %v), want (0, !=0, nil)", acc, bonus, err)
+	}
+}
