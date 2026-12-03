@@ -1138,3 +1138,56 @@ func codexMCPFail(stderr io.Writer, asJSON *bool, action, cause, detail string) 
 	fmt.Fprintf(stderr, "fak codex mcp %s: %s: %s\n", action, cause, detail)
 	return 1
 }
+
+// unifiedMCPConfigWriter writes an MCP server entry across all 5 supported
+// harnesses (codex, claude, opencode, antigravity, pi) so zero manual
+// .mcp.json edits are required.
+func writeUnifiedMCPConfig(harness, configPath, server, command string, args []string) error {
+	h := strings.ToLower(strings.TrimSpace(harness))
+	if !validCodexServerName(server) {
+		return fmt.Errorf("invalid server name %q", server)
+	}
+	switch h {
+	case "codex":
+		return patchCodexMCPConfig(configPath, server, command, args)
+	case "claude", "antigravity", "pi":
+		return upsertJSONMCPServersConfig(configPath, "mcpServers", server, map[string]any{
+			"type":    "stdio",
+			"command": command,
+			"args":    args,
+		})
+	case "opencode":
+		cmdSlice := append([]string{command}, args...)
+		return upsertJSONMCPServersConfig(configPath, "mcp", server, map[string]any{
+			"type":    "local",
+			"command": cmdSlice,
+		})
+	default:
+		return fmt.Errorf("unsupported harness %q (want codex, claude, opencode, antigravity, or pi)", harness)
+	}
+}
+
+func upsertJSONMCPServersConfig(configPath, rootKey, server string, entry map[string]any) error {
+	root := map[string]any{}
+	if b, err := os.ReadFile(configPath); err == nil && len(bytes.TrimSpace(b)) > 0 {
+		if err := json.Unmarshal(b, &root); err != nil {
+			return fmt.Errorf("parse %s: %w", configPath, err)
+		}
+	} else if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	servers, _ := root[rootKey].(map[string]any)
+	if servers == nil {
+		servers = map[string]any{}
+	}
+	servers[server] = entry
+	root[rootKey] = servers
+	if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {
+		return err
+	}
+	out, err := json.MarshalIndent(root, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(configPath, append(out, '\n'), 0o600)
+}

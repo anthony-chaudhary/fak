@@ -25,20 +25,60 @@ func loadGuardAllowMCPPrefixes(path string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read MCP config %s: %w", path, err)
 	}
+	if strings.HasSuffix(strings.ToLower(strings.TrimSpace(path)), ".toml") {
+		names := parseTOMLMCPServerNames(string(b))
+		prefixes := make([]string, 0, len(names))
+		for _, name := range names {
+			prefixes = append(prefixes, "mcp__"+name+"__")
+		}
+		sort.Strings(prefixes)
+		return guardAllowNormalize(prefixes), nil
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return nil, fmt.Errorf("parse MCP config %s: %w", path, err)
+	}
 	var cfg guardMCPClientConfig
 	if err := json.Unmarshal(b, &cfg); err != nil {
 		return nil, fmt.Errorf("parse MCP config %s: %w", path, err)
 	}
 	prefixes := make([]string, 0, len(cfg.MCPServers))
-	for raw := range cfg.MCPServers {
-		name := strings.TrimSpace(raw)
+	for rawName := range cfg.MCPServers {
+		name := strings.TrimSpace(rawName)
 		if name == "" {
 			continue
 		}
 		prefixes = append(prefixes, "mcp__"+name+"__")
 	}
+	// OpenCode stores servers under "mcp" instead of "mcpServers".
+	if mcpRaw, ok := raw["mcp"]; ok && len(mcpRaw) > 0 {
+		var openCodeServers map[string]json.RawMessage
+		if err := json.Unmarshal(mcpRaw, &openCodeServers); err == nil {
+			for rawName := range openCodeServers {
+				name := strings.TrimSpace(rawName)
+				if name != "" {
+					prefixes = append(prefixes, "mcp__"+name+"__")
+				}
+			}
+		}
+	}
 	sort.Strings(prefixes)
 	return guardAllowNormalize(prefixes), nil
+}
+
+func parseTOMLMCPServerNames(text string) []string {
+	var names []string
+	for _, line := range strings.Split(text, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "[mcp_servers.") && strings.HasSuffix(trimmed, "]") {
+			name := strings.TrimSuffix(strings.TrimPrefix(trimmed, "[mcp_servers."), "]")
+			name = strings.Trim(strings.TrimSpace(name), `"'`)
+			if name != "" && !strings.Contains(name, ".") {
+				names = append(names, name)
+			}
+		}
+	}
+	return names
 }
 
 func runGuardAllowFromMCPConfig(stdout, stderr io.Writer, overlayPath string, ov *guardAllowOverlay, positional []string, addAll bool) int {

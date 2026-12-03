@@ -681,3 +681,37 @@ func TestCodexMCPInstallStandaloneDefaultPolicy(t *testing.T) {
 		t.Fatalf("ToRuntime failed on embedded default policy %s: %v", string(rawPolicy), err)
 	}
 }
+
+func TestCodexMCPInstallUnifiedFiveHarnesses(t *testing.T) {
+	dir := t.TempDir()
+	cases := []struct {
+		harness string
+		path    string
+		want    string
+	}{
+		{"codex", filepath.Join(dir, "codex", "config.toml"), "[mcp_servers.fak]"},
+		{"claude", filepath.Join(dir, "claude", ".mcp.json"), `"mcpServers"`},
+		{"opencode", filepath.Join(dir, "opencode", "opencode.json"), `"mcp"`},
+		{"antigravity", filepath.Join(dir, "antigravity", "mcp_config.json"), `"mcpServers"`},
+		{"pi", filepath.Join(dir, "pi", "mcp.json"), `"mcpServers"`},
+	}
+	for _, tc := range cases {
+		if err := writeUnifiedMCPConfig(tc.harness, tc.path, "fak", "/usr/local/bin/fak", []string{"serve", "--stdio"}); err != nil {
+			t.Fatalf("writeUnifiedMCPConfig(%s): %v", tc.harness, err)
+		}
+		b, err := os.ReadFile(tc.path)
+		if err != nil {
+			t.Fatalf("read %s: %v", tc.path, err)
+		}
+		if !strings.Contains(string(b), tc.want) || !strings.Contains(string(b), "fak") {
+			t.Fatalf("%s config missing %q:\n%s", tc.harness, tc.want, string(b))
+		}
+		prefixes, err := loadGuardAllowMCPPrefixes(tc.path)
+		if err != nil {
+			t.Fatalf("loadGuardAllowMCPPrefixes(%s): %v", tc.harness, err)
+		}
+		if len(prefixes) != 1 || prefixes[0] != "mcp__fak__" {
+			t.Fatalf("%s prefixes = %v, want [mcp__fak__]", tc.harness, prefixes)
+		}
+	}
+}

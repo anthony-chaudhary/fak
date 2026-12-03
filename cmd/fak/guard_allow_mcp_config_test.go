@@ -79,3 +79,29 @@ func TestGuardAllowMCPImportDoesNotAlterDenyOrArgRules(t *testing.T) {
 		t.Fatalf("import changed deny/rules: deny %d->%d rules %d->%d", beforeDeny, len(rt.Adjudicator.Deny), beforeRules, len(rt.Adjudicator.ArgPredicates))
 	}
 }
+
+func TestGuardAllowMCPConfigAllFiveHarnesses(t *testing.T) {
+	dir := t.TempDir()
+	configs := []struct {
+		name string
+		path string
+	}{
+		{"codex", filepath.Join(dir, "config.toml")},
+		{"claude", filepath.Join(dir, ".mcp.json")},
+		{"opencode", filepath.Join(dir, "opencode.json")},
+		{"antigravity", filepath.Join(dir, "mcp_config.json")},
+		{"pi", filepath.Join(dir, "pi-mcp.json")},
+	}
+	for _, c := range configs {
+		if err := writeUnifiedMCPConfig(c.name, c.path, "fak", "fak", []string{"serve", "--stdio"}); err != nil {
+			t.Fatalf("writeUnifiedMCPConfig(%s): %v", c.name, err)
+		}
+		prefixes, err := loadGuardAllowMCPPrefixes(c.path)
+		if err != nil {
+			t.Fatalf("loadGuardAllowMCPPrefixes(%s): %v", c.name, err)
+		}
+		if strings.Join(prefixes, ",") != "mcp__fak__" {
+			t.Fatalf("%s prefixes = %v, want [mcp__fak__]", c.name, prefixes)
+		}
+	}
+}
