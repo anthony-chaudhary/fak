@@ -47,12 +47,13 @@ type AffordanceRatioKPI struct {
 	Pass                        bool    `json:"pass"`
 }
 
-// NewAffordanceRatioKPI initializes an AffordanceRatioKPI with default target 1.0 and passing status.
+// NewAffordanceRatioKPI initializes an AffordanceRatioKPI with default target 1.0
+// and failing-closed status (0.0 ratio, Pass=false) until interventions are recorded.
 func NewAffordanceRatioKPI() AffordanceRatioKPI {
 	return AffordanceRatioKPI{
 		TargetRatio:     DefaultAffordanceTargetRatio,
-		AffordanceRatio: 1.0,
-		Pass:            true,
+		AffordanceRatio: 0.0,
+		Pass:            false,
 	}
 }
 
@@ -85,10 +86,10 @@ func (k *AffordanceRatioKPI) RecordBareDenial() {
 
 // CalculateRatio computes and updates AffordanceRatio based on
 // InterventionsWithNextAction and TotalInterventions.
-// When TotalInterventions == 0, the ratio defaults to 1.0 (100%).
+// When TotalInterventions <= 0, it fails closed with ratio 0.0.
 func (k *AffordanceRatioKPI) CalculateRatio() float64 {
 	if k.TotalInterventions <= 0 {
-		k.AffordanceRatio = 1.0
+		k.AffordanceRatio = 0.0
 	} else {
 		k.AffordanceRatio = float64(k.InterventionsWithNextAction) / float64(k.TotalInterventions)
 	}
@@ -97,9 +98,14 @@ func (k *AffordanceRatioKPI) CalculateRatio() float64 {
 
 // EvaluateCompliance checks whether AffordanceRatio meets or exceeds TargetRatio.
 // If TargetRatio is zero or negative, it defaults to DefaultAffordanceTargetRatio (1.0).
+// When TotalInterventions <= 0, it fails closed with Pass=false.
 func (k *AffordanceRatioKPI) EvaluateCompliance() bool {
 	if k.TargetRatio <= 0 {
 		k.TargetRatio = DefaultAffordanceTargetRatio
+	}
+	if k.TotalInterventions <= 0 {
+		k.Pass = false
+		return k.Pass
 	}
 	k.Pass = k.AffordanceRatio >= k.TargetRatio
 	return k.Pass

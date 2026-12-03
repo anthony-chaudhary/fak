@@ -266,7 +266,7 @@ flags:
   --probe                 probe and report physical hardware capabilities only
   --lan                   probe local silicon and LAN appliance node (AMD Strix Halo)
   --inventory             emit dynamic hardware fleet inventory (local silicon + LAN appliance)
-  --lan-host <host>       override LAN appliance host alias or address (default: strix1)
+  --lan-host <host>       override LAN appliance host alias or address
   --audit-comparison      audit head-to-head comparison (enforces real HW measurements vs simulations)
   --candidate <name>      candidate system name for comparison audit
   --candidate-val <val>   candidate metric value

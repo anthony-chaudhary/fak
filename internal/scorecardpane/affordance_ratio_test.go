@@ -7,7 +7,7 @@ import (
 )
 
 func TestAffordanceRatio(t *testing.T) {
-	t.Run("empty records defaults to 100 percent pass", func(t *testing.T) {
+	t.Run("empty records fail closed", func(t *testing.T) {
 		kpi := ComputeAffordanceRatio(nil)
 		if kpi.TotalInterventions != 0 {
 			t.Fatalf("expected 0 total interventions, got %d", kpi.TotalInterventions)
@@ -18,17 +18,17 @@ func TestAffordanceRatio(t *testing.T) {
 		if kpi.BareDenialCount != 0 {
 			t.Fatalf("expected 0 bare denials, got %d", kpi.BareDenialCount)
 		}
-		if kpi.AffordanceRatio != 1.0 {
-			t.Fatalf("expected affordance ratio 1.0, got %f", kpi.AffordanceRatio)
+		if kpi.AffordanceRatio != 0.0 {
+			t.Fatalf("expected affordance ratio 0.0, got %f", kpi.AffordanceRatio)
 		}
 		if kpi.TargetRatio != 1.0 {
 			t.Fatalf("expected target ratio 1.0, got %f", kpi.TargetRatio)
 		}
-		if !kpi.Pass {
-			t.Fatalf("expected pass to be true for empty interventions")
+		if kpi.Pass {
+			t.Fatalf("expected pass to be false for empty interventions")
 		}
-		if kpi.Deficit() != 0.0 {
-			t.Fatalf("expected deficit 0.0, got %f", kpi.Deficit())
+		if kpi.Deficit() != 1.0 {
+			t.Fatalf("expected deficit 1.0, got %f", kpi.Deficit())
 		}
 	})
 
@@ -138,12 +138,12 @@ func TestAffordanceRatio(t *testing.T) {
 
 func TestAffordanceRatioEmpty(t *testing.T) {
 	kpi := NewAffordanceRatioKPI()
-	if kpi.AffordanceRatio != 1.0 || !kpi.Pass {
-		t.Fatalf("expected initial ratio 1.0 and pass=true, got ratio=%f pass=%t", kpi.AffordanceRatio, kpi.Pass)
+	if kpi.AffordanceRatio != 0.0 || kpi.Pass {
+		t.Fatalf("expected initial ratio 0.0 and pass=false, got ratio=%f pass=%t", kpi.AffordanceRatio, kpi.Pass)
 	}
 	kpi.Calculate()
-	if kpi.AffordanceRatio != 1.0 || !kpi.Pass {
-		t.Fatalf("expected calculated empty ratio 1.0 and pass=true, got ratio=%f pass=%t", kpi.AffordanceRatio, kpi.Pass)
+	if kpi.AffordanceRatio != 0.0 || kpi.Pass {
+		t.Fatalf("expected calculated empty ratio 0.0 and pass=false, got ratio=%f pass=%t", kpi.AffordanceRatio, kpi.Pass)
 	}
 }
 

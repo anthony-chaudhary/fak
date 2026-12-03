@@ -125,15 +125,17 @@ func runProductScorecard(stdout, stderr io.Writer, argv []string) int {
 // stdlib-only and does not import internal/productscorecard (see
 // internal/architest's tier map), so this CLI layer is where the two meet: it reads
 // the already-computed managed_context rows off the payload's corpus map and calls
-// the pure classifier. Absent/empty managed-context data classifies as fresh (the
-// same "no data means no known defect" posture ManagedContextSLOReport itself takes
-// for a nil report).
+// the pure classifier. Absent/empty managed-context data classifies as unmeasured
+// (fail closed rather than reporting fresh when no SLO rows were observed).
 func productScorecardContextHealth(p productscorecard.Payload) scorecardpane.ContextHealthSeverity {
 	mc, ok := p.Corpus["managed_context"].(map[string]any)
 	if !ok {
-		return scorecardpane.ContextHealthFresh
+		return scorecardpane.ContextHealthUnmeasured
 	}
 	rows := productScorecardSLORows(mc["rows"])
+	if len(rows) == 0 {
+		return scorecardpane.ContextHealthUnmeasured
+	}
 	signals := scorecardpane.ContextHealthSignalsFromSLORows(rows)
 	return scorecardpane.ClassifyContextHealth(signals)
 }

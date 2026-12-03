@@ -14,6 +14,7 @@ func TestContextHealthSeverityClosedVocabulary(t *testing.T) {
 		ContextHealthFresh, ContextHealthConstrained, ContextHealthQueryNeeded,
 		ContextHealthStaleRisk, ContextHealthBudgetDraining,
 		ContextHealthObjectiveDrift, ContextHealthResetImminent,
+		ContextHealthUnmeasured,
 	}
 	if len(all) != len(validContextHealthSeverities) {
 		t.Fatalf("declared %d severities but membership set has %d — keep them in sync",

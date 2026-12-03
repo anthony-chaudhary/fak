@@ -16,10 +16,10 @@ import (
 // free-text severity) in both --json and the default human render, derived from
 // whatever managed-context SLO rows the payload carries.
 
-// TestProductScorecardContextHealthDefaultsFreshWithNoManagedContextData proves an
-// absent managed_context corpus entry (the fixture workspace declares no SLO
-// fixtures) classifies as fresh rather than erroring or omitting the field.
-func TestProductScorecardContextHealthDefaultsFreshWithNoManagedContextData(t *testing.T) {
+// TestProductScorecardContextHealthDefaultsUnmeasuredWithNoManagedContextData proves an
+// absent or empty managed_context corpus entry classifies as unmeasured rather than
+// defaulting to fresh.
+func TestProductScorecardContextHealthDefaultsUnmeasuredWithNoManagedContextData(t *testing.T) {
 	root := makeProductScorecardWorkspace(t)
 	var out, errb bytes.Buffer
 	code := runProductScorecard(&out, &errb, []string{"--workspace", root, "--json"})
@@ -34,8 +34,8 @@ func TestProductScorecardContextHealthDefaultsFreshWithNoManagedContextData(t *t
 	if !ok {
 		t.Fatalf("payload missing string context_health field: %#v", payload)
 	}
-	if got != string(scorecardpane.ContextHealthFresh) {
-		t.Errorf("context_health = %q, want %q", got, scorecardpane.ContextHealthFresh)
+	if got != string(scorecardpane.ContextHealthUnmeasured) {
+		t.Errorf("context_health = %q, want %q", got, scorecardpane.ContextHealthUnmeasured)
 	}
 	if !scorecardpane.ValidContextHealthSeverity(scorecardpane.ContextHealthSeverity(got)) {
 		t.Errorf("context_health %q must be a member of the closed vocabulary", got)
@@ -47,8 +47,19 @@ func TestProductScorecardContextHealthDefaultsFreshWithNoManagedContextData(t *t
 	if code != 0 {
 		t.Fatalf("default render exit=%d stderr=%s stdout=%s", code, errb.String(), out.String())
 	}
-	if !strings.Contains(out.String(), "context-health: fresh") {
+	if !strings.Contains(out.String(), "context-health: unmeasured") {
 		t.Errorf("default render missing context-health line:\n%s", out.String())
+	}
+
+	emptyRows := productscorecard.Payload{
+		Corpus: map[string]any{
+			"managed_context": map[string]any{
+				"rows": []map[string]any{},
+			},
+		},
+	}
+	if emptyGot := productScorecardContextHealth(emptyRows); emptyGot != scorecardpane.ContextHealthUnmeasured {
+		t.Errorf("productScorecardContextHealth(empty rows) = %q, want %q", emptyGot, scorecardpane.ContextHealthUnmeasured)
 	}
 }
 

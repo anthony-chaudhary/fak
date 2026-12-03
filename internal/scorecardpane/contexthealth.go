@@ -60,6 +60,8 @@ const (
 	// most severe state, since a failed reset guarantee means the NEXT context
 	// transition may not be safe/reviewable at all.
 	ContextHealthResetImminent ContextHealthSeverity = "reset_imminent"
+	// ContextHealthUnmeasured: no managed-context SLO rows were present/measured.
+	ContextHealthUnmeasured ContextHealthSeverity = "unmeasured"
 )
 
 // validContextHealthSeverities is the membership set every ContextHealthSeverity
@@ -73,6 +75,7 @@ var validContextHealthSeverities = map[ContextHealthSeverity]bool{
 	ContextHealthBudgetDraining: true,
 	ContextHealthObjectiveDrift: true,
 	ContextHealthResetImminent:  true,
+	ContextHealthUnmeasured:     true,
 }
 
 // ValidContextHealthSeverity reports whether s is a member of the closed vocabulary.

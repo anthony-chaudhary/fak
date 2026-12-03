@@ -38,10 +38,10 @@ fak run smollm2 "What input breaks def first(xs): return xs[0]? Write a test tha
 Look for a test that passes an empty list and checks for `IndexError`.
 
 On an M3 or later Mac with 24 GB of memory or more and macOS 26.4 or later,
-`fak` v0.61.1 can also run Inkling-2-Mini on the GPU by name:
+`fak` v0.62.0 can also run Inkling-2-Mini on the GPU by name:
 
 ```sh
-go install github.com/anthony-chaudhary/fak/cmd/fak@v0.61.1
+go install github.com/anthony-chaudhary/fak/cmd/fak@v0.62.0
 fak run inkling2-mini
 ```
 
@@ -157,4 +157,4 @@ For the version history, see [CHANGELOG.md](CHANGELOG.md).
 
 [Apache-2.0 license](LICENSE)
 
-<!-- readme-verified: 2026-11-28 vs VERSION 0.61.1 + BENCHMARK-AUTHORITY · appeal-verified: 2026-11-28 · process: tools/readme_freshness_audit.py + tools/doc_appeal_scorecard.py + /refresh-readme -->
+<!-- readme-verified: 2026-12-03 vs VERSION 0.62.0 + BENCHMARK-AUTHORITY · appeal-verified: 2026-11-28 · process: tools/readme_freshness_audit.py + tools/doc_appeal_scorecard.py + /refresh-readme -->

@@ -38,25 +38,29 @@ type ModuleRevision struct {
 
 // GatePolicy is valid only for one exact envelope and accepted revision.
 type GatePolicy struct {
-	Schema                     string  `json:"schema"`
-	EnvelopeID                 string  `json:"envelope_id"`
-	ChangedLeverID             string  `json:"changed_lever_id"`
-	AcceptedRevision           string  `json:"accepted_revision"`
-	MinimumRepetitions         int     `json:"minimum_repetitions"`
-	MinimumCleanRepetitions    int     `json:"minimum_clean_repetitions,omitempty"`
-	MaximumNoisePercent        float64 `json:"maximum_noise_percent"`
-	InvestigateDropPercent     float64 `json:"investigate_drop_percent"`
-	RegressionDropPercent      float64 `json:"regression_drop_percent"`
-	MinimumThroughput          float64 `json:"minimum_throughput_tokens_per_second"`
-	MaximumPeakBytes           uint64  `json:"maximum_peak_bytes"`
-	QualityMetric              string  `json:"quality_metric"`
-	MinimumQualityScore        float64 `json:"minimum_quality_score"`
-	QualityHigherIsBetter      bool    `json:"quality_higher_is_better"`
-	RequiredEngine             string  `json:"required_engine"`
-	RequiredForwardPath        string  `json:"required_forward_path"`
-	RequireAmbientEvidence     bool    `json:"require_ambient_evidence,omitempty"`
-	RequireSystemBaseline      bool    `json:"require_system_baseline,omitempty"`
-	AllowSampledSystemBaseline bool    `json:"allow_sampled_system_baseline,omitempty"`
+	Schema                        string  `json:"schema"`
+	EnvelopeID                    string  `json:"envelope_id"`
+	ChangedLeverID                string  `json:"changed_lever_id"`
+	AcceptedRevision              string  `json:"accepted_revision"`
+	MinimumRepetitions            int     `json:"minimum_repetitions"`
+	MinimumCleanRepetitions       int     `json:"minimum_clean_repetitions,omitempty"`
+	MaximumNoisePercent           float64 `json:"maximum_noise_percent"`
+	InvestigateDropPercent        float64 `json:"investigate_drop_percent"`
+	RegressionDropPercent         float64 `json:"regression_drop_percent"`
+	MinimumThroughput             float64 `json:"minimum_throughput_tokens_per_second"`
+	MinimumPrefillTokensPerSecond float64 `json:"minimum_prefill_tokens_per_second,omitempty"`
+	MinimumDecodeTokensPerSecond  float64 `json:"minimum_decode_tokens_per_second,omitempty"`
+	PrefillRegressionDropPercent  float64 `json:"prefill_regression_drop_percent,omitempty"`
+	DecodeRegressionDropPercent   float64 `json:"decode_regression_drop_percent,omitempty"`
+	MaximumPeakBytes              uint64  `json:"maximum_peak_bytes"`
+	QualityMetric                 string  `json:"quality_metric"`
+	MinimumQualityScore           float64 `json:"minimum_quality_score"`
+	QualityHigherIsBetter         bool    `json:"quality_higher_is_better"`
+	RequiredEngine                string  `json:"required_engine"`
+	RequiredForwardPath           string  `json:"required_forward_path"`
+	RequireAmbientEvidence        bool    `json:"require_ambient_evidence,omitempty"`
+	RequireSystemBaseline         bool    `json:"require_system_baseline,omitempty"`
+	AllowSampledSystemBaseline    bool    `json:"allow_sampled_system_baseline,omitempty"`
 }
 
 // GateRequest compares one candidate with the envelope's last accepted witness.
@@ -86,22 +90,31 @@ type BisectPacket struct {
 	StopCondition   string          `json:"stop_condition"`
 }
 type GateVerdict struct {
-	Schema                  string              `json:"schema"`
-	EnvelopeID              string              `json:"envelope_id"`
-	CriterionDigest         string              `json:"criterion_digest"`
-	Classification          string              `json:"classification"`
-	AcceptedRevision        string              `json:"accepted_revision"`
-	CandidateRevision       string              `json:"candidate_revision"`
-	AcceptedMeanTokensPerS  float64             `json:"accepted_mean_tokens_per_second"`
-	CandidateMeanTokensPerS float64             `json:"candidate_mean_tokens_per_second"`
-	ThroughputDeltaPercent  float64             `json:"throughput_delta_percent"`
-	AcceptedNoisePercent    float64             `json:"accepted_noise_percent"`
-	CandidateNoisePercent   float64             `json:"candidate_noise_percent"`
-	AcceptedSamples         RepetitionSummaries `json:"accepted_samples"`
-	CandidateSamples        RepetitionSummaries `json:"candidate_samples"`
-	Checks                  []GateCheck         `json:"checks"`
-	SuspectModules          []SuspectModule     `json:"suspect_modules,omitempty"`
-	Bisect                  *BisectPacket       `json:"bisect,omitempty"`
+	Schema                        string              `json:"schema"`
+	EnvelopeID                    string              `json:"envelope_id"`
+	CriterionDigest               string              `json:"criterion_digest"`
+	Classification                string              `json:"classification"`
+	AcceptedRevision              string              `json:"accepted_revision"`
+	CandidateRevision             string              `json:"candidate_revision"`
+	AcceptedMeanTokensPerS        float64             `json:"accepted_mean_tokens_per_second"`
+	CandidateMeanTokensPerS       float64             `json:"candidate_mean_tokens_per_second"`
+	ThroughputDeltaPercent        float64             `json:"throughput_delta_percent"`
+	AcceptedMedianTokensPerS      float64             `json:"accepted_median_tokens_per_second,omitempty"`
+	CandidateMedianTokensPerS     float64             `json:"candidate_median_tokens_per_second,omitempty"`
+	MedianThroughputDeltaPercent  float64             `json:"median_throughput_delta_percent,omitempty"`
+	AcceptedPrefillTokensPerS     float64             `json:"accepted_prefill_tokens_per_second,omitempty"`
+	CandidatePrefillTokensPerS    float64             `json:"candidate_prefill_tokens_per_second,omitempty"`
+	PrefillThroughputDeltaPercent float64             `json:"prefill_throughput_delta_percent,omitempty"`
+	AcceptedDecodeTokensPerS      float64             `json:"accepted_decode_tokens_per_second,omitempty"`
+	CandidateDecodeTokensPerS     float64             `json:"candidate_decode_tokens_per_second,omitempty"`
+	DecodeThroughputDeltaPercent  float64             `json:"decode_throughput_delta_percent,omitempty"`
+	AcceptedNoisePercent          float64             `json:"accepted_noise_percent"`
+	CandidateNoisePercent         float64             `json:"candidate_noise_percent"`
+	AcceptedSamples               RepetitionSummaries `json:"accepted_samples"`
+	CandidateSamples              RepetitionSummaries `json:"candidate_samples"`
+	Checks                        []GateCheck         `json:"checks"`
+	SuspectModules                []SuspectModule     `json:"suspect_modules,omitempty"`
+	Bisect                        *BisectPacket       `json:"bisect,omitempty"`
 }
 
 // Gate returns a typed verdict and, for non-pass results, a guarded bisect packet.
@@ -199,7 +212,39 @@ func Gate(r GateRequest) (GateVerdict, error) {
 	am, cm := meanTPS(acceptedForGate), meanTPS(candidateForGate)
 	an, cn := noisePercent(acceptedForGate), noisePercent(candidateForGate)
 	drop := (am - cm) / am * 100
-	checks := []GateCheck{gateCheck("engine", c.Execution.Engine == p.RequiredEngine, fmt.Sprintf("got %s; require %s", c.Execution.Engine, p.RequiredEngine)), gateCheck("forward_path", c.Execution.ForwardPath == p.RequiredForwardPath, fmt.Sprintf("got %s; require %s", c.Execution.ForwardPath, p.RequiredForwardPath)), gateCheck("fallback", c.Execution.FallbackCount == 0, fmt.Sprintf("count=%d", c.Execution.FallbackCount)), gateCheck("memory", c.Memory.PeakBytes <= p.MaximumPeakBytes, fmt.Sprintf("peak=%d ceiling=%d", c.Memory.PeakBytes, p.MaximumPeakBytes)), gateCheck("quality", qualityPass(c.Quality, p), fmt.Sprintf("%s=%g floor=%g", c.Quality.Name, c.Quality.Score, p.MinimumQualityScore)), gateCheck("throughput_floor", cm >= p.MinimumThroughput, fmt.Sprintf("mean=%g floor=%g", cm, p.MinimumThroughput))}
+	aMed, aMedOK := filteredMedianTPS(acceptedForGate)
+	cMed, cMedOK := filteredMedianTPS(candidateForGate)
+	var medianDrop float64
+	if aMedOK && aMed > 0 && cMedOK {
+		medianDrop = (aMed - cMed) / aMed * 100
+	}
+	aPrefill, aPrefillOK := phasePrefillTPS(acceptedForGate, a.Controls.PromptTokens)
+	cPrefill, cPrefillOK := phasePrefillTPS(candidateForGate, c.Controls.PromptTokens)
+	var prefillDrop float64
+	if aPrefillOK && aPrefill > 0 && cPrefillOK {
+		prefillDrop = (aPrefill - cPrefill) / aPrefill * 100
+	}
+	aDecode, aDecodeOK := phaseDecodeTPS(acceptedForGate, a.Controls.DecodeTokens)
+	cDecode, cDecodeOK := phaseDecodeTPS(candidateForGate, c.Controls.DecodeTokens)
+	var decodeDrop float64
+	if aDecodeOK && aDecode > 0 && cDecodeOK {
+		decodeDrop = (aDecode - cDecode) / aDecode * 100
+	}
+	checks := []GateCheck{
+		gateCheck("engine", c.Execution.Engine == p.RequiredEngine, fmt.Sprintf("got %s; require %s", c.Execution.Engine, p.RequiredEngine)),
+		gateCheck("forward_path", c.Execution.ForwardPath == p.RequiredForwardPath, fmt.Sprintf("got %s; require %s", c.Execution.ForwardPath, p.RequiredForwardPath)),
+		gateCheck("fallback", c.Execution.FallbackCount == 0, fmt.Sprintf("count=%d", c.Execution.FallbackCount)),
+		gateCheck("memory", c.Memory.PeakBytes <= p.MaximumPeakBytes, fmt.Sprintf("peak=%d ceiling=%d", c.Memory.PeakBytes, p.MaximumPeakBytes)),
+		gateCheck("quality", qualityPass(c.Quality, p), fmt.Sprintf("%s=%g floor=%g", c.Quality.Name, c.Quality.Score, p.MinimumQualityScore)),
+		gateCheck("throughput_floor", cm >= p.MinimumThroughput, fmt.Sprintf("mean=%g floor=%g", cm, p.MinimumThroughput)),
+		gateCheck("filtered_median_throughput_floor", !cMedOK || cMed >= p.MinimumThroughput, fmt.Sprintf("median=%g floor=%g", cMed, p.MinimumThroughput)),
+	}
+	if p.MinimumPrefillTokensPerSecond > 0 {
+		checks = append(checks, gateCheck("prefill_throughput_floor", cPrefillOK && cPrefill >= p.MinimumPrefillTokensPerSecond, fmt.Sprintf("prefill_median=%g floor=%g", cPrefill, p.MinimumPrefillTokensPerSecond)))
+	}
+	if p.MinimumDecodeTokensPerSecond > 0 {
+		checks = append(checks, gateCheck("decode_throughput_floor", cDecodeOK && cDecode >= p.MinimumDecodeTokensPerSecond, fmt.Sprintf("decode_median=%g floor=%g", cDecode, p.MinimumDecodeTokensPerSecond)))
+	}
 	ambStatus, ambDetail := systemBaselineGateState(a, c, p.RequireSystemBaseline, p.AllowSampledSystemBaseline)
 	if p.RequireSystemBaseline {
 		checks = append(checks, GateCheck{Name: "system_baseline", Status: ambStatus, Detail: ambDetail})
@@ -209,23 +254,55 @@ func Gate(r GateRequest) (GateVerdict, error) {
 		if x.Status != "fail" {
 			continue
 		}
-		if x.Name == "throughput_floor" {
+		if x.Name == "throughput_floor" || x.Name == "filtered_median_throughput_floor" || x.Name == "prefill_throughput_floor" || x.Name == "decode_throughput_floor" {
 			throughputFloorFailed = true
 		} else {
 			independentHard = true
 		}
 	}
+	prefillRegDrop := p.RegressionDropPercent
+	if p.PrefillRegressionDropPercent > 0 {
+		prefillRegDrop = p.PrefillRegressionDropPercent
+	}
+	decodeRegDrop := p.RegressionDropPercent
+	if p.DecodeRegressionDropPercent > 0 {
+		decodeRegDrop = p.DecodeRegressionDropPercent
+	}
 	if independentHard {
 		class = GateRegression
 	} else if ambStatus == "investigate" {
 		class = GateInvestigate
-	} else if throughputFloorFailed || drop >= p.RegressionDropPercent {
+	} else if throughputFloorFailed || drop >= p.RegressionDropPercent || (aMedOK && cMedOK && medianDrop >= p.RegressionDropPercent) || (aPrefillOK && cPrefillOK && prefillDrop >= prefillRegDrop) || (aDecodeOK && cDecodeOK && decodeDrop >= decodeRegDrop) {
 		class = GateRegression
-	} else if an > p.MaximumNoisePercent || cn > p.MaximumNoisePercent || drop >= p.InvestigateDropPercent {
+	} else if an > p.MaximumNoisePercent || cn > p.MaximumNoisePercent || drop >= p.InvestigateDropPercent || (aMedOK && cMedOK && medianDrop >= p.InvestigateDropPercent) || (aPrefillOK && cPrefillOK && prefillDrop >= p.InvestigateDropPercent) || (aDecodeOK && cDecodeOK && decodeDrop >= p.InvestigateDropPercent) {
 		class = GateInvestigate
 	}
 	suspects := changedModules(a.ModuleVersions, c.ModuleVersions)
-	v := GateVerdict{Schema: GateVerdictSchema, EnvelopeID: p.EnvelopeID, CriterionDigest: a.Comparison.CriterionDigest, Classification: class, AcceptedRevision: a.Revision, CandidateRevision: c.Revision, AcceptedMeanTokensPerS: am, CandidateMeanTokensPerS: cm, ThroughputDeltaPercent: -drop, AcceptedNoisePercent: an, CandidateNoisePercent: cn, AcceptedSamples: acceptedSamples, CandidateSamples: candidateSamples, Checks: checks}
+	v := GateVerdict{
+		Schema:                        GateVerdictSchema,
+		EnvelopeID:                    p.EnvelopeID,
+		CriterionDigest:               a.Comparison.CriterionDigest,
+		Classification:                class,
+		AcceptedRevision:              a.Revision,
+		CandidateRevision:             c.Revision,
+		AcceptedMeanTokensPerS:        am,
+		CandidateMeanTokensPerS:       cm,
+		ThroughputDeltaPercent:        -drop,
+		AcceptedMedianTokensPerS:      aMed,
+		CandidateMedianTokensPerS:     cMed,
+		MedianThroughputDeltaPercent:  -medianDrop,
+		AcceptedPrefillTokensPerS:     aPrefill,
+		CandidatePrefillTokensPerS:    cPrefill,
+		PrefillThroughputDeltaPercent: -prefillDrop,
+		AcceptedDecodeTokensPerS:      aDecode,
+		CandidateDecodeTokensPerS:     cDecode,
+		DecodeThroughputDeltaPercent:  -decodeDrop,
+		AcceptedNoisePercent:          an,
+		CandidateNoisePercent:         cn,
+		AcceptedSamples:               acceptedSamples,
+		CandidateSamples:              candidateSamples,
+		Checks:                        checks,
+	}
 	if class != GatePass && (ambStatus != "investigate" || class == GateRegression) {
 		v.SuspectModules = suspects
 		v.Bisect = &BisectPacket{BisectPacketSchema, p.EnvelopeID, a.Revision, c.Revision, suspects, []string{fmt.Sprintf("dos arbitrate --lane native-performance --paths %s", suspectPaths(suspects)), "fak native-performance --gate gate-request.json"}, "first revision classified regression under the exact envelope, quality, identity, memory, and throughput policy"}
@@ -363,4 +440,75 @@ func suspectPaths(s []SuspectModule) string {
 		p[i] = m.Module
 	}
 	return strings.Join(p, ",")
+}
+
+func filteredMedianTPS(rs []Repetition) (float64, bool) {
+	vals := make([]float64, 0, len(rs))
+	for _, r := range rs {
+		vals = append(vals, r.TokensPerSecond)
+	}
+	return filteredMedian(vals)
+}
+
+func phasePrefillTPS(rs []Repetition, promptTokens int) (float64, bool) {
+	if promptTokens <= 0 {
+		return 0, false
+	}
+	vals := make([]float64, 0, len(rs))
+	for _, r := range rs {
+		if r.PrefillMilliseconds > 0 {
+			vals = append(vals, float64(promptTokens)/(r.PrefillMilliseconds/1000.0))
+		}
+	}
+	return filteredMedian(vals)
+}
+
+func phaseDecodeTPS(rs []Repetition, decodeTokens int) (float64, bool) {
+	if decodeTokens <= 0 {
+		return 0, false
+	}
+	vals := make([]float64, 0, len(rs))
+	for _, r := range rs {
+		if r.DecodeMilliseconds > 0 {
+			vals = append(vals, float64(decodeTokens)/(r.DecodeMilliseconds/1000.0))
+		}
+	}
+	return filteredMedian(vals)
+}
+
+// filteredMedian computes the median after discarding non-finite/non-positive
+// samples and, when at least 5 samples remain, Tukey IQR outliers.
+func filteredMedian(raw []float64) (float64, bool) {
+	valid := make([]float64, 0, len(raw))
+	for _, v := range raw {
+		if !math.IsNaN(v) && !math.IsInf(v, 0) && v > 0 {
+			valid = append(valid, v)
+		}
+	}
+	if len(valid) == 0 {
+		return 0, false
+	}
+	sort.Float64s(valid)
+	filtered := valid
+	if len(valid) >= 5 {
+		q1 := valid[len(valid)/4]
+		q3 := valid[(3*len(valid))/4]
+		iqr := q3 - q1
+		lo := q1 - 1.5*iqr
+		hi := q3 + 1.5*iqr
+		inliers := make([]float64, 0, len(valid))
+		for _, v := range valid {
+			if v >= lo && v <= hi {
+				inliers = append(inliers, v)
+			}
+		}
+		if len(inliers) > 0 {
+			filtered = inliers
+		}
+	}
+	n := len(filtered)
+	if n%2 == 1 {
+		return filtered[n/2], true
+	}
+	return (filtered[n/2-1] + filtered[n/2]) / 2, true
 }

@@ -85,9 +85,9 @@ var (
 	rePerfArtifactPath      = regexp.MustCompile(`\b((?:experiments|docs/benchmarks)/[A-Za-z0-9_.\-/]+\.(?:json|md|jsonl|log|csv))\b`)
 	reNumericPerfMetric     = regexp.MustCompile(`(?i)\b\d+(?:\.\d+)?\s*(?:tok/s|gb/s|ms|×)\b`)
 	reHardcodedSurface      = regexp.MustCompile(`"((?:cmd|internal|pkg|tools|docs)/[A-Za-z0-9_.\-/]+\.[a-z0-9]+)"`)
-	reScoreDefault100       = regexp.MustCompile(`\b(?:score\s*:=\s*100(?:\.0)?|rate\s*:=\s*1\.0)\b`)
+	reScoreDefault100       = regexp.MustCompile(`\b(?:score\s*:=\s*100(?:\.0)?|rate\s*:=\s*1\.0|AffordanceRatio\s*[:=]\s*1\.0)\b`)
 	reVacuousDenomGuard     = regexp.MustCompile(`\b(?:if\s+denom\s*<\s*1\s*\{\s*denom\s*=\s*1|max1\()`)
-	reZeroReturn100         = regexp.MustCompile(`(?s)if\s+(?:!found|total\s*(?:==\s*0|<=\s*0|<\s*1)|denom\s*(?:==\s*0|<=\s*0|<\s*1)|folds\s*==\s*0|totalTools\s*==\s*0)\s*\{[^}]*\b100(?:\.0)?\b`)
+	reZeroReturn100         = regexp.MustCompile(`(?s)if\s+(?:!found|total\s*(?:==\s*0|<=\s*0|<\s*1)|denom\s*(?:==\s*0|<=\s*0|<\s*1)|folds\s*==\s*0|totalTools\s*==\s*0|[\w.]*TotalInterventions\s*<=\s*0|[\w.]*total\w*\s*<=\s*0)\s*\{[^}]*(?:\b100(?:\.0)?\b|AffordanceRatio\s*=\s*1\.0|Pass\s*=\s*true)`)
 	reFuncHeader            = regexp.MustCompile(`(?m)^func\s+(?:\([^)]*\)\s*)?(\w+)\s*\(`)
 	reDefaultDenyMention    = regexp.MustCompile(`(?i)\b(?:default[- ]den(?:y|ied)|deny[- ]by[- ]default)\b`)
 	reCloudSuperiorityClaim = regexp.MustCompile(`(?i)(?:\b(?:cloud[- ]only|hosted[- ]api|frontier[- ]cloud)\b.*\b(?:always superior|strictly better|beats local|outperforms local|impossible locally|cannot run locally)\b|\blocal(?:ly| inference| models?)?\b.*\b(?:cannot match|strictly inferior|never competitive)\b)`)
@@ -651,8 +651,8 @@ func kpiScorecardNonzeroCoverage(root string) scorecard.KPI {
 			}
 			if reScoreDefault100.MatchString(fn.body) {
 				hasGuard := strings.Contains(fn.body, "ZERO_SURFACE_EXAMINED") ||
-					strings.Contains(fn.body, "== 0") && (strings.Contains(fn.body, "Score: 0") || strings.Contains(fn.body, "score = 0") || strings.Contains(fn.body, "rate = 0") || strings.Contains(fn.body, "return scorecard.KPI"))
-				if (reVacuousDenomGuard.MatchString(fn.body) || strings.Contains(fn.body, "total > 0") || strings.Contains(fn.body, "total != 0") || strings.Contains(fn.body, "folds > 0") || strings.Contains(fn.body, "checked > 0")) && !hasGuard {
+					(strings.Contains(fn.body, "== 0") || strings.Contains(fn.body, "<= 0")) && (strings.Contains(fn.body, "Score: 0") || strings.Contains(fn.body, "score = 0") || strings.Contains(fn.body, "rate = 0") || strings.Contains(fn.body, "AffordanceRatio: 0") || strings.Contains(fn.body, "AffordanceRatio = 0") || strings.Contains(fn.body, "return scorecard.KPI"))
+				if (reVacuousDenomGuard.MatchString(fn.body) || strings.Contains(fn.body, "total > 0") || strings.Contains(fn.body, "total != 0") || strings.Contains(fn.body, "folds > 0") || strings.Contains(fn.body, "checked > 0") || strings.Contains(fn.body, "AffordanceRatio: 1.0") || strings.Contains(fn.body, "AffordanceRatio = 1.0")) && !hasGuard {
 					defects = append(defects, fmt.Sprintf("%s: func %s defaults score=100 without failing closed on zero denominator (0/0 vacuous green)", rel, fn.name))
 				}
 			}

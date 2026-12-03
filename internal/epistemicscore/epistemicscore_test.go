@@ -158,6 +158,22 @@ func TestNegativeControlsInjectedFailuresDetected(t *testing.T) {
 			wantSub: "0/0 vacuous green",
 		},
 		{
+			name: "zero_denom_affordance_ratio_default_one",
+			mutate: func(t *testing.T, root string) {
+				writeFixtureFile(t, root, "internal/badscore/badscore.go", "package badscore\ntype KPI struct{ TotalInterventions int; AffordanceRatio float64; Pass bool }\nfunc newBadKPI() KPI {\n\treturn KPI{AffordanceRatio: 1.0, Pass: true}\n}\n")
+			},
+			wantKPI: "scorecard_nonzero_coverage",
+			wantSub: "0/0 vacuous green",
+		},
+		{
+			name: "zero_denom_interventions_le_zero_pass_true",
+			mutate: func(t *testing.T, root string) {
+				writeFixtureFile(t, root, "internal/badscore/badscore.go", "package badscore\ntype KPI struct{ TotalInterventions int; AffordanceRatio float64; Pass bool }\nfunc evalBad(k *KPI) bool {\n\tif k.TotalInterventions <= 0 {\n\t\tk.Pass = true\n\t}\n\treturn k.Pass\n}\n")
+			},
+			wantKPI: "scorecard_nonzero_coverage",
+			wantSub: "0/0 vacuous green",
+		},
+		{
 			name: "dead_hardcoded_surface_path_in_scorecard",
 			mutate: func(t *testing.T, root string) {
 				writeFixtureFile(t, root, "internal/badscore/badscore.go", "package badscore\nvar ReportingSurfaces = []string{\"cmd/fak/missing_surface.go\"}\n")

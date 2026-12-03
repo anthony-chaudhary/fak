@@ -300,3 +300,62 @@ func TestValidateGatePolicyRejectsZeroOrNonFiniteQualityFloor(t *testing.T) {
 		}
 	}
 }
+
+func TestGatePrefillDecodeSplitAndFilteredMedian(t *testing.T) {
+	// 1. Filtered median catches a regression even when a single high outlier inflates meanTPS.
+	r := gateRequest(t)
+	r.LastAccepted.Repetitions = []Repetition{
+		{EndToEndMilliseconds: 100, TokensPerSecond: 100},
+		{EndToEndMilliseconds: 100, TokensPerSecond: 100},
+		{EndToEndMilliseconds: 100, TokensPerSecond: 100},
+	}
+	r.Candidate.Repetitions = []Repetition{
+		{EndToEndMilliseconds: 100, TokensPerSecond: 90},
+		{EndToEndMilliseconds: 100, TokensPerSecond: 90},
+		{EndToEndMilliseconds: 100, TokensPerSecond: 200}, // single high spike masks meanTPS drop (mean=126.7 > 100)
+	}
+	v, err := Gate(r)
+	if err != nil {
+		t.Fatalf("Gate filtered median failed: %v", err)
+	}
+	if v.Classification != GateRegression {
+		t.Fatalf("expected GateRegression from filtered median drop (100 -> 90), got %s (%+v)", v.Classification, v)
+	}
+	if v.AcceptedMedianTokensPerS != 100 || v.CandidateMedianTokensPerS != 90 {
+		t.Fatalf("unexpected medians: accepted=%g candidate=%g", v.AcceptedMedianTokensPerS, v.CandidateMedianTokensPerS)
+	}
+
+	// 2. Prefill/decode split catches a decode regression even when aggregate TokensPerSecond is flat.
+	split := gateRequest(t)
+	for i := range split.LastAccepted.Repetitions {
+		split.LastAccepted.Repetitions[i].TokensPerSecond = 100
+		split.LastAccepted.Repetitions[i].PrefillMilliseconds = 500
+		split.LastAccepted.Repetitions[i].DecodeMilliseconds = 1000
+	}
+	for i := range split.Candidate.Repetitions {
+		split.Candidate.Repetitions[i].TokensPerSecond = 100
+		split.Candidate.Repetitions[i].PrefillMilliseconds = 500
+		split.Candidate.Repetitions[i].DecodeMilliseconds = 1200 // decode slowed by >16%
+	}
+	v, err = Gate(split)
+	if err != nil {
+		t.Fatalf("Gate prefill/decode split failed: %v", err)
+	}
+	if v.Classification != GateRegression {
+		t.Fatalf("expected GateRegression from decode split regression, got %s (%+v)", v.Classification, v)
+	}
+	if v.AcceptedDecodeTokensPerS <= v.CandidateDecodeTokensPerS {
+		t.Fatalf("expected candidate decode TPS < accepted decode TPS, got accepted=%g candidate=%g", v.AcceptedDecodeTokensPerS, v.CandidateDecodeTokensPerS)
+	}
+
+	// 3. Passing prefill/decode split when both phases hold steady.
+	for i := range split.Candidate.Repetitions {
+		split.Candidate.Repetitions[i].DecodeMilliseconds = 1000
+	}
+	split.Policy.MinimumPrefillTokensPerSecond = 10
+	split.Policy.MinimumDecodeTokensPerSecond = 10
+	v, err = Gate(split)
+	if err != nil || v.Classification != GatePass {
+		t.Fatalf("expected GatePass when prefill/decode hold steady, got %s err=%v", v.Classification, err)
+	}
+}
