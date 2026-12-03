@@ -257,7 +257,7 @@ func (t *Tokenizer) spmIdentity(h interface{ Write([]byte) (int, error) }) {
 	}
 }
 
-func (t *Tokenizer) spmDecodeToken(id int) (decodedToken, error) {
+func (t *Tokenizer) spmDecodeToken(dst []byte, id int) (decodedToken, error) {
 	if id < 0 || id >= len(t.idToToken) {
 		return decodedToken{}, fmt.Errorf("tokenizer: SPM id %d out of range", id)
 	}
@@ -266,10 +266,10 @@ func (t *Tokenizer) spmDecodeToken(id int) (decodedToken, error) {
 	case spmUnknown, spmControl, spmUserDefined:
 		return decodedToken{special: piece, isSpecial: true}, nil
 	case spmNormal:
-		return decodedToken{bytes: []byte(strings.ReplaceAll(piece, string(metaspaceRune), " "))}, nil
+		return decodedToken{bytes: appendMetaspaceDecoded(dst, piece)}, nil
 	case spmByte:
 		b, _ := byteFallback(piece)
-		return decodedToken{bytes: []byte{b}}, nil
+		return decodedToken{bytes: append(dst, b)}, nil
 	default:
 		return decodedToken{}, fmt.Errorf("tokenizer: SPM id %d is not emittable", id)
 	}

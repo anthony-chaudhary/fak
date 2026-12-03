@@ -37,14 +37,14 @@ func (d *IncrementalDecoder) Push(id int) (string, error) {
 	if d == nil || d.tok == nil {
 		return "", fmt.Errorf("tokenizer: nil incremental decoder")
 	}
-	decoded, err := d.tok.decodeToken(id)
+	decoded, err := d.tok.decodeTokenInto(d.pending, id)
 	if err != nil {
 		return "", err
 	}
 	if decoded.isSpecial {
 		return d.flushAll() + decoded.special, nil
 	}
-	d.pending = append(d.pending, decoded.bytes...)
+	d.pending = decoded.bytes
 	return d.flushReady(), nil
 }
 
@@ -98,8 +98,12 @@ func readyUTF8PrefixLen(b []byte) int {
 }
 
 func (t *Tokenizer) decodeToken(id int) (decodedToken, error) {
+	return t.decodeTokenInto(nil, id)
+}
+
+func (t *Tokenizer) decodeTokenInto(dst []byte, id int) (decodedToken, error) {
 	if t.spm != nil {
-		return t.spmDecodeToken(id)
+		return t.spmDecodeToken(dst, id)
 	}
 	if id < 0 || id >= len(t.idToToken) {
 		return decodedToken{}, fmt.Errorf("tokenizer: id %d out of range", id)
@@ -113,11 +117,11 @@ func (t *Tokenizer) decodeToken(id int) (decodedToken, error) {
 	}
 	if t.metaspace {
 		if b, ok := byteFallback(piece); ok {
-			return decodedToken{bytes: []byte{b}}, nil
+			return decodedToken{bytes: append(dst, b)}, nil
 		}
-		return decodedToken{bytes: []byte(strings.ReplaceAll(piece, string(metaspaceRune), " "))}, nil
+		return decodedToken{bytes: appendMetaspaceDecoded(dst, piece)}, nil
 	}
-	out := make([]byte, 0, len(piece))
+	out := reserveDecodedBytes(dst, len(piece))
 	for _, r := range piece {
 		b, ok := byteLevelDecode[r]
 		if !ok {
@@ -126,4 +130,32 @@ func (t *Tokenizer) decodeToken(id int) (decodedToken, error) {
 		out = append(out, b)
 	}
 	return decodedToken{bytes: out}, nil
+}
+
+func appendMetaspaceDecoded(dst []byte, piece string) []byte {
+	const metaspaceText = string(metaspaceRune)
+	out := reserveDecodedBytes(dst, len(piece))
+	for {
+		i := strings.Index(piece, metaspaceText)
+		if i < 0 {
+			return append(out, piece...)
+		}
+		out = append(out, piece[:i]...)
+		out = append(out, ' ')
+		piece = piece[i+len(metaspaceText):]
+	}
+}
+
+func reserveDecodedBytes(dst []byte, n int) []byte {
+	if dst != nil && cap(dst)-len(dst) >= n {
+		return dst
+	}
+	needed := len(dst) + n
+	newCap := cap(dst) * 2
+	if newCap < needed {
+		newCap = needed
+	}
+	out := make([]byte, len(dst), newCap)
+	copy(out, dst)
+	return out
 }
