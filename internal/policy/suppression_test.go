@@ -91,3 +91,45 @@ func TestApplySuppressionsMultipleRulesPublicJSON(t *testing.T) {
 		t.Fatalf("multiple rules not honored: %+v", got)
 	}
 }
+
+func TestSuppressionReasonCodeReceipts(t *testing.T) {
+	got := ApplySuppressions(
+		[]string{"secret"},
+		[]Finding{{Rule: "secret", Scope: "src/a.go"}},
+		[]Suppression{
+			{Rule: "secret", Scope: "src/a.go", Reason: "benign fixture"},
+			{Rule: "secret", Scope: "src/missing.go", Reason: "stale"},
+			{Rule: "unknown", Scope: "src/a.go", Reason: "typo"},
+			{Rule: "secret", Scope: "src/a.go"},
+			{Rule: "", Scope: "src/a.go", Reason: "malformed"},
+		},
+	)
+	wantCodes := []string{
+		SuppressionCodeApplied,
+		SuppressionCodeStale,
+		string(SuppressionUnknownRule),
+		string(SuppressionMissingReason),
+		string(SuppressionMalformed),
+	}
+	if len(got.Suppressions) != len(wantCodes) {
+		t.Fatalf("got %d suppression records, want %d", len(got.Suppressions), len(wantCodes))
+	}
+	for i, want := range wantCodes {
+		if got.Suppressions[i].ReasonCode != want {
+			t.Errorf("record[%d].ReasonCode = %q, want %q", i, got.Suppressions[i].ReasonCode, want)
+		}
+	}
+	text := got.Text()
+	for _, want := range wantCodes {
+		if !strings.Contains(text, "reason_code="+want) {
+			t.Errorf("Text() missing reason_code=%s in:\n%s", want, text)
+		}
+	}
+	raw, err := got.JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"reason_code": "`+SuppressionCodeApplied+`"`) {
+		t.Errorf("JSON() missing structured reason_code:\n%s", string(raw))
+	}
+}

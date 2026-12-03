@@ -14,6 +14,10 @@ const (
 	SuppressionUnknownRule   SuppressionRefusal = "UNKNOWN_RULE"
 	SuppressionMissingReason SuppressionRefusal = "MISSING_REASON"
 	SuppressionMalformed     SuppressionRefusal = "MALFORMED_SUPPRESSION"
+
+	// Structured ReasonCode receipt values for every policy suppression event.
+	SuppressionCodeApplied = "SUPPRESSION_APPLIED"
+	SuppressionCodeStale   = "SUPPRESSION_STALE"
 )
 
 // Finding identifies one policy finding at an exact, caller-defined scope.
@@ -32,9 +36,10 @@ type Suppression struct {
 // SuppressionRecord preserves every requested exception, including invalid and stale ones.
 type SuppressionRecord struct {
 	Suppression
-	Status  string             `json:"status"` // used, unused, or refused
-	Used    bool               `json:"used"`
-	Refusal SuppressionRefusal `json:"refusal,omitempty"`
+	Status     string             `json:"status"` // used, unused, or refused
+	Used       bool               `json:"used"`
+	Refusal    SuppressionRefusal `json:"refusal,omitempty"`
+	ReasonCode string             `json:"reason_code,omitempty"`
 }
 
 // SuppressionResult is the stable machine-readable suppression receipt.
@@ -57,19 +62,19 @@ func ApplySuppressions(inventory []string, findings []Finding, requested []Suppr
 	result := SuppressionResult{Schema: "fak-policy-suppressions/1", Findings: append([]Finding(nil), findings...)}
 	suppressed := make([]bool, len(findings))
 	for _, s := range requested {
-		rec := SuppressionRecord{Suppression: s, Status: "unused"}
+		rec := SuppressionRecord{Suppression: s, Status: "unused", ReasonCode: SuppressionCodeStale}
 		switch {
 		case strings.TrimSpace(s.Rule) == "" || strings.TrimSpace(s.Scope) == "":
-			rec.Status, rec.Refusal = "refused", SuppressionMalformed
+			rec.Status, rec.Refusal, rec.ReasonCode = "refused", SuppressionMalformed, string(SuppressionMalformed)
 		case strings.TrimSpace(s.Reason) == "":
-			rec.Status, rec.Refusal = "refused", SuppressionMissingReason
+			rec.Status, rec.Refusal, rec.ReasonCode = "refused", SuppressionMissingReason, string(SuppressionMissingReason)
 		default:
 			if _, ok := known[s.Rule]; !ok {
-				rec.Status, rec.Refusal = "refused", SuppressionUnknownRule
+				rec.Status, rec.Refusal, rec.ReasonCode = "refused", SuppressionUnknownRule, string(SuppressionUnknownRule)
 			} else {
 				for i, f := range findings {
 					if !suppressed[i] && f.Rule == s.Rule && f.Scope == s.Scope {
-						suppressed[i], rec.Used, rec.Status = true, true, "used"
+						suppressed[i], rec.Used, rec.Status, rec.ReasonCode = true, true, "used", SuppressionCodeApplied
 					}
 				}
 			}
@@ -94,6 +99,9 @@ func (r SuppressionResult) Text() string {
 		line := fmt.Sprintf("%s rule=%s scope=%s reason=%q", strings.ToUpper(s.Status), s.Rule, s.Scope, s.Reason)
 		if s.Refusal != "" {
 			line += " refusal=" + string(s.Refusal)
+		}
+		if s.ReasonCode != "" {
+			line += " reason_code=" + s.ReasonCode
 		}
 		lines = append(lines, line)
 	}
