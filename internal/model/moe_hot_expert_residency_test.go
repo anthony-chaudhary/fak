@@ -408,3 +408,50 @@ func TestMoEExpertHeatHistogramBridge(t *testing.T) {
 		t.Fatalf("pinned from histogram = %+v", out.Pinned)
 	}
 }
+
+func TestMoEFaultedIQWeightsExposeRingStaging(t *testing.T) {
+	const (
+		hidden   = 256
+		ff       = 256
+		nExperts = 2
+	)
+	rng := rand.New(rand.NewSource(42))
+	for _, tc := range []struct {
+		name      string
+		quant     ExpertCheckpointQuant
+		iqFmt     hostiq.Format
+		wantDtype compute.Dtype
+	}{
+		{"IQ2_XXS", ExpertCheckpointIQ2XXS, hostiq.IQ2XXS, compute.IQ2_XXS},
+		{"IQ2_XS", ExpertCheckpointIQ2XS, hostiq.IQ2XS, compute.IQ2_XS},
+		{"IQ1_M", ExpertCheckpointIQ1M, hostiq.IQ1M, compute.IQ1_M},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var slab []byte
+			for e := 0; e < nExperts; e++ {
+				slab = append(slab, hostiqRandMatrix(rng, tc.iqFmt, ff, hidden).Raw...)
+			}
+			tier := NewExpertCheckpointTier(0)
+			err := tier.AddShard(bytes.NewReader(slab), int64(len(slab)), []FusedExpertTensor{{
+				Name: "blk.0.ffn_gate_exps.weight", Layer: 0, Proj: "gate_proj", Arch: "qwen3_moe",
+				Quant: tc.quant, Experts: nExperts, Rows: ff, Cols: hidden,
+			}})
+			if err != nil {
+				t.Fatalf("AddShard: %v", err)
+			}
+			w, err := tier.fault("model.layers.0.mlp.experts.0.gate_proj.weight")
+			if err != nil {
+				t.Fatalf("fault: %v", err)
+			}
+			key, mk, dt, size, ok := w.ringStaging()
+			if !ok || dt != tc.wantDtype || size != int64(len(slab)/nExperts) || mk == nil || !strings.HasPrefix(key, "kquant-raw:") {
+				t.Fatalf("ringStaging() = (key=%q, mk=%v, dt=%v, size=%d, ok=%v), want dt=%v size=%d ok=true",
+					key, mk != nil, dt, size, ok, tc.wantDtype, len(slab)/nExperts)
+			}
+			tensor := mk()
+			if tensor.Dtype != tc.wantDtype {
+				t.Fatalf("staged tensor dtype = %v, want %v", tensor.Dtype, tc.wantDtype)
+			}
+		})
+	}
+}

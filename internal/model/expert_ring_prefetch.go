@@ -106,10 +106,12 @@ func (w expertWeight) ringStaging() (key string, mk func() compute.Tensor, dt co
 		if qt.lazy != nil {
 			return "", nil, 0, 0, false
 		}
-		if desc, ok := LookupQuantDescriptor(qt.kind); ok && desc.SupportsHAL() {
-			return w.halKey(), func() compute.Tensor {
-				return desc.NewHostTensor(qt.out, qt.in, qt.raw)
-			}, desc.Dtype(), kQuantResidentBytes(qt), true
+		if dt, ok := w.deviceDtype(); ok {
+			if desc, ok := LookupQuantDescriptor(qt.kind); ok {
+				return w.halKey(), func() compute.Tensor {
+					return desc.NewHostTensor(qt.out, qt.in, qt.raw)
+				}, dt, kQuantResidentBytes(qt), true
+			}
 		}
 	}
 	return "", nil, 0, 0, false
