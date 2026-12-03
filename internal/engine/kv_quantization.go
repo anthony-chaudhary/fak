@@ -9,11 +9,26 @@ import (
 type KVPrecision string
 
 const (
-	KVPrecisionFP16 KVPrecision = "fp16"
-	KVPrecisionINT8 KVPrecision = "int8"
-	KVPrecisionFP8  KVPrecision = "fp8"
-	KVPrecisionINT4 KVPrecision = "int4"
+	KVPrecisionFP16  KVPrecision = "fp16"
+	KVPrecisionINT8  KVPrecision = "int8"
+	KVPrecisionFP8   KVPrecision = "fp8"
+	KVPrecisionINT4  KVPrecision = "int4"
+	KVPrecisionNVFP4 KVPrecision = "nvfp4"
+
+	// DefaultNVFP4ContextThreshold is the context length (tokens) at or above which
+	// block-16 NVFP4 KV compression is enabled by default to double+ KV residency.
+	DefaultNVFP4ContextThreshold = 8192
 )
+
+// DefaultKVPrecisionForContext returns the default KV storage precision for a
+// given context length. Contexts >= 8K tokens default to block-16 NVFP4; shorter
+// contexts default to FP16.
+func DefaultKVPrecisionForContext(contextTokens int) KVPrecision {
+	if contextTokens >= DefaultNVFP4ContextThreshold {
+		return KVPrecisionNVFP4
+	}
+	return KVPrecisionFP16
+}
 
 // KVQuantizationState is the controller-visible state for one resident span.
 // EstimatedError is a normalized, backend-measured quality-loss estimate. A span
@@ -70,7 +85,7 @@ func ChooseKVQuantization(now time.Time, pressure float64, state KVQuantizationS
 		d.Reason = "ineligible"
 		return d
 	}
-	if state.Precision != KVPrecisionFP16 && state.Precision != KVPrecisionINT8 && state.Precision != KVPrecisionFP8 {
+	if state.Precision != KVPrecisionFP16 && state.Precision != KVPrecisionINT8 && state.Precision != KVPrecisionFP8 && state.Precision != KVPrecisionNVFP4 {
 		d.Reason = "unknown-precision"
 		return d
 	}
@@ -97,6 +112,8 @@ func ChooseKVQuantization(now time.Time, pressure float64, state KVQuantizationS
 	}
 	if pressure <= p.PromotePressure {
 		switch state.Precision {
+		case KVPrecisionNVFP4:
+			d.To = KVPrecisionFP8
 		case KVPrecisionFP8:
 			d.To = KVPrecisionINT8
 		case KVPrecisionINT8:
@@ -126,6 +143,9 @@ func KVQuantizedBytes(fp16Bytes int64, precision KVPrecision) (int64, error) {
 		return (fp16Bytes + 1) / 2, nil
 	case KVPrecisionINT4:
 		return (fp16Bytes + 3) / 4, nil
+	case KVPrecisionNVFP4:
+		// Block-16 NVFP4 stores 8 code bytes + 1 E4M3FN scale byte per 16 elements (32 FP16 bytes).
+		return (fp16Bytes*9 + 31) / 32, nil
 	default:
 		return 0, fmt.Errorf("unknown KV precision %q", precision)
 	}

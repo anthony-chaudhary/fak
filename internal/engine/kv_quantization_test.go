@@ -2,8 +2,11 @@ package engine
 
 import (
 	"fmt"
+	"math"
 	"testing"
 	"time"
+
+	"github.com/anthony-chaudhary/fak/internal/kvcache"
 )
 
 func TestKVQuantizationPressureLadderBeforeEviction(t *testing.T) {
@@ -201,5 +204,65 @@ func TestAuxiliaryIndexKPrecisionIndependenceWitness(t *testing.T) {
 	}
 	if total4 != 2304 {
 		t.Fatalf("INT8/INT4 total = %d, want 2304", total4)
+	}
+}
+
+func TestNVFP4DefaultForLongContextAndResidency(t *testing.T) {
+	if got := DefaultKVPrecisionForContext(4096); got != KVPrecisionFP16 {
+		t.Fatalf("DefaultKVPrecisionForContext(4096) = %q, want %q", got, KVPrecisionFP16)
+	}
+	if got := DefaultKVPrecisionForContext(DefaultNVFP4ContextThreshold); got != KVPrecisionNVFP4 {
+		t.Fatalf("DefaultKVPrecisionForContext(8192) = %q, want %q", got, KVPrecisionNVFP4)
+	}
+	if got := DefaultKVPrecisionForContext(32768); got != KVPrecisionNVFP4 {
+		t.Fatalf("DefaultKVPrecisionForContext(32768) = %q, want %q", got, KVPrecisionNVFP4)
+	}
+
+	const fp16Bytes int64 = 65536
+	nvfp4Bytes, err := KVQuantizedBytes(fp16Bytes, KVPrecisionNVFP4)
+	if err != nil {
+		t.Fatalf("KVQuantizedBytes(nvfp4): %v", err)
+	}
+	if nvfp4Bytes*2 > fp16Bytes {
+		t.Fatalf("NVFP4 bytes = %d, want <= %d (>=2x residency capacity)", nvfp4Bytes, fp16Bytes/2)
+	}
+
+	// Verify block-16 NVFP4 codec round-trip cosine fidelity matches internal/kvcache (>= 0.985).
+	const kvHeads, headDim, tokens = 4, 64, 8
+	src := make([]float32, tokens*kvHeads*headDim)
+	for i := range src {
+		src[i] = float32(math.Sin(float64(i)*0.17) * 3.0)
+	}
+	codes, scales, overflow, err := kvcache.QuantizeBlock16NVFP4(src, kvHeads, headDim, tokens)
+	if err != nil || overflow {
+		t.Fatalf("QuantizeBlock16NVFP4 err=%v overflow=%v", err, overflow)
+	}
+	decoded, err := kvcache.DequantizeBlock16NVFP4(codes, scales, kvHeads, headDim, tokens)
+	if err != nil {
+		t.Fatalf("DequantizeBlock16NVFP4: %v", err)
+	}
+	var dot, normA, normB float64
+	for i := range src {
+		a, b := float64(src[i]), float64(decoded[i])
+		dot += a * b
+		normA += a * a
+		normB += b * b
+	}
+	cos := dot / (math.Sqrt(normA) * math.Sqrt(normB))
+	if cos < 0.985 {
+		t.Fatalf("NVFP4 cosine similarity = %.6f, want >= 0.985", cos)
+	}
+
+	// Verify ChooseKVQuantization handles KVPrecisionNVFP4 cleanly.
+	now := time.Unix(2000, 0)
+	policy := KVQuantizationThresholds{DemotePressure: 0.90, PromotePressure: 0.65, AccuracyBudget: 0.02}
+	state := KVQuantizationState{Precision: KVPrecisionNVFP4, Eligible: true, EstimatedError: 0.002}
+	demote := ChooseKVQuantization(now, 0.95, state, policy)
+	if demote.Change || demote.Reason != "lowest-precision" {
+		t.Fatalf("demote from NVFP4 = %+v, want no-op lowest-precision", demote)
+	}
+	promote := ChooseKVQuantization(now, 0.50, state, policy)
+	if !promote.Change || promote.To != KVPrecisionFP8 || promote.Reason != "pressure-cleared-promote" {
+		t.Fatalf("promote from NVFP4 = %+v, want FP8", promote)
 	}
 }
