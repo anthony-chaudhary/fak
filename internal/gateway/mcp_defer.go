@@ -317,7 +317,10 @@ func (s *Server) curatedCeilingToolDescriptors(full []map[string]any, ceiling in
 // (a schema the model cannot re-find is an invisible capability). An empty query
 // returns every exposed tool name in the registry's own order.
 func (s *Server) rankToolNamesByIntent(query string) []string {
-	full := s.exposedToolDescriptors()
+	return rankToolNamesByIntentFromDescriptors(s.exposedToolDescriptors(), query)
+}
+
+func rankToolNamesByIntentFromDescriptors(full []map[string]any, query string) []string {
 	names := make([]string, 0, len(full))
 	known := make(map[string]bool, len(full))
 	for _, td := range full {
