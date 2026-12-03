@@ -2,6 +2,8 @@ package trajectory
 
 import (
 	"sort"
+	"strconv"
+	"strings"
 )
 
 // canonicalAuditTranscripts merges exact source transcript identities for aggregate
@@ -151,4 +153,153 @@ func appendUniqueStrings(dst []string, values ...string) []string {
 	}
 	sort.Strings(dst)
 	return dst
+}
+
+// CanonicalTurnsFromAuditResult unifies an AuditResult's raw transcript rows into
+// canonical Turn records across Claude, Codex, Antigravity, and OpenCode.
+func CanonicalTurnsFromAuditResult(res AuditResult) ([]Turn, []AuditRefusalRow) {
+	return CanonicalTurnsFromAuditRows(res.Transcripts)
+}
+
+// CanonicalTurnsFromAuditRows merges transcript fragments across Claude, Codex,
+// Antigravity, and OpenCode and projects every session and tool-call aggregate into
+// the canonical Turn schema with 100% label parity and zero dropped tool-call events.
+func CanonicalTurnsFromAuditRows(raw []AuditTranscriptRow) ([]Turn, []AuditRefusalRow) {
+	canonical, refusals := canonicalAuditTranscripts(raw)
+	turns := make([]Turn, 0, len(canonical))
+	for _, row := range canonical {
+		traceID := row.Source + ":" + row.TranscriptID
+		baseLabels := canonicalTurnBaseLabels(row)
+		seq := 1
+		toolCallsCovered := 0
+
+		toolRows := make([]AuditToolResultRow, len(row.ToolResults))
+		copy(toolRows, row.ToolResults)
+		sort.Slice(toolRows, func(i, j int) bool {
+			return toolRows[i].Name < toolRows[j].Name
+		})
+
+		for _, tr := range toolRows {
+			labels := cloneStringMap(baseLabels)
+			labels["tool_results"] = strconv.Itoa(tr.Results)
+			labels["tool_success"] = strconv.Itoa(tr.Success)
+			labels["tool_errors_count"] = strconv.Itoa(tr.Errors)
+			labels["tool_unmatched"] = strconv.Itoa(tr.Unmatched)
+			verdict := "ALLOW"
+			reason := ""
+			if tr.Errors > 0 && tr.Success == 0 {
+				verdict = "DENY"
+				reason = "tool_error"
+			} else if tr.Errors > 0 {
+				reason = "partial_tool_error"
+			}
+			turn := Turn{
+				TraceID:       traceID,
+				Seq:           seq,
+				Tool:          tr.Name,
+				Verdict:       verdict,
+				Reason:        reason,
+				Bytes:         tr.Bytes,
+				CacheHit:      row.Tokens.CacheReadTokens > 0,
+				TokenEstimate: int(row.Tokens.accountedTotal()),
+				Labels:        labels,
+			}
+			if seq > 1 {
+				turn.TokenEstimate = 0
+			}
+			turns = append(turns, turn)
+			toolCallsCovered += tr.Results
+			seq++
+		}
+
+		// Preserve any tool calls not represented in ToolResults so zero tool-call events are dropped.
+		if rem := row.ToolCalls - toolCallsCovered; rem > 0 {
+			labels := cloneStringMap(baseLabels)
+			labels["tool_results"] = strconv.Itoa(rem)
+			labels["tool_success"] = strconv.Itoa(maxInt(0, rem-row.ToolErrors))
+			labels["tool_errors_count"] = strconv.Itoa(minInt(rem, row.ToolErrors))
+			labels["tool_unmatched"] = "0"
+			verdict := "ALLOW"
+			reason := ""
+			if row.ToolErrors > 0 && row.ToolErrors >= rem {
+				verdict = "DENY"
+				reason = "tool_error"
+			}
+			turn := Turn{
+				TraceID:  traceID,
+				Seq:      seq,
+				Tool:     "unattributed_tool_calls",
+				Verdict:  verdict,
+				Reason:   reason,
+				CacheHit: row.Tokens.CacheReadTokens > 0,
+				Labels:   labels,
+			}
+			if seq == 1 {
+				turn.TokenEstimate = int(row.Tokens.accountedTotal())
+			}
+			turns = append(turns, turn)
+			seq++
+		}
+
+		// Session with zero tool calls still emits one canonical Turn so session metadata is preserved.
+		if seq == 1 {
+			labels := cloneStringMap(baseLabels)
+			labels["tool_results"] = "0"
+			labels["tool_success"] = "0"
+			labels["tool_errors_count"] = "0"
+			labels["tool_unmatched"] = "0"
+			turns = append(turns, Turn{
+				TraceID:       traceID,
+				Seq:           1,
+				Tool:          "session",
+				Verdict:       "WITNESS",
+				TokenEstimate: int(row.Tokens.accountedTotal()),
+				CacheHit:      row.Tokens.CacheReadTokens > 0,
+				Labels:        labels,
+			})
+		}
+	}
+	return turns, refusals
+}
+
+func canonicalTurnBaseLabels(row AuditTranscriptRow) map[string]string {
+	models := append([]string(nil), row.Models...)
+	sort.Strings(models)
+	return map[string]string{
+		"source":              row.Source,
+		"transcript_id":       row.TranscriptID,
+		"source_path":         row.SourcePath,
+		"models":              strings.Join(models, ","),
+		"input_tokens":        strconv.FormatInt(row.Tokens.InputTokens, 10),
+		"output_tokens":       strconv.FormatInt(row.Tokens.OutputTokens, 10),
+		"cache_create_tokens": strconv.FormatInt(row.Tokens.CacheCreateTokens, 10),
+		"cache_read_tokens":   strconv.FormatInt(row.Tokens.CacheReadTokens, 10),
+		"tool_calls":          strconv.Itoa(row.ToolCalls),
+		"tool_errors":         strconv.Itoa(row.ToolErrors),
+		"repeated_failures":   strconv.Itoa(row.RepeatedFailures),
+		"mutation_churn":      strconv.Itoa(row.MutationChurn),
+		"degenerate_cycles":   strconv.Itoa(row.DegenerateCycles),
+	}
+}
+
+func cloneStringMap(src map[string]string) map[string]string {
+	dst := make(map[string]string, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }

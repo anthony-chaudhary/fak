@@ -81,3 +81,55 @@ func TestCanonicalAuditTranscriptsMergesToolResultRows(t *testing.T) {
 		t.Fatalf("raw rows mutated: %+v", raw)
 	}
 }
+
+func TestAuditCanonicalUnifiesAllSourcesIntoTurnSchema(t *testing.T) {
+	sources := []string{AuditSourceClaude, AuditSourceCodex, AuditSourceAntigravity, AuditSourceOpencode}
+	var raw []AuditTranscriptRow
+	for _, src := range sources {
+		raw = append(raw, AuditTranscriptRow{
+			Source:       src,
+			TranscriptID: "sess-1",
+			SourcePath:   src + "/sess-1.jsonl",
+			Models:       []string{"qwen3.8"},
+			Tokens:       AuditTokens{InputTokens: 100, OutputTokens: 50, CacheReadTokens: 20},
+			ToolCalls:    3,
+			ToolErrors:   1,
+			ToolResults: []AuditToolResultRow{
+				{Name: "read_file", Bytes: 120, Results: 2, Success: 2},
+			},
+		})
+	}
+
+	turns, refusals := CanonicalTurnsFromAuditRows(raw)
+	if len(refusals) != 0 {
+		t.Fatalf("unexpected refusals: %+v", refusals)
+	}
+	if len(turns) != 8 {
+		t.Fatalf("turns = %d, want 8 (2 per source: attributed + remainder)", len(turns))
+	}
+
+	requiredKeys := []string{
+		"source", "transcript_id", "source_path", "models",
+		"input_tokens", "output_tokens", "cache_create_tokens", "cache_read_tokens",
+		"tool_calls", "tool_errors", "repeated_failures", "mutation_churn", "degenerate_cycles",
+		"tool_results", "tool_success", "tool_errors_count", "tool_unmatched",
+	}
+
+	seenSources := map[string]int{}
+	for _, turn := range turns {
+		seenSources[turn.Labels["source"]]++
+		for _, k := range requiredKeys {
+			if _, ok := turn.Labels[k]; !ok {
+				t.Fatalf("source %q turn missing canonical label %q", turn.Labels["source"], k)
+			}
+		}
+		if !turn.CacheHit {
+			t.Fatalf("source %q turn CacheHit = false, want true", turn.Labels["source"])
+		}
+	}
+	for _, src := range sources {
+		if seenSources[src] != 2 {
+			t.Fatalf("source %q turn count = %d, want 2", src, seenSources[src])
+		}
+	}
+}
