@@ -96,3 +96,43 @@ func TestProjectStructuredResponseSupportsEscapedPointers(t *testing.T) {
 		t.Fatalf("result = %#v payload=%s", got.Receipt, got.Payload)
 	}
 }
+
+func TestStructuredProjectionOversizedTokenReduction(t *testing.T) {
+	small := []byte(`{"data":{"complete":true,"issues":[{"id":1,"url":"https://example/1","title":"ok"}]}}`)
+	limits := []ResponseLimit{
+		{Dimension: ResponseTokensEstimated, Maximum: 64},
+	}
+	resSmall, acctSmall, err := ApplyStructuredProjectionEnvelope(small, 1, limits, projectionContract(5))
+	if err != nil {
+		t.Fatalf("small ApplyStructuredProjectionEnvelope: %v", err)
+	}
+	if acctSmall.Disposition != ResponsePass || resSmall.Receipt.Disposition != ResponsePass {
+		t.Fatalf("expected small payload to pass, got acct=%#v receipt=%#v", acctSmall, resSmall.Receipt)
+	}
+	if string(resSmall.Payload) != string(small) {
+		t.Fatalf("small payload modified")
+	}
+
+	noise := strings.Repeat("verbose_stack_trace_and_raw_diff_noise_", 20)
+	oversized := []byte(`{"data":{"complete":true,"issues":[` +
+		`{"id":1,"url":"https://example/1","title":"first","body":"` + noise + `"},` +
+		`{"id":2,"url":"https://example/2","title":"second","body":"` + noise + `"},` +
+		`{"id":3,"url":"https://example/3","title":"third","body":"` + noise + `"},` +
+		`{"id":4,"url":"https://example/4","title":"fourth","body":"` + noise + `"}` +
+		`]},"debug":"` + noise + `"}`)
+
+	resBig, acctBig, err := ApplyStructuredProjectionEnvelope(oversized, 4, limits, projectionContract(2))
+	if err != nil {
+		t.Fatalf("oversized ApplyStructuredProjectionEnvelope: %v", err)
+	}
+	if acctBig.Disposition != ResponseBranch || resBig.Receipt.Disposition != ResponseProject {
+		t.Fatalf("expected branch->project, got acct=%#v receipt=%#v", acctBig, resBig.Receipt)
+	}
+	origTok := estimateResponseTokens(resBig.Receipt.OriginalBytes)
+	projTok := estimateResponseTokens(resBig.Receipt.ProjectedBytes)
+	reduction := 1.0 - float64(projTok)/float64(origTok)
+	t.Logf("oversized tokens: orig=%d proj=%d reduction=%.1f%%", origTok, projTok, reduction*100)
+	if reduction < 0.40 {
+		t.Fatalf("replay token reduction %.1f%% < 40%% (orig=%d, proj=%d)", reduction*100, origTok, projTok)
+	}
+}

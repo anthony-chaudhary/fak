@@ -149,6 +149,31 @@ func ProjectStructuredResponse(payload []byte, contract StructuredProjectionCont
 	}
 }
 
+// ApplyStructuredProjectionEnvelope evaluates limits via AccountResponse and,
+// when the output exceeds any declared envelope, applies ProjectStructuredResponse
+// to cap replay token bloat while preserving required identifiers and citations.
+func ApplyStructuredProjectionEnvelope(payload []byte, actualItems int64, limits []ResponseLimit, contract StructuredProjectionContract) (StructuredProjectionResult, ResponseAccounting, error) {
+	acct, err := AccountResponse(payload, actualItems, limits)
+	if err != nil {
+		return StructuredProjectionResult{}, ResponseAccounting{}, err
+	}
+	if acct.Disposition == ResponsePass {
+		return StructuredProjectionResult{
+			Payload: append(json.RawMessage(nil), payload...),
+			Receipt: StructuredProjectionReceipt{
+				Disposition:    ResponsePass,
+				Reason:         "within_envelope",
+				OriginalItems:  actualItems,
+				ProjectedItems: actualItems,
+				OriginalBytes:  int64(len(payload)),
+				ProjectedBytes: int64(len(payload)),
+			},
+		}, acct, nil
+	}
+	res := ProjectStructuredResponse(payload, contract)
+	return res, acct, nil
+}
+
 func validateProjectionContract(contract StructuredProjectionContract) string {
 	if contract.MaximumItems < 0 || contract.ItemsPointer == "" || contract.CompletenessPointer == "" || len(contract.FieldPointers) == 0 {
 		return "invalid_contract"
