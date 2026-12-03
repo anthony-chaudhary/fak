@@ -109,10 +109,6 @@ func TestNewProxyPlannerPropagatesStreamProgressTimeout(t *testing.T) {
 // StreamProgressTimeout resolves to a zero window, and newStallReader arms no progress timer
 // for a zero window.)
 func TestStreamProgressTimeoutFromConfigReachesTheStallReader(t *testing.T) {
-	// Lower the IDLE (inter-byte) deadline: newStallReader raises a progress window shorter
-	// than the idle window up to it, so with the 60s default idle window a 6s progress window
-	// would silently become 60s and this test would measure nothing.
-	t.Setenv("FAK_STREAM_STALL_TIMEOUT_S", "5")
 	const armedWindow = 6 * time.Second
 
 	type result struct {
@@ -130,6 +126,10 @@ func TestStreamProgressTimeoutFromConfigReachesTheStallReader(t *testing.T) {
 			out <- result{err: err}
 			return
 		}
+		// Lower the IDLE (inter-byte) deadline: newStallReader raises a progress window shorter
+		// than the idle window up to it, so with the 60s default idle window a 6s progress window
+		// would silently become 60s and this test would measure nothing.
+		p.StreamStallTimeout = 5 * time.Second
 		start := time.Now()
 		comp, cerr := p.CompleteStream(context.Background(), func(string) error { return nil },
 			[]agent.Message{{Role: agent.RoleUser, Content: "hi"}}, nil)

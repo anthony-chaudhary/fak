@@ -18,12 +18,15 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/anthony-chaudhary/fak/internal/agent"
 )
 
 // anthropicDeathUpstream is the minutes-long-stream fixture from #10672, compressed: it
 // opens a healthy Anthropic Messages SSE turn, relays two text deltas ("tok1 ", "tok2 "),
 // closes the content block, and then goes SILENT forever — the stall that kills the turn
-// after N tokens of delivered output. The stall reader (FAK_STREAM_STALL_TIMEOUT_S) is
+// after N tokens of delivered output. The stall reader (HTTPPlanner.StreamStallTimeout) is
 // what turns the silence into the terminal failure.
 func anthropicDeathUpstream(t *testing.T) *httptest.Server {
 	t.Helper()
@@ -91,7 +94,6 @@ func TestAnthropicPassthroughMidStreamDeathPersistsCheckpoint(t *testing.T) {
 	ckDir, incDir := t.TempDir(), t.TempDir()
 	t.Setenv("FAK_STREAM_CHECKPOINT_DIR", ckDir)
 	t.Setenv("FAK_STREAM_INCIDENT_DIR", incDir)
-	t.Setenv("FAK_STREAM_STALL_TIMEOUT_S", "5")
 
 	upstream := anthropicDeathUpstream(t)
 
@@ -103,6 +105,9 @@ func TestAnthropicPassthroughMidStreamDeathPersistsCheckpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(srv.Close)
+	walkHTTPPlanners(srv.planner, func(hp *agent.HTTPPlanner) {
+		hp.StreamStallTimeout = 5 * time.Second
+	})
 	const traceID = "stream-checkpoint-witness"
 	srv.SetDefaultTraceID(traceID)
 	ts := httptest.NewServer(srv.Handler())
