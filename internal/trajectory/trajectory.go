@@ -285,6 +285,173 @@ func (r *Recorder) Index() *simhash.Index {
 	return ix
 }
 
+// SimhashIndex builds a 64-bit multi-band simhash bucket index over the recorded
+// turns' queries, keyed by "trace:seq", for sub-millisecond near-duplicate lookup.
+func (r *Recorder) SimhashIndex() *SimhashBucketIndex {
+	ix := NewSimhashBucketIndex()
+	for _, t := range r.Turns() {
+		if t.Query == "" {
+			continue
+		}
+		ix.Add(turnKey(t), t.Query)
+	}
+	return ix
+}
+
+// SimhashMatch is one candidate returned by SimhashBucketIndex.Query.
+type SimhashMatch struct {
+	ID       string `json:"id"`
+	Query    string `json:"query"`
+	Hash     uint64 `json:"hash"`
+	Distance int    `json:"distance"`
+}
+
+type simhashEntry struct {
+	id    string
+	query string
+	hash  uint64
+}
+
+// SimhashBucketIndex indexes 64-bit simhash fingerprints across 8 8-bit bands so
+// any pair within Hamming distance <= 7 is guaranteed to collide in at least one
+// band, avoiding full linear scans on large trajectory corpora.
+type SimhashBucketIndex struct {
+	entries []simhashEntry
+	byID    map[string]int
+	bands   [8][256][]int
+}
+
+// NewSimhashBucketIndex returns an empty 64-bit simhash bucket index.
+func NewSimhashBucketIndex() *SimhashBucketIndex {
+	return &SimhashBucketIndex{
+		byID: make(map[string]int),
+	}
+}
+
+// Len returns the number of indexed turns.
+func (ix *SimhashBucketIndex) Len() int { return len(ix.entries) }
+
+// Add computes the 64-bit simhash of query and indexes it under id.
+func (ix *SimhashBucketIndex) Add(id, query string) {
+	h := Simhash64(query)
+	if idx, exists := ix.byID[id]; exists {
+		old := ix.entries[idx].hash
+		ix.entries[idx] = simhashEntry{id: id, query: query, hash: h}
+		if old != h {
+			for band := 0; band < 8; band++ {
+				bucket := uint8(h >> (band * 8))
+				ix.bands[band][bucket] = append(ix.bands[band][bucket], idx)
+			}
+		}
+		return
+	}
+	idx := len(ix.entries)
+	ix.entries = append(ix.entries, simhashEntry{id: id, query: query, hash: h})
+	ix.byID[id] = idx
+	for band := 0; band < 8; band++ {
+		bucket := uint8(h >> (band * 8))
+		ix.bands[band][bucket] = append(ix.bands[band][bucket], idx)
+	}
+}
+
+// Query returns all indexed entries within maxHamming bit distance of query,
+// ordered by ascending Hamming distance then ID.
+func (ix *SimhashBucketIndex) Query(query string, maxHamming int) []SimhashMatch {
+	if maxHamming < 0 {
+		maxHamming = 0
+	}
+	qh := Simhash64(query)
+	seen := make([]uint64, (len(ix.entries)+63)/64)
+	var out []SimhashMatch
+	checkBucket := func(band int, bucket uint8) {
+		for _, idx := range ix.bands[band][bucket] {
+			word, bit := idx>>6, uint64(1)<<(uint(idx)&63)
+			if seen[word]&bit != 0 {
+				continue
+			}
+			seen[word] |= bit
+			e := ix.entries[idx]
+			if d := simhash.HammingDistance(qh, e.hash); d <= maxHamming {
+				out = append(out, SimhashMatch{
+					ID:       e.id,
+					Query:    e.query,
+					Hash:     e.hash,
+					Distance: d,
+				})
+			}
+		}
+	}
+	for band := 0; band < 8; band++ {
+		bucket := uint8(qh >> (band * 8))
+		checkBucket(band, bucket)
+		if maxHamming > 7 {
+			for bit := 0; bit < 8; bit++ {
+				checkBucket(band, bucket^(1<<bit))
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Distance != out[j].Distance {
+			return out[i].Distance < out[j].Distance
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+// Simhash64 computes a deterministic 64-bit simhash fingerprint over normalized
+// word unigrams, word bigrams, and character 3-grams.
+func Simhash64(text string) uint64 {
+	lower := strings.ToLower(text)
+	words := strings.FieldsFunc(lower, func(r rune) bool {
+		return !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'))
+	})
+	if len(words) == 0 && strings.TrimSpace(lower) == "" {
+		return 0
+	}
+	var weights [64]int
+	add := func(feature string, w int) {
+		h := fnv1a64(feature)
+		for b := 0; b < 64; b++ {
+			if (h>>b)&1 == 1 {
+				weights[b] += w
+			} else {
+				weights[b] -= w
+			}
+		}
+	}
+	for i, w := range words {
+		add("w1:"+w, 2)
+		if i+1 < len(words) {
+			add("w2:"+w+" "+words[i+1], 2)
+		}
+	}
+	joined := strings.Join(words, " ")
+	for i := 0; i+3 <= len(joined); i++ {
+		add("c3:"+joined[i:i+3], 1)
+	}
+	var fp uint64
+	for b := 0; b < 64; b++ {
+		if weights[b] >= 0 {
+			fp |= 1 << b
+		}
+	}
+	return fp
+}
+
+func fnv1a64(s string) uint64 {
+	const (
+		offset64 = 14695981039346656037
+		prime64  = 1099511628211
+	)
+	var h uint64 = offset64
+	for i := 0; i < len(s); i++ {
+		h ^= uint64(s[i])
+		h *= prime64
+	}
+	return h
+}
+
 // turnKey is the stable id of a turn within a corpus index.
 func turnKey(t Turn) string { return t.TraceID + ":" + itoa(t.Seq) }
 

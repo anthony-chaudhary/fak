@@ -2,7 +2,9 @@ package trajectory
 
 import (
 	"bytes"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
 	"github.com/anthony-chaudhary/fak/internal/simhash"
@@ -240,5 +242,59 @@ func TestIndexSimilarity(t *testing.T) {
 	got := ix.TopK(embedFor("remove every user from the table"), 1)
 	if len(got) != 1 || got[0].ID != "a:1" {
 		t.Fatalf("near-duplicate not ranked first: %+v", got)
+	}
+}
+
+func TestSimhashRecorderIntegration(t *testing.T) {
+	r := New()
+	r.Emit(abi.Event{Kind: abi.EvDecide, Call: mkCall("t1", "Read", "inspect the gateway routing table for stale entries"), Verdict: allowVerdict()})
+	r.Emit(abi.Event{Kind: abi.EvDecide, Call: mkCall("t2", "Bash", "run unit tests for internal compute cuda"), Verdict: allowVerdict()})
+
+	ix := r.SimhashIndex()
+	if ix.Len() != 2 {
+		t.Fatalf("SimhashIndex len = %d, want 2", ix.Len())
+	}
+	matches := ix.Query("inspect the gateway routing table for stale entries", 4)
+	if len(matches) == 0 || matches[0].ID != "t1:1" || matches[0].Distance != 0 {
+		t.Fatalf("exact query matches = %+v, want t1:1 distance 0", matches)
+	}
+}
+
+func TestSimhashBucketIndex10kPerformanceAndRecall(t *testing.T) {
+	const corpusSize = 10000
+	ix := NewSimhashBucketIndex()
+	for i := 0; i < corpusSize; i++ {
+		q := fmt.Sprintf("check subsystem_%d metric_%d latency and verify shard_%d state", i, i%97, i%31)
+		ix.Add(fmt.Sprintf("trace-%d:1", i), q)
+	}
+
+	// Plant 100 near-duplicate targets and verify <15ms query latency and <2% false-negative rate.
+	const probeCount = 100
+	falseNegatives := 0
+	for i := 0; i < probeCount; i++ {
+		targetIdx := i * (corpusSize / probeCount)
+		probe := fmt.Sprintf("check subsystem_%d metric_%d latency and verify shard_%d state now", targetIdx, targetIdx%97, targetIdx%31)
+		expectedID := fmt.Sprintf("trace-%d:1", targetIdx)
+
+		start := time.Now()
+		matches := ix.Query(probe, 10)
+		elapsed := time.Since(start)
+		if elapsed >= 15*time.Millisecond {
+			t.Fatalf("query %d took %v (>=15ms) at 10k turns", i, elapsed)
+		}
+
+		found := false
+		for _, m := range matches {
+			if m.ID == expectedID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			falseNegatives++
+		}
+	}
+	if fnRate := float64(falseNegatives) / float64(probeCount); fnRate >= 0.02 {
+		t.Fatalf("false-negative rate = %.3f (%d/%d), want < 0.02", fnRate, falseNegatives, probeCount)
 	}
 }
