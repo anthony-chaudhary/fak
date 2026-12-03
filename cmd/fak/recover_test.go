@@ -11,7 +11,25 @@ import (
 	"testing"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
+	"github.com/anthony-chaudhary/fak/internal/workerworktree"
 )
+
+// fak-test:runtime fast
+func TestRecoverWorkerLandReconciliation(t *testing.T) {
+	var out, stderr bytes.Buffer
+	resultCode := workerworktree.LandResultReconciliationRequired
+	if code := runRecover(&out, &stderr, []string{resultCode, "--dry-run"}); code != 0 {
+		t.Fatalf("recover %s returned %d", resultCode, code)
+	}
+	for _, want := range []string{"recover RECONCILIATION_REQUIRED", "fak worktree worker recover --root", "fak worktree worker land"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("recovery output missing %q", want)
+		}
+	}
+	if code := runRecover(&out, &stderr, []string{resultCode, "--execute"}); code != 3 {
+		t.Errorf("automatic recovery returned %d, want a manual-plan refusal", code)
+	}
+}
 
 func TestRecoverOffTrunkDryRunPrintsCommands(t *testing.T) {
 	var out, errb bytes.Buffer

@@ -242,6 +242,7 @@ var emittedRecoveryReasons = []string{
 	"PROMPT_INJECTION",
 	"QUEUED_AWAITING_QUIESCENCE",
 	"RATE_LIMITED",
+	"RECONCILIATION_REQUIRED",
 	"REQUIRE_WITNESS",
 	"RESET_HARD",
 	"RESULT_SECRET_DISCOVERED",
@@ -459,6 +460,25 @@ func treeRecoveryPlans(trunk string) map[string]recoveryPlan {
 		"LOCK_BUSY":         {Reason: "LOCK_BUSY", Summary: "another committer owns the serialized commit lock", Steps: []recoveryStep{{Argv: []string{"fak", "commit", "--reclaim-stale-commit-lock"}, Summary: "probe only the commit lock and reclaim only when its recorded owner is proven stale"}}, Notes: []string{"the actuator is a dry-run unless you explicitly add --apply; if the owner is live, wait and retry; never delete the lock by hand"}, Executable: true},
 		"CONCEPT_ADMISSION": {Reason: "CONCEPT_ADMISSION", Summary: "a new concept-family identifier is absent from the staged concept corpus", Notes: []string{"add or reuse the concept-corpus row named by the refusal, then stage that evidence in the same commit as the identifier"}},
 		"CONCEPT_FRESHNESS": {Reason: "CONCEPT_FRESHNESS", Summary: "the staged concept corpus is stale relative to the staged source tree", Steps: []recoveryStep{{Argv: []string{"fak", "concept", "generate", "--staged"}, Summary: "regenerate against the exact staged tree"}}, Notes: []string{"stage the generated corpus paths in the same commit; the gate intentionally evaluates the staged tree"}, Executable: true},
+		"RECONCILIATION_REQUIRED": {
+			Reason:  "RECONCILIATION_REQUIRED",
+			Summary: "worker land preserved the candidate and stopped before promotion",
+			Steps: []recoveryStep{
+				{
+					Argv:    []string{"fak", "worktree", "worker", "recover", "--root", "<repo>"},
+					Summary: "inspect preserved isolated landing candidates",
+				},
+				{
+					Argv:    []string{"fak", "worktree", "worker", "land", "<original-arguments>"},
+					Summary: "retry the original managed land once the refusal's cause is resolved",
+				},
+			},
+			Notes: []string{
+				"inspect the original land receipt's reason and detail to identify the pre-promotion refusal",
+				"keep the preserved worker and its owned paths. Check whether the target moved, the candidate conflicts, or a verification prerequisite failed",
+				"for a changed target, prepare and verify a fresh candidate against the current target. Resolve any failed checks before retrying",
+			},
+		},
 		"DISAMBIGUATION_TIMEOUT": {
 			Reason:     "DISAMBIGUATION_TIMEOUT",
 			Summary:    "the exact whole-tree disambiguation oracle exceeded its bounded pre-CAS deadline",
