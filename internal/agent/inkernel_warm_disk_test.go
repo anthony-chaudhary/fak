@@ -474,6 +474,63 @@ func TestInKernelWarmPrefixDiskPersistence(t *testing.T) {
 		}
 	})
 
+	t.Run("dense device policy persists and restores through host disk without prefix prefill", func(t *testing.T) {
+		dir := t.TempDir()
+		cfg := warmCfg()
+		cfg.ModelType = "llama"
+		newDense := func(t *testing.T, disabled bool) *InKernelPlanner {
+			t.Helper()
+			backend := &countingBackend{Backend: compute.Default(), deviceMemory: true}
+			p := NewInKernelPlannerWithConfig(model.NewSynthetic(cfg), loadProbeTok(t), "dense-host-disk", false, backend, false, InKernelPlannerConfig{
+				RequireDeviceExecution: true,
+				DenseGPULayers:         cfg.NumLayers,
+			})
+			p.quant = false
+			p.SetWarmDiskConfig(WarmDiskConfig{Dir: dir, Disabled: disabled, MaxEntries: 2, MaxBytes: 8 << 20})
+			p.SetWarmDiskModelDigest("sha256:dense-host-v1")
+			return p
+		}
+
+		first := newDense(t, false)
+		firstSpec := derive(t, first, "tenant-dense", "agent-1", in)
+		written := warm(t, first, firstSpec)
+		if written.Disk == nil || written.Disk.Outcome != WarmDiskPersisted {
+			t.Fatalf("dense cold startup disk outcome=%s, want persisted", warmDiskOutcome(written.Disk))
+		}
+
+		second := newDense(t, false)
+		secondSpec := derive(t, second, "tenant-dense", "agent-1", in)
+		restored := warm(t, second, secondSpec)
+		if restored.Disk == nil || restored.Disk.Outcome != WarmDiskRestored || restored.PrefilledTokens != 0 {
+			t.Fatalf("dense restart disk=%s prefilled=%d, want restored/0", warmDiskOutcome(restored.Disk), restored.PrefilledTokens)
+		}
+		if runtime := second.RuntimeConfig(); !runtime.RequireDeviceExecution || runtime.DenseGPULayers != cfg.NumLayers {
+			t.Fatalf("dense restored runtime device_only=%t gpu_layers=%d, want true/%d", runtime.RequireDeviceExecution, runtime.DenseGPULayers, cfg.NumLayers)
+		}
+
+		tokens := stableTokens(t, second, in)
+		demand := append(append([]int(nil), tokens...), synthIDs(cfg.VocabSize, 3, 8107)...)
+		var got []int
+		_, _, _, matched, _, _, _, _, err := second.generateReusedContextWithBias(
+			WithPrefixCacheIdentity(ctx, secondSpec.Scope.Tenant, secondSpec.Scope.Agent), demand,
+			2, 0, 0, 0, nil, 0, 0, map[int]bool{}, func(id int) bool { got = append(got, id); return false })
+		if err != nil {
+			t.Fatalf("dense restored suffix: %v", err)
+		}
+		cold := newDense(t, true)
+		cold.SetWarmPrefixInputs(in)
+		var want []int
+		_, _, _, coldMatched, _, _, _, _, err := cold.generateReusedContextWithBias(
+			WithPrefixCacheIdentity(ctx, secondSpec.Scope.Tenant, secondSpec.Scope.Agent), demand,
+			2, 0, 0, 0, nil, 0, 0, map[int]bool{}, func(id int) bool { want = append(want, id); return false })
+		if err != nil {
+			t.Fatalf("dense cold suffix: %v", err)
+		}
+		if matched < secondSpec.StableTokens || coldMatched != 0 || !eqInts(got, want) {
+			t.Fatalf("dense suffix matched=%d cold=%d parity=%t, want >=%d/0/true", matched, coldMatched, eqInts(got, want), secondSpec.StableTokens)
+		}
+	})
+
 	t.Run("corrupt and unwritable stores fall back cold without blocking startup", func(t *testing.T) {
 		dir := t.TempDir()
 		first := newPlanner(t, dir, "synthetic-fallback", false)

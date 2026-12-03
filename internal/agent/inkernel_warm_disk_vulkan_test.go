@@ -25,6 +25,7 @@ import (
 const (
 	vulkanWarmDiskOptInEnv      = "FAK_TEST_VULKAN_WARM_DISK_RESTART"
 	vulkanWarmDiskChildEnv      = "FAK_TEST_VULKAN_WARM_DISK_CHILD"
+	vulkanWarmDiskModelEnv      = "FAK_TEST_VULKAN_WARM_DISK_MODEL"
 	vulkanWarmDiskChildMarker   = "FAK_VULKAN_WARM_DISK_CHILD="
 	vulkanWarmDiskReceiptMarker = "FAK_VULKAN_WARM_DISK_RECEIPT="
 	vulkanWarmDiskSchema        = "fak-vulkan-warm-disk-restart/2"
@@ -109,19 +110,18 @@ func TestInKernelWarmPrefixDiskAcrossProcessesVulkan(t *testing.T) {
 	}
 	requireVulkanWarmDiskEnvironment(t)
 
-	cacheRoot := t.TempDir()
-	run := func(phase string) vulkanWarmDiskChildReceipt {
+	runModel := func(t *testing.T, cacheRoot, modelKind, phase string) vulkanWarmDiskChildReceipt {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestInKernelWarmPrefixDiskVulkanProcessHelper$", "-test.count=1")
-		cmd.Env = append(warmDiskProcessEnv(os.Environ(), cacheRoot, phase), vulkanWarmDiskChildEnv+"="+phase)
+		cmd.Env = append(warmDiskProcessEnv(os.Environ(), cacheRoot, phase), vulkanWarmDiskChildEnv+"="+phase, vulkanWarmDiskModelEnv+"="+modelKind)
 		output, err := cmd.CombinedOutput()
 		if ctx.Err() != nil {
-			t.Fatalf("%s Vulkan child timed out: %v", phase, ctx.Err())
+			t.Fatalf("%s (%s) Vulkan child timed out: %v", phase, modelKind, ctx.Err())
 		}
 		if err != nil {
-			t.Fatalf("%s Vulkan child failed: %v output=%q", phase, err, boundedVulkanWarmDiskOutput(output))
+			t.Fatalf("%s (%s) Vulkan child failed: %v output=%q", phase, modelKind, err, boundedVulkanWarmDiskOutput(output))
 		}
 		for _, line := range bytes.Split(output, []byte{'\n'}) {
 			line = bytes.TrimSpace(line)
@@ -130,16 +130,17 @@ func TestInKernelWarmPrefixDiskAcrossProcessesVulkan(t *testing.T) {
 			}
 			var result vulkanWarmDiskChildReceipt
 			if err := json.Unmarshal(bytes.TrimPrefix(line, []byte(vulkanWarmDiskChildMarker)), &result); err != nil {
-				t.Fatalf("%s Vulkan child result decode: %v", phase, err)
+				t.Fatalf("%s (%s) Vulkan child result decode: %v", phase, modelKind, err)
 			}
 			return result
 		}
-		t.Fatalf("%s Vulkan child emitted no structured result: %q", phase, boundedVulkanWarmDiskOutput(output))
+		t.Fatalf("%s (%s) Vulkan child emitted no structured result: %q", phase, modelKind, boundedVulkanWarmDiskOutput(output))
 		return vulkanWarmDiskChildReceipt{}
 	}
 
-	cold := run("cold")
-	warm := run("warm")
+	cacheRoot := t.TempDir()
+	cold := runModel(t, cacheRoot, "hybrid", "cold")
+	warm := runModel(t, cacheRoot, "hybrid", "warm")
 	expectedKVBytes, expectedKVTransfers := vulkanWarmDiskStateTransfers(vulkanWarmDiskCfg(), cold.Stable)
 	// The hybrid cold path reads back two logits rows: the prefill head and the
 	// captured snapshot's continuation logits.
@@ -206,6 +207,38 @@ func TestInKernelWarmPrefixDiskAcrossProcessesVulkan(t *testing.T) {
 		t.Fatalf("marshal Vulkan restart receipt: %v", err)
 	}
 	fmt.Printf("%s%s\n", vulkanWarmDiskReceiptMarker, payload)
+
+	t.Run("dense", func(t *testing.T) {
+		denseRoot := t.TempDir()
+		denseCfg := vulkanWarmDiskDenseCfg()
+		denseCold := runModel(t, denseRoot, "dense", "cold")
+		denseWarm := runModel(t, denseRoot, "dense", "warm")
+		// Dense attention-only continuation state is 3 planes x layers x stable x kv_heads x head_dim x 4 B.
+		denseExpectedKVBytes, denseExpectedKVTransfers := vulkanWarmDiskStateTransfers(denseCfg, denseCold.Stable)
+		denseExpectedColdD2HBytes := denseExpectedKVBytes + uint64(2*denseCfg.VocabSize*compute.F32.Bytes())
+		denseExpectedColdD2HCount := denseExpectedKVTransfers + 2
+		denseExpectedWarmH2DBytes := denseExpectedKVBytes
+		denseExpectedWarmH2DCount := denseExpectedKVTransfers
+
+		if denseCold.DiskOutcome != string(WarmDiskPersisted) || denseCold.DiskTier != string(WarmDiskTierLocalSSD) || denseCold.WriteBytes <= 0 || denseCold.Prefilled != denseCold.Stable {
+			t.Fatalf("dense cold disk=%s/%s write=%d prefilled=%d stable=%d", denseCold.DiskOutcome, denseCold.DiskTier, denseCold.WriteBytes, denseCold.Prefilled, denseCold.Stable)
+		}
+		if denseWarm.DiskOutcome != string(WarmDiskRestored) || denseWarm.DiskTier != string(WarmDiskTierLocalSSD) || denseWarm.ReadBytes <= 0 || denseWarm.Prefilled != 0 {
+			t.Fatalf("dense warm disk=%s/%s read=%d prefilled=%d", denseWarm.DiskOutcome, denseWarm.DiskTier, denseWarm.ReadBytes, denseWarm.Prefilled)
+		}
+		if denseCold.Matched < denseCold.Stable || denseWarm.Matched < denseWarm.Stable || denseCold.Stable != denseWarm.Stable {
+			t.Fatalf("dense matched cold=%d/%d warm=%d/%d", denseCold.Matched, denseCold.Stable, denseWarm.Matched, denseWarm.Stable)
+		}
+		if len(denseCold.Generated) != 4 || len(denseWarm.Generated) != 4 || !eqInts(denseCold.Generated, denseWarm.Generated) || denseCold.LogitsDigest == "" || denseCold.LogitsDigest != denseWarm.LogitsDigest || denseCold.ContinuationLogitsDigest == "" || denseCold.ContinuationLogitsDigest != denseWarm.ContinuationLogitsDigest {
+			t.Fatalf("dense cross-process parity: cold_generated=%d warm_generated=%d tokens=%t initial_logits=%t continuation_logits=%t", len(denseCold.Generated), len(denseWarm.Generated), eqInts(denseCold.Generated, denseWarm.Generated), denseCold.LogitsDigest == denseWarm.LogitsDigest, denseCold.ContinuationLogitsDigest == denseWarm.ContinuationLogitsDigest)
+		}
+		if got := denseCold.Transfers; got.D2HBytes != denseExpectedColdD2HBytes || got.D2HCount != denseExpectedColdD2HCount || got.ComputeDispatches == 0 || got.DispatchSubmits == 0 {
+			t.Fatalf("dense cold transfers: compute=%d submits=%d h2d_count=%d h2d_bytes=%d d2h_count=%d d2h_bytes=%d want_d2h_count=%d want_d2h_bytes=%d", got.ComputeDispatches, got.DispatchSubmits, got.H2DCount, got.H2DBytes, got.D2HCount, got.D2HBytes, denseExpectedColdD2HCount, denseExpectedColdD2HBytes)
+		}
+		if got := denseWarm.Transfers; got.H2DBytes != denseExpectedWarmH2DBytes || got.H2DCount != denseExpectedWarmH2DCount || got.D2HBytes != 0 || got.D2HCount != 0 || got.ComputeDispatches != 0 || got.DispatchSubmits == 0 {
+			t.Fatalf("dense warm transfers: compute=%d submits=%d h2d_count=%d h2d_bytes=%d d2h_count=%d d2h_bytes=%d want_h2d_count=%d want_h2d_bytes=%d", got.ComputeDispatches, got.DispatchSubmits, got.H2DCount, got.H2DBytes, got.D2HCount, got.D2HBytes, denseExpectedWarmH2DCount, denseExpectedWarmH2DBytes)
+		}
+	})
 }
 
 // fak-test:justify why=integration when=changed:internal/agent/**
@@ -230,13 +263,14 @@ func TestInKernelWarmPrefixDiskVulkanProcessHelper(t *testing.T) {
 		t.Fatalf("Vulkan device %q does not match required device %q", backend.Tier(), expected)
 	}
 
-	cfg := vulkanWarmDiskCfg()
+	modelKind := os.Getenv(vulkanWarmDiskModelEnv)
+	cfg := vulkanWarmDiskSelectedCfg(modelKind)
 	p := NewInKernelPlannerWithConfig(model.NewSynthetic(cfg), loadProbeTok(t), "synthetic-vulkan-process-disk", false, backend, false, InKernelPlannerConfig{
 		RequireDeviceExecution: true,
 		DenseGPULayers:         cfg.NumLayers,
 	})
 	p.quant = false
-	modelIdentity := vulkanWarmDiskModelIdentity(t)
+	modelIdentity := vulkanWarmDiskModelIdentity(t, modelKind, cfg)
 	p.SetWarmDiskModelDigest(modelIdentity)
 	in := warmFixtureInputs()
 	spec, err := p.DeriveWarmPrefix("tenant-vulkan-process", "agent-1", in)
@@ -308,7 +342,7 @@ func TestInKernelWarmPrefixDiskVulkanProcessHelper(t *testing.T) {
 	if len(result.Generated) != 4 {
 		t.Fatalf("Vulkan restored demand generated=%d, want exactly 4", len(result.Generated))
 	}
-	result.ContinuationLogitsDigest = vulkanWarmDiskContinuationLogitsDigest(t, p, backend, spec, demand, result.Generated)
+	result.ContinuationLogitsDigest = vulkanWarmDiskContinuationLogitsDigest(t, p, backend, spec, demand, result.Generated, cfg)
 	payload, err := json.Marshal(result)
 	if err != nil {
 		t.Fatalf("marshal Vulkan child receipt: %v", err)
@@ -329,12 +363,16 @@ func requireVulkanWarmDiskEnvironment(t *testing.T) {
 	}
 }
 
-func vulkanWarmDiskModelIdentity(t *testing.T) string {
+func vulkanWarmDiskModelIdentity(t *testing.T, modelKind string, cfg model.Config) string {
 	t.Helper()
+	kind := "synthetic-vulkan-warm-disk-v2"
+	if modelKind == "dense" {
+		kind = "synthetic-vulkan-warm-disk-dense-v1"
+	}
 	wire, err := json.Marshal(struct {
 		Kind   string       `json:"kind"`
 		Config model.Config `json:"config"`
-	}{Kind: "synthetic-vulkan-warm-disk-v2", Config: vulkanWarmDiskCfg()})
+	}{Kind: kind, Config: cfg})
 	if err != nil {
 		t.Fatalf("marshal Vulkan model identity: %v", err)
 	}
@@ -390,7 +428,7 @@ func vulkanWarmDiskHex(value string, length int) bool {
 	return true
 }
 
-func vulkanWarmDiskContinuationLogitsDigest(t *testing.T, p *InKernelPlanner, backend compute.Backend, spec WarmPrefixSpec, prompt, generated []int) string {
+func vulkanWarmDiskContinuationLogitsDigest(t *testing.T, p *InKernelPlanner, backend compute.Backend, spec WarmPrefixSpec, prompt, generated []int, cfg model.Config) string {
 	t.Helper()
 	forwardedPrefix := make([]int, 0, len(prompt)+len(generated)-1)
 	forwardedPrefix = append(forwardedPrefix, prompt...)
@@ -411,17 +449,23 @@ func vulkanWarmDiskContinuationLogitsDigest(t *testing.T, p *InKernelPlanner, ba
 	}
 	snap.Close()
 	logits := session.Step(generated[len(generated)-1])
-	if len(logits) != vulkanWarmDiskCfg().VocabSize {
-		t.Fatalf("continuation logits=%d, want=%d", len(logits), vulkanWarmDiskCfg().VocabSize)
+	if len(logits) != cfg.VocabSize {
+		t.Fatalf("continuation logits=%d, want=%d", len(logits), cfg.VocabSize)
 	}
 	return warmDiskLogitsDigest(logits)
 }
 
 // vulkanWarmDiskStateTransfers is the exact device continuation state of a
-// Qwen3.5 hybrid prefix: three stable-length KV planes per full-attention layer,
-// and one convolution plus one recurrent state buffer per linear-attention layer.
+// prefix: three stable-length KV planes per full-attention layer (or per layer
+// for dense attention-only configs), and one convolution plus one recurrent
+// state buffer per linear-attention layer.
 func vulkanWarmDiskStateTransfers(cfg model.Config, stable int) (bytes, count uint64) {
 	f32 := compute.F32.Bytes()
+	if len(cfg.LayerTypes) == 0 {
+		bytes = uint64(cfg.NumLayers) * uint64(stable*3*cfg.NumKVHeads*cfg.HeadDim*f32)
+		count = uint64(cfg.NumLayers) * 3
+		return bytes, count
+	}
 	convChannels := 2*cfg.LinearNumKeyHeads*cfg.LinearKeyHeadDim + cfg.LinearNumValueHeads*cfg.LinearValueHeadDim
 	convBytes := (cfg.LinearConvKernelDim - 1) * convChannels * f32
 	recurrentBytes := cfg.LinearNumValueHeads * cfg.LinearKeyHeadDim * cfg.LinearValueHeadDim * f32
@@ -450,15 +494,28 @@ func vulkanWarmDiskLinearStateTransfers(cfg model.Config) (bytes, count uint64) 
 	return vulkanWarmDiskStateTransfers(linear, 0)
 }
 
-// vulkanWarmDiskCfg is a Qwen3.5-hybrid synthetic model: the device prefix-reuse
-// gate (InKernelBackendPrefixReuseSupported) admits only GLM-DSA and Qwen3.5
-// hybrids, so a dense fixture can never warm on a device backend (no_tree).
+// vulkanWarmDiskCfg is a Qwen3.5-hybrid synthetic model.
 // The attention output gate stays on: the Vulkan resident sequence requires
 // the packed Q+gate projection that real Qwen3.5 checkpoints carry.
 func vulkanWarmDiskCfg() model.Config {
 	cfg := tinyHybridCfg()
 	cfg.VocabSize = warmCfg().VocabSize
 	return cfg
+}
+
+// vulkanWarmDiskDenseCfg is a dense attention-only synthetic model whose
+// entire device continuation state lives in halKV.
+func vulkanWarmDiskDenseCfg() model.Config {
+	cfg := warmCfg()
+	cfg.ModelType = "llama"
+	return cfg
+}
+
+func vulkanWarmDiskSelectedCfg(kind string) model.Config {
+	if kind == "dense" {
+		return vulkanWarmDiskDenseCfg()
+	}
+	return vulkanWarmDiskCfg()
 }
 
 func boundedVulkanWarmDiskOutput(output []byte) string {

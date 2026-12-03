@@ -877,6 +877,7 @@ func TestInKernelSnapshotCheckpointCreatesStableSiblingBoundary(t *testing.T) {
 func TestInKernelBackendWithoutPrefixReuseSkipsCheckpointAdmission(t *testing.T) {
 	t.Setenv("FAK_INKERNEL_RADIX", "on")
 	cfg := tinyCfg()
+	cfg.LayerTypes = []string{"unsupported_device_state", "unsupported_device_state"}
 	be := &countingBackend{Backend: compute.Default(), deviceMemory: true}
 	p := NewInKernelPlanner(model.NewSynthetic(cfg), nil, "no-device-prefix-reuse", false, be, false)
 	p.quant = false

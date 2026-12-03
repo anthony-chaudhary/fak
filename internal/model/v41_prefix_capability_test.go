@@ -52,8 +52,11 @@ func TestV41PrefixCapabilityMatrix(t *testing.T) {
 		// branch, proving the V4.1 backend gate is the narrow one; the exhaustive
 		// unqualified-IDENTITY negatives (wrong name/layout/epoch) are owned by the
 		// fak_hitl build-tagged fak#13334 witness (v41_backend_prefix_admission_test.go).
-		if (Config{ModelType: "llama"}).InKernelBackendPrefixReuseSupportedFor(cpuRef) {
-			t.Fatal("a plain dense architecture was admitted to the V4.1 backend contract")
+		if !(Config{ModelType: "llama"}).InKernelBackendPrefixReuseSupportedFor(cpuRef) {
+			t.Fatal("a plain dense architecture lost its in-kernel backend contract")
+		}
+		if (Config{ModelType: "gemma4"}).InKernelBackendPrefixReuseSupportedFor(cpuRef) {
+			t.Fatal("a recompute-only architecture was admitted to the V4.1 backend contract")
 		}
 
 		// Legacy surfaces are untouched: a cached architecture keeps every answer.

@@ -334,7 +334,10 @@ func TestV41BackendPrefixReuseCapabilityIsBackendAware(t *testing.T) {
 	if !qwen.InKernelBackendPrefixReuseSupportedFor(cpuRef) {
 		t.Fatal("Qwen3.5 hybrid lost its backend prefix reuse")
 	}
-	if (Config{ModelType: "llama"}).InKernelBackendPrefixReuseSupportedFor(cpuRef) {
-		t.Fatal("a plain dense architecture was admitted to the in-kernel backend contract")
+	if !(Config{ModelType: "llama"}).InKernelBackendPrefixReuseSupportedFor(cpuRef) {
+		t.Fatal("a plain dense architecture lost its in-kernel backend contract")
+	}
+	if (Config{ModelType: "gemma4"}).InKernelBackendPrefixReuseSupportedFor(cpuRef) {
+		t.Fatal("a recompute-only architecture was admitted to the in-kernel backend contract")
 	}
 }

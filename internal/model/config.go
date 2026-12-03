@@ -1017,9 +1017,29 @@ func (c Config) usesMLAMoELayout() bool {
 // InKernelBackendPrefixReuseSupported reports whether PrefixSnapshot owns every
 // architecture-specific continuation byte for an in-kernel backend session.
 // GLM-MoE-DSA keeps its authoritative DSA state in the host cache; Qwen3.5/3.6
-// snapshots additionally own backend attention KV plus convolution/recurrent state.
+// snapshots additionally own backend attention KV plus convolution/recurrent state;
+// dense attention-only models keep their entire continuation state in halKV.
 func (c Config) InKernelBackendPrefixReuseSupported() bool {
-	return c.isGLMMoeDsa() || c.IsQwen35Hybrid()
+	return c.isGLMMoeDsa() || c.IsQwen35Hybrid() || c.isDenseAttentionOnly()
+}
+
+// isDenseAttentionOnly reports whether this Config uses only standard attention
+// layers whose entire continuation state on a device backend lives in halKV.
+func (c Config) isDenseAttentionOnly() bool {
+	if c.IsDeepSeekV41() || c.isGemma4() || c.GLM5Next || c.IsKimiK31() || c.IsQwen35Hybrid() ||
+		c.IsInkling2Loop() || c.IsQwen4Exp() || c.isMiniMax() || c.usesMLAMoELayout() {
+		return false
+	}
+	if c.LinearNumKeyHeads > 0 || c.LinearNumValueHeads > 0 ||
+		c.LinearKeyHeadDim > 0 || c.LinearValueHeadDim > 0 || c.LinearConvKernelDim > 0 {
+		return false
+	}
+	for _, lt := range c.LayerTypes {
+		if lt != "full_attention" && lt != "sliding_attention" {
+			return false
+		}
+	}
+	return true
 }
 
 // InKernelBackendPrefixReuseSupportedFor reports whether PrefixSnapshot owns

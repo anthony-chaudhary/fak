@@ -100,8 +100,12 @@ func TestV41PlannerPrefixGate(t *testing.T) {
 			t.Fatal("a plain host model lost prefix reuse")
 		}
 		generic := model.NewSynthetic(tinyCfg())
-		if inKernelPlannerPrefixReuseSupported(generic, cpuRef) {
-			t.Fatal("a generic device model was admitted; its bare cache is not a complete device prefix")
+		if !inKernelPlannerPrefixReuseSupported(generic, cpuRef) {
+			t.Fatal("a dense attention-only device model was refused despite complete halKV prefix")
+		}
+		kimi := model.NewSynthetic(model.Config{ModelType: "kimi_k31"})
+		if inKernelPlannerPrefixReuseSupported(kimi, cpuRef) {
+			t.Fatal("a Kimi K3.1 hybrid device model was admitted; its KDA/DSA state is not covered by halKV")
 		}
 		qwen := model.Config{ModelType: "qwen35", LayerTypes: []string{"linear_attention", "full_attention"}}
 		if !inKernelPlannerPrefixReuseSupported(model.NewSynthetic(qwen), cpuRef) {
