@@ -456,3 +456,56 @@ func TestCircuitBreaker_BoundedSize(t *testing.T) {
 		},
 	)
 }
+
+func TestCircuitBreaker_ModelRefusalAndDeferralLoop(t *testing.T) {
+	a := New(DefaultPolicy())
+	sessionID := "sess-model-loop-1"
+	route := "provider-cloud-a"
+
+	// Turns 1 & 2: below K=3 threshold, no route failover yet.
+	s1 := a.RecordModelTurn(sessionID, route, ModelLoopRefusal, false)
+	if s1.Tripped || s1.RouteFailover || s1.Streak != 1 {
+		t.Fatalf("turn 1: got %+v, want streak=1 tripped=false", s1)
+	}
+	s2 := a.RecordModelTurn(sessionID, route, ModelLoopDeferral, false)
+	if s2.Tripped || s2.RouteFailover || s2.Streak != 2 {
+		t.Fatalf("turn 2: got %+v, want streak=2 tripped=false", s2)
+	}
+
+	// Turn 3: K=3 consecutive model-side refusal/deferral turns -> trips and emits route failover.
+	s3 := a.RecordModelTurn(sessionID, route, ModelLoopDeferral, false)
+	if !s3.Tripped || !s3.RouteFailover || s3.Streak != 3 {
+		t.Fatalf("turn 3: got %+v, want streak=3 tripped=true route_failover=true", s3)
+	}
+	if !strings.Contains(s3.Reason, "route_failover") {
+		t.Fatalf("turn 3: Reason = %q, want route_failover prefix", s3.Reason)
+	}
+	kind, gotRoute, count, tripped := a.ModelLoopState(sessionID)
+	if kind != ModelLoopDeferral || gotRoute != route || count != 3 || !tripped {
+		t.Fatalf("ModelLoopState = (%q, %q, %d, %v), want (model_deferral, %q, 3, true)", kind, gotRoute, count, tripped, route)
+	}
+
+	// A completed tool call resets the streak.
+	resetSig := a.RecordModelTurn(sessionID, route, "", true)
+	if resetSig.Tripped || resetSig.RouteFailover || resetSig.Streak != 0 {
+		t.Fatalf("reset turn: got %+v, want zeroed signal", resetSig)
+	}
+	if _, _, count, tripped := a.ModelLoopState(sessionID); count != 0 || tripped {
+		t.Fatalf("after completed tool call: count=%d tripped=%v, want 0/false", count, tripped)
+	}
+
+	// An allowed adjudication call also resets any active model-loop streak.
+	a.RecordModelTurn(sessionID, route, ModelLoopRefusal, false)
+	a.RecordModelTurn(sessionID, route, ModelLoopRefusal, false)
+	vAllow := a.Adjudicate(context.Background(), &abi.ToolCall{
+		Tool:    "fak_read",
+		Args:    abi.Ref{Kind: abi.RefInline, Inline: []byte(`{"file_path":"README.md"}`)},
+		TraceID: sessionID,
+	})
+	if vAllow.Kind != abi.VerdictAllow {
+		t.Fatalf("expected fak_read to be allowed, got %v", vAllow)
+	}
+	if _, _, count, tripped := a.ModelLoopState(sessionID); count != 0 || tripped {
+		t.Fatalf("after Adjudicate allow: count=%d tripped=%v, want 0/false", count, tripped)
+	}
+}

@@ -444,6 +444,7 @@ func (a *Adjudicator) evaluateCircuitBreaker(ctx context.Context, c *abi.ToolCal
 	// If the call was permitted or transformed, reset the counter for this session.
 	if v.Kind != abi.VerdictDeny {
 		delete(cb.sessions, sessionID)
+		delete(cb.modelLoops, sessionID)
 		return
 	}
 

@@ -28,6 +28,35 @@ type sessionRefusalState struct {
 	tripped bool
 }
 
+// ModelLoopKind classifies a consecutive model-side non-productive turn.
+type ModelLoopKind string
+
+const (
+	// ModelLoopRefusal indicates an ungrounded model-side refusal turn.
+	ModelLoopRefusal ModelLoopKind = "model_refusal"
+	// ModelLoopDeferral indicates a model-side clarification/deferral turn without a completed tool call.
+	ModelLoopDeferral ModelLoopKind = "model_deferral"
+)
+
+type modelLoopState struct {
+	kind    ModelLoopKind
+	route   string
+	count   int
+	tripped bool
+}
+
+// ModelLoopSignal is returned by RecordModelTurn when tracking consecutive
+// model-side refusal or deferral turns against the circuit breaker threshold.
+type ModelLoopSignal struct {
+	SessionID     string
+	Route         string
+	Kind          ModelLoopKind
+	Streak        int
+	Tripped       bool
+	RouteFailover bool
+	Reason        string
+}
+
 func callArgFingerprint(tool string, c *abi.ToolCall) string {
 	var rawArgs map[string]any
 	if c != nil {
@@ -42,6 +71,7 @@ func callArgFingerprint(tool string, c *abi.ToolCall) string {
 type circuitBreakerTracker struct {
 	mu          sync.Mutex
 	sessions    map[string]*sessionRefusalState
+	modelLoops  map[string]*modelLoopState
 	threshold   int
 	maxSessions int
 }
@@ -52,6 +82,7 @@ func newCircuitBreakerTracker(threshold int) *circuitBreakerTracker {
 	}
 	return &circuitBreakerTracker{
 		sessions:    make(map[string]*sessionRefusalState),
+		modelLoops:  make(map[string]*modelLoopState),
 		threshold:   threshold,
 		maxSessions: DefaultCircuitBreakerMaxSessions,
 	}
@@ -95,6 +126,7 @@ func (a *Adjudicator) ResetCircuitBreaker(sessionID string) {
 	cb.mu.Lock()
 	defer cb.mu.Unlock()
 	delete(cb.sessions, sessionID)
+	delete(cb.modelLoops, sessionID)
 }
 
 // CircuitBreakerState returns the current tool, reason, count, and tripped state for a session (#12523).
@@ -109,6 +141,73 @@ func (a *Adjudicator) CircuitBreakerState(sessionID string) (tool string, reason
 		return entry.tool, entry.reason, entry.count, entry.tripped
 	}
 	return "", 0, 0, false
+}
+
+// RecordModelTurn tracks consecutive model-side refusal or deferral turns for a
+// session and emits a route-failover signal once the streak reaches the circuit
+// breaker threshold (K=3 by default). A completed tool call resets the streak.
+func (a *Adjudicator) RecordModelTurn(sessionID, route string, kind ModelLoopKind, completedToolCall bool) ModelLoopSignal {
+	sig := ModelLoopSignal{
+		SessionID: sessionID,
+		Route:     route,
+		Kind:      kind,
+	}
+	cb := a.getCircuitBreaker()
+	if cb == nil || sessionID == "" {
+		return sig
+	}
+	cb.mu.Lock()
+	defer cb.mu.Unlock()
+
+	if completedToolCall || (kind != ModelLoopRefusal && kind != ModelLoopDeferral) {
+		delete(cb.modelLoops, sessionID)
+		return sig
+	}
+
+	if cb.modelLoops == nil {
+		cb.modelLoops = make(map[string]*modelLoopState)
+	}
+	entry, exists := cb.modelLoops[sessionID]
+	if !exists || entry.route != route {
+		if !exists {
+			maxSessions := cb.maxSessions
+			if maxSessions <= 0 {
+				maxSessions = DefaultCircuitBreakerMaxSessions
+			}
+			for len(cb.modelLoops) >= maxSessions {
+				for k := range cb.modelLoops {
+					delete(cb.modelLoops, k)
+					break
+				}
+			}
+		}
+		entry = &modelLoopState{kind: kind, route: route}
+		cb.modelLoops[sessionID] = entry
+	}
+	entry.kind = kind
+	entry.count++
+	sig.Streak = entry.count
+	if entry.count >= cb.threshold {
+		entry.tripped = true
+		sig.Tripped = true
+		sig.RouteFailover = true
+		sig.Reason = "route_failover: consecutive model-side refusal/deferral loop"
+	}
+	return sig
+}
+
+// ModelLoopState returns the current model-side refusal/deferral streak and tripped state for a session.
+func (a *Adjudicator) ModelLoopState(sessionID string) (kind ModelLoopKind, route string, count int, tripped bool) {
+	cb := a.getCircuitBreaker()
+	if cb == nil {
+		return "", "", 0, false
+	}
+	cb.mu.Lock()
+	defer cb.mu.Unlock()
+	if entry, ok := cb.modelLoops[sessionID]; ok {
+		return entry.kind, entry.route, entry.count, entry.tripped
+	}
+	return "", "", 0, false
 }
 
 // BudgetWallConfig configures sliding-window multi-step budget walls for a session.
