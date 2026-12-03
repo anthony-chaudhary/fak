@@ -91,7 +91,7 @@ func RunChild(ctx context.Context, configPath string, out io.Writer) error {
 		return err
 	}
 	p := &recordingPlanner{inner: planner, sampling: sampling}
-	task := cfg.Prompt + "\n\nThe visible test below is immutable reference input outside the writable workspace:\n```go\n" + cfg.VisibleTest + "```\n\nAfter editing the target source, run the required test with the Bash tool using this byte-exact command:\n" + cfg.TestCommand
+	task := visibleTestPrompt(cfg.Prompt, cfg.VisibleTest, cfg.TestCommand)
 	metrics, runErr := agent.RunArm(ctx, p, task, true, maxTaskTurns, nil, agent.WithToolCatalog(catalog))
 	r := ChildReceipt{Schema: "fak.agentbench.task-child.v2", Model: p.Model(), PlannerCalls: len(p.turns), Metrics: metrics, Turns: p.turns}
 	for _, turn := range p.turns {

@@ -39,9 +39,17 @@ type Options struct {
 	IncludeHeldout bool
 	TaskLimit      int
 	// Suite names the fixture set (taskfixture.Suite); empty selects the default.
-	Suite      string
-	Sampling   Sampling
-	modelMeter *modelConcurrencyMeter
+	Suite    string
+	Sampling Sampling
+	// Harness selects the executor: empty is the native task-child planner,
+	// HarnessOpenCode runs the guarded external OpenCode route over Manifest.
+	Harness        string
+	Manifest       *Manifest
+	ManifestSHA256 string
+	Policy         string
+	OpenCodeBin    string
+	TaskTimeout    time.Duration
+	modelMeter     *modelConcurrencyMeter
 }
 
 // Receipt records only witnessed task outcomes. ObservedModelRequestConcurrency
@@ -55,6 +63,8 @@ type Receipt struct {
 	ConcurrencyQualified            bool          `json:"concurrency_qualified"`
 	IncludeHeldout                  bool          `json:"include_heldout"`
 	Suite                           string        `json:"suite"`
+	Harness                         string        `json:"harness,omitempty"`
+	ManifestSHA256                  string        `json:"manifest_sha256,omitempty"`
 	SamplingRequested               *Sampling     `json:"sampling_requested,omitempty"`
 	Aggregate                       TrialSummary  `json:"aggregate"`
 	StartedAt                       time.Time     `json:"started_at"`
@@ -79,6 +89,7 @@ type TaskReceipt struct {
 	Artifact       string            `json:"artifact,omitempty"`
 	Controls       ControlReceipt    `json:"controls"`
 	Prehistory     PrehistoryReceipt `json:"prehistory,omitempty"`
+	External       *ExternalEvidence `json:"external,omitempty"`
 	Model          ModelObservation  `json:"model_observation"`
 	ToolCalls      ToolCallMetrics   `json:"tool_call_metrics"`
 }
@@ -161,7 +172,25 @@ func Run(ctx context.Context, opts Options) (Receipt, error) {
 	if err := os.Chmod(opts.OutDir, 0700); err != nil {
 		return r, err
 	}
-	cases, err := taskfixture.Suite(suite, opts.IncludeHeldout)
+	var cases []taskfixture.Fixture
+	switch opts.Harness {
+	case "":
+		if opts.Manifest != nil {
+			return r, errors.New("taskrun: a manifest requires --harness opencode")
+		}
+		cases, err = taskfixture.Suite(suite, opts.IncludeHeldout)
+	case HarnessOpenCode:
+		if opts.Manifest == nil || opts.ManifestSHA256 == "" {
+			return r, errors.New("taskrun: opencode harness requires a pinned manifest")
+		}
+		if opts.Concurrency != 1 {
+			return r, errors.New("taskrun: opencode harness runs one task at a time")
+		}
+		r.Harness, r.ManifestSHA256, r.Suite = HarnessOpenCode, opts.ManifestSHA256, "opencode-manifest"
+		cases, err = opts.Manifest.Fixtures()
+	default:
+		return r, fmt.Errorf("taskrun: unknown harness %q", opts.Harness)
+	}
 	if err != nil {
 		return r, err
 	}
@@ -213,7 +242,11 @@ func Run(ctx context.Context, opts Options) (Receipt, error) {
 func runOne(parent context.Context, opts Options, f taskfixture.Fixture) (tr TaskReceipt) {
 	started := time.Now()
 	tr = TaskReceipt{ID: f.ID, Family: f.Family}
-	ctx, cancel := context.WithTimeout(parent, maxTaskTime)
+	taskTimeout := maxTaskTime
+	if opts.TaskTimeout > 0 {
+		taskTimeout = opts.TaskTimeout
+	}
+	ctx, cancel := context.WithTimeout(parent, taskTimeout)
 	defer cancel()
 	taskDir := filepath.Join(opts.OutDir, safeName(f.ID))
 	defer func() {
@@ -281,7 +314,11 @@ func runOne(parent context.Context, opts Options, f taskfixture.Fixture) (tr Tas
 		tr.Error = "fixture controls did not prove red/green"
 		return tr
 	}
-	observer, err := startModelObserver(ctx, opts.Endpoint, opts.Model, filepath.Join(taskDir, "model-events.jsonl"), maxTaskTurns)
+	requestCap := maxTaskTurns
+	if opts.Harness == HarnessOpenCode {
+		requestCap = maxExternalRequests
+	}
+	observer, err := startModelObserver(ctx, opts.Endpoint, opts.Model, filepath.Join(taskDir, "model-events.jsonl"), requestCap)
 	if err != nil {
 		tr.Error = "model observer: " + err.Error()
 		return tr
@@ -294,6 +331,10 @@ func runOne(parent context.Context, opts Options, f taskfixture.Fixture) (tr Tas
 		return tr
 	}
 	testCommand := strings.Join([]string{opts.Executable, "bench", "agent", "test-child", "--config", testCfgPath}, " ")
+	if opts.Harness == HarnessOpenCode {
+		runExternalOpenCode(ctx, opts, f, &tr, observer, externalTrial{taskDir: taskDir, trial: trial, testCommand: testCommand})
+		return tr
+	}
 	childCfgPath := filepath.Join(taskDir, "child-config.json")
 	receiptPath := filepath.Join(taskDir, "child.json")
 	if err := writeJSON(childCfgPath, childConfig{TaskID: f.ID, Prompt: f.Prompt, TrialRoot: trial, Endpoint: observer.Endpoint(), Model: opts.Model, TestCommand: testCommand, VisibleTest: f.VisibleTest, Sampling: opts.Sampling, ReceiptPath: receiptPath}); err != nil {

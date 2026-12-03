@@ -21,6 +21,9 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if len(os.Args) >= 4 && os.Args[1] == "ops" && os.Args[2] == "run" {
+		os.Exit(fakeOpsRun(os.Args[3:]))
+	}
 	if len(os.Args) >= 5 && os.Args[1] == "bench" && os.Args[2] == "agent" && (os.Args[3] == "task-child" || os.Args[3] == "test-child") {
 		config := ""
 		for i := 4; i+1 < len(os.Args); i++ {
