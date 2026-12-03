@@ -25,6 +25,8 @@ import (
 	"fmt"
 	"math"
 	"os"
+
+	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
 // gdnBatchedPrefill is the opt-in gate (issue #443, box 3: a hybrid model opts into the accelerated
@@ -34,11 +36,27 @@ import (
 var gdnBatchedPrefill = initGDNBatchedPrefill()
 
 func initGDNBatchedPrefill() bool {
-	switch os.Getenv("FAK_GDN_BATCHED") {
+	v := os.Getenv("FAK_GDN_BATCHED")
+	on, recognized := parseGDNBatchedPrefill(v)
+	if !recognized && v != "" {
+		compute.CountHostFallback(stageQwen35GDNBatchedUnrecognized)
+		logFastPathFallbackOnce(stageQwen35GDNBatchedUnrecognized, "unrecognized_value",
+			"scalar GDN prefill runs instead of the batched path; set FAK_GDN_BATCHED=1 to enable it")
+	}
+	return on
+}
+
+// parseGDNBatchedPrefill accepts the same on-spellings as before and nothing wider.
+// recognized is false for any value that is neither an on- nor an off-spelling, so the
+// caller can surface a silently ignored knob without changing the route it takes.
+func parseGDNBatchedPrefill(v string) (on, recognized bool) {
+	switch v {
 	case "1", "true", "True", "TRUE", "on", "ON":
-		return true
+		return true, true
+	case "", "0", "false", "off", "no":
+		return false, true
 	default:
-		return false
+		return false, false
 	}
 }
 

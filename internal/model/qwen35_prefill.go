@@ -3,6 +3,9 @@ package model
 import (
 	"math"
 	"os"
+	"strings"
+
+	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
 // qwen35_prefill.go is the Q8 host-prefill path for Qwen3.5/Qwen3.6 hybrid
@@ -28,7 +31,17 @@ func qwen35HybridPrefillArchOK(cfg Config, promptLen int) bool {
 	// Cross-quant diagnostic for #4273: force the established token-at-a-time
 	// prefill so real-model runs can isolate the batched hybrid prefill from the
 	// tokenizer, sampler, and decode path. Default performance stays unchanged.
-	if os.Getenv("FAK_QWEN35_PREFILL_TOKEN_LOOP") != "" {
+	if force, recognized := parseQwen35PrefillTokenLoop(os.Getenv("FAK_QWEN35_PREFILL_TOKEN_LOOP")); force {
+		reason := "env_forced"
+		if !recognized {
+			reason = "unrecognized_value"
+		}
+		// only a hybrid model loses a fast path to this knob
+		if cfg.IsQwen35Hybrid() {
+			compute.CountHostFallback(stageQwen35PrefillTokenLoop)
+			logFastPathFallbackOnce(stageQwen35PrefillTokenLoop, reason,
+				"the batched hybrid prefill panel is skipped; unset FAK_QWEN35_PREFILL_TOKEN_LOOP to take it")
+		}
 		return false
 	}
 	return cfg.IsQwen35Hybrid() &&
@@ -40,6 +53,20 @@ func qwen35HybridPrefillArchOK(cfg Config, promptLen int) bool {
 		!cfg.LayerNorm &&
 		cfg.BlockTopology == PreNorm &&
 		!cfg.hasLayerSpecificRopeTheta()
+}
+
+// parseQwen35PrefillTokenLoop reads FAK_QWEN35_PREFILL_TOKEN_LOOP. Unset or
+// explicitly off keeps the batched hybrid prefill; an unrecognized value keeps
+// the token loop it has always forced, so a typo is never a silent route change.
+func parseQwen35PrefillTokenLoop(v string) (force, recognized bool) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", "0", "false", "off", "no":
+		return false, true
+	case "1", "true", "on", "yes":
+		return true, true
+	default:
+		return true, false
+	}
 }
 
 // q8Qwen35HybridPrefillSessionOK admits complete float-KV prefixes, including
