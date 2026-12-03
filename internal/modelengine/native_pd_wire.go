@@ -750,11 +750,11 @@ func (s *PDWireServer) serveHandoff(ctx context.Context, conn net.Conn) error {
 	}
 	logits, err := pdWireDecodeFloat32(logitsRaw)
 	if err != nil {
-		return s.replyError(conn, ctx, err)
+		return s.replyError(conn, ctx, header.StreamTokens, err)
 	}
 	for _, x := range logits {
 		if math.IsNaN(float64(x)) || math.IsInf(float64(x), 0) {
-			return s.replyError(conn, ctx, fmt.Errorf("%w: non-finite prefill logit", ErrPDWireProtocol))
+			return s.replyError(conn, ctx, header.StreamTokens, fmt.Errorf("%w: non-finite prefill logit", ErrPDWireProtocol))
 		}
 	}
 
@@ -779,7 +779,7 @@ func (s *PDWireServer) serveHandoff(ctx context.Context, conn net.Conn) error {
 
 	res, err := s.admitImported(laneCtx, &header, kvFrame, logits, observe)
 	if err != nil {
-		return s.replyError(conn, ctx, err)
+		return s.replyError(conn, ctx, header.StreamTokens, err)
 	}
 	if header.StreamTokens {
 		// The tokens already flowed as frames; the terminal frame carries only
@@ -953,10 +953,26 @@ func (s *PDWireServer) preAdmissionReadTimeout() time.Duration {
 
 // replyError sends the closed-code error reply, matching the fak-pdbench/v1
 // convention that a failed handoff still terminates with a structured frame
-// whenever the socket allows it.
-func (s *PDWireServer) replyError(conn net.Conn, ctx context.Context, err error) error {
-	reply := pdWireReply{Protocol: PDWireProtocol, ErrorCode: pdWireErrorCode(err), Error: err.Error()}
-	replyJSON, jerr := json.Marshal(reply)
+// whenever the socket allows it. Streamed handoffs encode the error in the
+// terminal pdWireStreamFrame (kind=reply); buffered handoffs keep the legacy
+// pdWireReply shape.
+func (s *PDWireServer) replyError(conn net.Conn, ctx context.Context, stream bool, err error) error {
+	var payload any
+	if stream {
+		payload = pdWireStreamFrame{
+			Kind:      pdWireFrameReply,
+			Protocol:  PDWireProtocol,
+			ErrorCode: pdWireErrorCode(err),
+			Error:     err.Error(),
+		}
+	} else {
+		payload = pdWireReply{
+			Protocol:  PDWireProtocol,
+			ErrorCode: pdWireErrorCode(err),
+			Error:     err.Error(),
+		}
+	}
+	replyJSON, jerr := json.Marshal(payload)
 	if jerr != nil {
 		return jerr
 	}
