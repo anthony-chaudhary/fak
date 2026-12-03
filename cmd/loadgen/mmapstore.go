@@ -286,9 +286,18 @@ type DatasetClient struct {
 }
 
 // OpenDatasetClient opens the data and index files read-only, validates the
-// index, and maps the data file through the trunk MappedRegion seam. An empty
-// dataset (total_size == 0) opens without a region. The caller must Close.
+// index, and maps the data file through the trunk MappedRegion seam without
+// prefaulting. An empty dataset (total_size == 0) opens without a region. The
+// caller must Close.
 func OpenDatasetClient(dataPath, indexPath string) (*DatasetClient, error) {
+	return OpenDatasetClientWithPrefault(dataPath, indexPath, false)
+}
+
+// OpenDatasetClientWithPrefault opens the data and index files read-only,
+// validates the index, and maps the data file through the trunk MappedRegion
+// seam with optional prefaulting (MADV_WILLNEED + page walk). An empty dataset
+// (total_size == 0) opens without a region. The caller must Close.
+func OpenDatasetClientWithPrefault(dataPath, indexPath string, prefault bool) (*DatasetClient, error) {
 	dfi, err := os.Stat(dataPath)
 	if err != nil {
 		return nil, fmt.Errorf("loadgen/mmap: stat data file: %w", err)
@@ -315,7 +324,7 @@ func OpenDatasetClient(dataPath, indexPath string) (*DatasetClient, error) {
 	}
 	var region *MappedRegion
 	if idx.TotalSize > 0 {
-		r, err := OpenMappedRegion(dataPath, false)
+		r, err := OpenMappedRegion(dataPath, prefault)
 		if err != nil {
 			return nil, fmt.Errorf("loadgen/mmap: open data region: %w", err)
 		}

@@ -138,3 +138,76 @@ func TestWarmPrefixOnlyTagAndUniquePromptsOption(t *testing.T) {
 		t.Fatalf("expected 4 unique prompts, got %d (%v)", len(uniq), seen)
 	}
 }
+
+func TestOpenDatasetForRunAndReplay(t *testing.T) {
+	if ds, err := openDatasetForRun("", "", true); err != nil || ds != nil {
+		t.Fatalf("openDatasetForRun(empty) = (%v, %v), want (nil, nil)", ds, err)
+	}
+	if _, err := openDatasetForRun("only-data", "", true); err == nil {
+		t.Fatal("openDatasetForRun(data only) = nil, want error")
+	}
+	if _, err := openDatasetForRun("", "only-index", true); err == nil {
+		t.Fatal("openDatasetForRun(index only) = nil, want error")
+	}
+
+	store, err := NewDatasetStore(t.TempDir(), "run-main", FormatPayloadBytes)
+	if err != nil {
+		t.Fatalf("NewDatasetStore: %v", err)
+	}
+	p0 := []byte(`{"model":"mock","messages":[{"role":"user","content":"ds-turn-0"}],"stream":true}`)
+	p1 := []byte(`{"model":"mock","messages":[{"role":"user","content":"ds-turn-1"}],"stream":true}`)
+	if err := store.AddSession("s1", []TurnRecord{
+		{Payload: p0},
+		{Payload: p1},
+	}); err != nil {
+		t.Fatalf("AddSession: %v", err)
+	}
+	if err := store.Finalize(); err != nil {
+		t.Fatalf("Finalize: %v", err)
+	}
+
+	ds, err := openDatasetForRun(store.DataPath(), store.IndexPath(), true)
+	if err != nil {
+		t.Fatalf("openDatasetForRun: %v", err)
+	}
+	defer func() { _ = ds.Close() }()
+	if ds.region == nil || ds.region.report.Pages < 1 {
+		t.Fatalf("expected prefaulted MappedRegion with Pages >= 1, got %+v", ds.region)
+	}
+
+	var mu sync.Mutex
+	seen := make([]string, 0, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		seen = append(seen, string(body))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":1,\"total_tokens\":5}}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	cfg := &Config{
+		URL:           srv.URL,
+		Model:         "mock",
+		Concurrencies: []int{1},
+		RequestsPer:   2,
+		Dataset:       ds,
+		HTTPClient:    srv.Client(),
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	res := Run(ctx, cfg)
+	if len(res.Points) != 1 || res.Points[0].Requests != 2 || res.Points[0].Errors != 0 {
+		t.Fatalf("unexpected loadgen result: %+v", res)
+	}
+	if len(seen) != 2 || seen[0] != string(p0) || seen[1] != string(p1) {
+		t.Fatalf("replayed payloads = %q, want [%q, %q]", seen, string(p0), string(p1))
+	}
+}

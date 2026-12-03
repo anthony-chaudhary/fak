@@ -34,26 +34,29 @@ import (
 
 func main() {
 	var (
-		url           = flag.String("url", "", "full /v1/chat/completions endpoint URL")
-		model         = flag.String("model", "mock", "model id to send")
-		stack         = flag.String("stack", "", "stack label for the report (e.g. fak-engine, raw-sglang)")
-		prompt        = flag.String("prompt", "Write one sentence about why benchmarks matter.", "prompt text")
-		maxTokens     = flag.Int("max-tokens", 64, "max_tokens per request")
-		concurrency   = flag.String("concurrency", "1,4,16", "comma-separated concurrency levels")
-		prefillConc   = flag.Int("prefill-concurrency", 0, "max requests awaiting first content (TTFT) at once; 0 ties it to each concurrency level")
-		requestsPer   = flag.Int("requests-per", 32, "requests per concurrency level")
-		apiKeyEnv     = flag.String("api-key-env", "", "env var holding the API key (optional)")
-		maxErrorRate  = flag.Float64("max-error-rate", 0.0, "fail if any point exceeds this error rate")
-		rate          = flag.Float64("rate", 0, "target request rate per second per concurrency point; 0 = off (issue as fast as workers consume)")
-		maxCatchUp    = flag.Duration("max-catch-up", 0, "bounded pacing catch-up window before re-anchoring to now; 0 = default 10ms")
-		arrival       = flag.String("arrival", "", "inter-arrival pattern: poisson, gamma, constant, or concurrency_burst (empty = fixed-rate pacer / unpaced)")
-		arrivalRate   = flag.Float64("arrival-rate", 0, "request rate (req/s) for -arrival; 0 falls back to -rate")
-		smoothness    = flag.Float64("arrival-smoothness", 0, "Gamma shape for -arrival=gamma (1.0 = Poisson-equivalent; <1 burstier, >1 more regular); 0 = 1.0")
-		arrivalSeed   = flag.Int64("arrival-seed", 0, "seed for the -arrival generator so a shaped run is reproducible")
-		noCacheNonce  = flag.Bool("no-cache-nonce", false, "inject a unique per-request nonce and Cache-Control: no-store header")
-		uniquePrompts = flag.Bool("unique-prompts", false, "make each synthetic request prompt unique instead of repeating a fixed prompt (otherwise tagged warm_prefix_only)")
-		timeout       = flag.Duration("timeout", 20*time.Minute, "overall timeout")
-		out           = flag.String("out", "", "write MATRIX.json here (default: stdout)")
+		url             = flag.String("url", "", "full /v1/chat/completions endpoint URL")
+		model           = flag.String("model", "mock", "model id to send")
+		stack           = flag.String("stack", "", "stack label for the report (e.g. fak-engine, raw-sglang)")
+		prompt          = flag.String("prompt", "Write one sentence about why benchmarks matter.", "prompt text")
+		maxTokens       = flag.Int("max-tokens", 64, "max_tokens per request")
+		concurrency     = flag.String("concurrency", "1,4,16", "comma-separated concurrency levels")
+		prefillConc     = flag.Int("prefill-concurrency", 0, "max requests awaiting first content (TTFT) at once; 0 ties it to each concurrency level")
+		requestsPer     = flag.Int("requests-per", 32, "requests per concurrency level")
+		apiKeyEnv       = flag.String("api-key-env", "", "env var holding the API key (optional)")
+		maxErrorRate    = flag.Float64("max-error-rate", 0.0, "fail if any point exceeds this error rate")
+		rate            = flag.Float64("rate", 0, "target request rate per second per concurrency point; 0 = off (issue as fast as workers consume)")
+		maxCatchUp      = flag.Duration("max-catch-up", 0, "bounded pacing catch-up window before re-anchoring to now; 0 = default 10ms")
+		arrival         = flag.String("arrival", "", "inter-arrival pattern: poisson, gamma, constant, or concurrency_burst (empty = fixed-rate pacer / unpaced)")
+		arrivalRate     = flag.Float64("arrival-rate", 0, "request rate (req/s) for -arrival; 0 falls back to -rate")
+		smoothness      = flag.Float64("arrival-smoothness", 0, "Gamma shape for -arrival=gamma (1.0 = Poisson-equivalent; <1 burstier, >1 more regular); 0 = 1.0")
+		arrivalSeed     = flag.Int64("arrival-seed", 0, "seed for the -arrival generator so a shaped run is reproducible")
+		noCacheNonce    = flag.Bool("no-cache-nonce", false, "inject a unique per-request nonce and Cache-Control: no-store header")
+		uniquePrompts   = flag.Bool("unique-prompts", false, "make each synthetic request prompt unique instead of repeating a fixed prompt (otherwise tagged warm_prefix_only)")
+		datasetData     = flag.String("dataset-data", "", "path to mmap dataset.dat payload file (requires -dataset-index)")
+		datasetIndex    = flag.String("dataset-index", "", "path to mmap index.dat dataset index file (requires -dataset-data)")
+		datasetPrefault = flag.Bool("dataset-prefault", true, "prefault mapped dataset pages (MADV_WILLNEED + page walk) before issuing requests")
+		timeout         = flag.Duration("timeout", 20*time.Minute, "overall timeout")
+		out             = flag.String("out", "", "write MATRIX.json here (default: stdout)")
 	)
 	flag.Parse()
 	if *url == "" {
@@ -86,6 +89,15 @@ func main() {
 	cfg.Arrival = pattern
 	if *noCacheNonce {
 		cfg.HTTPClient = newNoCacheNonceClient(&http.Client{Timeout: 120 * time.Second, Transport: socketDefaultsTransport()})
+	}
+	ds, err := openDatasetForRun(*datasetData, *datasetIndex, *datasetPrefault)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	if ds != nil {
+		defer ds.Close()
+		cfg.Dataset = ds
 	}
 	if err := validateConfig(cfg); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -127,6 +139,16 @@ func main() {
 		fmt.Fprintf(os.Stderr, "loadgen: FAIL worst error rate %.1f%% > max %.1f%%\n", worst*100, *maxErrorRate*100)
 		os.Exit(1)
 	}
+}
+
+func openDatasetForRun(dataPath, indexPath string, prefault bool) (*DatasetClient, error) {
+	if dataPath == "" && indexPath == "" {
+		return nil, nil
+	}
+	if dataPath == "" || indexPath == "" {
+		return nil, fmt.Errorf("loadgen: -dataset-data and -dataset-index must both be set")
+	}
+	return OpenDatasetClientWithPrefault(dataPath, indexPath, prefault)
 }
 
 func parseInts(s string) ([]int, error) {
