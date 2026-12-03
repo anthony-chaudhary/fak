@@ -59,6 +59,16 @@ func holdOpenPrereqForRoute(payload dispatchtick.RouterPayload) dispatchtick.Rou
 		cands = append(cands, dispatchorder.Candidate{ID: strconv.Itoa(sk.Number)})
 	}
 	blocked := dispatchorder.BlockedByOpenPrereq(cands)
+	// A qualified owner/repo#N reference has no verified completion resolver here: absence from the
+	// open payload is NOT closure, and a same-number issue is a different repository. Hold it.
+	if blocked == nil {
+		blocked = map[string][]string{}
+	}
+	for _, iss := range payload.Issues {
+		if q := qualifiedPrereqRefs(iss.BlockedBy); len(q) > 0 {
+			blocked[strconv.Itoa(iss.Number)] = mergePrereqRefs(blocked[strconv.Itoa(iss.Number)], q)
+		}
+	}
 	if len(blocked) == 0 {
 		return payload
 	}
@@ -97,10 +107,19 @@ func holdOpenPrereqForRoute(payload dispatchtick.RouterPayload) dispatchtick.Rou
 // the issue named, and the self-clearing exit (they close -> this dispatches next tick).
 func openPrereqNextAction(open []string) string {
 	refs := make([]string, len(open))
+	var unknown []string
 	for i, n := range open {
+		if strings.Contains(n, "#") {
+			refs[i] = n
+			unknown = append(unknown, n)
+			continue
+		}
 		refs[i] = "#" + n
 	}
 	joined := strings.Join(refs, ", ")
+	if len(unknown) > 0 {
+		return fmt.Sprintf("held: prerequisite %s has unknown completion evidence; verify it is CLOSED in that exact repository (gh issue view) before removing the marker", strings.Join(unknown, ", "))
+	}
 	return fmt.Sprintf("held: prerequisite %s still open; dispatches once %s closes", joined, joined)
 }
 
@@ -154,7 +173,7 @@ func reconcilePrereqReleaseAt(root string, payload dispatchtick.RouterPayload, n
 		if blockers, wasHeld := prior.Held[issueID]; wasHeld {
 			blocked := false
 			for _, blocker := range blockers {
-				if open[blocker] {
+				if open[blocker] || strings.Contains(blocker, "#") {
 					blocked = true
 					break
 				}
@@ -188,7 +207,7 @@ func currentDispatchPrereqState(payload dispatchtick.RouterPayload) dispatchPrer
 	for _, issue := range payload.Issues {
 		var blockers []string
 		for _, blocker := range issue.BlockedBy {
-			if open[blocker] {
+			if open[blocker] || strings.Contains(blocker, "#") {
 				blockers = append(blockers, blocker)
 			}
 		}
@@ -247,4 +266,22 @@ func writeDispatchPrereqState(path string, state dispatchPrereqState) error {
 		return err
 	}
 	return os.Rename(tmpName, path)
+}
+
+// qualifiedPrereqRefs returns the repository-qualified (owner/repo#N) references, which have no
+// verified completion resolver at live dispatch.
+func qualifiedPrereqRefs(refs []string) []string {
+	var out []string
+	for _, r := range refs {
+		if strings.Contains(r, "#") {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func mergePrereqRefs(a, b []string) []string {
+	out := append(append([]string{}, a...), b...)
+	sort.Strings(out)
+	return out
 }

@@ -293,3 +293,40 @@ func TestDispatchPrereq_Dependencies(t *testing.T) {
 		t.Fatalf("advisory/promotion must never produce BLOCKED_BY_OPEN_PREREQ, got %+v", openPrereqBlockedSkipped(gotNonBlocked))
 	}
 }
+
+// TestQualifiedPrerequisiteUnknownHold: a qualified owner/repo#N prerequisite has no verified
+// completion evidence, so it stays held whether absent or a same-number issue is open elsewhere,
+// and its disappearance never emits newly-unblocked. Legacy bare refs stay compatible.
+func TestQualifiedPrerequisiteUnknownHold(t *testing.T) {
+	const ref = "other/repo#101"
+	for name, payload := range map[string]dispatchtick.RouterPayload{
+		"absent":           {Issues: []dispatchtick.IssueRoute{{Number: 102, Lane: "bar", ExpectedSteps: 2, BlockedBy: []string{ref}}}, Lanes: map[string]dispatchtick.RouterLaneGroup{"bar": {Count: 1, StepBudget: 2, Issues: []int{102}}}},
+		"same_number_here": prereqPayload([]string{ref}),
+	} {
+		got := holdOpenPrereqForRoute(payload)
+		if _, ok := got.Lanes["bar"]; ok {
+			t.Errorf("%s: qualified prerequisite must hold #102 out of its lane", name)
+		}
+		var text string
+		for _, row := range got.SkippedHumanBlocked {
+			if row.Number == 102 && row.Reason == reasonBlockedByOpenPrereq {
+				text = row.NextAction
+			}
+		}
+		if !strings.Contains(text, ref) || !strings.Contains(text, "unknown completion evidence") {
+			t.Errorf("%s: skip text %q must keep exact ref and unknown-evidence reason", name, text)
+		}
+	}
+	// Legacy bare reference: absent prerequisite still fails open.
+	if got := holdOpenPrereqForRoute(prereqPayload([]string{"999"})); len(got.Lanes["bar"].Issues) != 1 {
+		t.Errorf("legacy absent bare ref must stay dispatchable, got %+v", got.Lanes["bar"])
+	}
+
+	root := t.TempDir()
+	issue := dispatchtick.IssueRoute{Number: 20, Lane: "next", BlockedBy: []string{ref}}
+	reconcilePrereqRelease(root, dispatchtick.RouterPayload{Issues: []dispatchtick.IssueRoute{issue}})
+	second := reconcilePrereqRelease(root, dispatchtick.RouterPayload{Issues: []dispatchtick.IssueRoute{issue}})
+	if len(second.NewlyUnblocked) != 0 || second.PrereqHeldCount != 1 {
+		t.Fatalf("qualified ref must stay held with no newly_unblocked, got %v held=%d", second.NewlyUnblocked, second.PrereqHeldCount)
+	}
+}
