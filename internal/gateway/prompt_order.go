@@ -86,7 +86,8 @@ func CanonicalizeToolDefs(tools []agent.ToolDef) []agent.ToolDef {
 	out := make([]agent.ToolDef, len(tools))
 	copy(out, tools)
 	for i := range out {
-		out[i].Function.Parameters = canonicalizeJSONRaw(out[i].Function.Parameters)
+		stripAP := out[i].Function.Strict == nil || !*out[i].Function.Strict
+		out[i].Function.Parameters = StripSchemaKeywordsJSON(canonicalizeJSONRaw(out[i].Function.Parameters), stripAP)
 	}
 	return CanonicalizeToolDeclarations(out, func(t agent.ToolDef) string {
 		return t.Function.Name

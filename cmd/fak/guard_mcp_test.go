@@ -193,7 +193,8 @@ func TestGuardMCPRegistrationReachesLiveGatewayMCPEndpoint(t *testing.T) {
 	var rpc struct {
 		Result struct {
 			Tools []struct {
-				Name string `json:"name"`
+				Name        string          `json:"name"`
+				InputSchema json.RawMessage `json:"inputSchema"`
 			} `json:"tools"`
 		} `json:"result"`
 	}
@@ -203,6 +204,9 @@ func TestGuardMCPRegistrationReachesLiveGatewayMCPEndpoint(t *testing.T) {
 	names := map[string]bool{}
 	for _, tool := range rpc.Result.Tools {
 		names[tool.Name] = true
+		if bytes.Contains(tool.InputSchema, []byte(`"$schema"`)) || bytes.Contains(tool.InputSchema, []byte(`"additionalProperties"`)) {
+			t.Fatalf("tools/list tool %q inputSchema unexpectedly contains $schema or additionalProperties: %s", tool.Name, tool.InputSchema)
+		}
 	}
 	for _, want := range []string{"fak_adjudicate", "fak_read", "fak_tools_search"} {
 		if !names[want] {

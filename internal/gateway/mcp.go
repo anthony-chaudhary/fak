@@ -317,6 +317,8 @@ func (s *Server) handleMCPToolsList(ctx context.Context, params json.RawMessage)
 	tools, filter := s.toolsListView()
 	if strict {
 		tools = ToStrictToolDescriptors(tools)
+	} else {
+		tools = StripToolDescriptorSchemas(tools)
 	}
 	s.metrics.observeToolFilter(filter)
 	return mcpCacheHint(map[string]any{
@@ -1328,6 +1330,11 @@ type ToolsSearchResponse struct {
 // level. As of #11552 it supports exact selected-tool schema lookup by tool/name
 // and bounded task-scoped discovery via compact query-limit cards.
 func (s *Server) toolsSearch(req ToolsSearchRequest) (ToolsSearchResponse, error) {
+	return SearchTools(s.exposedToolDescriptors(), req)
+}
+
+// SearchTools runs the fak_tools_search progressive-disclosure lookup over descriptors.
+func SearchTools(descriptors []map[string]any, req ToolsSearchRequest) (ToolsSearchResponse, error) {
 	level := req.DetailLevel
 	if level == "" {
 		level = "description" // default to middle ground
@@ -1341,7 +1348,7 @@ func (s *Server) toolsSearch(req ToolsSearchRequest) (ToolsSearchResponse, error
 
 	// Index the full registry by name so ranked names map back to descriptors.
 	byName := make(map[string]map[string]any)
-	for _, t := range s.exposedToolDescriptors() {
+	for _, t := range descriptors {
 		if n, _ := t["name"].(string); n != "" {
 			byName[n] = t
 		}
@@ -1387,7 +1394,7 @@ func (s *Server) toolsSearch(req ToolsSearchRequest) (ToolsSearchResponse, error
 		}
 		if level == "full" {
 			if schema, ok := t["inputSchema"]; ok {
-				tool["inputSchema"] = schema
+				tool["inputSchema"] = stripAnyInputSchema(schema)
 			}
 			if ann, ok := t["annotations"]; ok {
 				tool["annotations"] = ann
@@ -1457,7 +1464,7 @@ func (s *Server) toolsSearch(req ToolsSearchRequest) (ToolsSearchResponse, error
 		}
 		if level == "full" {
 			if schema, ok := t["inputSchema"]; ok {
-				tool["inputSchema"] = schema
+				tool["inputSchema"] = stripAnyInputSchema(schema)
 			}
 			if ann, ok := t["annotations"]; ok {
 				tool["annotations"] = ann

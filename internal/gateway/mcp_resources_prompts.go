@@ -81,7 +81,7 @@ func (s *Server) resources() []mcpResource {
 			"machine-readable tool catalog: exposed tools with names, descriptions, and input schemas",
 			func(s *Server) any {
 				return map[string]any{
-					"tools": s.exposedToolDescriptors(),
+					"tools": StripToolDescriptorSchemas(s.exposedToolDescriptors()),
 				}
 			},
 		),
