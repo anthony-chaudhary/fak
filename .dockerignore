@@ -10,3 +10,17 @@
 .*
 *.exe
 *.exe~
+docs/
+visuals/
+third_party/
+tools/
+experiments/
+examples/
+l3/
+Formula/
+deploy/
+benchmarks/
+_scratch/
+*.md
+!NOTICE.md
+!THIRD_PARTY_NOTICES.md

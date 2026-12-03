@@ -33,7 +33,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.tag || github.ref }}
-          fetch-depth: 0
+          fetch-depth: 1
 
       - uses: actions/setup-go@v5
         with:
@@ -43,7 +43,9 @@ jobs:
       - name: Cache Go build
         uses: actions/cache@v4
         with:
-          path: ~/Library/Caches/go-build
+          path: |
+            ~/Library/Caches/go-build
+            ~/go/pkg/mod
           key: macos-release-gobuild-${{ hashFiles('go.mod', 'go.sum') }}
           restore-keys: |
             macos-release-gobuild-

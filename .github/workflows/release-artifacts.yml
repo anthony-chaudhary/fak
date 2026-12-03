@@ -97,7 +97,7 @@ jobs:
         with:
           # The tag ref on push; the dispatch input when re-running by hand.
           ref: ${{ github.event.inputs.tag || github.ref }}
-          fetch-depth: 0
+          fetch-depth: 1
 
       - uses: actions/setup-go@v5
         with:
@@ -206,7 +206,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.inputs.tag || github.ref }}
-          fetch-depth: 0
+          fetch-depth: 1
 
       - uses: actions/setup-go@v5
         with:
@@ -355,12 +355,13 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Restore Go build cache
-        uses: actions/cache/restore@v4
+      - name: Cache Go build
+        uses: actions/cache@v4
         with:
           path: ~/.cache/go-build
-          key: ${{ runner.os }}-linux-amd64-release-gobuild-${{ hashFiles('go.mod', 'go.sum') }}
+          key: ${{ runner.os }}-module-installable-gobuild-${{ hashFiles('go.mod', 'go.sum') }}
           restore-keys: |
+            ${{ runner.os }}-module-installable-gobuild-
             ${{ runner.os }}-linux-amd64-release-gobuild-
       - name: root module zip budget
         run: go test -count=1 -v ./internal/architest/ -run '^TestRootModuleZipBudget$'
@@ -369,15 +370,17 @@ jobs:
           set -euo pipefail
           TAG="${{ github.event.inputs.tag || github.ref_name }}"
           work="$(mktemp -d)"
+          mod_cache="$RUNNER_TEMP/mod-cache"
+          mkdir -p "$mod_cache"
           cd "$work"
-          if ! env GOMODCACHE="$work/mod" GOFLAGS=-mod=mod GOPROXY=direct GOSUMDB=off \
+          if ! env GOMODCACHE="$mod_cache" GOFLAGS=-mod=mod GOPROXY=direct GOSUMDB=off \
               go mod download -json "github.com/anthony-chaudhary/fak@${TAG}" > download.json 2> download.err \
               || grep -q '"Error"' download.json; then
             cat download.json download.err || true
             echo "::error::go cannot build a module zip for ${TAG}; go install ...@${TAG} is broken and @latest will keep resolving to the previous tag"
             exit 1
           fi
-          zip="$(find "$work/mod/cache/download" -name '*.zip' | head -1)"
+          zip="$(find "$mod_cache/cache/download" -name '*.zip' | head -1)"
           bytes="$(stat -c %s "$zip")"
           {
             echo "## module zip — ${TAG}"
@@ -391,7 +394,8 @@ jobs:
           TAG="${{ github.event.inputs.tag || github.ref_name }}"
           VERSION="${TAG#v}"
           install_dir="$(mktemp -d)"
-          mod_cache="$(mktemp -d)"
+          mod_cache="$RUNNER_TEMP/mod-cache"
+          mkdir -p "$mod_cache"
           env \
             GOBIN="$install_dir" \
             GOMODCACHE="$mod_cache" \
@@ -420,12 +424,14 @@ jobs:
 
   container:
     name: OCI CPU container
+    needs: build
     permissions:
       contents: read
       packages: write
     uses: ./.github/workflows/release-container.yml
     with:
       tag: ${{ github.event.inputs.tag || github.ref_name }}
+      use_prebuilt: true
 
   cuda-container:
     name: OCI CUDA container
@@ -1030,20 +1036,50 @@ jobs:
           restore-keys: |
             Linux-linux-amd64-release-gobuild-
 
+      - name: Download published fak binary
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VERSION="${TAG#v}"
+          ARCHIVE="fak_${VERSION}_linux_amd64.tar.gz"
+          mkdir -p "$RUNNER_TEMP/fak-bin"
+          if gh release download "$TAG" --pattern "$ARCHIVE" --dir "$RUNNER_TEMP/fak-bin" --clobber; then
+            tar -xzf "$RUNNER_TEMP/fak-bin/$ARCHIVE" -C "$RUNNER_TEMP/fak-bin" fak
+            chmod +x "$RUNNER_TEMP/fak-bin/fak"
+            echo "FAK_BIN=$RUNNER_TEMP/fak-bin/fak" >> "$GITHUB_ENV"
+          else
+            echo "FAK_BIN=" >> "$GITHUB_ENV"
+          fi
+
       - name: render release card (dry-run)
         run: |
           set -euo pipefail
           TAG="${{ github.event.inputs.tag || github.ref_name }}"
           NOTES_URL="https://github.com/${{ github.repository }}/releases/tag/${TAG}"
-          go run ./cmd/fak scoreboard post \
-            --channel "$FAK_RELEASES_CHANNEL" \
-            --kpi release \
-            --value "$TAG" \
-            --grade A \
-            --verdict OK \
-            --detail "$NOTES_URL" \
-            --source ci \
-            --dry-run | tee release-card.txt
+          if [ -n "${FAK_BIN:-}" ] && [ -x "${FAK_BIN}" ]; then
+            "$FAK_BIN" scoreboard post \
+              --channel "$FAK_RELEASES_CHANNEL" \
+              --kpi release \
+              --value "$TAG" \
+              --grade A \
+              --verdict OK \
+              --detail "$NOTES_URL" \
+              --source ci \
+              --dry-run | tee release-card.txt
+          else
+            go run ./cmd/fak scoreboard post \
+              --channel "$FAK_RELEASES_CHANNEL" \
+              --kpi release \
+              --value "$TAG" \
+              --grade A \
+              --verdict OK \
+              --detail "$NOTES_URL" \
+              --source ci \
+              --dry-run | tee release-card.txt
+          fi
           {
             echo "## release-artifacts — ${TAG}"
             echo '```'
@@ -1057,14 +1093,25 @@ jobs:
           set -euo pipefail
           TAG="${{ github.event.inputs.tag || github.ref_name }}"
           NOTES_URL="https://github.com/${{ github.repository }}/releases/tag/${TAG}"
-          go run ./cmd/fak scoreboard post \
-            --channel "$FAK_RELEASES_CHANNEL" \
-            --kpi release \
-            --value "$TAG" \
-            --grade A \
-            --verdict OK \
-            --detail "$NOTES_URL" \
-            --source ci
+          if [ -n "${FAK_BIN:-}" ] && [ -x "${FAK_BIN}" ]; then
+            "$FAK_BIN" scoreboard post \
+              --channel "$FAK_RELEASES_CHANNEL" \
+              --kpi release \
+              --value "$TAG" \
+              --grade A \
+              --verdict OK \
+              --detail "$NOTES_URL" \
+              --source ci
+          else
+            go run ./cmd/fak scoreboard post \
+              --channel "$FAK_RELEASES_CHANNEL" \
+              --kpi release \
+              --value "$TAG" \
+              --grade A \
+              --verdict OK \
+              --detail "$NOTES_URL" \
+              --source ci
+          fi
 
       - name: note when posting was skipped
         if: ${{ env.FAK_SCOREBOARD_TOKEN == '' }}

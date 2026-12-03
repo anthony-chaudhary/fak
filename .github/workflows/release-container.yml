@@ -25,6 +25,11 @@ on:
         description: "Existing vX.Y.Z tag to (re)build and push the image for"
         type: string
         required: true
+      use_prebuilt:
+        description: "Package prebuilt linux/amd64 and linux/arm64 binaries from the GitHub Release instead of recompiling"
+        type: boolean
+        required: false
+        default: false
   workflow_dispatch:
     inputs:
       tag:
@@ -50,12 +55,12 @@ jobs:
     outputs:
       image: ${{ steps.meta.outputs.image }}
       version: ${{ steps.meta.outputs.version }}
-      digest: ${{ steps.publish.outputs.digest }}
+      digest: ${{ steps.publish_prebuilt.outputs.digest || steps.publish_source.outputs.digest }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.tag || github.ref }}
-          fetch-depth: 0
+          fetch-depth: 1
 
       - name: Resolve version + lowercase image ref
         id: meta
@@ -79,8 +84,48 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Download prebuilt release binaries
+        if: ${{ inputs.use_prebuilt }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag || github.ref_name }}"
+          VERSION="${{ steps.meta.outputs.version }}"
+          tmp="$(mktemp -d)"
+          for arch in amd64 arm64; do
+            archive="fak_${VERSION}_linux_${arch}.tar.gz"
+            gh release download "$TAG" --pattern "$archive" --dir "$tmp" --clobber
+            mkdir -p "prebuilt/linux/${arch}"
+            tar -xzf "$tmp/$archive" -C "prebuilt/linux/${arch}" fak
+            chmod +x "prebuilt/linux/${arch}/fak"
+          done
+
+      - name: Build and push (prebuilt)
+        id: publish_prebuilt
+        if: ${{ inputs.use_prebuilt }}
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.prebuilt
+          push: true
+          platforms: |
+            linux/amd64
+            linux/arm64
+          sbom: true
+          provenance: mode=max
+          tags: |
+            ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.version }}
+            ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.version }}-cpu
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.meta.outputs.version }}
+            io.modelcontextprotocol.server.name=io.github.anthony-chaudhary/fak
+
       - name: Build and push
-        id: publish
+        id: publish_source
+        if: ${{ !inputs.use_prebuilt }}
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -111,35 +156,13 @@ jobs:
             org.opencontainers.image.version=${{ steps.meta.outputs.version }}
             io.modelcontextprotocol.server.name=io.github.anthony-chaudhary/fak
 
-  verify-image:
-    name: verify published OCI tag
-    needs: image
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      packages: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.tag || github.ref }}
-
-      - uses: docker/setup-buildx-action@v3
-
-      - name: Log in to ghcr.io
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
       - name: verify server.json OCI identifier and published image
         run: |
           set -euo pipefail
           TAG="${{ inputs.tag || github.ref_name }}"
           VERSION="${TAG#v}"
-          EXPECTED_IMAGE="${{ needs.image.outputs.image }}:${VERSION}"
-          PUBLISHED_DIGEST="${{ needs.image.outputs.digest }}"
+          EXPECTED_IMAGE="${{ steps.meta.outputs.image }}:${VERSION}"
+          PUBLISHED_DIGEST="${{ steps.publish_prebuilt.outputs.digest || steps.publish_source.outputs.digest }}"
 
           SERVER_NAME="$(jq -r '.name' server.json)"
           SERVER_VERSION="$(jq -r '.version' server.json)"

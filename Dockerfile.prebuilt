@@ -1,0 +1,11 @@
+# syntax=docker/dockerfile:1
+# Dockerfile.prebuilt — thin multi-arch distroless packaging for prebuilt release binaries.
+# Standalone `docker build .` continues to use `Dockerfile`.
+FROM gcr.io/distroless/static-debian12:nonroot
+ARG TARGETPLATFORM
+LABEL io.modelcontextprotocol.server.name="io.github.anthony-chaudhary/fak"
+COPY prebuilt/${TARGETPLATFORM}/fak /usr/local/bin/fak
+COPY LICENSE NOTICE.md THIRD_PARTY_NOTICES.md /usr/share/doc/fak/
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/fak"]
+CMD ["serve", "--addr", "0.0.0.0:8080"]

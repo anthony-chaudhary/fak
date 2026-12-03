@@ -84,10 +84,13 @@ jobs:
         with:
           go-version: '1.26.11'
 
-      - name: Cache Go build artifacts
-        uses: actions/cache@v4
+      - name: Restore Go build artifacts
+        id: cache_restore
+        uses: actions/cache/restore@v4
         with:
-          path: ~/.cache/go-build
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
           key: ${{ runner.os }}-release-cadence-gobuild-${{ hashFiles('go.mod', 'go.sum') }}
           restore-keys: |
             ${{ runner.os }}-release-cadence-gobuild-
@@ -503,6 +506,16 @@ jobs:
           name: release-lease-receipt-${{ github.run_id }}-${{ github.run_attempt }}
           path: release-lease-receipt.json
           if-no-files-found: error
+
+      - name: Save Go build artifacts
+        if: always() && steps.cache_restore.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ runner.os }}-release-cadence-gobuild-${{ hashFiles('go.mod', 'go.sum') }}
 
       - name: Fail on very stale publish
         # Runs last so the auto-cut above gets its chance to close the lag first; a tick
