@@ -93,6 +93,18 @@ type Bucket struct {
 	Lever  string `json:"lever"`
 }
 
+// PolicyRulePatchProposal is an automated policy-rule patch proposal derived
+// from WorstBucket lever selection, admitted only when VerdictQuality delta > 0.
+type PolicyRulePatchProposal struct {
+	Bucket       string `json:"bucket"`
+	Action       string `json:"action"`
+	RuleTarget   string `json:"rule_target"`
+	PatchSummary string `json:"patch_summary"`
+	RuleDiff     string `json:"rule_diff,omitempty"`
+	Admitted     bool   `json:"admitted"`
+	GateReason   string `json:"gate_reason"`
+}
+
 type FoldPayload struct {
 	Schema         string   `json:"schema"`
 	JournalPaths   []string `json:"journal_paths"`
@@ -102,20 +114,21 @@ type FoldPayload struct {
 }
 
 type Iteration struct {
-	Schema            string         `json:"schema"`
-	Goal              string         `json:"goal"`
-	JournalPaths      []string       `json:"journal_paths"`
-	AfterJournalPaths []string       `json:"after_journal_paths,omitempty"`
-	Fold              Fold           `json:"fold"`
-	AfterFold         *Fold          `json:"after_fold,omitempty"`
-	BaselineQuality   float64        `json:"baseline_quality"`
-	Candidate         Bucket         `json:"candidate"`
-	ReplayedQuality   float64        `json:"replayed_quality"`
-	MeasuredDelta     float64        `json:"measured_delta"`
-	Witness           map[string]any `json:"witness,omitempty"`
-	Kept              bool           `json:"kept"`
-	Reason            string         `json:"reason"`
-	KeepRevertRule    string         `json:"keep_revert_rule"`
+	Schema            string                   `json:"schema"`
+	Goal              string                   `json:"goal"`
+	JournalPaths      []string                 `json:"journal_paths"`
+	AfterJournalPaths []string                 `json:"after_journal_paths,omitempty"`
+	Fold              Fold                     `json:"fold"`
+	AfterFold         *Fold                    `json:"after_fold,omitempty"`
+	BaselineQuality   float64                  `json:"baseline_quality"`
+	Candidate         Bucket                   `json:"candidate"`
+	PatchProposal     *PolicyRulePatchProposal `json:"patch_proposal,omitempty"`
+	ReplayedQuality   float64                  `json:"replayed_quality"`
+	MeasuredDelta     float64                  `json:"measured_delta"`
+	Witness           map[string]any           `json:"witness,omitempty"`
+	Kept              bool                     `json:"kept"`
+	Reason            string                   `json:"reason"`
+	KeepRevertRule    string                   `json:"keep_revert_rule"`
 }
 
 // KPIResult is the binary scorecard criterion shape shared by the Go-native cards.
@@ -346,6 +359,52 @@ func WorstBucket(f Fold) Bucket {
 	return Bucket{Bucket: "none", Lever: "no quality hole and no denials -- nothing to retire this iteration"}
 }
 
+// ProposePolicyRulePatch maps a WorstBucket lever selection into an automated
+// policy-rule patch proposal, gated on VerdictQuality delta > 0.
+func ProposePolicyRulePatch(b Bucket, delta float64) PolicyRulePatchProposal {
+	p := PolicyRulePatchProposal{
+		Bucket:       b.Bucket,
+		PatchSummary: b.Lever,
+	}
+	switch {
+	case b.Bucket == "child_crash":
+		p.Action = "harden_frontdoor"
+		p.RuleTarget = "guard.supervision"
+		p.RuleDiff = "+ supervision.restart_on_crash = true\n+ supervision.capture_exit_witness = true"
+	case b.Bucket == "blank_reason_on_deny":
+		p.Action = "require_closed_reason"
+		p.RuleTarget = "policy.deny_reason"
+		p.RuleDiff = "+ policy.require_closed_reason = true\n+ policy.reject_blank_deny_reason = true"
+	case b.Bucket == "unknown_verdict":
+		p.Action = "constrain_verdict_set"
+		p.RuleTarget = "policy.verdict_vocab"
+		p.RuleDiff = "+ policy.strict_verdict_vocabulary = true"
+	case b.Bucket == "witnessless_block":
+		p.Action = "attach_block_witness"
+		p.RuleTarget = "policy.block_witness"
+		p.RuleDiff = "+ policy.require_block_witness = true"
+	case strings.HasPrefix(b.Bucket, "reason:"):
+		reason := strings.TrimPrefix(b.Bucket, "reason:")
+		p.Action = "preempt_denial_floor"
+		p.RuleTarget = "policy.arg_rules." + reason
+		p.RuleDiff = fmt.Sprintf("+ arg_rules.%s.preempt_floor = true", reason)
+	default:
+		p.Action = "noop"
+		p.RuleTarget = "none"
+		p.Admitted = false
+		p.GateReason = "no worst-bucket defect to patch"
+		return p
+	}
+	if delta > 0 {
+		p.Admitted = true
+		p.GateReason = fmt.Sprintf("admitted: VerdictQuality delta +%.3g > 0", delta)
+	} else {
+		p.Admitted = false
+		p.GateReason = fmt.Sprintf("rejected: VerdictQuality delta %.3g <= 0", delta)
+	}
+	return p
+}
+
 func BuildFold(root, auditPath string) FoldPayload {
 	paths := JournalPaths(root, auditPath)
 	fold := FoldRows(paths)
@@ -416,6 +475,11 @@ func RunIterationWithAfter(root, beforeAuditPath, afterAuditPath string, witness
 	default:
 		reason = fmt.Sprintf("KEPT: verdict-quality %.3g -> %.3g (delta +%.3g) across %d -> %d real row(s), witness green", base, next, delta, fold.TotalRows, afterFold.TotalRows)
 	}
+	proposal := ProposePolicyRulePatch(target, delta)
+	if !kept && proposal.Admitted {
+		proposal.Admitted = false
+		proposal.GateReason = "rejected: iteration not kept (" + reason + ")"
+	}
 	return Iteration{
 		Schema:            VerdictSchema,
 		Goal:              "drive guard verdict-quality toward 100 from our own usage journal",
@@ -425,6 +489,7 @@ func RunIterationWithAfter(root, beforeAuditPath, afterAuditPath string, witness
 		AfterFold:         afterFold,
 		BaselineQuality:   base,
 		Candidate:         target,
+		PatchProposal:     &proposal,
 		ReplayedQuality:   next,
 		MeasuredDelta:     delta,
 		Witness:           witness,

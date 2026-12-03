@@ -595,3 +595,56 @@ func TestLoopReadsRealJournalMeasuresFoldedRows(t *testing.T) {
 		t.Fatalf("journal_rows_folded = %v, want 1", p.Corpus["journal_rows_folded"])
 	}
 }
+
+func TestGuardRSIPolicyRulePatchProposal(t *testing.T) {
+	cases := []struct {
+		bucket       string
+		delta        float64
+		wantAction   string
+		wantTarget   string
+		wantAdmitted bool
+	}{
+		{bucket: "child_crash", delta: 12.5, wantAction: "harden_frontdoor", wantTarget: "guard.supervision", wantAdmitted: true},
+		{bucket: "blank_reason_on_deny", delta: 5.0, wantAction: "require_closed_reason", wantTarget: "policy.deny_reason", wantAdmitted: true},
+		{bucket: "unknown_verdict", delta: 0.0, wantAction: "constrain_verdict_set", wantTarget: "policy.verdict_vocab", wantAdmitted: false},
+		{bucket: "witnessless_block", delta: -1.0, wantAction: "attach_block_witness", wantTarget: "policy.block_witness", wantAdmitted: false},
+		{bucket: "reason:SECRET_PATH", delta: 2.0, wantAction: "preempt_denial_floor", wantTarget: "policy.arg_rules.SECRET_PATH", wantAdmitted: true},
+		{bucket: "none", delta: 5.0, wantAction: "noop", wantTarget: "none", wantAdmitted: false},
+	}
+	for _, tc := range cases {
+		p := ProposePolicyRulePatch(Bucket{Bucket: tc.bucket, Count: 1, Lever: "lever"}, tc.delta)
+		if p.Action != tc.wantAction || p.RuleTarget != tc.wantTarget || p.Admitted != tc.wantAdmitted {
+			t.Errorf("bucket=%q delta=%v: got %+v, want action=%q target=%q admitted=%v", tc.bucket, tc.delta, p, tc.wantAction, tc.wantTarget, tc.wantAdmitted)
+		}
+	}
+}
+
+func TestGuardRSIIterationWiresPatchProposal(t *testing.T) {
+	before := writeJournal(t, []map[string]any{
+		{"verdict": "DENY", "reason": "", "tool": "bash"},
+		{"verdict": "ALLOW", "tool": "read_file"},
+	})
+	afterImproved := writeJournal(t, []map[string]any{
+		{"verdict": "DENY", "reason": "SECRET_PATH", "witness": "matched .env", "tool": "bash"},
+		{"verdict": "ALLOW", "tool": "read_file"},
+	})
+	afterFlat := writeJournal(t, []map[string]any{
+		{"verdict": "DENY", "reason": "", "tool": "bash"},
+		{"verdict": "ALLOW", "tool": "read_file"},
+		{"verdict": "DENY", "reason": "", "tool": "write_file"},
+	})
+	witness := map[string]any{"ok": true, "command": "go test ./internal/guardrsi/...", "exit_code": 0}
+
+	keptIt := RunIterationWithAfter(t.TempDir(), before, afterImproved, witness)
+	if !keptIt.Kept || keptIt.PatchProposal == nil || !keptIt.PatchProposal.Admitted {
+		t.Fatalf("expected admitted patch proposal on positive VerdictQuality delta, got kept=%v proposal=%+v", keptIt.Kept, keptIt.PatchProposal)
+	}
+	if keptIt.PatchProposal.Action != "require_closed_reason" {
+		t.Errorf("expected require_closed_reason action, got %q", keptIt.PatchProposal.Action)
+	}
+
+	revertedIt := RunIterationWithAfter(t.TempDir(), before, afterFlat, witness)
+	if revertedIt.Kept || revertedIt.PatchProposal == nil || revertedIt.PatchProposal.Admitted {
+		t.Fatalf("expected rejected patch proposal when VerdictQuality delta <= 0, got kept=%v proposal=%+v", revertedIt.Kept, revertedIt.PatchProposal)
+	}
+}
