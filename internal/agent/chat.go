@@ -715,9 +715,13 @@ type HTTPPlanner struct {
 	// is the config-surface hook the gateway wires to write a durable incident/checkpoint packet;
 	// nil (every planner nobody configures) means the soft deadline is armed but silently drops
 	// its strike, so behavior is unchanged for callers that never opted in.
-	SoftStallNotify      func(SoftProgressStall)
-	Client               *http.Client
-	QuarantineTranscript bool
+	SoftStallNotify func(SoftProgressStall)
+	Client          *http.Client
+	// MaxBufferedResponseBytes caps buffered upstream HTTP 200 response bodies read by
+	// Complete and CompleteStream's non-SSE fallback before parsing or completion delivery.
+	// Zero or negative values use DefaultMaxBufferedResponseBytes (8 MiB).
+	MaxBufferedResponseBytes int64
+	QuarantineTranscript     bool
 	// LocalFitDisabled keeps a local endpoint's transcript exactly as the caller sent it:
 	// no per-result byte bound, no whole-prompt fit, and no compacted retry. The gateway
 	// sets it because it forwards a client's transcript and owns its own context paging.
@@ -1209,24 +1213,10 @@ func (p *HTTPPlanner) completeOnce(ctx context.Context, messages []Message, tool
 			}
 			continue
 		}
-		raw, readErr := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if resp.StatusCode == http.StatusOK && readErr != nil {
-			if errors.Is(readErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
-				return nil, readErr
-			}
-			// A 200 with a truncated/unreadable body has not produced a completion yet,
-			// so it is safe to spend the same shared attempt budget used for a
-			// transport glitch. The successful status supersedes any older retryable
-			// status: if every remaining read fails, surface this final wrapped cause.
-			rs.noteTransportGlitch(fmt.Errorf("planner: %s: read body: %w", call.adapter.Provider(), readErr))
-			rs.lastStatusErr = nil
-			if ierr := rs.noteIdenticalFailure(ctx, p, call.body, 0, rs.lastErr); ierr != nil {
-				return nil, ierr
-			}
-			continue
-		}
+		var raw []byte
 		if resp.StatusCode != http.StatusOK {
+			raw, _ = io.ReadAll(io.LimitReader(resp.Body, p.maxRejectedResponseBytes()))
+			resp.Body.Close()
 			// A stream-required refusal (a stream-only OpenAI-compatible gateway rejecting a
 			// buffered request) is NOT a backoff: reissue the IDENTICAL turn with stream:true.
 			// Delegate to CompleteStream, which re-runs prepareUpstream with the stream flag and
@@ -1256,6 +1246,31 @@ func (p *HTTPPlanner) completeOnce(ctx context.Context, messages []Message, tool
 				attempt--
 			}
 			if retry {
+				continue
+			}
+		} else {
+			var readErr error
+			raw, readErr = readBufferedResponseBody(resp.Body, p.maxBufferedResponseBytes(), call.adapter.Provider(), resp.StatusCode)
+			resp.Body.Close()
+			if readErr != nil {
+				if errors.Is(readErr, context.Canceled) {
+					return nil, readErr
+				}
+				if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(ctxErr, context.Canceled) {
+					return nil, ctxErr
+				}
+				if errors.Is(readErr, ErrUpstreamResponseTooLarge) {
+					return nil, readErr
+				}
+				// A 200 with a truncated/unreadable body has not produced a completion yet,
+				// so it is safe to spend the same shared attempt budget used for a
+				// transport glitch. The successful status supersedes any older retryable
+				// status: if every remaining read fails, surface this final wrapped cause.
+				rs.noteTransportGlitch(fmt.Errorf("planner: %s: read body: %w", call.adapter.Provider(), readErr))
+				rs.lastStatusErr = nil
+				if ierr := rs.noteIdenticalFailure(ctx, p, call.body, 0, rs.lastErr); ierr != nil {
+					return nil, ierr
+				}
 				continue
 			}
 		}

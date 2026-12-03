@@ -53,6 +53,9 @@ func classifyCompleteError(err error) (infraClass, string) {
 	if isContextOverflowErr(err) {
 		return infraTerminal, infraReasonContextOverflow
 	}
+	if errors.Is(err, ErrUpstreamResponseTooLarge) {
+		return infraTerminal, infraReasonResponseTooLarge
+	}
 	if deterministicTransportError(err) {
 		return infraTerminal, "UPSTREAM_UNREACHABLE"
 	}
@@ -81,8 +84,9 @@ func classifyCompleteError(err error) (infraClass, string) {
 
 // Closed terminal reasons that also name why the arm ended (ArmMetrics.EndedBy).
 const (
-	infraReasonIdenticalRetry  = "IDENTICAL_RETRY"
-	infraReasonContextOverflow = "CONTEXT_OVERFLOW"
+	infraReasonIdenticalRetry   = "IDENTICAL_RETRY"
+	infraReasonContextOverflow  = "CONTEXT_OVERFLOW"
+	infraReasonResponseTooLarge = "UPSTREAM_RESPONSE_TOO_LARGE"
 )
 
 // isContextOverflowErr reports a context overflow whether it arrived typed, as an HTTP

@@ -903,10 +903,16 @@ func (p *HTTPPlanner) streamConnect(ctx context.Context, call *upstreamCall) (*h
 		}
 		if r.StatusCode == http.StatusOK {
 			if !upstreamStreamsSSE(r) {
-				raw, readErr := io.ReadAll(r.Body)
+				raw, readErr := readBufferedResponseBody(r.Body, p.maxBufferedResponseBytes(), call.adapter.Provider(), r.StatusCode)
 				r.Body.Close()
 				if readErr != nil {
-					if errors.Is(readErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+					if errors.Is(readErr, context.Canceled) {
+						return nil, nil, readErr
+					}
+					if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(ctxErr, context.Canceled) {
+						return nil, nil, ctxErr
+					}
+					if errors.Is(readErr, ErrUpstreamResponseTooLarge) {
 						return nil, nil, readErr
 					}
 					// This fallback has emitted nothing to the sink, so a 200 body
@@ -932,7 +938,7 @@ func (p *HTTPPlanner) streamConnect(ctx context.Context, call *upstreamCall) (*h
 			call.attemptsUsed = attempt + 1
 			break
 		}
-		raw, _ := io.ReadAll(io.LimitReader(r.Body, 4096))
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, p.maxRejectedResponseBytes()))
 		r.Body.Close()
 		transientRetryTried := triedTransientRetry
 		transientTargetTried := triedTransientTarget
