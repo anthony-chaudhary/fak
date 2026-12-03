@@ -278,7 +278,7 @@ func (p *HTTPPlanner) relayAnthropicStream(resp *http.Response, attemptsUsed int
 		return 0, nil, ErrStreamingUnsupported
 	}
 	// Wrap the body in an idle-read deadline so an upstream that opens the stream and then
-	// goes silent (a transient overload / "API issue") fails in ≤streamStallTimeout()
+	// goes silent (a transient overload / "API issue") fails in ≤p.streamStallWindow()
 	// instead of blocking parseAnthropicSSE on resp.Body.Read until the 600s whole-request
 	// Client.Timeout fires. A healthy stream's `ping`/keepalive/delta frames keep resetting
 	// the window, so only true silence trips it. Surface the trip as the typed
@@ -294,7 +294,7 @@ func (p *HTTPPlanner) relayAnthropicStream(resp *http.Response, attemptsUsed int
 	// armed once at stream open, never re-armed by bytes or progress, it ends a stream that
 	// outlives its configured ceiling with the same typed stall error (#10672).
 	progressWindow := p.streamProgressWindow()
-	sr := newStallReader(resp.Body, streamStallTimeout(), progressWindow, streamMaxDuration())
+	sr := newStallReader(resp.Body, p.streamStallWindow(), progressWindow, streamMaxDuration())
 	defer sr.Close()
 	// Soft no-progress diagnostic (#10638): fire WELL BEFORE the hard progress deadline,
 	// report elapsed-since-progress + the attempt the stream opened on, and leave the turn

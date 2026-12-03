@@ -674,6 +674,21 @@ type HTTPPlanner struct {
 	// output ceiling is then passed through and recorded with clamp_source window_unknown.
 	// Set by whoever builds the planner, the same way MaxTokensCap is passed in.
 	ContextWindow int
+	// StreamStallTimeout is the inter-byte IDLE-READ deadline on streamed upstream reads
+	// (CompleteStream and StreamAnthropicRaw), replacing the retired FAK_STREAM_STALL_TIMEOUT_S
+	// ambient input (#13608). Zero (unconfigured) defaults to DefaultStreamStallTimeout (60s).
+	// Explicit values in [StreamStallMinTimeout, StreamStallMaxTimeout] ([5s, 600s]) are
+	// honored verbatim; non-positive or out-of-band values fall back to DefaultStreamStallTimeout.
+	// Resolved by streamStallWindow / ResolveStreamStallTimeout.
+	StreamStallTimeout time.Duration
+	// FirstTokenTimeout is the explicit buffered FIRST-TOKEN watchdog override on this planner,
+	// replacing the retired FAK_STREAM_STALL_TIMEOUT_S ambient input (#13608). Zero (unset)
+	// resolves to DefaultStreamStallTimeout (60s, source FirstTokenWatchdogSourceDefault) off-CPU
+	// and CPUBackendFirstTokenWatchdogTimeout (600s, source FirstTokenWatchdogSourceCPUBackend) on
+	// a CPU backend; explicit values in [StreamStallMinTimeout, StreamStallMaxTimeout] ([5s, 600s])
+	// win with FirstTokenWatchdogSourceExplicit, while out-of-band values fall back to the backend
+	// default. Resolved by (*HTTPPlanner).ResolveFirstTokenWatchdog / ResolveFirstTokenWatchdog.
+	FirstTokenTimeout time.Duration
 	// StreamProgressTimeout is the streaming CONTENT-progress deadline (#5486): how long a
 	// stream may stay WARM — keepalives arriving, so the inter-byte deadline never fires —
 	// without one frame that advances the turn. It is the CONFIG-SURFACE home for that knob,

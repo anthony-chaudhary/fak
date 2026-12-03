@@ -51,11 +51,11 @@ func prefillSilentServer(t *testing.T, prefill time.Duration, hits *atomic.Int32
 //
 // fak-test:runtime slow est=8s lane=default
 func TestStreamStallPrefillSilenceWithinProgressWindowCompletes(t *testing.T) {
-	t.Setenv("FAK_STREAM_STALL_TIMEOUT_S", "5")
 	var hits atomic.Int32
 	srv := prefillSilentServer(t, 7*time.Second, &hits)
 
 	p := NewHTTPPlanner(srv.URL, "m", "")
+	p.StreamStallTimeout = 5 * time.Second
 	p.StreamProgressTimeout = 20 * time.Second
 	comp, err := p.CompleteStream(context.Background(), func(string) error { return nil },
 		[]Message{{Role: RoleUser, Content: "hi"}}, nil)
@@ -79,11 +79,11 @@ func TestStreamStallPrefillSilenceWithinProgressWindowCompletes(t *testing.T) {
 //
 // fak-test:runtime slow est=6s lane=default
 func TestStreamStallMidStreamSilenceTripsAtIdleWindow(t *testing.T) {
-	t.Setenv("FAK_STREAM_STALL_TIMEOUT_S", "5")
 	const prefix = "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"},\"finish_reason\":null}]}\n\n"
 	srv := blockingSSEServer(t, "text/event-stream", prefix)
 
 	p := NewHTTPPlanner(srv.URL, "m", "")
+	p.StreamStallTimeout = 5 * time.Second
 	p.StreamProgressTimeout = 60 * time.Second
 	began := time.Now()
 	_, err := p.CompleteStream(context.Background(), func(string) error { return nil },
@@ -106,10 +106,10 @@ func TestStreamStallMidStreamSilenceTripsAtIdleWindow(t *testing.T) {
 //
 // fak-test:runtime slow est=8s lane=default
 func TestStreamStallSilentUpstreamTripsAtProgressWindow(t *testing.T) {
-	t.Setenv("FAK_STREAM_STALL_TIMEOUT_S", "5")
 	srv := blockingSSEServer(t, "text/event-stream", "")
 
 	p := NewHTTPPlanner(srv.URL, "m", "")
+	p.StreamStallTimeout = 5 * time.Second
 	p.StreamProgressTimeout = 8 * time.Second
 	began := time.Now()
 	_, err := p.CompleteStream(context.Background(), func(string) error { return nil },

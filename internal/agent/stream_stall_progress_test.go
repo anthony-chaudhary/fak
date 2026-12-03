@@ -71,7 +71,6 @@ data: {"type":"content_block_start","index":0,"content_block":{"type":"text","te
 // let this turn ride the 600s whole-request ceiling. The progress deadline must still fire,
 // and must report the no-progress cause rather than claiming the upstream went silent.
 func TestStreamAnthropicRawStallTripsOnPingOnlyUpstream(t *testing.T) {
-	t.Setenv("FAK_STREAM_STALL_TIMEOUT_S", "5")
 	const ping = "event: ping\ndata: {\"type\":\"ping\"}\n\n"
 	srv := keepaliveOnlySSEServer(t, "text/event-stream", anthropicWarmPrefix, ping, time.Second)
 
@@ -79,6 +78,7 @@ func TestStreamAnthropicRawStallTripsOnPingOnlyUpstream(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewProviderHTTPPlanner: %v", err)
 	}
+	p.StreamStallTimeout = 5 * time.Second
 	p.StreamProgressTimeout = 6 * time.Second // the config surface, not an env var
 	rawBody := []byte(`{"model":"claude-test","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"hi"}]}`)
 
@@ -130,7 +130,6 @@ func TestStreamAnthropicRawStallTripsOnPingOnlyUpstream(t *testing.T) {
 // heartbeats plus empty-delta chunks keep the bytes flowing without advancing the turn, so
 // only the progress deadline can end it.
 func TestCompleteStreamTripsOnKeepaliveOnlyUpstream(t *testing.T) {
-	t.Setenv("FAK_STREAM_STALL_TIMEOUT_S", "5")
 	const prefix = "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\n" +
 		"data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"},\"finish_reason\":null}]}\n\n"
 	const keepalive = ": keepalive\n\n" +
@@ -138,6 +137,7 @@ func TestCompleteStreamTripsOnKeepaliveOnlyUpstream(t *testing.T) {
 	srv := keepaliveOnlySSEServer(t, "text/event-stream", prefix, keepalive, time.Second)
 
 	p := NewHTTPPlanner(srv.URL, "m", "")
+	p.StreamStallTimeout = 5 * time.Second
 	p.StreamProgressTimeout = 6 * time.Second // the config surface, not an env var
 	done := make(chan error, 1)
 	go func() {
@@ -166,7 +166,6 @@ func TestCompleteStreamTripsOnKeepaliveOnlyUpstream(t *testing.T) {
 // completes with its full content. Without this a "fix" that simply caps every stream at the
 // progress window would pass the trip test above.
 func TestStreamProgressDeadlineSurvivesSlowProgress(t *testing.T) {
-	t.Setenv("FAK_STREAM_STALL_TIMEOUT_S", "5")
 	frames := []string{
 		"data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\n",
 		"data: {\"choices\":[{\"delta\":{\"content\":\"a\"},\"finish_reason\":null}]}\n\n",
@@ -179,6 +178,7 @@ func TestStreamProgressDeadlineSurvivesSlowProgress(t *testing.T) {
 	srv := steadySSEServer(t, "text/event-stream", frames, 2*time.Second)
 
 	p := NewHTTPPlanner(srv.URL, "m", "")
+	p.StreamStallTimeout = 5 * time.Second
 	p.StreamProgressTimeout = 6 * time.Second // the config surface, not an env var
 	comp, err := p.CompleteStream(context.Background(), func(string) error { return nil },
 		[]Message{{Role: RoleUser, Content: "hi"}}, nil)

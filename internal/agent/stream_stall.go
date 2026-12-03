@@ -118,12 +118,11 @@ func IsFirstTokenStall(err error) bool {
 }
 
 // FirstTokenWatchdogTimeout is the backend-blind first-token window for the buffered
-// completion path. It reuses the stream idle window (FAK_STREAM_STALL_TIMEOUT_S, default 60s,
-// band [5s,600s]) so the buffered and streaming paths share one operator-tunable deadline and
-// no second knob can drift from it. A server that knows its chat decodes on the CPU backend
-// resolves a backend-aware default through ResolveFirstTokenWatchdog instead.
+// completion path (DefaultStreamStallTimeout, 60s). A server that knows its chat backend or
+// carries an explicit override resolves its effective window and source through
+// ResolveFirstTokenWatchdog or ResolveFirstTokenWatchdogExplicitHostBound instead (#13608).
 func FirstTokenWatchdogTimeout() time.Duration {
-	d, _ := ResolveFirstTokenWatchdog(false)
+	d, _ := ResolveFirstTokenWatchdog(0, false)
 	return d
 }
 
@@ -132,8 +131,8 @@ func FirstTokenWatchdogTimeout() time.Duration {
 // model on a CPU backend (for example a ~30 GiB resident Q4K model on an integrated-APU host)
 // legitimately needs minutes of prefill before its first token, so the 60s backend-blind
 // default aborted the very first real request as upstream_stalled. It is pinned to the top of
-// the FAK_STREAM_STALL_TIMEOUT_S band (streamStallMaxS): the largest window the operator knob
-// itself could ask for, so the default never exceeds what an explicit override may express.
+// the [StreamStallMinTimeout, StreamStallMaxTimeout] band (streamStallMaxS): the largest window
+// an explicit override itself could ask for, so the default never exceeds it.
 const CPUBackendFirstTokenWatchdogTimeout = streamStallMaxS * time.Second
 
 // FirstTokenWatchdogSource names where an effective first-token window came from, so a
@@ -141,8 +140,9 @@ const CPUBackendFirstTokenWatchdogTimeout = streamStallMaxS * time.Second
 type FirstTokenWatchdogSource string
 
 const (
-	// FirstTokenWatchdogSourceEnv: an in-band FAK_STREAM_STALL_TIMEOUT_S override.
-	FirstTokenWatchdogSourceEnv FirstTokenWatchdogSource = "env"
+	// FirstTokenWatchdogSourceExplicit: an explicit in-band [5s, 600s] duration override
+	// (replaces the retired FAK_STREAM_STALL_TIMEOUT_S environment input, #13608).
+	FirstTokenWatchdogSourceExplicit FirstTokenWatchdogSource = "explicit"
 	// FirstTokenWatchdogSourceCPUBackend: no override; the chat decodes on the CPU backend.
 	FirstTokenWatchdogSourceCPUBackend FirstTokenWatchdogSource = "cpu-backend default"
 	// FirstTokenWatchdogSourceCPUOffloadExperts: no override; a device-backend chat whose routed
@@ -159,38 +159,37 @@ const (
 	FirstTokenWatchdogSourceDefault FirstTokenWatchdogSource = "default"
 )
 
-// ResolveFirstTokenWatchdog resolves the buffered first-token window and its source. An
-// in-band FAK_STREAM_STALL_TIMEOUT_S always wins, with the same band semantics as the stream
-// idle deadline (a value outside [5s,600s] or unparseable is ignored, never clamped). Absent
-// an override, a CPU-backend chat gets CPUBackendFirstTokenWatchdogTimeout and every other
-// deployment keeps the 60s stream idle default exactly.
+// ResolveFirstTokenWatchdog resolves the buffered first-token window and its source from an
+// explicit duration input (replacing the retired FAK_STREAM_STALL_TIMEOUT_S read, #13608).
+// An explicit duration in [StreamStallMinTimeout, StreamStallMaxTimeout] ([5s, 600s]) wins with
+// FirstTokenWatchdogSourceExplicit; zero, negative, or out-of-band values fall back to
+// CPUBackendFirstTokenWatchdogTimeout (600s) when cpuBackend is true and
+// DefaultStreamStallTimeout (60s) otherwise.
 //
 // Only the FIRST-TOKEN window is backend-aware. The inter-byte stall deadline
-// (streamStallTimeout) guards HTTP upstream reads, never the in-kernel CPU decode, so it
-// keeps its 60s default and upstream stall detection is not loosened.
-func ResolveFirstTokenWatchdog(cpuBackend bool) (time.Duration, FirstTokenWatchdogSource) {
-	return resolveFirstTokenWatchdog(os.Getenv("FAK_STREAM_STALL_TIMEOUT_S"), cpuBackend)
+// (ResolveStreamStallTimeout / HTTPPlanner.StreamStallTimeout) guards HTTP upstream reads, never
+// the in-kernel CPU decode, so it keeps its 60s default and upstream stall detection is unchanged.
+func ResolveFirstTokenWatchdog(explicit time.Duration, cpuBackend bool) (time.Duration, FirstTokenWatchdogSource) {
+	return ResolveFirstTokenWatchdogExplicitHostBound(explicit, cpuBackend, false)
 }
 
-// resolveFirstTokenWatchdog is ResolveFirstTokenWatchdog with the environment value injected,
-// so the resolution rule is provable without mutating process state.
-func resolveFirstTokenWatchdog(envValue string, cpuBackend bool) (time.Duration, FirstTokenWatchdogSource) {
-	return resolveFirstTokenWatchdogHostBound(envValue, cpuBackend, false)
-}
-
-// ResolveFirstTokenWatchdogHostBound is ResolveFirstTokenWatchdog for a chat whose prefill may
-// be host-bound without decoding on the CPU backend: with cpuOffloadExperts the routed expert
-// GEMMs run on (or stream through) host RAM while the device carries only the dense path, so a
-// cold prompt's time to first token is set by the host exactly as on the CPU backend. Absent an
-// in-band FAK_STREAM_STALL_TIMEOUT_S such a chat gets CPUBackendFirstTokenWatchdogTimeout under
-// FirstTokenWatchdogSourceCPUOffloadExperts; a CPU-backend chat keeps its own source.
+// ResolveFirstTokenWatchdogHostBound resolves the backend-default first-token window and source
+// without an explicit override for a chat whose prefill may be host-bound via cpuBackend or
+// cpuOffloadExperts. Callers carrying an explicit duration use
+// ResolveFirstTokenWatchdogExplicitHostBound (#13608).
 func ResolveFirstTokenWatchdogHostBound(cpuBackend, cpuOffloadExperts bool) (time.Duration, FirstTokenWatchdogSource) {
-	return resolveFirstTokenWatchdogHostBound(os.Getenv("FAK_STREAM_STALL_TIMEOUT_S"), cpuBackend, cpuOffloadExperts)
+	return ResolveFirstTokenWatchdogExplicitHostBound(0, cpuBackend, cpuOffloadExperts)
 }
 
-func resolveFirstTokenWatchdogHostBound(envValue string, cpuBackend, cpuOffloadExperts bool) (time.Duration, FirstTokenWatchdogSource) {
-	if d, ok := parseBandedSeconds(envValue, streamStallMinS, streamStallMaxS); ok {
-		return d, FirstTokenWatchdogSourceEnv
+// ResolveFirstTokenWatchdogExplicitHostBound resolves the buffered first-token window and its
+// source from an explicit duration override plus host-bound backend flags (#13608). Explicit
+// durations in [5s, 600s] win under FirstTokenWatchdogSourceExplicit; otherwise cpuBackend
+// selects 600s (FirstTokenWatchdogSourceCPUBackend), cpuOffloadExperts selects 600s
+// (FirstTokenWatchdogSourceCPUOffloadExperts), and all other deployments take 60s
+// (FirstTokenWatchdogSourceDefault).
+func ResolveFirstTokenWatchdogExplicitHostBound(explicit time.Duration, cpuBackend, cpuOffloadExperts bool) (time.Duration, FirstTokenWatchdogSource) {
+	if explicit >= StreamStallMinTimeout && explicit <= StreamStallMaxTimeout {
+		return explicit, FirstTokenWatchdogSourceExplicit
 	}
 	if cpuBackend {
 		return CPUBackendFirstTokenWatchdogTimeout, FirstTokenWatchdogSourceCPUBackend
@@ -198,7 +197,16 @@ func resolveFirstTokenWatchdogHostBound(envValue string, cpuBackend, cpuOffloadE
 	if cpuOffloadExperts {
 		return CPUBackendFirstTokenWatchdogTimeout, FirstTokenWatchdogSourceCPUOffloadExperts
 	}
-	return defaultStreamStallTimeout, FirstTokenWatchdogSourceDefault
+	return DefaultStreamStallTimeout, FirstTokenWatchdogSourceDefault
+}
+
+// ResolveFirstTokenWatchdog resolves this planner's FirstTokenTimeout field against cpuBackend.
+func (p *HTTPPlanner) ResolveFirstTokenWatchdog(cpuBackend bool) (time.Duration, FirstTokenWatchdogSource) {
+	var explicit time.Duration
+	if p != nil {
+		explicit = p.FirstTokenTimeout
+	}
+	return ResolveFirstTokenWatchdog(explicit, cpuBackend)
 }
 
 // SoftProgressStall is the evidence a soft no-progress deadline hands to its observer BEFORE
@@ -675,26 +683,39 @@ func (w *ComputeProgressWatchdog) Close() error {
 	return w.reader.Close()
 }
 
-// streamStallTimeout is the inter-byte idle deadline applied to a streamed upstream read,
-// 60s unless FAK_STREAM_STALL_TIMEOUT_S overrides it (clamped to a sane [5s, 600s] band).
-// It mirrors plannerTimeout's shape. 60s sits comfortably above Anthropic's few-second
-// ping/keepalive cadence and the prefill-to-first-token gap on a large cached prompt, yet
-// an order of magnitude under the 600s whole-request floor `fak guard` sets — so a true
-// stall fails in ≤60s instead of hanging for ten minutes, while a healthy stream that is
-// still emitting is never tripped. The ceiling is 600s because a window longer than the
-// whole-request timeout could never fire.
-func streamStallTimeout() time.Duration {
-	return envClampedTimeout("FAK_STREAM_STALL_TIMEOUT_S", defaultStreamStallTimeout, streamStallMinS, streamStallMaxS)
-}
-
-// defaultStreamStallTimeout and the [streamStallMinS, streamStallMaxS] band are the single
-// source of truth for FAK_STREAM_STALL_TIMEOUT_S, shared by the inter-byte stall deadline
-// and the first-token watchdog resolution so the two cannot drift.
+// DefaultStreamStallTimeout and [StreamStallMinTimeout, StreamStallMaxTimeout] define the
+// inter-byte idle-read deadline and buffered first-token override band (#13608, replacing
+// the retired FAK_STREAM_STALL_TIMEOUT_S ambient input). 60s sits comfortably above
+// Anthropic's few-second ping/keepalive cadence and normal cached-prompt prefill gaps while
+// staying an order of magnitude under the 600s whole-request ceiling `fak guard` sets.
 const (
-	defaultStreamStallTimeout = 60 * time.Second
+	DefaultStreamStallTimeout = 60 * time.Second
+	StreamStallMinTimeout     = streamStallMinS * time.Second
+	StreamStallMaxTimeout     = streamStallMaxS * time.Second
+
+	defaultStreamStallTimeout = DefaultStreamStallTimeout
 	streamStallMinS           = 5
 	streamStallMaxS           = 600
 )
+
+// ResolveStreamStallTimeout resolves an explicit inter-byte idle-stall duration into the
+// effective window newStallReader arms. Zero, negative, or out-of-band values outside
+// [StreamStallMinTimeout, StreamStallMaxTimeout] ([5s, 600s]) fall back to
+// DefaultStreamStallTimeout (60s).
+func ResolveStreamStallTimeout(explicit time.Duration) time.Duration {
+	if explicit >= StreamStallMinTimeout && explicit <= StreamStallMaxTimeout {
+		return explicit
+	}
+	return DefaultStreamStallTimeout
+}
+
+// streamStallWindow resolves this planner's configured StreamStallTimeout field.
+func (p *HTTPPlanner) streamStallWindow() time.Duration {
+	if p == nil {
+		return DefaultStreamStallTimeout
+	}
+	return ResolveStreamStallTimeout(p.StreamStallTimeout)
+}
 
 // streamMaxDuration is the absolute total-duration deadline for a streamed turn.
 // Default OFF (0 = no deadline). When set via FAK_STREAM_MAX_DURATION_S, it is clamped

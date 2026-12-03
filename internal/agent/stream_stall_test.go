@@ -61,12 +61,12 @@ func steadySSEServer(t *testing.T, contentType string, frames []string, gap time
 // read must abort as *UpstreamStalledError well before the planner's whole-request timeout —
 // the bug this change fixes (a stalled stream used to hang for the full Client.Timeout).
 func TestStreamStallTripsOnSilentUpstream(t *testing.T) {
-	t.Setenv("FAK_STREAM_STALL_TIMEOUT_S", "5")
 	const prefix = "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\n" +
 		"data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"},\"finish_reason\":null}]}\n\n"
 	srv := blockingSSEServer(t, "text/event-stream", prefix)
 
 	p := NewHTTPPlanner(srv.URL, "m", "")
+	p.StreamStallTimeout = 5 * time.Second
 	done := make(chan error, 1)
 	go func() {
 		_, err := p.CompleteStream(context.Background(), func(string) error { return nil },
@@ -92,7 +92,6 @@ func TestStreamStallTripsOnSilentUpstream(t *testing.T) {
 // the frames arrive with inter-byte gaps UNDER the window, even though the whole turn (sum of
 // gaps) outlasts a single window. The turn must complete with full content and no error.
 func TestStreamStallDoesNotTripOnSteadyStream(t *testing.T) {
-	t.Setenv("FAK_STREAM_STALL_TIMEOUT_S", "5")
 	frames := []string{
 		"data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\n",
 		"data: {\"choices\":[{\"delta\":{\"content\":\"a\"},\"finish_reason\":null}]}\n\n",
@@ -107,6 +106,7 @@ func TestStreamStallDoesNotTripOnSteadyStream(t *testing.T) {
 	srv := steadySSEServer(t, "text/event-stream", frames, 2*time.Second)
 
 	p := NewHTTPPlanner(srv.URL, "m", "")
+	p.StreamStallTimeout = 5 * time.Second
 	comp, err := p.CompleteStream(context.Background(), func(string) error { return nil },
 		[]Message{{Role: RoleUser, Content: "hi"}}, nil)
 	if err != nil {
@@ -124,7 +124,6 @@ func TestStreamStallDoesNotTripOnSteadyStream(t *testing.T) {
 // flagship `fak guard -- claude` passthrough goes through StreamAnthropicRaw, so the stall
 // deadline must protect it too. The upstream opens with message_start + a delta, then stalls.
 func TestStreamAnthropicRawStallTrips(t *testing.T) {
-	t.Setenv("FAK_STREAM_STALL_TIMEOUT_S", "5")
 	prefix := strings.Join([]string{
 		`event: message_start`,
 		`data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-test","content":[],"stop_reason":null,"usage":{"input_tokens":3,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":0}}}`,
@@ -143,6 +142,7 @@ func TestStreamAnthropicRawStallTrips(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewProviderHTTPPlanner: %v", err)
 	}
+	p.StreamStallTimeout = 5 * time.Second
 	rawBody := []byte(`{"model":"claude-test","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"hi"}]}`)
 
 	done := make(chan error, 1)
@@ -165,14 +165,13 @@ func TestStreamAnthropicRawStallTrips(t *testing.T) {
 // actually firing: a clean, fully-closed stream returns nil (not a spurious stall), and a
 // stream the server closes early surfaces as a normal read outcome, NEVER as a stall.
 func TestStreamStallSentinelDistinctFromEOF(t *testing.T) {
-	t.Setenv("FAK_STREAM_STALL_TIMEOUT_S", "5")
-
 	// (a) Clean, complete stream — no stall.
 	const body = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\n" +
 		"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
 		"data: [DONE]\n\n"
 	srv, _ := sseServer(t, body)
 	p := NewHTTPPlanner(srv.URL, "m", "")
+	p.StreamStallTimeout = 5 * time.Second
 	comp, err := p.CompleteStream(context.Background(), func(string) error { return nil },
 		[]Message{{Role: RoleUser, Content: "hi"}}, nil)
 	if err != nil {
@@ -195,6 +194,7 @@ func TestStreamStallSentinelDistinctFromEOF(t *testing.T) {
 	}))
 	t.Cleanup(srv2.Close)
 	p2 := NewHTTPPlanner(srv2.URL, "m", "")
+	p2.StreamStallTimeout = 5 * time.Second
 	comp2, err2 := p2.CompleteStream(context.Background(), func(string) error { return nil },
 		[]Message{{Role: RoleUser, Content: "hi"}}, nil)
 	if errors.Is(err2, ErrUpstreamStalled) {
@@ -229,25 +229,29 @@ func TestFirstTokenStalledErrorKindAndMessage(t *testing.T) {
 	}
 }
 
-// TestStreamStallTimeoutClamp pins streamStallTimeout's env parse + clamp band, the same
-// shape plannerTimeout uses: unset -> 60s default, in-band honored, out-of-band / unparseable
-// fall back to the default.
+// TestStreamStallTimeoutClamp pins ResolveStreamStallTimeout and (*HTTPPlanner).streamStallWindow
+// band semantics (#13608): zero/negative -> 60s default, [5s, 600s] honored, out-of-band falls
+// back to the 60s default.
 func TestStreamStallTimeoutClamp(t *testing.T) {
 	cases := []struct {
-		env  string
+		in   time.Duration
 		want time.Duration
 	}{
-		{"", 60 * time.Second},
-		{"1", 60 * time.Second},    // below the 5s floor -> default
-		{"5", 5 * time.Second},     // floor
-		{"600", 600 * time.Second}, // ceiling
-		{"601", 60 * time.Second},  // above the 600s ceiling -> default
-		{"x", 60 * time.Second},    // unparseable -> default
+		{0, 60 * time.Second},
+		{-time.Second, 60 * time.Second},
+		{time.Second, 60 * time.Second},     // below the 5s floor -> default
+		{4 * time.Second, 60 * time.Second}, // below the 5s floor -> default
+		{5 * time.Second, 5 * time.Second},  // floor
+		{600 * time.Second, 600 * time.Second},
+		{601 * time.Second, 60 * time.Second}, // above the 600s ceiling -> default
 	}
 	for _, c := range cases {
-		t.Setenv("FAK_STREAM_STALL_TIMEOUT_S", c.env)
-		if got := streamStallTimeout(); got != c.want {
-			t.Errorf("streamStallTimeout() with env %q = %s, want %s", c.env, got, c.want)
+		if got := ResolveStreamStallTimeout(c.in); got != c.want {
+			t.Errorf("ResolveStreamStallTimeout(%s) = %s, want %s", c.in, got, c.want)
+		}
+		p := &HTTPPlanner{StreamStallTimeout: c.in}
+		if got := p.streamStallWindow(); got != c.want {
+			t.Errorf("(&HTTPPlanner{StreamStallTimeout: %s}).streamStallWindow() = %s, want %s", c.in, got, c.want)
 		}
 	}
 }

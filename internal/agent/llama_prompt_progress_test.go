@@ -79,6 +79,7 @@ func prefillProgressServer(t *testing.T, prefill, every time.Duration, repeat bo
 func prefillProgressPlanner(base string) *HTTPPlanner {
 	p := NewHTTPPlanner(base, "m", "")
 	p.LlamaSlotAffinity = true
+	p.StreamStallTimeout = 5 * time.Second
 	p.StreamProgressTimeout = 5 * time.Second
 	return p
 }
@@ -91,7 +92,6 @@ func prefillProgressPlanner(base string) *HTTPPlanner {
 //
 // fak-test:runtime slow est=10s lane=default
 func TestStreamPrefillProgressKeepsLongColdPrefillAlive(t *testing.T) {
-	t.Setenv("FAK_STREAM_STALL_TIMEOUT_S", "5")
 	var flagged atomic.Bool
 	srv := prefillProgressServer(t, 9*time.Second, time.Second, false, &flagged)
 	p := prefillProgressPlanner(srv.URL)
@@ -120,7 +120,6 @@ func TestStreamPrefillProgressKeepsLongColdPrefillAlive(t *testing.T) {
 //
 // fak-test:runtime slow est=7s lane=default
 func TestStreamPrefillRepeatedProgressStillTrips(t *testing.T) {
-	t.Setenv("FAK_STREAM_STALL_TIMEOUT_S", "5")
 	var flagged atomic.Bool
 	srv := prefillProgressServer(t, 30*time.Second, time.Second, true, &flagged)
 	p := prefillProgressPlanner(srv.URL)

@@ -99,11 +99,11 @@ func slowDripAnthropicSSEServer(t *testing.T, gap time.Duration) *httptest.Serve
 // total-duration budget, with the typed stall error carrying the max-duration cause, and
 // only after the budget actually elapsed (a policy that trips early would cut healthy turns).
 func TestCompleteStreamMaxDurationBoundsAHealthyLongStream(t *testing.T) {
-	t.Setenv("FAK_STREAM_STALL_TIMEOUT_S", "5") // idle deadline armed but drip-fed, never fires
 	t.Setenv("FAK_STREAM_MAX_DURATION_S", "5")
 	srv := slowDripSSEServer(t, time.Second)
 
 	p := NewHTTPPlanner(srv.URL, "m", "")
+	p.StreamStallTimeout = 5 * time.Second // idle deadline armed via planner config, drip-fed so never fires
 	done := make(chan error, 1)
 	start := time.Now()
 	go func() {
@@ -135,7 +135,6 @@ func TestCompleteStreamMaxDurationBoundsAHealthyLongStream(t *testing.T) {
 // TestStreamAnthropicRawMaxDurationBoundsAHealthyLongStream is the Anthropic-wire twin on
 // the flagship passthrough wire: same healthy drip, same budget, same typed cause.
 func TestStreamAnthropicRawMaxDurationBoundsAHealthyLongStream(t *testing.T) {
-	t.Setenv("FAK_STREAM_STALL_TIMEOUT_S", "5")
 	t.Setenv("FAK_STREAM_MAX_DURATION_S", "5")
 	srv := slowDripAnthropicSSEServer(t, time.Second)
 
@@ -143,6 +142,7 @@ func TestStreamAnthropicRawMaxDurationBoundsAHealthyLongStream(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewProviderHTTPPlanner: %v", err)
 	}
+	p.StreamStallTimeout = 5 * time.Second
 	rawBody := []byte(`{"model":"claude-test","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"hi"}]}`)
 
 	done := make(chan error, 1)

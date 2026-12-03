@@ -1041,7 +1041,7 @@ func (p *HTTPPlanner) completeStreamOnce(ctx context.Context, sink StreamSink, m
 		choiceErr error
 	)
 	// Idle-read deadline: an upstream that opens the stream then goes silent (a transient
-	// overload / "API issue") fails in ≤streamStallTimeout() rather than blocking the
+	// overload / "API issue") fails in ≤p.streamStallWindow() rather than blocking the
 	// scanner on resp.Body.Read until the whole-request Client.Timeout (600s under guard)
 	// fires. A healthy stream's steady deltas reset the window; only true silence trips it.
 	// The second window (the planner's StreamProgressTimeout config field) catches the
@@ -1049,7 +1049,7 @@ func (p *HTTPPlanner) completeStreamOnce(ctx context.Context, sink StreamSink, m
 	// re-arm the byte deadline but are not progress, so only a real delta below calls
 	// sr.noteProgress (#5486).
 	progressWindow := p.streamProgressWindow()
-	sr := newStallReader(resp.Body, streamStallTimeout(), progressWindow, streamMaxDuration())
+	sr := newStallReader(resp.Body, p.streamStallWindow(), progressWindow, streamMaxDuration())
 	defer sr.Close()
 	// Arm the SOFT no-progress diagnostic (#10638): it fires WELL BEFORE the hard progress
 	// deadline above, hands the gateway an elapsed-since-progress + retry-attempt receipt, and

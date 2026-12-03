@@ -254,13 +254,13 @@ func TestStreamSoftProgressWindowResolvesTheConfigField(t *testing.T) {
 // the turn running, and only then trips the hard progress deadline. The soft strike must be
 // observed strictly before the terminal error.
 func TestCompleteStreamSoftDiagnosticPrecedesHardStall(t *testing.T) {
-	t.Setenv("FAK_STREAM_STALL_TIMEOUT_S", "5")
 	const prefix = "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\n"
 	const keepalive = ": keepalive\n\n" +
 		"data: {\"choices\":[{\"delta\":{},\"finish_reason\":null}]}\n\n"
 	srv := keepaliveOnlySSEServer(t, "text/event-stream", prefix, keepalive, 200*time.Millisecond)
 
 	p := NewHTTPPlanner(srv.URL, "m", "")
+	p.StreamStallTimeout = 5 * time.Second
 	p.StreamProgressTimeout = 6 * time.Second // the hard ceiling (>= the 5s progress floor)
 	p.StreamSoftProgressTimeout = 5 * time.Second
 	strikes := make(chan SoftProgressStall, 4)
