@@ -289,3 +289,68 @@ func TestDualPlannerMetalMTPHeaderRouting(t *testing.T) {
 		t.Fatal("expected isMetalMTPActive('remote-model') == false")
 	}
 }
+
+func TestChatCompletionsResponsesWireParity(t *testing.T) {
+	var captured []map[string]json.RawMessage
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatalf("decode upstream body: %v", err)
+		}
+		captured = append(captured, body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"chatcmpl-1","object":"chat.completion","model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"{\"ok\":true}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}`))
+	}))
+	defer up.Close()
+
+	srv := newTestServerWithConfig(t, Config{
+		EngineID: "test",
+		Model:    "o3-mini",
+		BaseURL:  up.URL + "/v1",
+		Provider: string(agent.ProviderOpenAI),
+	})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	chatPayload := `{"model":"o3-mini","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}],"tool_choice":"required","response_format":{"type":"json_schema","json_schema":{"name":"out","schema":{"type":"object","properties":{}}}},"reasoning_effort":"high"}`
+	resp, err := http.Post(ts.URL+"/v1/chat/completions", "application/json", strings.NewReader(chatPayload))
+	if err != nil {
+		t.Fatalf("POST /v1/chat/completions: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		t.Fatalf("chat status = %d, want 200: %s", resp.StatusCode, b)
+	}
+	resp.Body.Close()
+
+	responsesPayload := `{"model":"o3-mini","input":"hi","tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}}],"tool_choice":"required","text":{"format":{"type":"json_schema","name":"out","schema":{"type":"object","properties":{}}}},"reasoning":{"effort":"high"}}`
+	resp2, err := http.Post(ts.URL+"/v1/responses", "application/json", strings.NewReader(responsesPayload))
+	if err != nil {
+		t.Fatalf("POST /v1/responses: %v", err)
+	}
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("responses status = %d, want 200", resp2.StatusCode)
+	}
+
+	if len(captured) != 2 {
+		t.Fatalf("captured %d upstream calls, want 2", len(captured))
+	}
+	for i, body := range captured {
+		if string(body["tool_choice"]) != `"required"` {
+			t.Fatalf("call %d tool_choice = %s, want \"required\"", i, body["tool_choice"])
+		}
+		if len(body["response_format"]) == 0 {
+			t.Fatalf("call %d missing response_format", i)
+		}
+		if string(body["reasoning_effort"]) != `"high"` {
+			t.Fatalf("call %d reasoning_effort = %s, want \"high\"", i, body["reasoning_effort"])
+		}
+		for _, leaked := range []string{"text", "reasoning", "fak", "input"} {
+			if _, ok := body[leaked]; ok {
+				t.Fatalf("call %d leaked schema key %q: %s", i, leaked, body[leaked])
+			}
+		}
+	}
+}

@@ -30,6 +30,7 @@ func chatWireSampleOpts(req ChatRequest, sessionTurn servedSessionTurn, loopDept
 		agent.WithMinP(req.MinP),
 		agent.WithChatTemplateKwargs(req.ChatTemplateKwargs),
 		agent.WithSpeculativeNMax(req.SpeculativeNMax),
+		agent.WithReasoningEffort(req.ReasoningEffort),
 		agent.WithMultimodalMode(req.DeclaredMultimodalMode()),
 		loopDepthSampleOpt(loopDepth),
 	}

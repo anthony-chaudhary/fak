@@ -68,10 +68,17 @@ type ResponsesRequest struct {
 	// explicit false leaves no continuation state behind.
 	Store              *bool  `json:"store,omitempty"`
 	PreviousResponseID string `json:"previous_response_id,omitempty"`
-	// ToolChoice is read only to refuse a forced hosted tool the upstream cannot run.
+	// ToolChoice is forwarded to the upstream planner after refusing any forced
+	// hosted tool the upstream cannot run.
 	ToolChoice json.RawMessage `json:"tool_choice,omitempty"`
+	// Reasoning carries Responses API reasoning controls (e.g. effort).
+	Reasoning *responsesReasoning `json:"reasoning,omitempty"`
 	// ServiceTier is the optional OpenAI service tier; see parseClientServiceTier.
 	ServiceTier string `json:"service_tier,omitempty"`
+}
+
+type responsesReasoning struct {
+	Effort string `json:"effort,omitempty"`
 }
 
 // responsesTool is the inbound Responses function-tool declaration. Unlike the chat
@@ -419,12 +426,18 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 	// Hoisted so the #5212 denial-recovery sample re-samples under the SAME sampling
 	// contract as the first call — a recovery that quietly changed model or budget
 	// would not be the same turn continuing.
+	var reasoningEffort string
+	if req.Reasoning != nil {
+		reasoningEffort = strings.ToLower(strings.TrimSpace(req.Reasoning.Effort))
+	}
 	sampleOpts := []agent.SampleOpt{
 		agent.WithModel(reqModel),
 		agent.WithMaxTokens(sessionTurn.maxTokensFor(req.MaxOutputTokens)),
 		agent.WithClientTemperature(req.Temperature),
 		agent.WithTopP(req.TopP),
 		agent.WithResponseFormat(responseFormat),
+		agent.WithToolChoice(req.ToolChoice),
+		agent.WithReasoningEffort(reasoningEffort),
 	}
 	sampleOpts = serviceTier.appendSampleOpt(sampleOpts)
 
