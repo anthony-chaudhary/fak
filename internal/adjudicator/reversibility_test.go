@@ -898,3 +898,71 @@ func TestDatabaseMutationReversibility(t *testing.T) {
 		})
 	}
 }
+
+func TestReversibilityLocalAuditWeightConvertAndBenchmark(t *testing.T) {
+	cases := []struct {
+		name      string
+		tool      string
+		cmd       string
+		wantClass ReversibilityClass
+	}{
+		{
+			name:      "read-only own-code security audit go vet",
+			tool:      "Bash",
+			cmd:       "go vet ./internal/adjudicator/... ./internal/policy/...",
+			wantClass: ReversibilityReversible,
+		},
+		{
+			name:      "read-only own-code security audit govulncheck",
+			tool:      "Bash",
+			cmd:       "govulncheck ./...",
+			wantClass: ReversibilityReversible,
+		},
+		{
+			name:      "local weight conversion safetensors to gguf",
+			tool:      "Bash",
+			cmd:       "fak model convert --in models/qwen3.8.safetensors --out models/qwen3.8-q4_k_m.gguf --quant q4_k_m",
+			wantClass: ReversibilityReversible,
+		},
+		{
+			name:      "local benchmark go test -bench",
+			tool:      "Bash",
+			cmd:       "go test -bench=BenchmarkPrefill -benchmem ./internal/engine/...",
+			wantClass: ReversibilityReversible,
+		},
+		{
+			name:      "local benchmark loopback curl POST",
+			tool:      "Bash",
+			cmd:       `curl -s -X POST http://127.0.0.1:8080/v1/chat/completions -d '{"model":"qwen3.8","messages":[{"role":"user","content":"hi"}]}'`,
+			wantClass: ReversibilityReversible,
+		},
+		{
+			name:      "local benchmark localhost curl POST",
+			tool:      "Bash",
+			cmd:       `curl -s -X POST http://localhost:8080/v1/completions -d '{"prompt":"hello"}'`,
+			wantClass: ReversibilityReversible,
+		},
+		{
+			name:      "external http write stays outward-facing",
+			tool:      "Bash",
+			cmd:       `curl -s -X POST https://api.example.invalid/v1/chat/completions -d '{"prompt":"hello"}'`,
+			wantClass: ReversibilityOutwardFacing,
+		},
+		{
+			name:      "loopback curl chained with destructive rm stays irreversible",
+			tool:      "Bash",
+			cmd:       `curl -s -X POST http://127.0.0.1:8080/v1/completions -d '{}' && rm -rf /tmp/out`,
+			wantClass: ReversibilityIrreversible,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := ClassifyReversibility(tc.tool, map[string]any{"command": tc.cmd})
+			if env.Class != tc.wantClass {
+				t.Fatalf("ClassifyReversibility(%q, %q) = %v, want %v (hint=%q)",
+					tc.tool, tc.cmd, env.Class, tc.wantClass, env.DryRunHint)
+			}
+		})
+	}
+}

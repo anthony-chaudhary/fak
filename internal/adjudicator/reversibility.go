@@ -45,6 +45,8 @@ type ReversibilityEnvelope struct {
 }
 
 var previewSecretRE = regexp.MustCompile(`(?i)(password|token|secret|api[_-]?key|authorization)(=|:)[^\s]+`)
+var anyHTTPURLRE = regexp.MustCompile(`(?i)https?://[^\s'"` + "`" + `]+`)
+var loopbackHTTPURLRE = regexp.MustCompile(`(?i)^https?://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?(/|$)`)
 
 // ClassifyReversibility labels a pending tool call by the durability of its
 // visible effect. The classifier is intentionally cheap and structural: it never
@@ -99,10 +101,41 @@ func classifyReversibility(tool string, args map[string]any) (ReversibilityClass
 	// The dry-run scan reads the quote-stripped payload view, not the raw
 	// command: a QUOTED "--dry-run" is a mention, and must not launder a
 	// destructive command past the preview gate (#2752).
-	if hasDryRunPreview(payloadScanView(cmd), args) {
+	view := payloadScanView(cmd)
+	if hasDryRunPreview(view, args) {
 		return ReversibilityReversible, ""
 	}
-	return classifyAgainstFamilies(reversibilityFamilies, tool, cmd)
+	class, hint := classifyAgainstFamilies(reversibilityFamilies, tool, cmd)
+	if class == ReversibilityOutwardFacing && isLocalLoopbackHTTPOnly(view) {
+		return classifyAgainstNonHTTPWriteFamilies(tool, cmd)
+	}
+	return class, hint
+}
+
+// isLocalLoopbackHTTPOnly reports whether view contains at least one http(s) URL
+// and every http(s) URL targets loopback (localhost, 127.0.0.1, or [::1]).
+func isLocalLoopbackHTTPOnly(view string) bool {
+	urls := anyHTTPURLRE.FindAllString(view, -1)
+	if len(urls) == 0 {
+		return false
+	}
+	for _, u := range urls {
+		if !loopbackHTTPURLRE.MatchString(u) {
+			return false
+		}
+	}
+	return true
+}
+
+func classifyAgainstNonHTTPWriteFamilies(tool, cmd string) (ReversibilityClass, string) {
+	filtered := make([]reversibilityFamily, 0, len(reversibilityFamilies))
+	for _, f := range reversibilityFamilies {
+		if f.name == "http-write" {
+			continue
+		}
+		filtered = append(filtered, f)
+	}
+	return classifyAgainstFamilies(filtered, tool, cmd)
 }
 
 func reversibilityPreview(class ReversibilityClass, tool string, args map[string]any) string {
