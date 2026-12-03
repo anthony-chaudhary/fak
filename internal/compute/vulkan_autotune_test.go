@@ -157,3 +157,101 @@ func TestVulkanAutotuneSelectsMeasuredGfx1151Candidate(t *testing.T) {
 		}
 	})
 }
+
+// fak-test:runtime fast est=5ms
+func TestVulkanAutotuneReceiptPersistenceAndColdStartReuse(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now().UTC()
+	env := VulkanAutotuneEnvelope{
+		SourceRevision: "rev-1",
+		BinaryDigest:   "bin-1",
+		ModelDigest:    "qwen3.8-q4k",
+		WorkloadDigest: "prefill-2048",
+		PowerEnvelope:  "max-perf",
+	}
+	baseKey := VulkanAutotuneKey{
+		DeviceUUID:    "GPU-0000-1111",
+		DriverVersion: "radv-26.1",
+		QuantFormat:   "Q4_K",
+		M:             128,
+		N:             4096,
+		K:             4096,
+		SPIRVDigest:   "spv-ctrl",
+	}
+	control := VulkanRowtileVariant{ID: "ctrl", Key: baseKey, ResourceCost: 16}
+	candKey := baseKey
+	candKey.SPIRVDigest = "spv-rowtile-64x4"
+	cand := VulkanRowtileVariant{ID: "rowtile-64x4", Key: candKey, ResourceCost: 24}
+
+	r := VulkanAutotuneRequest{
+		GFX:        "gfx1151",
+		Control:    control,
+		Candidates: []VulkanRowtileVariant{cand},
+		Envelope:   env,
+		Now:        now,
+		MaxAge:     24 * time.Hour,
+		Pairs:      5,
+		MinSpeedup: 1.05,
+	}
+	workgroups := map[string]VulkanWorkgroupSize{
+		control.ID: {X: 32, Y: 1, Z: 1},
+		cand.ID:    {X: 64, Y: 4, Z: 1},
+	}
+
+	measureCalls := 0
+	var clock time.Time = now.Add(-time.Minute)
+	measure := func(_ context.Context, v VulkanRowtileVariant) (VulkanAutotuneObservation, error) {
+		measureCalls++
+		dur := 1000 * time.Microsecond
+		if v.ID == cand.ID {
+			dur = 700 * time.Microsecond
+		}
+		clock = clock.Add(dur + 10*time.Microsecond)
+		return VulkanAutotuneObservation{
+			Variant:      v,
+			Envelope:     env,
+			Engine:       "fak-native",
+			Duration:     dur,
+			CompletedAt:  clock,
+			OraclePassed: true,
+		}, nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Cold start 1: probes and persists receipt per PCI device ID.
+	sel1, wg1, reused1, err := ResolveVulkanAutotuneOrMeasure(ctx, dir, "0x1002:0x15BF", r, workgroups, measure)
+	if err != nil {
+		t.Fatalf("first resolve failed: %v", err)
+	}
+	if reused1 || !sel1.Promoted || sel1.Variant.ID != cand.ID || wg1 != workgroups[cand.ID] || measureCalls == 0 {
+		t.Fatalf("unexpected first resolve: sel=%+v wg=%+v reused=%v calls=%d", sel1, wg1, reused1, measureCalls)
+	}
+
+	// Cold start 2: reuses persisted receipt in well under 50ms without re-probing.
+	start := time.Now()
+	probeCalls := 0
+	sel2, wg2, reused2, err := ResolveVulkanAutotuneOrMeasure(ctx, dir, "0x1002:0x15bf", r, workgroups, func(context.Context, VulkanRowtileVariant) (VulkanAutotuneObservation, error) {
+		probeCalls++
+		return VulkanAutotuneObservation{}, nil
+	})
+	elapsedMS := float64(time.Since(start).Nanoseconds()) / 1e6
+	if err != nil {
+		t.Fatalf("second resolve failed: %v", err)
+	}
+	if !reused2 || !sel2.Promoted || sel2.Variant.ID != cand.ID || wg2 != workgroups[cand.ID] || probeCalls != 0 {
+		t.Fatalf("expected cold-start reuse without probing: sel=%+v wg=%+v reused=%v probeCalls=%d", sel2, wg2, reused2, probeCalls)
+	}
+	if elapsedMS > VulkanAutotuneColdStartBudgetMS {
+		t.Fatalf("cold-start reuse %.2f ms exceeded W6 budget %.2f ms", elapsedMS, VulkanAutotuneColdStartBudgetMS)
+	}
+
+	// Different PCI device ID or expired timestamp must not reuse.
+	if _, ok, err := LoadVulkanAutotuneReceipt(dir, "0x1002:0x9999", baseKey, env, now); err != nil || ok {
+		t.Fatalf("different PCI device ID must not reuse receipt: ok=%v err=%v", ok, err)
+	}
+	if _, ok, err := LoadVulkanAutotuneReceipt(dir, "0x1002:0x15bf", baseKey, env, now.Add(48*time.Hour)); err != nil || ok {
+		t.Fatalf("expired receipt must not be reused: ok=%v err=%v", ok, err)
+	}
+}

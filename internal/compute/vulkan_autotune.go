@@ -2,9 +2,15 @@ package compute
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -247,4 +253,163 @@ func vulkanAutotuneMoments(values []float64) (mean, sd float64) {
 		sd += (x - mean) * (x - mean)
 	}
 	return mean, math.Sqrt(sd / float64(len(values)-1))
+}
+
+const (
+	// VulkanAutotuneReceiptSchemaV1 is the schema version for persisted Vulkan dispatch geometry receipts.
+	VulkanAutotuneReceiptSchemaV1 = "fak.vulkan.autotune.receipt/v1"
+	// VulkanAutotuneColdStartBudgetMS is the W6 cold-start reuse probe ceiling in milliseconds.
+	VulkanAutotuneColdStartBudgetMS = 50.0
+)
+
+// VulkanWorkgroupSize records the tuned 3D workgroup dispatch geometry for a Vulkan kernel.
+type VulkanWorkgroupSize struct {
+	X uint32 `json:"x"`
+	Y uint32 `json:"y"`
+	Z uint32 `json:"z"`
+}
+
+// VulkanAutotuneReceipt persists a tuned dispatch geometry per PCI device ID and exact key/envelope
+// so cold-start sessions reuse tuned workgroup sizes without re-probing.
+type VulkanAutotuneReceipt struct {
+	SchemaVersion string                 `json:"schema_version"`
+	PCIDeviceID   string                 `json:"pci_device_id"`
+	ControlKey    VulkanAutotuneKey      `json:"control_key"`
+	Variant       VulkanRowtileVariant   `json:"variant"`
+	WorkgroupSize VulkanWorkgroupSize    `json:"workgroup_size"`
+	Envelope      VulkanAutotuneEnvelope `json:"envelope"`
+	LowerBound    float64                `json:"lower_bound"`
+	RecordedAt    time.Time              `json:"recorded_at"`
+	MaxAge        time.Duration          `json:"max_age"`
+}
+
+func (wg VulkanWorkgroupSize) valid() bool {
+	return wg.X > 0 && wg.Y > 0 && wg.Z > 0
+}
+
+func normalizePCIDeviceID(pciDeviceID string) string {
+	return strings.ToLower(strings.TrimSpace(pciDeviceID))
+}
+
+func vulkanAutotuneReceiptPath(dir, pciDeviceID string, key VulkanAutotuneKey) string {
+	pci := normalizePCIDeviceID(pciDeviceID)
+	h := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%s|%s|%d|%d|%d|%s",
+		pci, key.DeviceUUID, key.DriverVersion, key.QuantFormat, key.M, key.N, key.K, key.SPIRVDigest)))
+	safePCI := strings.NewReplacer(":", "_", "/", "_", "\\", "_").Replace(pci)
+	return filepath.Join(dir, fmt.Sprintf("vulkan_autotune_%s_%s.json", safePCI, hex.EncodeToString(h[:8])))
+}
+
+// SaveVulkanAutotuneReceipt atomically persists a validated dispatch geometry receipt per PCI device ID.
+func SaveVulkanAutotuneReceipt(dir string, receipt VulkanAutotuneReceipt) error {
+	if dir == "" {
+		return fmt.Errorf("vulkan autotune receipt dir is required")
+	}
+	pci := normalizePCIDeviceID(receipt.PCIDeviceID)
+	if pci == "" || !receipt.WorkgroupSize.valid() || receipt.Variant.ID == "" ||
+		receipt.Variant.Key.DeviceUUID == "" || receipt.Variant.Key.DriverVersion == "" ||
+		receipt.RecordedAt.IsZero() || receipt.MaxAge <= 0 {
+		return fmt.Errorf("invalid vulkan autotune receipt")
+	}
+	receipt.SchemaVersion = VulkanAutotuneReceiptSchemaV1
+	receipt.PCIDeviceID = pci
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("mkdir vulkan autotune receipt dir: %w", err)
+	}
+	raw, err := json.MarshalIndent(receipt, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal vulkan autotune receipt: %w", err)
+	}
+	target := vulkanAutotuneReceiptPath(dir, pci, receipt.ControlKey)
+	tmp, err := os.CreateTemp(dir, "vulkan_autotune_*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temp vulkan autotune receipt: %w", err)
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return fmt.Errorf("write temp vulkan autotune receipt: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return fmt.Errorf("close temp vulkan autotune receipt: %w", err)
+	}
+	if err := os.Rename(tmpName, target); err != nil {
+		_ = os.Remove(tmpName)
+		return fmt.Errorf("commit vulkan autotune receipt: %w", err)
+	}
+	return nil
+}
+
+// LoadVulkanAutotuneReceipt loads a persisted receipt if it matches pciDeviceID, exact key,
+// experiment envelope, and has not expired relative to now.
+func LoadVulkanAutotuneReceipt(dir, pciDeviceID string, key VulkanAutotuneKey, env VulkanAutotuneEnvelope, now time.Time) (VulkanAutotuneReceipt, bool, error) {
+	pci := normalizePCIDeviceID(pciDeviceID)
+	if dir == "" || pci == "" || now.IsZero() {
+		return VulkanAutotuneReceipt{}, false, nil
+	}
+	path := vulkanAutotuneReceiptPath(dir, pci, key)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return VulkanAutotuneReceipt{}, false, nil
+		}
+		return VulkanAutotuneReceipt{}, false, err
+	}
+	var receipt VulkanAutotuneReceipt
+	if err := json.Unmarshal(raw, &receipt); err != nil {
+		return VulkanAutotuneReceipt{}, false, err
+	}
+	if receipt.SchemaVersion != VulkanAutotuneReceiptSchemaV1 ||
+		normalizePCIDeviceID(receipt.PCIDeviceID) != pci ||
+		receipt.ControlKey != key ||
+		receipt.Envelope != env ||
+		!receipt.WorkgroupSize.valid() ||
+		receipt.MaxAge <= 0 ||
+		receipt.RecordedAt.IsZero() ||
+		receipt.RecordedAt.After(now) ||
+		now.Sub(receipt.RecordedAt) > receipt.MaxAge {
+		return VulkanAutotuneReceipt{}, false, nil
+	}
+	return receipt, true, nil
+}
+
+// ResolveVulkanAutotuneOrMeasure reuses a persisted dispatch geometry receipt for pciDeviceID
+// when valid, avoiding cold-start re-probing; otherwise it measures candidates and persists the winner.
+func ResolveVulkanAutotuneOrMeasure(
+	ctx context.Context,
+	dir, pciDeviceID string,
+	r VulkanAutotuneRequest,
+	workgroups map[string]VulkanWorkgroupSize,
+	measure func(context.Context, VulkanRowtileVariant) (VulkanAutotuneObservation, error),
+) (VulkanAutotuneSelection, VulkanWorkgroupSize, bool, error) {
+	if rec, ok, err := LoadVulkanAutotuneReceipt(dir, pciDeviceID, r.Control.Key, r.Envelope, r.Now); err == nil && ok {
+		return VulkanAutotuneSelection{
+			Variant:    rec.Variant,
+			Promoted:   true,
+			LowerBound: rec.LowerBound,
+			Reason:     "reused persisted PCI device receipt",
+		}, rec.WorkgroupSize, true, nil
+	}
+	sel, _, err := MeasureVulkanRowtileCandidates(ctx, r, measure)
+	if err != nil {
+		return sel, VulkanWorkgroupSize{}, false, err
+	}
+	wg, ok := workgroups[sel.Variant.ID]
+	if !ok || !wg.valid() {
+		return sel, VulkanWorkgroupSize{}, false, nil
+	}
+	if sel.Promoted {
+		_ = SaveVulkanAutotuneReceipt(dir, VulkanAutotuneReceipt{
+			PCIDeviceID:   pciDeviceID,
+			ControlKey:    r.Control.Key,
+			Variant:       sel.Variant,
+			WorkgroupSize: wg,
+			Envelope:      r.Envelope,
+			LowerBound:    sel.LowerBound,
+			RecordedAt:    time.Now(),
+			MaxAge:        r.MaxAge,
+		})
+	}
+	return sel, wg, false, nil
 }
