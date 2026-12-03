@@ -795,28 +795,7 @@ func doAuditSource(ctx context.Context, source AuditSource, opts AuditOptions, f
 	case AuditSourceCodex:
 		res.denominator.TokenSemantics = "final cumulative input per segment; only a versioned task_started boundary may begin a segment after a decrease; cached/cache-write subsets remain exact subtraction"
 	case AuditSourceOpencode:
-		res.denominator.TokenSemantics = "unsupported; OpenCode corpus discovery/storage parser is not enabled in this cross-harness report"
-		if err := ctx.Err(); err != nil {
-			return res, err
-		}
-		if strings.TrimSpace(source.Root) == "" {
-			return res, nil
-		}
-		if _, err := os.Stat(source.Root); err != nil {
-			if os.IsNotExist(err) {
-				return res, nil
-			}
-			return res, fmt.Errorf("trajectory audit: stat %s root: %w", source.Name, err)
-		}
-		res.denominator.RootPresent = true
-		// Presence is not evidence of an empty corpus when its storage cannot be read.
-		res.denominator.RefusedRecords = 1
-		res.refusals = []AuditRefusalRow{{
-			Schema: AuditSchema, Kind: "refusal", Source: source.Name, SourcePath: ".",
-			Code:   "unsupported_coverage",
-			Detail: "OpenCode corpus coverage is unsupported; source was not scanned",
-		}}
-		return res, nil
+		return doAuditOpenCode(ctx, source, res)
 	case AuditSourcePi:
 		res.denominator.TokenSemantics = "per-assistant-turn usage buckets are disjoint (input excludes cacheRead/cacheWrite); duplicate message ids are counted once"
 	case AuditSourceAntigravity:
@@ -1461,4 +1440,164 @@ func WriteAuditJSONL(w io.Writer, result AuditResult) error {
 		}
 	}
 	return nil
+}
+
+// auditOpenCodeDB is the SQLite snapshot file name inside the OpenCode root.
+const auditOpenCodeDB = "opencode.db"
+
+// auditOpenCodeTimeout bounds one OpenCode snapshot read.
+var auditOpenCodeTimeout = 30 * time.Second
+
+// auditOpenCodeReader is the production OpenCode snapshot reader; tests inject
+// a fake. A reader must honor ctx; a deadline error maps to reader_timeout.
+var auditOpenCodeReader = func(ctx context.Context, path string, lim OpenCodeSQLiteLimits) (OpenCodeSQLiteResult, error) {
+	type out struct {
+		res OpenCodeSQLiteResult
+		err error
+	}
+	ch := make(chan out, 1)
+	go func() {
+		r, err := ReadOpenCodeSQLite(path, lim)
+		ch <- out{r, err}
+	}()
+	select {
+	case o := <-ch:
+		return o.res, o.err
+	case <-ctx.Done():
+		return OpenCodeSQLiteResult{}, ctx.Err()
+	}
+}
+
+func auditOpenCodeRefusal(res *auditSourceResult, source AuditSource, code, detail string) {
+	res.denominator.RefusedRecords++
+	res.refusals = append(res.refusals, AuditRefusalRow{
+		Schema: AuditSchema, Kind: "refusal", Source: source.Name, SourcePath: ".",
+		Code: code, Detail: detail,
+	})
+}
+
+// doAuditOpenCode audits an OpenCode root through the SQLite snapshot reader.
+// Coverage is strict: a root without a readable, fully parsed snapshot yields a
+// typed refusal rather than an empty corpus.
+func doAuditOpenCode(ctx context.Context, source AuditSource, res auditSourceResult) (auditSourceResult, error) {
+	res.denominator.TokenSemantics = "unsupported; OpenCode root absent or not scanned"
+	if err := ctx.Err(); err != nil {
+		return res, err
+	}
+	if strings.TrimSpace(source.Root) == "" {
+		return res, nil
+	}
+	if _, err := os.Stat(source.Root); err != nil {
+		if os.IsNotExist(err) {
+			return res, nil
+		}
+		return res, fmt.Errorf("trajectory audit: stat %s root: %w", source.Name, err)
+	}
+	res.denominator.RootPresent = true
+	dbPath := filepath.Join(source.Root, auditOpenCodeDB)
+	if st, err := os.Stat(dbPath); err != nil || st.IsDir() {
+		res.denominator.TokenSemantics = "unsupported; OpenCode root has no " + auditOpenCodeDB + " snapshot, source was not scanned"
+		auditOpenCodeRefusal(&res, source, "unsupported_coverage", "OpenCode corpus coverage is unsupported; source was not scanned")
+		return res, nil
+	}
+	res.denominator.FilesDiscovered = 1
+	res.denominator.TokenSemantics = "opencode sqlite snapshot: per-assistant-message usage buckets are disjoint and counted once per message id; missing usage is never invented"
+
+	rctx, cancel := context.WithTimeout(ctx, auditOpenCodeTimeout)
+	defer cancel()
+	snap, err := auditOpenCodeReader(rctx, dbPath, OpenCodeSQLiteLimits{})
+	if err != nil {
+		if perr := ctx.Err(); perr != nil {
+			return res, perr
+		}
+		switch {
+		case errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled):
+			auditOpenCodeRefusal(&res, source, "reader_timeout", "OpenCode snapshot read timed out; coverage is incomplete")
+		case errors.Is(err, ErrOpenCodeSQLiteSchema):
+			auditOpenCodeRefusal(&res, source, "unknown_schema", "OpenCode snapshot schema is not recognized; source was not scanned")
+		default:
+			auditOpenCodeRefusal(&res, source, "read_error", "OpenCode snapshot could not be read; coverage is incomplete")
+		}
+		return res, nil
+	}
+
+	res.denominator.FilesScanned = 1
+	res.denominator.Records = snap.Parsed + snap.Unknown
+	for reason, n := range snap.UnknownReasons {
+		res.denominator.RecordTypes["unknown:"+reason] += n
+	}
+	res.denominator.RecordTypes["parsed"] = snap.Parsed
+	res.denominator.RefusedRecords += snap.Unknown
+
+	rows := map[string]*AuditTranscriptRow{}
+	var ids []string
+	row := func(sid string) *AuditTranscriptRow {
+		if r, ok := rows[sid]; ok {
+			return r
+		}
+		r := &AuditTranscriptRow{
+			Schema: AuditSchema, Kind: "session", Source: source.Name,
+			TranscriptID: sid, SourcePath: auditOpenCodeDB,
+		}
+		rows[sid] = r
+		ids = append(ids, sid)
+		return r
+	}
+	for _, sid := range snap.Sessions {
+		row(sid)
+	}
+	seenMsg := map[string]struct{}{}
+	for _, u := range snap.Usage {
+		res.denominator.UsageRecordsSeen++
+		key := u.SessionID + "\x00" + u.MessageID
+		if _, dup := seenMsg[key]; dup {
+			res.denominator.DuplicateUsageRecords++
+			continue
+		}
+		seenMsg[key] = struct{}{}
+		r := row(u.SessionID)
+		if u.Model != "" {
+			found := false
+			for _, m := range r.Models {
+				found = found || m == u.Model
+			}
+			if !found {
+				r.Models = append(r.Models, u.Model)
+			}
+		}
+		if u.Tokens == nil || !u.Exact {
+			continue
+		}
+		res.denominator.UsageRecordsExact++
+		res.denominator.UsageRecordsApplied++
+		r.Tokens.add(*u.Tokens)
+		r.UsageRecords++
+	}
+	seenPart := map[string]struct{}{}
+	for _, t := range snap.Tools {
+		key := t.SessionID + "\x00" + t.PartID
+		if _, dup := seenPart[key]; dup {
+			continue
+		}
+		seenPart[key] = struct{}{}
+		r := row(t.SessionID)
+		r.ToolCalls++
+		if t.Failed {
+			r.ToolErrors++
+		}
+	}
+	sort.Strings(ids)
+	for _, sid := range ids {
+		r := rows[sid]
+		sort.Strings(r.Models)
+		res.transcripts = append(res.transcripts, *r)
+	}
+
+	switch {
+	case snap.Truncated || snap.LimitHit != "":
+		auditOpenCodeRefusal(&res, source, "partial_coverage", "OpenCode snapshot exceeded read bounds; coverage is incomplete")
+	case snap.Unknown > 0:
+		auditOpenCodeRefusal(&res, source, "partial_coverage", "OpenCode snapshot contains unparsed records; coverage is incomplete")
+	}
+	return res, nil
 }

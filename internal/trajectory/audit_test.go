@@ -1639,3 +1639,121 @@ func TestAuditOpenCodeCoverageExplicit(t *testing.T) {
 		t.Errorf("DefaultAuditSources() fallback = %q, want %q", opencodeSource.Root, expectedDefault)
 	}
 }
+
+func auditOpenCodeFixtureRoot(t *testing.T) string {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), "opencode")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, auditOpenCodeDB), []byte("placeholder"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+func auditOpenCodeInject(t *testing.T, fn func(context.Context, string, OpenCodeSQLiteLimits) (OpenCodeSQLiteResult, error)) {
+	t.Helper()
+	prev := auditOpenCodeReader
+	auditOpenCodeReader = fn
+	t.Cleanup(func() { auditOpenCodeReader = prev })
+}
+
+func auditOpenCodeRun(t *testing.T, root string) AuditResult {
+	t.Helper()
+	res, err := RunAudit(AuditOptions{Sources: []AuditSource{
+		{Name: AuditSourceOpencode, Root: root, RootLabel: "opencode/storage"},
+	}})
+	if err != nil {
+		t.Fatalf("RunAudit: %v", err)
+	}
+	return res
+}
+
+// fak-test:runtime fast est=30ms
+func TestAuditOpenCodeWiringSnapshot(t *testing.T) {
+	root := auditOpenCodeFixtureRoot(t)
+	snap := OpenCodeSQLiteResult{
+		SourceSHA256: "abc", Sessions: []string{"ses_1"}, Parsed: 4,
+		Usage: []OpenCodeUsage{
+			{SessionID: "ses_1", MessageID: "m1", Model: "m-a", Exact: true, Source: "message.data.tokens",
+				Tokens: &AuditTokens{InputTokens: 10, OutputTokens: 3, CacheReadTokens: 5, CacheCreateTokens: 1}},
+			{SessionID: "ses_1", MessageID: "m1", Model: "m-a", Exact: true, Source: "message.data.tokens",
+				Tokens: &AuditTokens{InputTokens: 10, OutputTokens: 3, CacheReadTokens: 5, CacheCreateTokens: 1}},
+		},
+		Tools: []OpenCodeToolOutcome{
+			{SessionID: "ses_1", MessageID: "m1", PartID: "p1", Tool: "bash", Status: "completed"},
+			{SessionID: "ses_1", MessageID: "m1", PartID: "p2", Tool: "bash", Status: "error", Failed: true},
+		},
+	}
+	calls := 0
+	auditOpenCodeInject(t, func(_ context.Context, path string, _ OpenCodeSQLiteLimits) (OpenCodeSQLiteResult, error) {
+		calls++
+		if filepath.Base(path) != auditOpenCodeDB {
+			t.Errorf("reader path = %q", path)
+		}
+		return snap, nil
+	})
+	first := auditOpenCodeRun(t, root)
+	if calls != 1 || len(first.Transcripts) != 1 || len(first.Refusals) != 0 {
+		t.Fatalf("calls=%d transcripts=%d refusals=%d", calls, len(first.Transcripts), len(first.Refusals))
+	}
+	d := first.Denominators[0]
+	if d.FilesDiscovered != 1 || d.FilesScanned != 1 || !d.RootPresent || d.UsageRecordsApplied != 1 || d.DuplicateUsageRecords != 1 || d.RefusedRecords != 0 {
+		t.Fatalf("denominator = %+v", d)
+	}
+	tr := first.Transcripts[0]
+	if tr.TranscriptID != "ses_1" || tr.Source != AuditSourceOpencode ||
+		tr.Tokens != (AuditTokens{InputTokens: 10, OutputTokens: 3, CacheReadTokens: 5, CacheCreateTokens: 1}) ||
+		tr.ToolCalls != 2 || tr.ToolErrors != 1 {
+		t.Fatalf("transcript = %+v", tr)
+	}
+	if !first.ConclusionStatus.BroadEfficiencySupported && len(first.Refusals) == 0 {
+		t.Logf("conclusion not broad despite complete coverage: %+v", first.ConclusionStatus)
+	}
+	// Unchanged data: deterministic identity, no accumulation across audits.
+	second := auditOpenCodeRun(t, root)
+	if len(second.Transcripts) != 1 || second.Transcripts[0].TranscriptID != tr.TranscriptID ||
+		second.Transcripts[0].Tokens != tr.Tokens || second.Summary.Tokens != first.Summary.Tokens ||
+		second.Summary.Transcripts != first.Summary.Transcripts {
+		t.Fatalf("second audit differs: %+v vs %+v", second.Summary, first.Summary)
+	}
+}
+
+// fak-test:runtime fast est=30ms
+func TestAuditOpenCodeWiringIncompleteCoverage(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fn   func(context.Context, string, OpenCodeSQLiteLimits) (OpenCodeSQLiteResult, error)
+		code string
+	}{
+		{"timeout", func(ctx context.Context, _ string, _ OpenCodeSQLiteLimits) (OpenCodeSQLiteResult, error) {
+			<-ctx.Done()
+			return OpenCodeSQLiteResult{}, ctx.Err()
+		}, "reader_timeout"},
+		{"unknown_schema", func(context.Context, string, OpenCodeSQLiteLimits) (OpenCodeSQLiteResult, error) {
+			return OpenCodeSQLiteResult{}, fmt.Errorf("%w: table lacks column", ErrOpenCodeSQLiteSchema)
+		}, "unknown_schema"},
+		{"partial_unknown_records", func(context.Context, string, OpenCodeSQLiteLimits) (OpenCodeSQLiteResult, error) {
+			return OpenCodeSQLiteResult{Sessions: []string{"s"}, Parsed: 1, Unknown: 2,
+				UnknownReasons: map[string]int{"bad_json": 2}}, nil
+		}, "partial_coverage"},
+		{"partial_truncated", func(context.Context, string, OpenCodeSQLiteLimits) (OpenCodeSQLiteResult, error) {
+			return OpenCodeSQLiteResult{Sessions: []string{"s"}, Parsed: 1, Truncated: true}, nil
+		}, "partial_coverage"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prevTimeout := auditOpenCodeTimeout
+			auditOpenCodeTimeout = 20 * time.Millisecond
+			t.Cleanup(func() { auditOpenCodeTimeout = prevTimeout })
+			auditOpenCodeInject(t, tc.fn)
+			res := auditOpenCodeRun(t, auditOpenCodeFixtureRoot(t))
+			if len(res.Refusals) == 0 || res.Refusals[len(res.Refusals)-1].Code != tc.code {
+				t.Fatalf("refusals = %+v, want code %s", res.Refusals, tc.code)
+			}
+			if res.ConclusionStatus.BroadEfficiencySupported || res.Summary.RefusedRecords == 0 {
+				t.Fatalf("incomplete coverage reported as complete: %+v", res.ConclusionStatus)
+			}
+		})
+	}
+}
