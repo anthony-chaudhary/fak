@@ -350,3 +350,26 @@ func TestLoadAllocationSidecarRoundTrip(t *testing.T) {
 		t.Error("missing path: want error, got nil")
 	}
 }
+
+// TestAllocationSidecarContract verifies [SW-VERIFIED] allocation sidecar
+// parsing/validation together with parallel load concurrency planning.
+func TestAllocationSidecarContract(t *testing.T) {
+	hdr := strings.Replace(allocationTestHeader(""), "1.50", "32.00", 1)
+	sc, err := ParseAllocationSidecar(strings.NewReader(hdr + "a.weight: F32\nb.weight: F32\n"))
+	if err != nil {
+		t.Fatalf("ParseAllocationSidecar: %v", err)
+	}
+	tensors := []TensorInfo{
+		{Name: "a.weight", Type: TensorF32, Dims: []uint64{4}},
+		{Name: "b.weight", Type: TensorF32, Dims: []uint64{4}},
+	}
+	if err := ValidateAllocation(sc, tensors, AllocationValidationOptions{}); err != nil {
+		t.Fatalf("ValidateAllocation: %v", err)
+	}
+	if tok := AllocationErrorToken(ErrAllocationBPWDrift); tok != "ALLOCATION_BPW_DRIFT" {
+		t.Fatalf("AllocationErrorToken = %q, want ALLOCATION_BPW_DRIFT", tok)
+	}
+	if got := ChooseMmapAdvice(NumaTopology{NodeCount: 1}, AccessWeightStream); got != AdviceSequential {
+		t.Fatalf("ChooseMmapAdvice(1, AccessWeightStream) = %v, want AdviceSequential", got)
+	}
+}
