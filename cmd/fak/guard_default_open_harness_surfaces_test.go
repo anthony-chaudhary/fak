@@ -7,6 +7,7 @@ import (
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
 	"github.com/anthony-chaudhary/fak/internal/adjudicator"
+	"github.com/anthony-chaudhary/fak/internal/harnessprofile"
 	"github.com/anthony-chaudhary/fak/internal/policy"
 )
 
@@ -187,5 +188,52 @@ func TestGuardHostOverlayProbe(t *testing.T) {
 		probeSet-len(stillDenied), probeSet, len(layers), added, len(pinnedOffFloorNames))
 	for _, tool := range stillDenied {
 		t.Errorf("%s still DEFAULT_DENY with host overlays applied", tool)
+	}
+}
+
+// TestGuardDefaultOpenHarnessSurfacesParity verifies that default_open posture,
+// MCP self-query surfaces, and refusal recovery hints behave identically across
+// Claude Code, Codex, OpenCode, Antigravity, and Pi.
+func TestGuardDefaultOpenHarnessSurfacesParity(t *testing.T) {
+	isolateGuardFloorOverlays(t)
+	harnesses := []string{"claude", "codex", "opencode", "agy", "pi"}
+	plans := recoveryPlans("main")
+	policyBlockPlan, ok := plans["POLICY_BLOCK"]
+	if !ok || len(policyBlockPlan.Steps) == 0 {
+		t.Fatalf("recoveryPlans(main)[POLICY_BLOCK] missing or empty: %+v", policyBlockPlan)
+	}
+
+	rt, _, _, _ := loadGuardCapabilityFloor("", "")
+	if rt.Adjudicator.Posture != adjudicator.PostureDefaultOpen {
+		t.Fatalf("default posture = %v, want PostureDefaultOpen", rt.Adjudicator.Posture)
+	}
+	adj := adjudicator.New(rt.Adjudicator)
+	ctx := context.Background()
+
+	admittedTools := []string{
+		"Read",
+		"Grep",
+		"Glob",
+		"subagent",
+		"mcp__fak-mcp__dos_read",
+		"mcp__fak-mcp__fak_ticket_create",
+		"custom_read_probe",
+	}
+
+	for _, h := range harnesses {
+		prof, found := harnessprofile.Lookup(h)
+		if !found || !prof.Recognized() {
+			t.Fatalf("harnessprofile.Lookup(%q) = (%+v, %v), want recognized", h, prof, found)
+		}
+		for _, tool := range admittedTools {
+			v := adj.Adjudicate(ctx, guardToolCall(t, tool, map[string]any{}))
+			if v.Kind != abi.VerdictAllow {
+				t.Errorf("harness %s: %s = %v/%s, want ALLOW", h, tool, v.Kind, abi.ReasonName(v.Reason))
+			}
+		}
+		v := adj.Adjudicate(ctx, guardToolCall(t, "Bash", map[string]any{"command": "rm -rf /"}))
+		if v.Kind != abi.VerdictDeny || v.Reason != abi.ReasonPolicyBlock {
+			t.Errorf("harness %s: rm -rf / = %v/%s, want DENY/POLICY_BLOCK", h, v.Kind, abi.ReasonName(v.Reason))
+		}
 	}
 }
