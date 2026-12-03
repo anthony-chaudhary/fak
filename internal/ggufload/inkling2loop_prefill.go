@@ -907,6 +907,7 @@ func (p *ink2Prefill) experts(e *ink2Experts, ids, x ink2Ref, xDiv, xStride int,
 			p.fail(err)
 			return
 		}
+		noteExpertUngrouped(e.stack.Dtype)
 	}
 	b.filled = false
 	ok, err := p.pd.Ink2PExpertSorted(e.stack, rows, nexp, ids, x, xDiv, xStride, y, npairs, e.scale, scratch,

@@ -341,6 +341,7 @@ type inkling2BatchShape struct {
 	seq             compute.Inkling2BatchDevice
 	kvHalf          bool
 	half            compute.Inkling2PrefillHalfKV
+	route           inkling2PrefillRoute
 	prefillT, rowsT int
 	keep, scr       int
 	prefillKeep     int
@@ -389,11 +390,12 @@ func (s *inkling2Resident) batchShapeChunkLimit(C, ctx, chunk, limit int) (inkli
 	}
 	sh.kvHalf = kvHalf
 	hp := s.hp
-	on, half, err := inkling2CohortPrefillKV(be, kvHalf, lookup)
+	route, half, err := inkling2CohortPrefillRoute(be, kvHalf, lookup)
 	if err != nil {
 		return inkling2BatchShape{}, err
 	}
-	if on {
+	sh.route = route
+	if route.on {
 		sh.half = half
 		sh.prefillT = min(chunk, C*ctx)
 	}
