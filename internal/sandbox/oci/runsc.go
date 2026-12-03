@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"sync"
 	"time"
@@ -214,8 +215,17 @@ func (inst *RunscInstance) Execute(ctx context.Context, req sandbox.ExecutionReq
 
 	containerID := fmt.Sprintf("fak-runsc-%d-%d", os.Getpid(), time.Now().UnixNano())
 
-	// Build runsc command: runsc --rootless --network=none run --bundle <bundleDir> <id>
-	args := []string{"--rootless", "--network=none", "run", "--bundle", bundleDir, containerID}
+	var upperDir string
+	if inst.spec.WritableDiskCapBytes > 0 {
+		upperDir = filepath.Join(bundleDir, "upper")
+		if err := os.MkdirAll(upperDir, 0o755); err != nil {
+			durationMS := time.Since(startTime).Milliseconds()
+			return sandbox.NewExecutionResult(1, nil, []byte(err.Error()+"\n"), inst.spec.WorkspaceDir, durationMS, 0, 0), err
+		}
+	}
+
+	// Build runsc command: runsc --rootless --network=none [--overlay2=root:dir=<upper>,size=<cap>] run --bundle <bundleDir> <id>
+	args := buildRunscArgs(inst.spec, bundleDir, upperDir, containerID)
 	cmd := exec.CommandContext(runCtx, runscBin, args...)
 	cmd.Dir = bundleDir
 
@@ -284,6 +294,30 @@ func (inst *RunscInstance) Execute(ctx context.Context, req sandbox.ExecutionReq
 	)
 
 	return res, runErr
+}
+
+// formatRunscOverlaySize formats a byte cap for runsc --overlay2 size=<val>.
+func formatRunscOverlaySize(capBytes int64) string {
+	switch {
+	case capBytes%(1<<30) == 0:
+		return fmt.Sprintf("%dg", capBytes/(1<<30))
+	case capBytes%(1<<20) == 0:
+		return fmt.Sprintf("%dm", capBytes/(1<<20))
+	case capBytes%(1<<10) == 0:
+		return fmt.Sprintf("%dk", capBytes/(1<<10))
+	default:
+		return fmt.Sprintf("%d", capBytes)
+	}
+}
+
+// buildRunscArgs constructs the runsc CLI arguments for a bundle, enabling a
+// per-sandbox writable-disk cap via --overlay2 when WritableDiskCapBytes > 0.
+func buildRunscArgs(spec sandbox.Spec, bundleDir, upperDir, containerID string) []string {
+	args := []string{"--rootless", "--network=none"}
+	if spec.WritableDiskCapBytes > 0 && upperDir != "" {
+		args = append(args, fmt.Sprintf("--overlay2=root:dir=%s,size=%s", upperDir, formatRunscOverlaySize(spec.WritableDiskCapBytes)))
+	}
+	return append(args, "run", "--bundle", bundleDir, containerID)
 }
 
 // Ensure interface conformance.

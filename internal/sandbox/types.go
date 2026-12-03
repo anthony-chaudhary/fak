@@ -183,17 +183,18 @@ func IsSandboxError(err error, token string) bool {
 
 // Spec specifies the complete configuration for sandbox instantiation.
 type Spec struct {
-	Tier             Tier     `json:"tier"`
-	Rootfs           string   `json:"rootfs,omitempty"`
-	WorkspaceDir     string   `json:"workspace_dir"`
-	LaneTree         []string `json:"lane_tree,omitempty"`
-	ReadOnlyPaths    []string `json:"read_only_paths,omitempty"`
-	WritablePaths    []string `json:"writable_paths,omitempty"`
-	MemoryLimitBytes int64    `json:"memory_limit_bytes,omitempty"`
-	CPULimitPercent  int      `json:"cpu_limit_percent,omitempty"`
-	FuelLimit        int64    `json:"fuel_limit,omitempty"`
-	TimeoutMS        int64    `json:"timeout_ms,omitempty"`
-	Env              []string `json:"env,omitempty"`
+	Tier                 Tier     `json:"tier"`
+	Rootfs               string   `json:"rootfs,omitempty"`
+	WorkspaceDir         string   `json:"workspace_dir"`
+	LaneTree             []string `json:"lane_tree,omitempty"`
+	ReadOnlyPaths        []string `json:"read_only_paths,omitempty"`
+	WritablePaths        []string `json:"writable_paths,omitempty"`
+	MemoryLimitBytes     int64    `json:"memory_limit_bytes,omitempty"`
+	CPULimitPercent      int      `json:"cpu_limit_percent,omitempty"`
+	WritableDiskCapBytes int64    `json:"writable_disk_cap_bytes,omitempty"`
+	FuelLimit            int64    `json:"fuel_limit,omitempty"`
+	TimeoutMS            int64    `json:"timeout_ms,omitempty"`
+	Env                  []string `json:"env,omitempty"`
 	// ProtectedEnv lists environment variable names that must never reach a
 	// sandboxed child, on top of the built-in gateway-key denylist applied by
 	// internal/envchild when the L1 engine builds the child environment (#14450).
@@ -215,6 +216,9 @@ func (s Spec) Validate() error {
 	}
 	if s.CPULimitPercent < 0 || s.CPULimitPercent > 100 {
 		return fmt.Errorf("cpu_limit_percent must be between 0 and 100: %d", s.CPULimitPercent)
+	}
+	if s.WritableDiskCapBytes < 0 {
+		return fmt.Errorf("writable_disk_cap_bytes must be non-negative: %d", s.WritableDiskCapBytes)
 	}
 	if s.FuelLimit < 0 {
 		return fmt.Errorf("fuel_limit must be non-negative: %d", s.FuelLimit)

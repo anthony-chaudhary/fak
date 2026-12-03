@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -255,6 +256,92 @@ func TestRunscProvider(t *testing.T) {
 
 	if inst.Spec().Tier != sandbox.TierL2Virtual {
 		t.Errorf("instance Tier = %q, want %q", inst.Spec().Tier, sandbox.TierL2Virtual)
+	}
+}
+
+func TestRunscProviderOverlayDiskCap(t *testing.T) {
+	wsDir := t.TempDir()
+
+	// Negative cap is rejected by Spec.Validate.
+	badSpec := sandbox.Spec{
+		Tier:                 sandbox.TierL2Virtual,
+		WorkspaceDir:         wsDir,
+		EgressPolicy:         sandbox.EgressBlocked,
+		WritableDiskCapBytes: -1,
+	}
+	if err := badSpec.Validate(); err == nil {
+		t.Fatal("Spec.Validate() accepted negative WritableDiskCapBytes")
+	}
+
+	// Zero cap omits --overlay2.
+	noCapArgs := buildRunscArgs(sandbox.Spec{}, "/tmp/b", "/tmp/b/upper", "cid")
+	for _, a := range noCapArgs {
+		if strings.HasPrefix(a, "--overlay2=") {
+			t.Fatalf("unexpected --overlay2 flag when cap is 0: %v", noCapArgs)
+		}
+	}
+
+	// Size formatting for g, m, k, and raw bytes.
+	cases := []struct {
+		capBytes int64
+		wantSize string
+	}{
+		{2 << 30, "2g"},
+		{512 << 20, "512m"},
+		{64 << 10, "64k"},
+		{12345, "12345"},
+	}
+	for _, tc := range cases {
+		args := buildRunscArgs(sandbox.Spec{WritableDiskCapBytes: tc.capBytes}, "/tmp/b", "/tmp/b/upper", "cid")
+		wantFlag := "--overlay2=root:dir=/tmp/b/upper,size=" + tc.wantSize
+		found := false
+		for _, a := range args {
+			if a == wantFlag {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("cap=%d: args %v missing %q", tc.capBytes, args, wantFlag)
+		}
+	}
+
+	// Execute wires --overlay2 with an existing upper directory.
+	var capturedArgs []string
+	var upperExists bool
+	p := &RunscProvider{
+		name:     ProviderName,
+		lookPath: func(string) (string, error) { return "/usr/bin/runsc", nil },
+		runner: func(_ context.Context, cmd *exec.Cmd) error {
+			capturedArgs = append([]string(nil), cmd.Args...)
+			upperPath := filepath.Join(cmd.Dir, "upper")
+			if fi, err := os.Stat(upperPath); err == nil && fi.IsDir() {
+				upperExists = true
+			}
+			return nil
+		},
+	}
+	spec := sandbox.Spec{
+		Tier:                 sandbox.TierL2Virtual,
+		WorkspaceDir:         wsDir,
+		EgressPolicy:         sandbox.EgressBlocked,
+		WritableDiskCapBytes: 1 << 30,
+	}
+	inst, err := p.Create(context.Background(), spec)
+	if err != nil {
+		t.Fatalf("Create() failed: %v", err)
+	}
+	defer inst.Close()
+
+	if _, err := inst.Execute(context.Background(), sandbox.ExecutionRequest{Command: "echo hi"}); err != nil {
+		t.Fatalf("Execute() failed: %v", err)
+	}
+	if !upperExists {
+		t.Fatal("expected upper directory to be created inside bundle dir")
+	}
+	joined := strings.Join(capturedArgs, " ")
+	if !strings.Contains(joined, "--overlay2=root:dir=") || !strings.Contains(joined, ",size=1g") {
+		t.Fatalf("captured runsc args %v missing expected --overlay2 flag", capturedArgs)
 	}
 }
 
