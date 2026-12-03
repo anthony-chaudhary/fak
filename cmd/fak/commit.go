@@ -381,7 +381,11 @@ func runCommit(stdout, stderr io.Writer, argv []string) int {
 		fmt.Fprintln(stderr, waiverErr)
 		return safecommit.ExitPostCommitFailure
 	}
-	return commitExitCode(res)
+	rc := commitExitCode(res)
+	if rc == 0 && res.Committed && postCommitCleanupFn != nil {
+		postCommitCleanupFn(context.Background(), root, stderr)
+	}
+	return rc
 }
 
 // finalizeCommitEvidence attaches the prospective-tree gate and the delivery/review
