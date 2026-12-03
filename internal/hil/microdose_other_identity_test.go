@@ -10,6 +10,7 @@ import (
 
 // fak-test:runtime fast est=20ms lane=default
 func TestMicroDosesHostReferenceIdentity(t *testing.T) {
+	t.Cleanup(disableCUDAForTest())
 	for _, key := range []string{"CUDA_VISIBLE_DEVICES", "FAK_CUDA", "VK_ICD_FILENAMES", "FAK_VULKAN"} {
 		t.Setenv(key, "")
 	}
