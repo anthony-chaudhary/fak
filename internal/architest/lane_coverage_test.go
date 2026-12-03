@@ -622,3 +622,22 @@ func TestLaneRosterHasNoDuplicates(t *testing.T) {
 			"alongside any disjoint peer. Pick one.", strings.Join(both, ", "))
 	}
 }
+
+// TestTimingspanLeafHasDeclaredTreeOwner pins a leaf whose lane was once missing: an
+// undeclared package resolves to an empty tree, which overlaps every live lease.
+func TestTimingspanLeafHasDeclaredTreeOwner(t *testing.T) {
+	roster := readLaneRoster(t)
+	declared := false
+	for _, lane := range append(append([]string{}, roster.concurrent...), roster.exclusive...) {
+		if lane == "timingspan" {
+			declared = true
+			break
+		}
+	}
+	if !declared {
+		t.Errorf(`dos.toml declares no [lanes] entry for "timingspan"; add it to the roster`)
+	}
+	if got := roster.trees["timingspan"]; len(got) != 1 || got[0] != "internal/timingspan/**" {
+		t.Errorf(`dos.toml [lanes.trees].timingspan = %v; want ["internal/timingspan/**"]`, got)
+	}
+}
