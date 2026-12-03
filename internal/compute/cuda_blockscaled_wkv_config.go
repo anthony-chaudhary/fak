@@ -44,3 +44,43 @@ func (s cudaBlockScaledWKVConfiguration) admit(rows int) error {
 	}
 	return nil
 }
+
+// WKVProjectionPath identifies the selected WKV projection kernel family.
+type WKVProjectionPath string
+
+const (
+	WKVPathDeepGEMM      WKVProjectionPath = "cuda_deepgemm_wkv"
+	WKVPathBlockScaled   WKVProjectionPath = "cuda_blockscaled_wkv"
+	WKVPathDenseFallback WKVProjectionPath = "dense_fallback"
+)
+
+// DefaultBlockScaledWKVEnabled controls whether block-scaled FP8/NVFP4 WKV
+// projections (cuda_blockscaled_wkv / cuda_deepgemm_wkv) are active by default
+// to eliminate W8 excess-precision compute waste.
+var DefaultBlockScaledWKVEnabled = true
+
+// SelectWKVProjectionPath chooses the default WKV projection kernel for dtype
+// and SM generation. Block-scaled FP8/NVFP4 WKV paths are active by default when
+// supported unless explicitly overridden to false.
+func SelectWKVProjectionPath(dtype Dtype, smMajor int, blockScaledSupported, deepGEMMSupported bool, override *bool) WKVProjectionPath {
+	enabled := DefaultBlockScaledWKVEnabled
+	if override != nil {
+		enabled = *override
+	}
+	if !enabled || (dtype != FP8 && dtype != NVFP4) {
+		return WKVPathDenseFallback
+	}
+	if smMajor >= 120 && blockScaledSupported {
+		return WKVPathBlockScaled
+	}
+	if smMajor >= 100 && deepGEMMSupported {
+		return WKVPathDeepGEMM
+	}
+	if blockScaledSupported {
+		return WKVPathBlockScaled
+	}
+	if deepGEMMSupported {
+		return WKVPathDeepGEMM
+	}
+	return WKVPathDenseFallback
+}

@@ -111,3 +111,23 @@ func TestCUDABlockScaledWKVConfigurationDispatch(t *testing.T) {
 		t.Fatalf("explicit OFF refusal propagation: backend=%+v error=%v", b, err)
 	}
 }
+
+// fak-test:runtime fast est=1ms
+func TestCudaBlockscaledWKVDefaultActivation(t *testing.T) {
+	if !DefaultBlockScaledWKVEnabled {
+		t.Fatal("expected DefaultBlockScaledWKVEnabled to be true")
+	}
+	if got := SelectWKVProjectionPath(FP8, 120, true, false, nil); got != WKVPathBlockScaled {
+		t.Fatalf("SM120 FP8 default path = %q, want %q", got, WKVPathBlockScaled)
+	}
+	if got := SelectWKVProjectionPath(NVFP4, 100, false, true, nil); got != WKVPathDeepGEMM {
+		t.Fatalf("SM100 NVFP4 default path = %q, want %q", got, WKVPathDeepGEMM)
+	}
+	disabled := false
+	if got := SelectWKVProjectionPath(FP8, 120, true, true, &disabled); got != WKVPathDenseFallback {
+		t.Fatalf("explicitly disabled path = %q, want %q", got, WKVPathDenseFallback)
+	}
+	if got := SelectWKVProjectionPath(F32, 120, true, true, nil); got != WKVPathDenseFallback {
+		t.Fatalf("F32 path = %q, want %q", got, WKVPathDenseFallback)
+	}
+}
