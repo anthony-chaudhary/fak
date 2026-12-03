@@ -17,9 +17,9 @@ func (c *AdmissionController) admitLocked(req SeqRequest) *AdmissionError {
 			}
 		}
 	}
-	c.running[req.TraceID] = req
-	c.tokens += req.Tokens
-	c.stats.Admitted++
+	c.putRunning(req)
+	c.addResvCAS(1, req.Tokens)
+	c.admittedTotal.Add(1)
 	c.chargeTenantTokensLocked(req)
 	return nil
 }
@@ -27,6 +27,6 @@ func (c *AdmissionController) admitLocked(req SeqRequest) *AdmissionError {
 // recordReservationShedLocked keeps the fast-path refusal counter and receipt together.
 // Queued requests retain their place instead and must not be counted as shed.
 func (c *AdmissionController) recordReservationShedLocked(req SeqRequest, err *AdmissionError) {
-	c.stats.Shed++
+	c.shedTotal.Add(1)
 	c.recordDecisionLocked(req, VerdictShed, err.Budget, err.Reason)
 }

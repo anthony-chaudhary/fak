@@ -423,18 +423,19 @@ type trackedReservation struct {
 // AdmissionController is the admission/priority/fairness gate over the native loop. The
 // zero value is not usable — build one with NewAdmissionController. It is safe for
 // concurrent use (the gateway request path and the loop both touch it).
+//
+// Hot-path concurrency: steady-state Offer/Acquire/Complete/Stats use lock-free
+// reservation CAS (resvState) and per-lane slot rings (lanes) so C2048 requests do not
+// serialize on the global controller mutex when the waiting queue is empty.
 type AdmissionController struct {
 	mu           sync.Mutex
 	policy       AdmissionPolicy
-	budgets      []batchBudget         // independent capacity axes folded for every admission
-	running      map[string]SeqRequest // admitted, holding budget, keyed by TraceID
-	tokens       int                   // Σ running[*].Tokens, maintained incrementally
-	waiting      []waitEntry           // waiting queue, re-sorted by effective priority each round
-	queuedTokens int                   // Σ waiting[*].req.Tokens, maintained incrementally (#10727)
-	round        int64                 // monotone admission-round counter (drives aging)
-	stats        AdmissionStats        // cumulative counters (gauges are derived in Stats)
-	seq          uint64                // internal per-request suffix for duplicate caller traces
-	clock        func() time.Time      // injectable clock, defaults to time.Now
+	budgets      []batchBudget // independent capacity axes folded for every admission
+	waiting      []waitEntry   // waiting queue, re-sorted by effective priority each round
+	queuedTokens int           // Σ waiting[*].req.Tokens, maintained incrementally (#10727)
+	round        int64         // monotone admission-round counter (drives aging)
+	seq          uint64        // internal per-request suffix for duplicate caller traces
+	clock        func() time.Time
 	table        *session.Table
 	scheduler    *session.Scheduler
 	pool         *session.Pool
@@ -452,10 +453,6 @@ type AdmissionController struct {
 	// neither affects admission capacity.
 	tenantWindow TenantTokenWindow
 	tenantTokens map[string]map[time.Time]int
-	// decisions retains the most recent admission decision per trace id (bounded ring of
-	// admissionDecisionHistory entries), guarded by mu like every other controller field.
-	decisions     map[string]AdmissionDecisionReceipt
-	decisionOrder []string // FIFO of retained trace ids; len ≤ admissionDecisionHistory
 	// reservationObs retains the most recent advisory reservation lifecycle events
 	// (bounded ring of reservationObservationHistory entries, oldest-first), and
 	// reservationTracked is the prior (trace, prefix) → {sourceRev, generation} state the
@@ -468,6 +465,53 @@ type AdmissionController struct {
 	tierPool           *kvbudget.TierPool
 	tierLeases         map[string]kvbudget.TierLease
 	leaseToTrace       map[uint64]string
+
+	// Lock-free reservation CAS state: high 32 bits = running seqs, low 32 bits = running tokens.
+	resvState          atomic.Uint64
+	waitingCount       atomic.Int64
+	queuedTokensAtomic atomic.Int64
+	customBudgets      bool
+	fastCfg            atomic.Pointer[admissionFastConfig]
+
+	// Atomic cumulative counters for lock-free Stats() and hot-path accounting.
+	admittedTotal atomic.Int64
+	queuedTotal   atomic.Int64
+	shedTotal     atomic.Int64
+	deniedTotal   atomic.Int64
+	refusedTotal  atomic.Int64
+	expiredTotal  atomic.Int64
+
+	// Per-lane sharded slot rings for active running requests.
+	lanes [numAdmissionLanes]admissionLaneRing
+
+	// Lock-free bounded ring for admission decision receipts (admissionDecisionHistory).
+	decisionRing [admissionDecisionHistory]atomic.Pointer[AdmissionDecisionReceipt]
+	decisionSeq  atomic.Uint64
+}
+
+const (
+	numAdmissionLanes    = 64
+	admissionLaneRingCap = 64
+)
+
+type admissionFastConfig struct {
+	maxNumSeqs  int
+	tokenBudget int
+	eligible    bool
+}
+
+type admissionLaneSlot struct {
+	traceID  string
+	req      SeqRequest
+	occupied bool
+}
+
+type admissionLaneRing struct {
+	mu       sync.Mutex
+	slots    [admissionLaneRingCap]admissionLaneSlot
+	head     int
+	overflow map[string]SeqRequest
+	_        [64]byte // cache-line padding to avoid false sharing across lanes
 }
 
 // reservationKey builds the (trace, prefix) identity the reservation readback is keyed on.
@@ -489,7 +533,12 @@ func NewAdmissionController(p AdmissionPolicy) *AdmissionController {
 	if p.TokenBudgetProvenance == "" {
 		p.TokenBudgetProvenance = "default"
 	}
-	return newAdmissionControllerWithBudgets(p, admissionBatchBudgets(p)...)
+	c := newAdmissionControllerWithBudgets(p, admissionBatchBudgets(p)...)
+	c.mu.Lock()
+	c.customBudgets = false
+	c.refreshFastConfigLocked()
+	c.mu.Unlock()
+	return c
 }
 
 // Policy returns a snapshot of the configured admission policy.
@@ -526,6 +575,7 @@ func (c *AdmissionController) SetTokenBudgetWithProvenance(budget int, provenanc
 	c.policy.TokenBudget = budget
 	c.policy.TokenBudgetProvenance = provenance
 	c.syncTokenBudgetLocked()
+	c.refreshFastConfigLocked()
 }
 
 func (c *AdmissionController) syncTokenBudgetLocked() {
@@ -567,102 +617,334 @@ func (c *AdmissionController) MaxWaiting() int {
 }
 
 func newAdmissionControllerWithBudgets(p AdmissionPolicy, budgets ...batchBudget) *AdmissionController {
-	return &AdmissionController{
-		policy:    p,
-		budgets:   append([]batchBudget(nil), budgets...),
-		running:   map[string]SeqRequest{},
-		credits:   make(map[string]int64),
-		decisions: map[string]AdmissionDecisionReceipt{},
+	c := &AdmissionController{
+		policy:        p,
+		budgets:       append([]batchBudget(nil), budgets...),
+		credits:       make(map[string]int64),
+		customBudgets: true,
+	}
+	c.refreshFastConfigLocked()
+	return c
+}
+
+func (c *AdmissionController) refreshFastConfigLocked() {
+	eligible := !c.customBudgets &&
+		c.clock == nil &&
+		c.pool == nil &&
+		c.tierPool == nil &&
+		c.tenantWindow.Window <= 0
+	c.fastCfg.Store(&admissionFastConfig{
+		maxNumSeqs:  c.policy.MaxNumSeqs,
+		tokenBudget: c.policy.TokenBudget,
+		eligible:    eligible,
+	})
+}
+
+func packResvState(seqs, tokens int) uint64 {
+	if seqs < 0 {
+		seqs = 0
+	}
+	if tokens < 0 {
+		tokens = 0
+	}
+	return (uint64(uint32(seqs)) << 32) | uint64(uint32(tokens))
+}
+
+func unpackResvState(v uint64) (seqs, tokens int) {
+	return int(uint32(v >> 32)), int(uint32(v))
+}
+
+func (c *AdmissionController) tryReserveCAS(tokens, maxNumSeqs, tokenBudget int) bool {
+	if tokens < 0 || tokens >= (1<<31) {
+		return false
+	}
+	for {
+		cur := c.resvState.Load()
+		seqs, toks := unpackResvState(cur)
+		if maxNumSeqs > 0 && seqs+1 > maxNumSeqs {
+			return false
+		}
+		if tokenBudget > 0 && toks+tokens > tokenBudget {
+			return false
+		}
+		if seqs+1 >= (1<<31) || toks+tokens >= (1<<31) {
+			return false
+		}
+		next := packResvState(seqs+1, toks+tokens)
+		if c.resvState.CompareAndSwap(cur, next) {
+			return true
+		}
 	}
 }
 
-// recordDecisionLocked retains one admission decision receipt in the bounded ring, keyed
-// by the request's (suffixed) trace id. A later decision for the same trace — e.g. a queued
-// request finally promoted — overwrites the prior receipt. Oldest entries are evicted once
-// the ring is at its fixed bound. Caller holds c.mu.
+func (c *AdmissionController) addResvCAS(deltaSeqs, deltaTokens int) {
+	for {
+		cur := c.resvState.Load()
+		seqs, toks := unpackResvState(cur)
+		next := packResvState(seqs+deltaSeqs, toks+deltaTokens)
+		if c.resvState.CompareAndSwap(cur, next) {
+			return
+		}
+	}
+}
+
+func (c *AdmissionController) releaseReserveCAS(deltaSeqs, deltaTokens int) {
+	for {
+		cur := c.resvState.Load()
+		seqs, toks := unpackResvState(cur)
+		next := packResvState(seqs-deltaSeqs, toks-deltaTokens)
+		if c.resvState.CompareAndSwap(cur, next) {
+			return
+		}
+	}
+}
+
+func (c *AdmissionController) runningCounts() (seqs, tokens int) {
+	return unpackResvState(c.resvState.Load())
+}
+
+func (c *AdmissionController) syncWaitingAtomicLocked() {
+	c.waitingCount.Store(int64(len(c.waiting)))
+	c.queuedTokensAtomic.Store(int64(c.queuedTokens))
+}
+
+func laneIndex(traceID string) int {
+	key := baseTraceID(traceID)
+	if key == "" {
+		key = traceID
+	}
+	var h uint32 = 2166136261
+	for i := 0; i < len(key); i++ {
+		h ^= uint32(key[i])
+		h *= 16777619
+	}
+	return int(h & (numAdmissionLanes - 1))
+}
+
+func (c *AdmissionController) putRunning(req SeqRequest) {
+	lane := &c.lanes[laneIndex(req.TraceID)]
+	lane.mu.Lock()
+	defer lane.mu.Unlock()
+	// Update in-place if already present.
+	for i := 0; i < admissionLaneRingCap; i++ {
+		if lane.slots[i].occupied && lane.slots[i].traceID == req.TraceID {
+			lane.slots[i].req = req
+			return
+		}
+	}
+	if lane.overflow != nil {
+		if _, ok := lane.overflow[req.TraceID]; ok {
+			lane.overflow[req.TraceID] = req
+			return
+		}
+	}
+	// Insert into first free ring slot starting at head.
+	for off := 0; off < admissionLaneRingCap; off++ {
+		idx := (lane.head + off) & (admissionLaneRingCap - 1)
+		if !lane.slots[idx].occupied {
+			lane.slots[idx] = admissionLaneSlot{traceID: req.TraceID, req: req, occupied: true}
+			lane.head = (idx + 1) & (admissionLaneRingCap - 1)
+			return
+		}
+	}
+	if lane.overflow == nil {
+		lane.overflow = make(map[string]SeqRequest)
+	}
+	lane.overflow[req.TraceID] = req
+}
+
+func (c *AdmissionController) hasRunning(traceID string) bool {
+	_, ok := c.getRunning(traceID)
+	return ok
+}
+
+func (c *AdmissionController) getRunning(traceID string) (SeqRequest, bool) {
+	lane := &c.lanes[laneIndex(traceID)]
+	lane.mu.Lock()
+	defer lane.mu.Unlock()
+	for i := 0; i < admissionLaneRingCap; i++ {
+		if lane.slots[i].occupied && lane.slots[i].traceID == traceID {
+			return lane.slots[i].req, true
+		}
+	}
+	if lane.overflow != nil {
+		req, ok := lane.overflow[traceID]
+		return req, ok
+	}
+	return SeqRequest{}, false
+}
+
+func (c *AdmissionController) getRunningByExactOrBase(traceID string) (string, SeqRequest, bool) {
+	lane := &c.lanes[laneIndex(traceID)]
+	lane.mu.Lock()
+	defer lane.mu.Unlock()
+	for i := 0; i < admissionLaneRingCap; i++ {
+		if lane.slots[i].occupied && lane.slots[i].traceID == traceID {
+			return traceID, lane.slots[i].req, true
+		}
+	}
+	if lane.overflow != nil {
+		if req, ok := lane.overflow[traceID]; ok {
+			return traceID, req, true
+		}
+	}
+	for i := 0; i < admissionLaneRingCap; i++ {
+		if lane.slots[i].occupied && baseTraceID(lane.slots[i].traceID) == traceID {
+			return lane.slots[i].traceID, lane.slots[i].req, true
+		}
+	}
+	for tid, req := range lane.overflow {
+		if baseTraceID(tid) == traceID {
+			return tid, req, true
+		}
+	}
+	return "", SeqRequest{}, false
+}
+
+func (c *AdmissionController) deleteRunning(traceID string) (SeqRequest, bool) {
+	lane := &c.lanes[laneIndex(traceID)]
+	lane.mu.Lock()
+	defer lane.mu.Unlock()
+	for i := 0; i < admissionLaneRingCap; i++ {
+		if lane.slots[i].occupied && lane.slots[i].traceID == traceID {
+			req := lane.slots[i].req
+			lane.slots[i] = admissionLaneSlot{}
+			return req, true
+		}
+	}
+	if lane.overflow != nil {
+		if req, ok := lane.overflow[traceID]; ok {
+			delete(lane.overflow, traceID)
+			return req, true
+		}
+	}
+	return SeqRequest{}, false
+}
+
+func (c *AdmissionController) runningSnapshot() []SeqRequest {
+	var out []SeqRequest
+	for i := range c.lanes {
+		lane := &c.lanes[i]
+		lane.mu.Lock()
+		for j := 0; j < admissionLaneRingCap; j++ {
+			if lane.slots[j].occupied {
+				out = append(out, lane.slots[j].req)
+			}
+		}
+		for _, req := range lane.overflow {
+			out = append(out, req)
+		}
+		lane.mu.Unlock()
+	}
+	return out
+}
+
+func (c *AdmissionController) forEachRunningDelete(fn func(traceID string, req SeqRequest) bool) {
+	for i := range c.lanes {
+		lane := &c.lanes[i]
+		lane.mu.Lock()
+		for j := 0; j < admissionLaneRingCap; j++ {
+			if lane.slots[j].occupied && fn(lane.slots[j].traceID, lane.slots[j].req) {
+				lane.slots[j] = admissionLaneSlot{}
+			}
+		}
+		for tid, req := range lane.overflow {
+			if fn(tid, req) {
+				delete(lane.overflow, tid)
+			}
+		}
+		lane.mu.Unlock()
+	}
+}
+
+func (c *AdmissionController) recordDecision(req SeqRequest, verdict AdmissionVerdict, budget, reason string, at time.Time) {
+	if c == nil {
+		return
+	}
+	rec := AdmissionDecisionReceipt{
+		TraceID:      req.TraceID,
+		SessionID:    req.SessionID,
+		Tokens:       req.Tokens,
+		Priority:     req.Priority,
+		Verdict:      verdict.String(),
+		Admitted:     verdict == VerdictAdmitted,
+		Budget:       budget,
+		Reason:       reason,
+		At:           at,
+		Reservations: []AdmissionReservation{{Scope: "tokens", Tokens: req.Tokens}},
+	}
+	idx := (c.decisionSeq.Add(1) - 1) % admissionDecisionHistory
+	c.decisionRing[idx].Store(&rec)
+}
+
+// recordDecisionLocked retains one admission decision receipt in the bounded lock-free ring.
 func (c *AdmissionController) recordDecisionLocked(req SeqRequest, verdict AdmissionVerdict, budget, reason string) {
 	if c == nil {
 		return
 	}
-	if c.decisions == nil {
-		c.decisions = map[string]AdmissionDecisionReceipt{}
+	c.recordDecision(req, verdict, budget, reason, c.nowLocked())
+}
+
+func (c *AdmissionController) decisionCount() int {
+	if c == nil {
+		return 0
 	}
-	rec := AdmissionDecisionReceipt{
-		TraceID:   req.TraceID,
-		SessionID: req.SessionID,
-		Tokens:    req.Tokens,
-		Priority:  req.Priority,
-		Verdict:   verdict.String(),
-		Admitted:  verdict == VerdictAdmitted,
-		Budget:    budget,
-		Reason:    reason,
-		At:        c.nowLocked(),
-		// The token axis is the one exact reservation the gate holds today; a byte
-		// estimate would have to be invented here, so none is recorded.
-		Reservations: []AdmissionReservation{{Scope: "tokens", Tokens: req.Tokens}},
+	n := c.decisionSeq.Load()
+	if n > admissionDecisionHistory {
+		return admissionDecisionHistory
 	}
-	if _, exists := c.decisions[req.TraceID]; !exists {
-		if len(c.decisionOrder) >= admissionDecisionHistory {
-			evict := c.decisionOrder[0]
-			c.decisionOrder = c.decisionOrder[1:]
-			delete(c.decisions, evict)
-		}
-		c.decisionOrder = append(c.decisionOrder, req.TraceID)
-	}
-	c.decisions[req.TraceID] = rec
+	return int(n)
 }
 
 // LastAdmissionDecision returns the most recent admission decision receipt retained for
 // traceID, and whether one exists. It is the durable per-request read-back the serve path
 // (or a diagnostic reader) consults; the returned slice is a copy so a caller cannot
 // mutate controller state.
-//
-// The lookup accepts EITHER the exact stored key (an already-suffixed "<base>#<seq>" id, as
-// an in-band caller holds) OR the BARE session id that mostRecentLiveTrace() enumerates. The
-// served path mints the bare id and Acquire stores the receipt under "<bare>#<seq>", so a
-// bare read must resolve to the latest suffixed receipt for that base; without this the
-// /debug/vars request_admission decision half could never render on a live serve (#13120
-// reachability). Base-trace matching is scoped by baseTraceID, so a different base never
-// borrows this base's receipt.
 func (c *AdmissionController) LastAdmissionDecision(traceID string) (AdmissionDecisionReceipt, bool) {
 	if c == nil {
 		return AdmissionDecisionReceipt{}, false
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	key := strings.TrimSpace(traceID)
-	rec, ok := c.decisions[key]
-	if !ok && key != "" {
-		// Fall back to the latest suffixed receipt whose base matches the bare id. A
-		// stored receipt is "<base>#<seq>", so a bare read must match a stored key that is
-		// this id plus the controller's OWN numeric suffix ("gw-7" -> "gw-7#1"). The
-		// suffix check is numeric and single-segment on purpose: it rejects a client id
-		// that merely shares a textual prefix ("foo" must NOT match "foo#bar#1").
-		//
-		// When the id ITSELF contains "#" (an unsanitized client X-Trace-Id like "foo#bar"
-		// stored as "foo#bar#1", where the controller appended a SECOND "#") baseTraceID
-		// equality covers it; that branch is gated on key != base so plain "foo" never
-		// borrows "foo#bar#1". decisionOrder preserves recording order, so scan
-		// newest-first; a different base (gw-1 vs gw-10) never matches either branch.
+	seq := c.decisionSeq.Load()
+	if seq == 0 {
+		return AdmissionDecisionReceipt{}, false
+	}
+	limit := seq
+	if limit > admissionDecisionHistory {
+		limit = admissionDecisionHistory
+	}
+	// First pass: exact TraceID match, newest-first.
+	for off := uint64(0); off < limit; off++ {
+		idx := (seq - 1 - off) % admissionDecisionHistory
+		p := c.decisionRing[idx].Load()
+		if p != nil && p.TraceID == key {
+			rec := *p
+			rec.Reservations = append([]AdmissionReservation(nil), rec.Reservations...)
+			return rec, true
+		}
+	}
+	// Second pass: suffixed receipt whose base matches the bare id, newest-first.
+	if key != "" {
 		base := baseTraceID(key)
 		prefix := key + "#"
-		for i := len(c.decisionOrder) - 1; i >= 0; i-- {
-			cand := c.decisionOrder[i]
-			match := admissionSuffixMatch(cand, prefix)
+		for off := uint64(0); off < limit; off++ {
+			idx := (seq - 1 - off) % admissionDecisionHistory
+			p := c.decisionRing[idx].Load()
+			if p == nil {
+				continue
+			}
+			match := admissionSuffixMatch(p.TraceID, prefix)
 			if !match && key != base && base != "" {
-				match = baseTraceID(cand) == base
+				match = baseTraceID(p.TraceID) == base
 			}
 			if match {
-				rec, ok = c.decisions[cand]
-				break
+				rec := *p
+				rec.Reservations = append([]AdmissionReservation(nil), rec.Reservations...)
+				return rec, true
 			}
 		}
 	}
-	if !ok {
-		return AdmissionDecisionReceipt{}, false
-	}
-	rec.Reservations = append([]AdmissionReservation(nil), rec.Reservations...)
-	return rec, true
+	return AdmissionDecisionReceipt{}, false
 }
 
 // ReservationObservations returns a copy of the retained advisory reservation lifecycle
@@ -877,6 +1159,7 @@ func (c *AdmissionController) SetFleet(pool *session.Pool) {
 	defer c.mu.Unlock()
 	c.pool = pool
 	c.syncFleetBudgetLocked()
+	c.refreshFastConfigLocked()
 }
 
 // Pool returns the configured fleet-wide token pool.
@@ -1034,6 +1317,7 @@ func (c *AdmissionController) SetClock(clk func() time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.clock = clk
+	c.refreshFastConfigLocked()
 }
 
 func (c *AdmissionController) nowLocked() time.Time {
@@ -1053,6 +1337,7 @@ func (c *AdmissionController) nowLocked() time.Time {
 func (c *AdmissionController) SetTenantTokenWindow(w TenantTokenWindow) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	defer c.refreshFastConfigLocked()
 	if w.Window <= 0 {
 		c.tenantWindow = TenantTokenWindow{}
 		c.tenantTokens = nil
@@ -1193,36 +1478,54 @@ func (c *AdmissionController) pruneTenantWindowsLocked(now time.Time) {
 // waiters is never decided here — that is Schedule's job, so priority+aging stays the one
 // place order is resolved.
 func (c *AdmissionController) Offer(req SeqRequest) AdmissionVerdict {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	now := c.nowLocked()
 	if req.SessionID == "" {
 		req.SessionID = baseTraceID(req.TraceID)
 	}
+	if cfg := c.fastCfg.Load(); cfg != nil && cfg.eligible && !req.Trust.Deny && req.DecodeTTL <= 0 && req.Tokens >= 0 &&
+		(cfg.maxNumSeqs <= 0 || 1 <= cfg.maxNumSeqs) &&
+		(cfg.tokenBudget <= 0 || req.Tokens <= cfg.tokenBudget) &&
+		c.waitingCount.Load() == 0 {
+		if c.tryReserveCAS(req.Tokens, cfg.maxNumSeqs, cfg.tokenBudget) {
+			if c.waitingCount.Load() == 0 {
+				now := time.Now()
+				if req.CreatedAt.IsZero() {
+					req.CreatedAt = now
+				}
+				c.putRunning(req)
+				c.admittedTotal.Add(1)
+				c.recordDecision(req, VerdictAdmitted, "", "", now)
+				return VerdictAdmitted
+			}
+			c.releaseReserveCAS(1, req.Tokens)
+		}
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.nowLocked()
 	if req.CreatedAt.IsZero() {
 		req.CreatedAt = now
 	}
 	if req.DecodeTTL > 0 && now.Sub(req.CreatedAt) >= req.DecodeTTL {
-		c.stats.Expired++
+		c.expiredTotal.Add(1)
 		c.recordDecisionLocked(req, VerdictExpired, "", "")
 		return VerdictExpired
 	}
 	if req.Trust.Deny {
-		c.stats.Denied++
+		c.deniedTotal.Add(1)
 		c.recordDecisionLocked(req, VerdictDenied, "", req.Trust.Reason)
 		return VerdictDenied
 	}
 	if check := c.impossibleBudgetLocked(req); check.status == batchBudgetImpossible {
-		c.stats.Refused++
+		c.refusedTotal.Add(1)
 		c.recordDecisionLocked(req, VerdictRefused, check.budget, check.reason)
 		return VerdictRefused
 	} else if check.status >= batchBudgetExhausted {
-		c.stats.Shed++
+		c.shedTotal.Add(1)
 		c.recordDecisionLocked(req, VerdictShed, check.budget, check.reason)
 		return VerdictShed
 	}
-	// Fast path: nobody is waiting and there is headroom now — admit immediately so an
-	// idle/underloaded node does not pay a Schedule round to serve its first requests.
+	// Fast path under mu: nobody is waiting and there is headroom now — admit immediately.
 	if len(c.waiting) == 0 && c.batchBudgetStatusLocked(req).status < batchBudgetExhausted {
 		if err := c.admitLocked(req); err != nil {
 			c.recordReservationShedLocked(req, err)
@@ -1235,18 +1538,19 @@ func (c *AdmissionController) Offer(req SeqRequest) AdmissionVerdict {
 	// backpressure surface that replaces unbounded queueing. Also enforce the queued-token
 	// volume cap (#10727) before long-prompt floods destroy TTFT service levels.
 	if c.policy.MaxWaiting > 0 && len(c.waiting) >= c.policy.MaxWaiting {
-		c.stats.Shed++
+		c.shedTotal.Add(1)
 		c.recordDecisionLocked(req, VerdictShed, "max_waiting", "waiting queue at bound")
 		return VerdictShed
 	}
 	if c.policy.MaxQueuedTokens > 0 && c.queuedTokens+req.Tokens > c.policy.MaxQueuedTokens {
-		c.stats.Shed++
+		c.shedTotal.Add(1)
 		c.recordDecisionLocked(req, VerdictShed, "max_queued_tokens", "queued token volume exceeds cap")
 		return VerdictShed
 	}
 	c.waiting = append(c.waiting, waitEntry{req: req, enqueuedRound: c.round})
 	c.queuedTokens += req.Tokens
-	c.stats.Queued++
+	c.syncWaitingAtomicLocked()
+	c.queuedTotal.Add(1)
 	c.recordDecisionLocked(req, VerdictQueued, "", "")
 	return VerdictQueued
 }
@@ -1263,11 +1567,33 @@ func (c *AdmissionController) Acquire(ctx context.Context, req SeqRequest) (*Adm
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if req.SessionID == "" {
 		req.SessionID = baseTraceID(req.TraceID)
 	}
 	req.TraceID = c.admissionTraceID(req.TraceID)
 	waitStart := time.Now()
+
+	if cfg := c.fastCfg.Load(); cfg != nil && cfg.eligible && !req.Trust.Deny && req.DecodeTTL <= 0 && req.Tokens >= 0 &&
+		(cfg.maxNumSeqs <= 0 || 1 <= cfg.maxNumSeqs) &&
+		(cfg.tokenBudget <= 0 || req.Tokens <= cfg.tokenBudget) &&
+		c.waitingCount.Load() == 0 {
+		if c.tryReserveCAS(req.Tokens, cfg.maxNumSeqs, cfg.tokenBudget) {
+			if c.waitingCount.Load() == 0 {
+				if req.CreatedAt.IsZero() {
+					req.CreatedAt = waitStart
+				}
+				c.putRunning(req)
+				c.admittedTotal.Add(1)
+				c.recordDecision(req, VerdictAdmitted, "", "", waitStart)
+				enginestep.Default.ObservePhase(enginestep.PhaseAdmissionWait, time.Since(waitStart))
+				return &AdmissionLease{ctl: c, traceID: req.TraceID}, nil
+			}
+			c.releaseReserveCAS(1, req.Tokens)
+		}
+	}
 
 	c.mu.Lock()
 	if err := ctx.Err(); err != nil {
@@ -1275,18 +1601,18 @@ func (c *AdmissionController) Acquire(ctx context.Context, req SeqRequest) (*Adm
 		return nil, err
 	}
 	if req.Trust.Deny {
-		c.stats.Denied++
+		c.deniedTotal.Add(1)
 		c.recordDecisionLocked(req, VerdictDenied, "", req.Trust.Reason)
 		c.mu.Unlock()
 		return nil, &AdmissionError{Verdict: VerdictDenied, Reason: req.Trust.Reason}
 	}
 	if check := c.impossibleBudgetLocked(req); check.status == batchBudgetImpossible {
-		c.stats.Refused++
+		c.refusedTotal.Add(1)
 		c.recordDecisionLocked(req, VerdictRefused, check.budget, check.reason)
 		c.mu.Unlock()
 		return nil, &AdmissionError{Verdict: VerdictRefused, Budget: check.budget, Reason: check.reason}
 	} else if check.status >= batchBudgetExhausted {
-		c.stats.Shed++
+		c.shedTotal.Add(1)
 		c.recordDecisionLocked(req, VerdictShed, check.budget, check.reason)
 		c.mu.Unlock()
 		return nil, &AdmissionError{Verdict: VerdictShed, Budget: check.budget, Reason: check.reason}
@@ -1303,13 +1629,13 @@ func (c *AdmissionController) Acquire(ctx context.Context, req SeqRequest) (*Adm
 		return &AdmissionLease{ctl: c, traceID: req.TraceID}, nil
 	}
 	if c.policy.MaxWaiting > 0 && len(c.waiting) >= c.policy.MaxWaiting {
-		c.stats.Shed++
+		c.shedTotal.Add(1)
 		c.recordDecisionLocked(req, VerdictShed, "max_waiting", "waiting queue at bound")
 		c.mu.Unlock()
 		return nil, &AdmissionError{Verdict: VerdictShed}
 	}
 	if c.policy.MaxQueuedTokens > 0 && c.queuedTokens+req.Tokens > c.policy.MaxQueuedTokens {
-		c.stats.Shed++
+		c.shedTotal.Add(1)
 		c.recordDecisionLocked(req, VerdictShed, "max_queued_tokens", "queued token volume exceeds cap")
 		c.mu.Unlock()
 		return nil, &AdmissionError{Verdict: VerdictShed, Reason: "queued token volume exceeds cap"}
@@ -1317,7 +1643,8 @@ func (c *AdmissionController) Acquire(ctx context.Context, req SeqRequest) (*Adm
 	ready := make(chan struct{})
 	c.waiting = append(c.waiting, waitEntry{req: req, enqueuedRound: c.round, ready: ready, ctx: ctx})
 	c.queuedTokens += req.Tokens
-	c.stats.Queued++
+	c.syncWaitingAtomicLocked()
+	c.queuedTotal.Add(1)
 	c.recordDecisionLocked(req, VerdictQueued, "", "")
 	c.scheduleLocked()
 	// A same-round promotion closes ready before we wait, so refresh the receipt to
@@ -1378,20 +1705,11 @@ func (c *AdmissionController) Grow(traceID string, additionalTokens int) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	req, ok := c.running[traceID]
-	if !ok {
-		for tid, r := range c.running {
-			if baseTraceID(tid) == traceID {
-				traceID = tid
-				req = r
-				ok = true
-				break
-			}
-		}
-	}
+	resolvedID, req, ok := c.getRunningByExactOrBase(traceID)
 	if !ok {
 		return fmt.Errorf("trace %q not running", traceID)
 	}
+	traceID = resolvedID
 
 	if additionalTokens < 0 {
 		tokens := -additionalTokens
@@ -1399,11 +1717,8 @@ func (c *AdmissionController) Grow(traceID string, additionalTokens int) error {
 			tokens = req.Tokens
 		}
 		req.Tokens -= tokens
-		c.running[traceID] = req
-		c.tokens -= tokens
-		if c.tokens < 0 {
-			c.tokens = 0
-		}
+		c.putRunning(req)
+		c.releaseReserveCAS(0, tokens)
 		if c.pool != nil {
 			c.pool.Return(tokens)
 		}
@@ -1411,19 +1726,20 @@ func (c *AdmissionController) Grow(traceID string, additionalTokens int) error {
 		return nil
 	}
 
-	if c.policy.TokenBudget > 0 && c.tokens+additionalTokens > c.policy.TokenBudget {
-		c.stats.Shed++
+	_, curTokens := c.runningCounts()
+	if c.policy.TokenBudget > 0 && curTokens+additionalTokens > c.policy.TokenBudget {
+		c.shedTotal.Add(1)
 		return &AdmissionError{
 			Verdict: VerdictShed,
 			Budget:  "tokens",
-			Reason:  fmt.Sprintf("scheduler token budget exhausted (%d in use + %d requested > %d)", c.tokens, additionalTokens, c.policy.TokenBudget),
+			Reason:  fmt.Sprintf("scheduler token budget exhausted (%d in use + %d requested > %d)", curTokens, additionalTokens, c.policy.TokenBudget),
 		}
 	}
 
 	if c.pool != nil {
 		rem := c.pool.Remaining()
 		if rem >= 0 && rem < additionalTokens {
-			c.stats.Shed++
+			c.shedTotal.Add(1)
 			return &AdmissionError{
 				Verdict: VerdictShed,
 				Budget:  "fleet_tokens",
@@ -1433,7 +1749,7 @@ func (c *AdmissionController) Grow(traceID string, additionalTokens int) error {
 		granted, ok := c.pool.Draw(additionalTokens)
 		if !ok {
 			c.pool.Return(granted)
-			c.stats.Shed++
+			c.shedTotal.Add(1)
 			return &AdmissionError{
 				Verdict: VerdictShed,
 				Budget:  "fleet_tokens",
@@ -1443,12 +1759,12 @@ func (c *AdmissionController) Grow(traceID string, additionalTokens int) error {
 	}
 
 	req.Tokens += additionalTokens
-	c.running[traceID] = req
-	c.tokens += additionalTokens
+	c.putRunning(req)
+	c.addResvCAS(0, additionalTokens)
 	return nil
 }
 
-// Settle reconciles req.Tokens and c.tokens with actual usage if over-estimated,
+// Settle reconciles req.Tokens and reserved tokens with actual usage if over-estimated,
 // freeing excess tokens back to the controller budget and promoting queued waiters (#5268).
 func (c *AdmissionController) Settle(traceID string, actualTokens int) {
 	if c == nil || actualTokens <= 0 {
@@ -1457,29 +1773,17 @@ func (c *AdmissionController) Settle(traceID string, actualTokens int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	req, ok := c.running[traceID]
-	if !ok {
-		for tid, r := range c.running {
-			if baseTraceID(tid) == traceID {
-				traceID = tid
-				req = r
-				ok = true
-				break
-			}
-		}
-	}
+	resolvedID, req, ok := c.getRunningByExactOrBase(traceID)
 	if !ok {
 		return
 	}
+	traceID = resolvedID
 
 	if actualTokens < req.Tokens {
 		diff := req.Tokens - actualTokens
 		req.Tokens = actualTokens
-		c.running[traceID] = req
-		c.tokens -= diff
-		if c.tokens < 0 {
-			c.tokens = 0
-		}
+		c.putRunning(req)
+		c.releaseReserveCAS(0, diff)
 		if c.pool != nil {
 			c.pool.Return(diff)
 		}
@@ -1501,9 +1805,10 @@ func (c *AdmissionController) impossibleBudgetLocked(req SeqRequest) batchBudget
 // batchBudgetStatusLocked folds every independent budget against the same
 // immutable running-set snapshot. Caller holds c.mu.
 func (c *AdmissionController) batchBudgetStatusLocked(req SeqRequest) batchBudgetCheck {
+	running, tokens := c.runningCounts()
 	return foldBatchBudgets(batchBudgetSnapshot{
-		running: len(c.running),
-		tokens:  c.tokens,
+		running: running,
+		tokens:  tokens,
 	}, req, c.budgets)
 }
 
@@ -1617,15 +1922,27 @@ func (c *AdmissionController) effectivePriorityLocked(e waitEntry) int {
 
 // Stats returns the live gauges plus cumulative counters.
 func (c *AdmissionController) Stats() AdmissionStats {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	st := c.stats
-	st.Running = len(c.running)
-	st.Waiting = len(c.waiting)
-	st.TokensInUse = c.tokens
-	st.QueuedTokens = c.queuedTokens
-	st.MaxWaitRounds = c.maxWaitRoundsLocked()
-	return st
+	running, tokens := c.runningCounts()
+	waiting := int(c.waitingCount.Load())
+	var maxWait int64
+	if waiting > 0 {
+		c.mu.Lock()
+		maxWait = c.maxWaitRoundsLocked()
+		c.mu.Unlock()
+	}
+	return AdmissionStats{
+		Running:       running,
+		Waiting:       waiting,
+		TokensInUse:   tokens,
+		QueuedTokens:  int(c.queuedTokensAtomic.Load()),
+		MaxWaitRounds: maxWait,
+		Admitted:      c.admittedTotal.Load(),
+		Queued:        c.queuedTotal.Load(),
+		Shed:          c.shedTotal.Load(),
+		Denied:        c.deniedTotal.Load(),
+		Refused:       c.refusedTotal.Load(),
+		Expired:       c.expiredTotal.Load(),
+	}
 }
 
 // maxWaitRoundsLocked is the oldest current waiter's age in rounds (0 when the queue is

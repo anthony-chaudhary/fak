@@ -640,7 +640,7 @@ func TestAdmissionSessionID(t *testing.T) {
 	if st.Running != 1 {
 		t.Fatalf("expected 1 running, got %d", st.Running)
 	}
-	for _, req := range c.running {
+	for _, req := range c.runningSnapshot() {
 		if req.SessionID != "sess-abc" {
 			t.Fatalf("expected req.SessionID == sess-abc, got %q", req.SessionID)
 		}

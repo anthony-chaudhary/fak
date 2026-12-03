@@ -45,6 +45,7 @@ func (c *AdmissionController) scheduleLocked() []SeqRequest {
 	}
 	clear(c.waiting[len(kept):])
 	c.waiting = kept
+	c.syncWaitingAtomicLocked()
 	if len(c.waiting) == 0 {
 		c.credits = make(map[string]int64)
 		return nil
@@ -106,6 +107,7 @@ func (c *AdmissionController) scheduleLocked() []SeqRequest {
 		// The admitted set is the sorted prefix; keep the rest. Copy so the released entries
 		// are not retained by the backing array across later Offer appends.
 		c.waiting = append([]waitEntry(nil), c.waiting[len(admitted):]...)
+		c.syncWaitingAtomicLocked()
 		return admitted
 	}
 
@@ -196,6 +198,7 @@ func (c *AdmissionController) scheduleLocked() []SeqRequest {
 	if c.queuedTokens < 0 {
 		c.queuedTokens = 0
 	}
+	c.syncWaitingAtomicLocked()
 	return admitted
 }
 
@@ -254,7 +257,7 @@ func (c *AdmissionController) ExpireRequests(now time.Time) []string {
 		if w.req.DecodeTTL > 0 && !w.req.CreatedAt.IsZero() && now.Sub(w.req.CreatedAt) >= w.req.DecodeTTL {
 			expired = append(expired, w.req.TraceID)
 			c.queuedTokens -= w.req.Tokens
-			c.stats.Expired++
+			c.expiredTotal.Add(1)
 			if w.ready != nil {
 				close(w.ready)
 			}
@@ -266,16 +269,18 @@ func (c *AdmissionController) ExpireRequests(now time.Time) []string {
 	if c.queuedTokens < 0 {
 		c.queuedTokens = 0
 	}
+	c.syncWaitingAtomicLocked()
 
 	// 2. Prune expired running requests
-	for traceID, req := range c.running {
+	c.forEachRunningDelete(func(traceID string, req SeqRequest) bool {
 		if req.DecodeTTL > 0 && !req.CreatedAt.IsZero() && now.Sub(req.CreatedAt) >= req.DecodeTTL {
 			expired = append(expired, traceID)
-			delete(c.running, traceID)
-			c.tokens -= req.Tokens
-			c.stats.Expired++
+			c.releaseReserveCAS(1, req.Tokens)
+			c.expiredTotal.Add(1)
+			return true
 		}
-	}
+		return false
+	})
 
 	if len(expired) > 0 {
 		c.scheduleLocked()
@@ -288,32 +293,36 @@ func (c *AdmissionController) ExpireRequests(now time.Time) []string {
 // per-lane reclaim edge — modelengine.NativeScheduler.finish). It returns true if the
 // trace was running. The freed headroom is taken by the next Schedule.
 func (c *AdmissionController) Complete(traceID string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.completeLocked(traceID)
+	req, ok := c.deleteRunning(traceID)
+	if !ok {
+		return false
+	}
+	c.releaseReserveCAS(1, req.Tokens)
+	if cfg := c.fastCfg.Load(); cfg == nil || !cfg.eligible {
+		c.mu.Lock()
+		c.releaseTierLeaseLocked(traceID)
+		c.mu.Unlock()
+	}
+	return true
 }
 
 func (c *AdmissionController) completeAndSchedule(traceID string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	ok := c.completeLocked(traceID)
-	if ok {
+	ok := c.Complete(traceID)
+	if ok && c.waitingCount.Load() > 0 {
+		c.mu.Lock()
 		c.scheduleLocked()
+		c.mu.Unlock()
 	}
 	return ok
 }
 
 func (c *AdmissionController) completeLocked(traceID string) bool {
-	req, ok := c.running[traceID]
+	req, ok := c.deleteRunning(traceID)
 	if !ok {
 		return false
 	}
-	delete(c.running, traceID)
 	c.releaseTierLeaseLocked(traceID)
-	c.tokens -= req.Tokens
-	if c.tokens < 0 {
-		c.tokens = 0
-	}
+	c.releaseReserveCAS(1, req.Tokens)
 	return true
 }
 
@@ -329,12 +338,13 @@ func (c *AdmissionController) cancelAdmission(traceID string) {
 			copy(c.waiting[i:], c.waiting[i+1:])
 			c.waiting[len(c.waiting)-1] = waitEntry{}
 			c.waiting = c.waiting[:len(c.waiting)-1]
+			c.syncWaitingAtomicLocked()
 			// Removing a blocked queue head can make existing capacity usable.
 			c.scheduleLocked()
 			return
 		}
 	}
-	if req, ok := c.running[traceID]; ok {
+	if req, ok := c.getRunning(traceID); ok {
 		if c.pool != nil {
 			c.pool.Return(req.Tokens)
 		}

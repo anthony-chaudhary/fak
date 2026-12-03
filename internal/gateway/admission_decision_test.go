@@ -298,11 +298,8 @@ func TestAdmissionReceiptRetentionEvictsOldest(t *testing.T) {
 		}
 	}
 
-	c.mu.Lock()
-	mapLen, orderLen := len(c.decisions), len(c.decisionOrder)
-	c.mu.Unlock()
-	if mapLen != admissionDecisionHistory || orderLen != admissionDecisionHistory {
-		t.Errorf("retained %d map / %d order, want both %d", mapLen, orderLen, admissionDecisionHistory)
+	if retained := c.decisionCount(); retained != admissionDecisionHistory {
+		t.Errorf("retained %d decisions, want %d", retained, admissionDecisionHistory)
 	}
 }
 

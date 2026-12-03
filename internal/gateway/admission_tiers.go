@@ -42,6 +42,7 @@ func (c *AdmissionController) SetTierPool(p *kvbudget.TierPool) {
 			c.leaseToTrace = make(map[uint64]string)
 		}
 	}
+	c.refreshFastConfigLocked()
 }
 
 // TierPoolSnapshot returns a point-in-time snapshot of the attached tier pool,
@@ -200,12 +201,12 @@ func (c *AdmissionController) OfferTiered(req SeqRequest) (AdmissionVerdict, kvb
 		req.CreatedAt = now
 	}
 	if req.DecodeTTL > 0 && now.Sub(req.CreatedAt) >= req.DecodeTTL {
-		c.stats.Expired++
+		c.expiredTotal.Add(1)
 		c.recordDecisionLocked(req, VerdictExpired, "", "")
 		return VerdictExpired, kvbudget.TierLease{}, kvbudget.TierVerdict{Reason: "decode ttl expired"}
 	}
 	if req.Trust.Deny {
-		c.stats.Denied++
+		c.deniedTotal.Add(1)
 		c.recordDecisionLocked(req, VerdictDenied, "", req.Trust.Reason)
 		return VerdictDenied, kvbudget.TierLease{}, kvbudget.TierVerdict{Reason: req.Trust.Reason}
 	}
@@ -219,7 +220,7 @@ func (c *AdmissionController) OfferTiered(req SeqRequest) (AdmissionVerdict, kvb
 			AdviceCode:     "EXCEEDS_TIER_MAX_CONTEXT",
 			AvailableTiers: snap.Tiers,
 		}
-		c.stats.Refused++
+		c.refusedTotal.Add(1)
 		c.recordDecisionLocked(req, VerdictRefused, "tier_context_cap", verdict.Reason)
 		return VerdictRefused, kvbudget.TierLease{}, verdict
 	}
@@ -229,14 +230,11 @@ func (c *AdmissionController) OfferTiered(req SeqRequest) (AdmissionVerdict, kvb
 	if !c.hasWaitingForTierLocked(tier) {
 		lease, verdict := c.tierPool.Acquire(tier, req.Tokens)
 		if verdict.Admitted {
-			if _, exists := c.running[req.TraceID]; exists {
+			if c.hasRunning(req.TraceID) {
 				c.completeLocked(req.TraceID)
 			}
-			if c.running == nil {
-				c.running = make(map[string]SeqRequest)
-			}
-			c.running[req.TraceID] = req
-			c.tokens += req.Tokens
+			c.putRunning(req)
+			c.addResvCAS(1, req.Tokens)
 			if c.tierLeases == nil {
 				c.tierLeases = make(map[string]kvbudget.TierLease)
 			}
@@ -245,12 +243,12 @@ func (c *AdmissionController) OfferTiered(req SeqRequest) (AdmissionVerdict, kvb
 			}
 			c.tierLeases[req.TraceID] = lease
 			c.leaseToTrace[lease.ID] = req.TraceID
-			c.stats.Admitted++
+			c.admittedTotal.Add(1)
 			c.recordDecisionLocked(req, VerdictAdmitted, "", "")
 			return VerdictAdmitted, lease, verdict
 		}
 		if verdict.AdviceCode == "EXCEEDS_TIER_MAX_CONTEXT" || verdict.AdviceCode == "UNKNOWN_TIER" || verdict.AdviceCode == "INVALID_TOKENS" {
-			c.stats.Refused++
+			c.refusedTotal.Add(1)
 			c.recordDecisionLocked(req, VerdictRefused, "tier_pool", verdict.Reason)
 			return VerdictRefused, kvbudget.TierLease{}, verdict
 		}
@@ -265,7 +263,7 @@ func (c *AdmissionController) OfferTiered(req SeqRequest) (AdmissionVerdict, kvb
 			AdviceCode:     adviceCodeFromSnapshot(snap, tier),
 			AvailableTiers: snap.Tiers,
 		}
-		c.stats.Shed++
+		c.shedTotal.Add(1)
 		c.recordDecisionLocked(req, VerdictShed, "max_waiting", verdict.Reason)
 		return VerdictShed, kvbudget.TierLease{}, verdict
 	}
@@ -278,14 +276,15 @@ func (c *AdmissionController) OfferTiered(req SeqRequest) (AdmissionVerdict, kvb
 			AdviceCode:     adviceCodeFromSnapshot(snap, tier),
 			AvailableTiers: snap.Tiers,
 		}
-		c.stats.Shed++
+		c.shedTotal.Add(1)
 		c.recordDecisionLocked(req, VerdictShed, "max_queued_tokens", verdict.Reason)
 		return VerdictShed, kvbudget.TierLease{}, verdict
 	}
 
 	c.waiting = append(c.waiting, waitEntry{req: req, enqueuedRound: c.round})
 	c.queuedTokens += req.Tokens
-	c.stats.Queued++
+	c.syncWaitingAtomicLocked()
+	c.queuedTotal.Add(1)
 	c.recordDecisionLocked(req, VerdictQueued, "", "")
 	return VerdictQueued, kvbudget.TierLease{}, kvbudget.TierVerdict{
 		Admitted:       false,
@@ -365,14 +364,11 @@ func (c *AdmissionController) ScheduleTiered() []TieredAdmission {
 			remaining = append(remaining, e)
 			continue
 		}
-		if _, exists := c.running[e.req.TraceID]; exists {
+		if c.hasRunning(e.req.TraceID) {
 			c.completeLocked(e.req.TraceID)
 		}
-		if c.running == nil {
-			c.running = make(map[string]SeqRequest)
-		}
-		c.running[e.req.TraceID] = e.req
-		c.tokens += e.req.Tokens
+		c.putRunning(e.req)
+		c.addResvCAS(1, e.req.Tokens)
 		if c.tierLeases == nil {
 			c.tierLeases = make(map[string]kvbudget.TierLease)
 		}
@@ -382,7 +378,7 @@ func (c *AdmissionController) ScheduleTiered() []TieredAdmission {
 		c.tierLeases[e.req.TraceID] = lease
 		c.leaseToTrace[lease.ID] = e.req.TraceID
 		c.queuedTokens -= e.req.Tokens
-		c.stats.Admitted++
+		c.admittedTotal.Add(1)
 		c.recordDecisionLocked(e.req, VerdictAdmitted, "", "")
 		if e.ready != nil {
 			close(e.ready)
@@ -397,6 +393,7 @@ func (c *AdmissionController) ScheduleTiered() []TieredAdmission {
 		c.queuedTokens = 0
 	}
 	c.waiting = remaining
+	c.syncWaitingAtomicLocked()
 	return admitted
 }
 
