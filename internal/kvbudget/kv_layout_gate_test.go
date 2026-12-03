@@ -1,6 +1,9 @@
 package kvbudget
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 // fak-test:runtime fast est=10ms lane=default
 
@@ -96,6 +99,58 @@ func TestKVLayoutAdmission(t *testing.T) {
 					t.Fatalf("reason = %q, want %q", got.Reason, tc.want)
 				}
 			})
+		}
+	})
+}
+
+func TestKVLayoutAdmissionWiredPreflight(t *testing.T) {
+	supported := KVLayoutConfig{
+		DType:          "fp8_ds_mla",
+		TokensPerBlock: 128,
+		WindowSize:     128,
+		MaxBeamWidth:   1,
+		CompressRatio:  1,
+		Layout:         "dsv41_mla",
+	}
+	t.Run("preflight_refuses_unsupported_layout", func(t *testing.T) {
+		bad := supported
+		bad.DType = "bf16"
+		err := CheckLoadPreflight(LoadPreflightSpec{
+			FreeBytes: 100 << 30,
+			KVLayout:  &bad,
+		})
+		if !errors.Is(err, ErrKVLayoutRefused) {
+			t.Fatalf("CheckLoadPreflight err = %v, want ErrKVLayoutRefused", err)
+		}
+	})
+	t.Run("preflight_derives_bytes_per_token_from_layout", func(t *testing.T) {
+		spec := LoadPreflightSpec{
+			FreeBytes:   1 << 30,
+			Ctx:         10000,
+			NumParallel: 1,
+			Utilization: 0.8,
+			KVLayout:    &supported,
+		}
+		if err := CheckLoadPreflight(spec); err != nil {
+			t.Fatalf("CheckLoadPreflight err = %v, want nil", err)
+		}
+		spec.Ctx = 30000
+		if err := CheckLoadPreflight(spec); !errors.Is(err, ErrPreflightOverCeiling) {
+			t.Fatalf("CheckLoadPreflight over-ceiling err = %v, want ErrPreflightOverCeiling", err)
+		}
+	})
+	t.Run("derive_max_blocks_for_layout", func(t *testing.T) {
+		blocks, err := DeriveMaxBlocksForKVLayout(100<<20, 0, 1.0, supported)
+		if err != nil {
+			t.Fatalf("DeriveMaxBlocksForKVLayout err = %v", err)
+		}
+		if blocks != int((100<<20)/(42944*128)) {
+			t.Fatalf("blocks = %d, want %d", blocks, (100<<20)/(42944*128))
+		}
+		bad := supported
+		bad.Layout = "unknown"
+		if _, err := DeriveMaxBlocksForKVLayout(100<<20, 0, 1.0, bad); !errors.Is(err, ErrKVLayoutRefused) {
+			t.Fatalf("DeriveMaxBlocksForKVLayout bad err = %v, want ErrKVLayoutRefused", err)
 		}
 	})
 }

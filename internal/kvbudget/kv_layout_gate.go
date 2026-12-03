@@ -1,5 +1,7 @@
 package kvbudget
 
+import "fmt"
+
 // This file adds a pure, GPU-free FORWARD-ADMISSION gate for the KV-cache
 // layout axes a Hopper (sm_90) MLA serve must pin before it can be admitted
 // (MBL-021: every declared config axis needs a forward-admission gate). Instead
@@ -162,4 +164,12 @@ func AdmitKVLayout(cfg KVLayoutConfig) KVLayoutAdmission {
 	perTokenBytes := int64(geo.elemsPerToken()) * int64(bytesPerElem)
 	perBlockBytes := perTokenBytes * int64(cfg.TokensPerBlock)
 	return KVLayoutAdmission{Admitted: true, PerBlockBytes: uint64(perBlockBytes)}
+}
+
+func DeriveMaxBlocksForKVLayout(freeBytes, nonKVBytes uint64, utilization float64, cfg KVLayoutConfig) (int, error) {
+	adm := AdmitKVLayout(cfg)
+	if !adm.Admitted {
+		return 0, fmt.Errorf("%w: %s", ErrKVLayoutRefused, adm.Reason)
+	}
+	return DeriveMaxBlocks(freeBytes, nonKVBytes, utilization, adm.PerBlockBytes)
 }

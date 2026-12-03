@@ -21,6 +21,7 @@ var (
 	ErrPreflightOverCeiling = errors.New("kvbudget: predicted load VRAM exceeds utilization ceiling")
 	ErrShrinkExhausted      = errors.New("kvbudget: load shrink-retry ladder exhausted")
 	ErrVRAMRecoveryStale    = errors.New("kvbudget: driver free VRAM has not recovered to threshold")
+	ErrKVLayoutRefused      = errors.New("kvbudget: kv layout refused at plan time")
 )
 
 // PreflightEnabledFromEnv reports whether opt-in preflight gating is enabled.
@@ -32,16 +33,17 @@ func PreflightEnabledFromEnv() bool {
 
 // LoadPreflightSpec describes the predicted VRAM footprint for a model load.
 type LoadPreflightSpec struct {
-	FreeBytes        uint64  `json:"free_bytes"`
-	WeightsBytes     uint64  `json:"weights_bytes"`
-	Ctx              int     `json:"ctx"`
-	MinCtx           int     `json:"min_ctx"`
-	NumParallel      int     `json:"num_parallel"`
-	BytesPerToken    uint64  `json:"bytes_per_token"`
-	BatchSize        int     `json:"batch_size"`
-	MinBatchSize     int     `json:"min_batch_size"`
-	BytesPerBatchTok uint64  `json:"bytes_per_batch_tok"`
-	Utilization      float64 `json:"utilization,omitempty"`
+	FreeBytes        uint64          `json:"free_bytes"`
+	WeightsBytes     uint64          `json:"weights_bytes"`
+	Ctx              int             `json:"ctx"`
+	MinCtx           int             `json:"min_ctx"`
+	NumParallel      int             `json:"num_parallel"`
+	BytesPerToken    uint64          `json:"bytes_per_token"`
+	BatchSize        int             `json:"batch_size"`
+	MinBatchSize     int             `json:"min_batch_size"`
+	BytesPerBatchTok uint64          `json:"bytes_per_batch_tok"`
+	Utilization      float64         `json:"utilization,omitempty"`
+	KVLayout         *KVLayoutConfig `json:"kv_layout,omitempty"`
 }
 
 func (s LoadPreflightSpec) utilization() float64 {
@@ -60,6 +62,15 @@ func (s LoadPreflightSpec) PredictedBytes() uint64 {
 
 // CheckLoadPreflight verifies predicted VRAM stays within utilization * FreeBytes.
 func CheckLoadPreflight(s LoadPreflightSpec) error {
+	if s.KVLayout != nil {
+		adm := AdmitKVLayout(*s.KVLayout)
+		if !adm.Admitted {
+			return fmt.Errorf("%w: %s", ErrKVLayoutRefused, adm.Reason)
+		}
+		if s.BytesPerToken == 0 && s.KVLayout.TokensPerBlock > 0 {
+			s.BytesPerToken = adm.PerBlockBytes / uint64(s.KVLayout.TokensPerBlock)
+		}
+	}
 	u := s.utilization()
 	if !(u > 0 && u <= 1) || math.IsNaN(u) {
 		return ErrUtilizationOutOfRange
