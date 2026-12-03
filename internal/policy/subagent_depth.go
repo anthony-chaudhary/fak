@@ -44,6 +44,9 @@ var ErrSubagentDepthExceeded = errors.New("policy: subagent fan-out depth cap ex
 // expresses by not brokering subagents at all, not by a zero cap.
 type SubagentDepthRule struct {
 	MaxDepth int `json:"max_depth"`
+	// Ladder (issue #13513) is the optional per-depth tier/budget ladder, index 0 = depth 1.
+	Ladder      []DepthLevel      `json:"ladder,omitempty"`
+	Escalations []DepthEscalation `json:"escalations,omitempty"`
 }
 
 // compileSubagentDepth validates a declared subagent_depth block at policy LOAD
@@ -56,7 +59,11 @@ func compileSubagentDepth(r *SubagentDepthRule) (*SubagentDepthRule, error) {
 	if r.MaxDepth < 1 {
 		return nil, fmt.Errorf("subagent_depth: max_depth must be at least 1, got %d (a launch policy that admits no subagents brokers none, it does not set a zero cap)", r.MaxDepth)
 	}
-	return &SubagentDepthRule{MaxDepth: r.MaxDepth}, nil
+	out := &SubagentDepthRule{MaxDepth: r.MaxDepth, Ladder: append([]DepthLevel(nil), r.Ladder...), Escalations: append([]DepthEscalation(nil), r.Escalations...)}
+	if err := compileDepthLadder(out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // Cap returns the resolved maximum subagent depth: the declared MaxDepth, or
