@@ -29,6 +29,14 @@ type V41SparsePrefillBackend interface {
 
 var ErrV41SparsePrefillUnavailable = errors.New("V4.1 sparse prefill lacks physical qualification")
 
+// FlashMLASparsePrefillArchSupported reports whether a CUDA compute capability
+// (major.minor) meets the SM89+/SM120 architectural floor for FlashMLA sparse
+// prefill/decode qualification. Physical device acceptance still gates runtime
+// admission via SupportsV41SparsePrefill.
+func FlashMLASparsePrefillArchSupported(major, minor int) bool {
+	return major > 8 || (major == 8 && minor >= 9)
+}
+
 func validateV41SparsePrefill(x V41SparsePrefillInput) error {
 	bad := func(s string) error { return fmt.Errorf("V4.1 sparse prefill: %s", s) }
 	// Native strides and upstream launch geometry are signed 32-bit. Check before
