@@ -131,6 +131,16 @@ const trajctlUsage = `fak trajctl - trajectory-control objective lifecycle (over
       ` + trajctl.BacktestSchema + ` report.
       Backtest exit: 0 qualified, 3 ran-and-refused, 1 could-not-run, 2 usage.
 
+  fak trajctl watermark [--objective ID] [--ledger FILE] [--fail-on-regression] [--json]
+      Report W3 high-water-mark peak score, transient dips, and peak commit SHA
+      for rollback on late-horizon regression. Exits 3 with --fail-on-regression
+      when any objective has regressed below its peak.
+
+  fak trajctl tamper-check [--diff FILE | --stdin | --staged] [--json]
+      Scan a unified diff (default: working tree 'git diff') for newly added
+      test skips (unless annotated with SKIP_DEBT:), deleted test files, or
+      unreplaced deleted test functions. Exits 0 if clean, 3 if findings exist.
+
 Ledger default: <root>/` + trajctl.DefaultLedgerRel + `
 Exit: 0 ok, 2 usage error, 1 ledger/parse failure.`
 
@@ -167,6 +177,10 @@ func runTrajctl(stdout, stderr io.Writer, argv []string) int {
 		return runTrajctlQuoteComplete(stdout, stderr, rest)
 	case "quote-backtest":
 		return runTrajctlQuoteBacktest(stdout, stderr, rest)
+	case "watermark":
+		return runTrajctlWatermark(stdout, stderr, rest)
+	case "tamper-check":
+		return runTrajctlTamperCheck(stdout, stderr, rest)
 	case "-h", "--help", "help":
 		fmt.Fprintln(stdout, trajctlUsage)
 		return 0
