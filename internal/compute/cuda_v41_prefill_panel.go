@@ -11,12 +11,9 @@ import (
 // routed-expert prefill panel (compute.V41PrefillExpertPanelBackend, seam
 // internal/model/v41_prefill_expert_panel.go).
 //
-// The first working path reuses the resident i-quant warp-per-row GEMV
-// (cudaIQGEMV, cuda/iq_gemv.cuh) with P = rows: Y[rows,out] = X[rows,in] @
-// W[out,in]^T, decoding the verbatim super-blocks on device and accumulating in
-// F32. One dispatch covers a whole expert panel; the weight bytes stay in VRAM
-// as uploaded. Dequantize-to-fp16 plus cublasGemmEx, and per-ubatch staged
-// upload on a copy stream, are NOT in this file yet.
+// The exact panel reuses the routed multirow GEMV. Each warp decodes its
+// IQ blocks once for up to eight activation rows, retaining the per-row F32
+// reduction order. Larger panels can select the existing fp16 GEMM path.
 //
 // Qualification is opt-in: V41PrefillExpertPanelQualified returns true only
 // under FAK_V41_PREFILL_EXPERT_PANEL=1 (default off), so the model seam keeps
@@ -62,10 +59,8 @@ func (c *cudaBackend) SupportsV41PrefillExpertPanel(weight Tensor, rows int) boo
 }
 
 // V41PrefillExpertPanel contracts rows activation rows through one resident
-// expert projection in one device dispatch and returns a caller-owned flat F32
-// [rows*out] tensor. Geometry is checked before the device lock. A selected
-// device failure panics through cudaIQGEMV, matching MatMul's fatal path; it is
-// never replayed on the host.
+// expert projection and returns a caller-owned flat F32 [rows*out] tensor.
+// Geometry is checked before the device lock.
 func (c *cudaBackend) V41PrefillExpertPanel(weight, input Tensor, rows int) (Tensor, error) {
 	plan, err := validateV41PrefillExpertPanel(weight, input, rows)
 	if err != nil {
@@ -79,11 +74,13 @@ func (c *cudaBackend) V41PrefillExpertPanel(weight, input Tensor, rows int) (Ten
 	wb := c.cudaBufForSubmit(weight)
 	y, _ := c.devTr([]int{plan.Rows * plan.Out}, F32)
 	if cudaV41PrefillGemmSelected(plan.Rows) {
-		if err := cudaV41PrefillGemmPanelLocked(weight.Dtype, wb, c.cf(input), c.cf(y), plan.Out, plan.In, plan.Rows); err != nil {
-			return Tensor{}, err
-		}
-		return y, nil
+		err = cudaV41PrefillGemmPanelLocked(weight.Dtype, wb, c.cf(input), c.cf(y), plan.Out, plan.In, plan.Rows)
+	} else {
+		err = cudaIQGEMVMulti(weight.Dtype, wb, c.cf(input), c.cf(y), plan.Out, plan.In, plan.Rows)
 	}
-	cudaIQGEMV(weight.Dtype, wb, c.cf(input), c.cf(y), plan.Out, plan.In, plan.Rows)
+	if err != nil {
+		c.cudaFreeLocked(y)
+		return Tensor{}, err
+	}
 	return y, nil
 }

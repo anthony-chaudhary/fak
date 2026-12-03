@@ -120,7 +120,7 @@ func BenchmarkV41PrefillPanelCUDA(b *testing.B) {
 	raw := iqGEMVTestRawFor(IQ2_XXS, out, in, 0x41b0)
 	devW := be.Upload(NewRawIQ(be, IQ2_XXS, []int{out, in}, raw), IQ2_XXS)
 	defer be.Free(devW)
-	for _, rows := range []int{512, 1024, 2048} {
+	for _, rows := range []int{2, 4, 7, 16, 24, 32, 512, 1024, 2048} {
 		b.Run(fmt.Sprintf("rows%d", rows), func(b *testing.B) {
 			x := make([]float32, 0, rows*in)
 			for tok := 0; tok < rows; tok++ {
@@ -134,9 +134,62 @@ func BenchmarkV41PrefillPanelCUDA(b *testing.B) {
 				if err != nil {
 					b.Fatal(err)
 				}
+				// The following host activation consumes these rows. Include the
+				// readback so the timer observes completion of the GPU work.
+				be.Read(devY)
 				be.Free(devY)
 			}
 			b.ReportMetric(float64(rows)*float64(b.N)/b.Elapsed().Seconds(), "rows/s")
+		})
+	}
+}
+
+// fak-test:runtime slow est=5s lane=gpu
+func TestV41PrefillIQPanelExactRows(t *testing.T) {
+	be, ok := Lookup("cuda")
+	if !ok {
+		if os.Getenv("FAK_CUDA_REQUIRE_DEVICE") == "1" {
+			t.Fatal("CUDA device required")
+		}
+		t.Skip("CUDA unavailable")
+	}
+	t.Setenv("FAK_V41_PREFILL_EXPERT_PANEL", "1")
+	t.Setenv("FAK_V41_PREFILL_GEMM_MIN_ROWS", "16")
+	panel := be.(V41PrefillExpertPanelBackend)
+	const in, out = 512, 79
+	for _, dt := range []Dtype{IQ1_M, IQ2_XS, IQ2_XXS} {
+		t.Run(dt.String(), func(t *testing.T) {
+			raw := iqGEMVTestRawFor(dt, out, in, 90241)
+			w := be.Upload(NewRawIQ(be, dt, []int{out, in}, raw), dt)
+			defer be.Free(w)
+			for _, rows := range []int{2, 7, 9, 15} {
+				var inputs, want []float32
+				for r := 0; r < rows; r++ {
+					x := iqGEMVTestX(in, r)
+					v := be.Upload(NewF32(be, []int{in}, x), F32)
+					y := be.MatMul(w, v)
+					want = append(want, be.Read(y)...)
+					be.Free(y)
+					be.Free(v)
+					inputs = append(inputs, x...)
+				}
+				x := be.Upload(NewF32(be, []int{len(inputs)}, inputs), F32)
+				y, err := panel.V41PrefillExpertPanel(w, x, rows)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := be.Read(y)
+				be.Free(y)
+				be.Free(x)
+				if len(got) != len(want) {
+					t.Fatalf("%d rows: got %d values, want %d", rows, len(got), len(want))
+				}
+				for i, value := range want {
+					if math.Float32bits(got[i]) != math.Float32bits(value) {
+						t.Fatalf("%d rows, element %d: got %v, want %v", rows, i, got[i], value)
+					}
+				}
+			}
 		})
 	}
 }
