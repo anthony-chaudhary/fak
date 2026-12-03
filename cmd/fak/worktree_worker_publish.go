@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/anthony-chaudhary/fak/internal/buildlease"
 	"github.com/anthony-chaudhary/fak/internal/windowgate"
 	"github.com/anthony-chaudhary/fak/internal/workerworktree"
 )
@@ -84,10 +86,19 @@ func worktreeWorkerGoBuildVerify(wtPath string) (bool, string) {
 	if err != nil {
 		return false, "prepare isolated Go build directories: " + err.Error()
 	}
+	lease, err := buildlease.Acquire(context.Background(), buildlease.Options{
+		Label:    "fak worktree worker land go build",
+		Workload: buildlease.WorkloadVerification,
+		Borrow:   true,
+	})
+	if err != nil {
+		return false, "acquire host verification build lease: " + err.Error()
+	}
+	defer lease.Release()
 	cmd := windowgate.Command("go", worktreeWorkerGoBuildVerifyArgs()...)
 	cmd.Dir = wtPath
 	windowgate.ConfigureBackgroundCommand(cmd)
-	cmd.Env = worktreeWorkerGoBuildVerifyEnv(os.Environ(), env, os.UserCacheDir, worktreeWorkerSharedGoCache, worktreeWorkerPathInCheckout)
+	cmd.Env = lease.ApplyEnv(worktreeWorkerGoBuildVerifyEnv(os.Environ(), env, os.UserCacheDir, worktreeWorkerSharedGoCache, worktreeWorkerPathInCheckout))
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		return true, ""

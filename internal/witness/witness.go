@@ -72,6 +72,7 @@ import (
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
+	"github.com/anthony-chaudhary/fak/internal/buildlease"
 	"github.com/anthony-chaudhary/fak/internal/computebuild"
 	"github.com/anthony-chaudhary/fak/internal/computebuild/goenv"
 	"github.com/anthony-chaudhary/fak/internal/corelockgate"
@@ -221,6 +222,21 @@ func commandRunnerEnv(overlay map[string]string) CommandRunner {
 				cmd.Env = isolatedGitEnv()
 			}
 			cmd.Env = witnessGoBuildEnv(cmd.Env)
+		}
+		if buildlease.IsGoBuild(argv[0], argv[1:]) {
+			lease, err := buildlease.Acquire(ctx, buildlease.Options{
+				Label:    buildlease.CommandLabel(argv),
+				Workload: buildlease.WorkloadVerification,
+				Borrow:   true,
+			})
+			if err != nil {
+				return "", -1, err
+			}
+			defer lease.Release()
+			if cmd.Env == nil {
+				cmd.Env = isolatedGitEnv()
+			}
+			cmd.Env = lease.ApplyEnv(cmd.Env)
 		}
 		var out strings.Builder
 		cmd.Stdout = &out
