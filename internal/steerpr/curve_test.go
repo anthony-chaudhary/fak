@@ -256,3 +256,25 @@ func TestAnnotateAttentionMarkerMatchesNeedsAttention(t *testing.T) {
 		}
 	}
 }
+
+func TestCurveRanksWorstAttentionFirstAndClearedZeroClicks(t *testing.T) {
+	units := []Unit{
+		{Leaf: "cleared-clean", Band: BandCleared, Commits: []Commit{{SHA: "1"}, {SHA: "2"}}},
+		{Leaf: "unverifiable-leaf", Band: BandUnverifiable, Commits: []Commit{{SHA: "3"}}},
+		{Leaf: "cleared-drift", Band: BandCleared, Commits: []Commit{{SHA: "4"}}, Curve: &Curve{ObjectiveID: "o1", Signal: CurveDrift, Rung: RungW2}},
+		{Leaf: "residual-leaf", Band: BandResidual, Commits: []Commit{{SHA: "5"}}},
+	}
+
+	ranked := RankUnitsByAttention(units)
+	wantOrder := []string{"residual-leaf", "unverifiable-leaf", "cleared-drift", "cleared-clean"}
+	for i, want := range wantOrder {
+		if ranked[i].Leaf != want {
+			t.Fatalf("ranked[%d].Leaf = %q, want %q", i, ranked[i].Leaf, want)
+		}
+	}
+
+	needsClick, zeroClick := ActionableReviewQueue(units)
+	if len(needsClick) != 3 || len(zeroClick) != 1 || zeroClick[0].Leaf != "cleared-clean" {
+		t.Fatalf("ActionableReviewQueue = (%d needsClick, %d zeroClick), want (3, 1 cleared-clean)", len(needsClick), len(zeroClick))
+	}
+}

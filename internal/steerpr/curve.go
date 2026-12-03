@@ -19,7 +19,10 @@ package steerpr
 // what trajctl already folded and never re-scores, nudges, or re-anchors (that
 // regime gate belongs to trajctl, out of scope here).
 
-import "fmt"
+import (
+	"fmt"
+	"sort"
+)
 
 // CurveSignal mirrors trajctl's closed curve vocabulary (fak-trajctl-curve/1),
 // carried as a string so steerpr stays import-free. It is exactly four values; a
@@ -163,4 +166,49 @@ func DriftHiddenByBand(units []Unit) []Unit {
 		}
 	}
 	return out
+}
+
+// RequiresOperatorClick reports whether a review unit needs operator attention.
+// CLEARED units without an attention-needing curve require 0 operator clicks.
+func RequiresOperatorClick(u Unit) bool {
+	if u.Band == BandCleared && !u.Curve.NeedsAttention() {
+		return false
+	}
+	return true
+}
+
+// RankUnitsByAttention returns a copy of units ordered worst-attention-first
+// (RESIDUAL -> UNVERIFIABLE -> CLEARED), surfacing CLEARED units whose curve
+// NeedsAttention ahead of click-free CLEARED units, then biggest-first by commit
+// count, then by Leaf.
+func RankUnitsByAttention(units []Unit) []Unit {
+	out := append([]Unit(nil), units...)
+	sort.SliceStable(out, func(i, j int) bool {
+		ri, rj := bandRank[out[i].Band], bandRank[out[j].Band]
+		if ri != rj {
+			return ri < rj
+		}
+		ai, aj := out[i].Curve.NeedsAttention(), out[j].Curve.NeedsAttention()
+		if ai != aj {
+			return ai
+		}
+		if len(out[i].Commits) != len(out[j].Commits) {
+			return len(out[i].Commits) > len(out[j].Commits)
+		}
+		return out[i].Leaf < out[j].Leaf
+	})
+	return out
+}
+
+// ActionableReviewQueue partitions units worst-attention-first into units
+// requiring operator clicks and CLEARED units requiring 0 operator clicks.
+func ActionableReviewQueue(units []Unit) (needsClick []Unit, zeroClick []Unit) {
+	for _, u := range RankUnitsByAttention(units) {
+		if RequiresOperatorClick(u) {
+			needsClick = append(needsClick, u)
+		} else {
+			zeroClick = append(zeroClick, u)
+		}
+	}
+	return needsClick, zeroClick
 }
