@@ -63,6 +63,11 @@ type MetalMTPConfig struct {
 
 	// AdaptiveConfig specifies custom configuration for the adaptive depth governor.
 	AdaptiveConfig *Qwen38AdaptiveConfig `json:"adaptive_config,omitempty"`
+
+	// costRule attaches an optional modeled-cost rule to the adaptive
+	// depth governor so per-row keep/more and round EMA accounting price from
+	// measured verify costs instead of wall clock.
+	costRule *DraftDepthRule
 }
 
 // DefaultMetalMTPConfig returns production defaults for the Metal MTP execution loop.
@@ -248,6 +253,9 @@ func NewMetalMTPCoordinator(target *Session, cfgs ...MetalMTPConfig) (*MetalMTPC
 		}
 		gov, err := NewQwen38MTPAdaptiveDepthGovernor(adCfg)
 		if err == nil {
+			if cfg.costRule != nil {
+				gov.SetCostRule(cfg.costRule)
+			}
 			c.governor = gov
 			c.draftState.DraftDepth = gov.CurrentDepth()
 		}
@@ -408,6 +416,34 @@ func (c *MetalMTPCoordinator) SetDrafter(p ProposalGenerator) {
 		c.draftSes = nil
 	}
 	c.drafter = p
+}
+
+// setDraftDepthCostRule attaches (or detaches) a modeled draft-depth cost rule
+// on the coordinator's adaptive governor. No-op when adaptive depth is disabled.
+func (c *MetalMTPCoordinator) setDraftDepthCostRule(rule *DraftDepthRule) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || c.governor == nil {
+		return
+	}
+	c.governor.SetCostRule(rule)
+}
+
+// draftDepthCostRule returns the modeled draft-depth cost rule attached to the
+// coordinator's adaptive governor, or nil when unset or adaptive mode is off.
+func (c *MetalMTPCoordinator) draftDepthCostRule() *DraftDepthRule {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.governor == nil {
+		return nil
+	}
+	return c.governor.CostRule()
 }
 
 // SetMMU wires a Context-MMU CheckpointManager and session identifier.

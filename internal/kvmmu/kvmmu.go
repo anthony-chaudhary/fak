@@ -8,6 +8,7 @@ import (
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
 	"github.com/anthony-chaudhary/fak/internal/cachemeta"
+	"github.com/anthony-chaudhary/fak/internal/compute"
 	"github.com/anthony-chaudhary/fak/internal/ctxmmu"
 	"github.com/anthony-chaudhary/fak/internal/ctxplan"
 	"github.com/anthony-chaudhary/fak/internal/model"
@@ -95,6 +96,57 @@ type Context struct {
 
 	// lastRetained records the hit-quality gauge of the latest eviction decision.
 	lastRetained RetainedMassGauge
+	ledger       *PhysicalPoolLedger
+}
+
+// setTierLedger attaches (or clears) a physical-tier charge/release ledger for
+// device and pinned-host admission and accounting.
+func (c *Context) setTierLedger(ledger *PhysicalPoolLedger) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ledger = ledger
+}
+
+// tierLedger returns the attached physical-tier ledger, or nil if none is set.
+func (c *Context) tierLedger() *PhysicalPoolLedger {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.ledger
+}
+
+// admitTierPlan checks a prospective device/host memory plan against the
+// attached physical-tier ledger. Returns nil when no ledger is attached.
+func (c *Context) admitTierPlan(plan compute.MemoryPlan) error {
+	c.mu.Lock()
+	ledger := c.ledger
+	c.mu.Unlock()
+	if ledger == nil {
+		return nil
+	}
+	return ledger.Admit(plan)
+}
+
+// chargeTier charges resident bytes for owner against the named tier row class
+// on the attached physical-tier ledger. No-op when no ledger is attached.
+func (c *Context) chargeTier(owner string, class PoolRowClass, bytes int64) error {
+	c.mu.Lock()
+	ledger := c.ledger
+	c.mu.Unlock()
+	if ledger == nil {
+		return nil
+	}
+	return ledger.Charge(owner, class, bytes)
+}
+
+// releaseTier retires owner's charge from the attached physical-tier ledger.
+func (c *Context) releaseTier(owner string) (int64, bool) {
+	c.mu.Lock()
+	ledger := c.ledger
+	c.mu.Unlock()
+	if ledger == nil {
+		return 0, false
+	}
+	return ledger.Release(owner)
 }
 
 // New wires the kernel's full registered detector chain over a session's

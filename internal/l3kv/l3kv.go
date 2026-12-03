@@ -31,6 +31,7 @@ package l3kv
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -105,6 +106,7 @@ type backend struct {
 	stager      SpanStager   // nil when inner exposes no span byte-source
 	restorer    SpanRestorer // nil when inner cannot install recovered bytes
 	store       Store
+	async       *AsyncStore
 	deallocator *AsyncDeallocator
 }
 
@@ -114,6 +116,9 @@ type backend struct {
 // the live span. Exported so a host or a test can compose it over any backend + Store.
 func New(inner abi.KVBackend, store Store) abi.KVBackend {
 	b := &backend{inner: inner, store: store}
+	if store != nil {
+		b.async = NewAsyncStore(store)
+	}
 	if st, ok := inner.(SpanStager); ok {
 		b.stager = st
 	}
@@ -121,6 +126,24 @@ func New(inner abi.KVBackend, store Store) abi.KVBackend {
 		b.restorer = restore
 	}
 	return b
+}
+
+// prefetchSpan enqueues a bounded read-ahead of digest on the backend's
+// AsyncStore prefetch queue so a subsequent RestoreSpan finds it staged.
+func (b *backend) prefetchSpan(digest string) error {
+	if b == nil || b.async == nil {
+		return ErrPrefetchDisabled
+	}
+	return b.async.Prefetch(digest)
+}
+
+// stopPrefetch cancels queued and in-flight read-aheads on the backend's
+// AsyncStore prefetch queue.
+func (b *backend) stopPrefetch() {
+	if b == nil || b.async == nil {
+		return
+	}
+	b.async.StopPrefetch()
 }
 
 // WithDeallocator configures b to issue asynchronous deallocate/TRIM commands on span eviction.
@@ -194,7 +217,19 @@ func (b *backend) StageSpan(ctx context.Context, digest string, from, n int) (ab
 // the tier no longer holds the span (the caller recomputes but is TOLD), a typed
 // FAULT on an I/O or integrity failure — never a silent recompute or a wrong hit.
 func (b *backend) RestoreSpan(ctx context.Context, digest string) (abi.KVResidency, error) {
-	payload, found, err := b.store.Get(ctx, digest)
+	var (
+		payload []byte
+		found   bool
+		err     error
+	)
+	if b.async != nil {
+		payload, found, err = b.async.RestorePrefetched(ctx, digest)
+		if errors.Is(err, ErrPrefetchTimeout) || errors.Is(err, ErrPrefetchDisabled) || errors.Is(err, ErrPrefetchStopped) {
+			payload, found, err = b.store.Get(ctx, digest)
+		}
+	} else {
+		payload, found, err = b.store.Get(ctx, digest)
+	}
 	if err != nil {
 		return fault(digest, "l3kv: restore from durable tier: "+err.Error()), nil
 	}

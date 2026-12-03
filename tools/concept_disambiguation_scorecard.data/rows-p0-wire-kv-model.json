@@ -1,0 +1,64 @@
+{
+  "rows": [
+    {
+      "id": "kvmmu-physical-pool-ledger",
+      "canonical": "PhysicalPoolLedger",
+      "family": "pool",
+      "kind": "symbol",
+      "definition": "The SEAM-01 physical-pool charge/release ledger shared by estimator, loader, and serve planner that accounts every resident byte once to one PoolRowClass.",
+      "distinction": "Tracks actual per-row resident charges and admission against measured device/host ceilings, distinct from MultiTensorSlotPool tensor allocation.",
+      "distinct_from": [
+        "slotstream-multitensor-for-device"
+      ],
+      "aliases": [
+        "physicalpoolledger"
+      ],
+      "grounding": "PhysicalPoolLedger",
+      "grounding_kind": "symbol",
+      "glossary_anchor": "docs/fak/concept-glossary.md",
+      "parent": "",
+      "verdict": "crystal",
+      "gaps": []
+    },
+    {
+      "id": "kvmmu-pool-row-class",
+      "canonical": "PoolRowClass",
+      "family": "pool",
+      "kind": "symbol",
+      "definition": "Closed-set identifier (RowDevice or RowHost) naming one physical memory tier accounted by PhysicalPoolLedger.",
+      "distinction": "Selects which physical memory tier row (device HBM or pinned host DRAM) a ledger charge belongs to, distinct from the ledger itself.",
+      "distinct_from": [
+        "kvmmu-physical-pool-ledger"
+      ],
+      "aliases": [
+        "poolrowclass"
+      ],
+      "grounding": "PoolRowClass",
+      "grounding_kind": "symbol",
+      "glossary_anchor": "docs/fak/concept-glossary.md",
+      "parent": "",
+      "verdict": "crystal",
+      "gaps": []
+    },
+    {
+      "id": "model-v41-dspark-varlen-policy",
+      "canonical": "V41DSparkVarlenPolicy",
+      "family": "policy-capability",
+      "kind": "symbol",
+      "definition": "Deterministic scheduler policy that allocates variable-length V4.1 DSpark verification slots across requests from age-separated N-2/N-1 confidence queues and profiled decode curves.",
+      "distinction": "Schedules per-request verification token budgets for DSpark decode steps, distinct from adjudicator capability policies or expert tier residency policies.",
+      "distinct_from": [
+        "expert-tier-policy"
+      ],
+      "aliases": [
+        "v41dsparkvarlenpolicy"
+      ],
+      "grounding": "V41DSparkVarlenPolicy",
+      "grounding_kind": "symbol",
+      "glossary_anchor": "docs/fak/concept-glossary.md",
+      "parent": "",
+      "verdict": "crystal",
+      "gaps": []
+    }
+  ]
+}

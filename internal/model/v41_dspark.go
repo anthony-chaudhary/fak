@@ -67,3 +67,31 @@ func (c Config) RefuseDeepSeekV41DSpark() error {
 	}
 	return fmt.Errorf("%w: %s@%s declares DSpark(block=%d targets=%v markov=%d); speculation stays disabled until the text baseline is qualified", ErrV41DSparkUnsupported, DeepSeekV41FlashModelID, DeepSeekV41FlashRevision, d.BlockSize, d.TargetLayerIDs, d.MarkovRank)
 }
+
+// setDSparkVarlen attaches a DSpark variable-length verification
+// scheduler to this Session.
+func (s *Session) setDSparkVarlen(v *V41DSparkVarlenPolicy) {
+	if s == nil {
+		return
+	}
+	s.dsparkVarlen = v
+}
+
+// dsparkVarlenScheduler returns the Session's attached DSpark varlen scheduler, or
+// nil when none is configured.
+func (s *Session) dsparkVarlenScheduler() *V41DSparkVarlenPolicy {
+	if s == nil {
+		return nil
+	}
+	return s.dsparkVarlen
+}
+
+// scheduleDSparkVarlen allocates verification lengths for reqs using the
+// Session's attached V41DSparkVarlenPolicy, failing closed with
+// ErrV41DSparkVarlenNoProfile when none is attached.
+func (s *Session) scheduleDSparkVarlen(reqs []V41DSparkVarlenRequest) ([]int, error) {
+	if s == nil || s.dsparkVarlen == nil {
+		return nil, ErrV41DSparkVarlenNoProfile
+	}
+	return s.dsparkVarlen.Schedule(reqs)
+}
