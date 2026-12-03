@@ -131,7 +131,7 @@ func isUpstreamContextOverflow(body string) bool {
 // on a relay that DECLINED to re-issue than on a planner turn that simply failed.
 func (s *Server) surfaceUpstreamStatus(w http.ResponseWriter, err error, note string) {
 	status, code, msg := upstreamErrorStatus(err)
-	if ra := upstreamRetryAfter(err); ra != "" {
+	if ra := responseRetryAfter(err); ra != "" {
 		w.Header().Set("Retry-After", ra)
 	}
 	s.logf("gateway: %s: %v", note, err)

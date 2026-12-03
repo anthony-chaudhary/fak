@@ -341,10 +341,21 @@ func (s *Server) writeUpstreamErr(w http.ResponseWriter, err error) {
 		return
 	}
 	status, code, msg := s.plannerErrorStatus(err)
-	if ra := upstreamRetryAfter(err); ra != "" {
+	if ra := responseRetryAfter(err); ra != "" {
 		w.Header().Set("Retry-After", ra)
 	}
 	writeErrCodeFields(w, status, code, msg, s.upstreamErrorFields(err, code))
+}
+
+func responseRetryAfter(err error) string {
+	if ra := upstreamRetryAfter(err); ra != "" {
+		return ra
+	}
+	var raErr interface{ RetryAfterHeader() string }
+	if errors.As(err, &raErr) {
+		return raErr.RetryAfterHeader()
+	}
+	return ""
 }
 
 // upstreamRetryAfter returns the upstream's Retry-After header from a

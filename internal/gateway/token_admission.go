@@ -96,6 +96,7 @@ type TokenReservation struct {
 	id       uint64
 	estimate ratelimit.TokenUsage
 	once     sync.Once
+	onDone   func()
 	// linked is a SECOND reservation settled/released in lockstep with this one — the
 	// per-principal allotment a served request holds alongside its shared provider-budget
 	// reservation (#5379). nil (the default) for every historical caller, and nil-safe,
@@ -106,11 +107,16 @@ type TokenReservation struct {
 // Settle replaces the reservation's admission-time estimate with the provider's real
 // normalized usage — the honest-accounting feedback edge (#2019 scope item 2).
 func (r *TokenReservation) Settle(actual ratelimit.TokenUsage) {
-	if r == nil || r.gate == nil {
+	if r == nil || (r.gate == nil && r.onDone == nil) {
 		return
 	}
 	r.once.Do(func() {
-		r.gate.settle(r.id, actual)
+		if r.gate != nil {
+			r.gate.settle(r.id, actual)
+		}
+		if r.onDone != nil {
+			r.onDone()
+		}
 		r.linked.Settle(actual)
 	})
 }
@@ -119,11 +125,16 @@ func (r *TokenReservation) Settle(actual ratelimit.TokenUsage) {
 // error, abandoned stream). Conservative by design: the provider may have consumed the
 // input, and over-counting only under-admits. A no-op after Settle.
 func (r *TokenReservation) Release() {
-	if r == nil || r.gate == nil {
+	if r == nil || (r.gate == nil && r.onDone == nil) {
 		return
 	}
 	r.once.Do(func() {
-		r.gate.settle(r.id, r.estimate)
+		if r.gate != nil {
+			r.gate.settle(r.id, r.estimate)
+		}
+		if r.onDone != nil {
+			r.onDone()
+		}
 		r.linked.Release()
 	})
 }
@@ -143,7 +154,13 @@ func (r *TokenReservation) cancel() {
 
 // Grow requests additional output token capacity for an in-flight reservation during generation (#5268).
 func (r *TokenReservation) Grow(additionalOutputTokens int) error {
-	if r == nil || r.gate == nil || additionalOutputTokens <= 0 {
+	if r == nil || additionalOutputTokens <= 0 {
+		return nil
+	}
+	if r.gate == nil {
+		if r.linked != nil {
+			return r.linked.Grow(additionalOutputTokens)
+		}
 		return nil
 	}
 	if err := r.gate.Grow(r.id, additionalOutputTokens); err != nil {

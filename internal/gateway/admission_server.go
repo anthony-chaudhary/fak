@@ -420,6 +420,7 @@ func (s *Server) beginServedAdmission(ctx context.Context, turn servedSessionTur
 	rg := s.requestRateGate
 	ig := s.inflightGate
 	s.admissionMu.RUnlock()
+	prl := s.principalRateLimiterInstance()
 	// The per-principal request-rate bucket (TensorFold borrow) is consulted FIRST —
 	// coarser than even the request-count inflight gate: a host-level arrival-rate bound
 	// sheds before any hold is taken, so a refusal here frees nothing. The one-token
@@ -436,18 +437,33 @@ func (s *Server) beginServedAdmission(ctx context.Context, turn servedSessionTur
 			return nil, &AdmissionError{Verdict: VerdictShed, Reason: rateShedReason(err)}
 		}
 	}
+	preallocCeiling := c.preallocCeiling()
+	var prlHold *PrincipalAdmissionLease
+	if prl != nil {
+		estTokens := int64(estimateServedAdmissionTokensWithCap(messages, tools, maxTokens, preallocCeiling))
+		var err error
+		prlHold, err = prl.Acquire(ctx, PrincipalAdmissionRequest{
+			Principal: principalFromContext(ctx),
+			Tokens:    estTokens,
+		})
+		if err != nil {
+			rateHold.Cancel()
+			return nil, err
+		}
+	}
 	// Zero disables the controller's token limit, so a refused fixed-state
 	// derive must stop here rather than install zero or retain a default budget.
 	// Validate the SAME captured controller used for Acquire: a concurrent
 	// replacement must not check one stream bound then acquire under another.
 	if err := fixedWarmupCapacityAdmissionError(cap, c, fraction); err != nil {
+		prlHold.Cancel()
 		rateHold.Cancel() // nil-safe: the provider was never called
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		return nil, err
 	}
-	if c == nil && g == nil && b == nil && ig == nil && rateHold == nil {
+	if c == nil && g == nil && b == nil && ig == nil && rateHold == nil && prlHold == nil {
 		return nil, nil
 	}
 	// The request-count inflight gate (TensorFold borrow) is consulted ahead of the
@@ -462,11 +478,11 @@ func (s *Server) beginServedAdmission(ctx context.Context, turn servedSessionTur
 		var err error
 		hold, err = ig.Acquire(p, p)
 		if err != nil {
+			prlHold.Cancel()
 			rateHold.Cancel() // nil-safe: refund the rate token — the provider was never called
 			return nil, &AdmissionError{Verdict: VerdictShed, Reason: inflightShedReason(err)}
 		}
 	}
-	preallocCeiling := c.preallocCeiling()
 	var lease *AdmissionLease
 	if c != nil {
 		var err error
@@ -488,6 +504,7 @@ func (s *Server) beginServedAdmission(ctx context.Context, turn servedSessionTur
 			lease, err = acquireObserved(ctx, c, req, onQueued)
 		})
 		if err != nil {
+			prlHold.Cancel()
 			rateHold.Cancel() // nil-safe: refund the rate token — the provider was never called
 			hold.Release()    // nil-safe: free the inflight hold charging nothing
 			return nil, err
@@ -501,6 +518,7 @@ func (s *Server) beginServedAdmission(ctx context.Context, turn servedSessionTur
 		// its single shared allotment rather than to a fresh (bypassable) one.
 		res, err = b.Admit(principalFromContext(ctx), estimate)
 		if err != nil {
+			prlHold.Cancel()
 			rateHold.Cancel() // nil-safe: refund the rate token — the provider was never called
 			hold.Release()    // nil-safe: free the inflight hold charging nothing
 			lease.Release()   // nil-safe: free the scheduler slot this tenant's cap refused to feed
@@ -513,6 +531,7 @@ func (s *Server) beginServedAdmission(ctx context.Context, turn servedSessionTur
 			// The provider window refused, so the provider is never called: cancel (charge
 			// nothing) rather than Release (charge the estimate) the allotment this tenant
 			// held for one instant — a neighbour's saturation must not spend its budget.
+			prlHold.Cancel()
 			rateHold.Cancel() // nil-safe: refund the rate token — the provider was never called
 			res.cancel()
 			hold.Release() // nil-safe: free the inflight hold charging nothing
@@ -564,6 +583,20 @@ func (s *Server) beginServedAdmission(ctx context.Context, turn servedSessionTur
 			tail.linked = rateHold.head
 		} else {
 			lease.tokenRes = rateHold.head
+		}
+	}
+	if prlHold != nil {
+		if lease == nil {
+			lease = &AdmissionLease{}
+		}
+		tail := lease.tokenRes
+		for tail != nil && tail.linked != nil {
+			tail = tail.linked
+		}
+		if tail != nil {
+			tail.linked = prlHold.head
+		} else {
+			lease.tokenRes = prlHold.head
 		}
 	}
 	return lease, nil
