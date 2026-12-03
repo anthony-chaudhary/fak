@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/anthony-chaudhary/fak/internal/abi"
+	"github.com/anthony-chaudhary/fak/internal/engine"
 	"github.com/anthony-chaudhary/fak/internal/journal"
 )
 
@@ -21,6 +23,9 @@ import (
 // peer address, so no loopback/LAN exemption can shortcut the doors under test.
 func twoTenantServer(t *testing.T) *Server {
 	t.Helper()
+	// init() registers "mock", but earlier in-package tests call abi.ResetForTest()
+	// and that registration does not survive test order; register it here.
+	abi.RegisterEngine("mock", engine.MockEngine)
 	s, err := New(Config{
 		EngineID:      "mock",
 		Model:         "m",
