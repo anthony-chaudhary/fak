@@ -21,6 +21,12 @@ const (
 	// DefaultPrefetchTimeout bounds how long a held read waits before the
 	// caller falls back to admission restore or fresh prefill.
 	DefaultPrefetchTimeout = 30 * time.Second
+	// DefaultPrefetchTimeoutBase is the base wait budget in the bounded
+	// prefetch wait SLO formula: min(Timeout, Base + PerKiToken*n/1024).
+	DefaultPrefetchTimeoutBase = 250 * time.Millisecond
+	// DefaultPrefetchTimeoutPerKiToken is the per-1024-token wait budget
+	// added to DefaultPrefetchTimeoutBase before clamping to Timeout.
+	DefaultPrefetchTimeoutPerKiToken = 500 * time.Millisecond
 	// DefaultPrefetchMaxConcurrentReads caps in-flight disk reads. Zero
 	// disables read-ahead entirely.
 	DefaultPrefetchMaxConcurrentReads = 2
@@ -40,20 +46,25 @@ var (
 )
 
 // PrefetchConfig tunes a PrefetchQueue. Timeout <= 0 takes
-// DefaultPrefetchTimeout; MaxConcurrentReads <= 0 disables read-ahead
-// entirely (negative values are refused as invalid and treated as zero);
-// MaxStagedBytes <= 0 means no resident-memory cap. Use
-// DefaultPrefetchConfig for the default-on settings.
+// DefaultPrefetchTimeout; when TimeoutBase or TimeoutPerKiToken is positive,
+// WaitTimeout(n) computes min(Timeout, TimeoutBase + TimeoutPerKiToken*n/1024).
+// MaxConcurrentReads <= 0 disables read-ahead entirely (negative values are
+// refused as invalid and treated as zero); MaxStagedBytes <= 0 means no
+// resident-memory cap. Use DefaultPrefetchConfig for the default-on settings.
 type PrefetchConfig struct {
 	Timeout            time.Duration
+	TimeoutBase        time.Duration
+	TimeoutPerKiToken  time.Duration
 	MaxConcurrentReads int
 	MaxStagedBytes     int64
 }
 
-// DefaultPrefetchConfig is the default-on read-ahead setting: the 30 s hold
-// bound and 2 concurrent-read permits.
+// DefaultPrefetchConfig is the default-on read-ahead setting: the 30 s max
+// hold bound, SLO base + per-Ki-token wait formula, and 2 concurrent-read permits.
 var DefaultPrefetchConfig = PrefetchConfig{
 	Timeout:            DefaultPrefetchTimeout,
+	TimeoutBase:        DefaultPrefetchTimeoutBase,
+	TimeoutPerKiToken:  DefaultPrefetchTimeoutPerKiToken,
 	MaxConcurrentReads: DefaultPrefetchMaxConcurrentReads,
 }
 
@@ -65,6 +76,42 @@ func (c PrefetchConfig) normalized() PrefetchConfig {
 		c.MaxConcurrentReads = 0
 	}
 	return c
+}
+
+// WaitTimeout returns the bounded wait duration for a prefetch covering
+// numTokens tokens. When TimeoutBase or TimeoutPerKiToken is positive, it
+// returns min(Timeout, TimeoutBase + TimeoutPerKiToken*numTokens/1024);
+// otherwise it returns Timeout.
+func (c PrefetchConfig) WaitTimeout(numTokens int) time.Duration {
+	maxWait := c.Timeout
+	if maxWait <= 0 {
+		maxWait = DefaultPrefetchTimeout
+	}
+	if c.TimeoutBase <= 0 && c.TimeoutPerKiToken <= 0 {
+		return maxWait
+	}
+	base := c.TimeoutBase
+	if base < 0 {
+		base = 0
+	}
+	perKi := c.TimeoutPerKiToken
+	if perKi < 0 || numTokens <= 0 {
+		if base > maxWait {
+			return maxWait
+		}
+		return base
+	}
+	// Overflow-safe scaling: add perKi * numTokens / 1024 without int64 wrap.
+	var scaled time.Duration
+	if numTokens > 0 && int64(perKi) > int64(maxWait)*1024/int64(numTokens) {
+		return maxWait
+	}
+	scaled = time.Duration(int64(perKi) * int64(numTokens) / 1024)
+	wait := base + scaled
+	if wait > maxWait || wait < base {
+		return maxWait
+	}
+	return wait
 }
 
 // PrefetchStats is a point-in-time snapshot of queue pressure.
@@ -96,9 +143,10 @@ type prefetchOutcome struct {
 }
 
 type prefetchEntry struct {
-	outcome prefetchOutcome
-	settled bool
-	done    chan struct{}
+	numTokens int
+	outcome   prefetchOutcome
+	settled   bool
+	done      chan struct{}
 }
 
 // PrefetchQueue performs bounded, cancellable read-ahead over a Store.
@@ -148,6 +196,12 @@ func NewPrefetchQueue(store Store, cfg PrefetchConfig) *PrefetchQueue {
 // remains available through Restore). It returns ErrPrefetchDisabled when
 // read-ahead is off and ErrPrefetchStopped after Stop.
 func (q *PrefetchQueue) Enqueue(key string) error {
+	return q.EnqueueWithTokens(key, 0)
+}
+
+// EnqueueWithTokens schedules a read-ahead of key's durable state covering
+// numTokens tokens so Restore bounds its wait using WaitTimeout(numTokens).
+func (q *PrefetchQueue) EnqueueWithTokens(key string, numTokens int) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.stopped {
@@ -159,7 +213,7 @@ func (q *PrefetchQueue) Enqueue(key string) error {
 	if _, ok := q.entries[key]; ok {
 		return nil
 	}
-	q.entries[key] = &prefetchEntry{done: make(chan struct{})}
+	q.entries[key] = &prefetchEntry{numTokens: numTokens, done: make(chan struct{})}
 	q.stats.Queued++
 	q.startWorkersLocked()
 	select {
@@ -202,9 +256,10 @@ func (q *PrefetchQueue) Restore(ctx context.Context, key string) ([]byte, bool, 
 		}
 		return q.getDirect(ctx, key)
 	}
+	numTokens := entry.numTokens
 	q.mu.Unlock()
 
-	timer := time.NewTimer(q.holdFor(ctx))
+	timer := time.NewTimer(q.holdFor(ctx, numTokens))
 	defer timer.Stop()
 	select {
 	case <-entry.done:
@@ -244,10 +299,10 @@ func (q *PrefetchQueue) Restore(ctx context.Context, key string) ([]byte, bool, 
 	return q.getDirect(ctx, key)
 }
 
-// holdFor is the remaining hold budget: the configured timeout shortened by
+// holdFor is the remaining hold budget: WaitTimeout(numTokens) shortened by
 // the caller's deadline when it lands sooner.
-func (q *PrefetchQueue) holdFor(ctx context.Context) time.Duration {
-	hold := q.cfg.Timeout
+func (q *PrefetchQueue) holdFor(ctx context.Context, numTokens int) time.Duration {
+	hold := q.cfg.WaitTimeout(numTokens)
 	if d, ok := ctx.Deadline(); ok {
 		if sooner := time.Until(d); sooner < hold {
 			if sooner <= 0 {

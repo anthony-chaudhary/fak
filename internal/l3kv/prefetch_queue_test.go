@@ -516,3 +516,60 @@ func TestAsyncStoreRestorePrefetchSeam(t *testing.T) {
 		t.Fatalf("second Prefetch = %v", err)
 	}
 }
+
+func TestPrefetchConfigWaitTimeoutSLO(t *testing.T) {
+	cfg := PrefetchConfig{
+		Timeout:            2 * time.Second,
+		TimeoutBase:        100 * time.Millisecond,
+		TimeoutPerKiToken:  400 * time.Millisecond,
+		MaxConcurrentReads: 1,
+	}
+	if got, want := cfg.WaitTimeout(0), 100*time.Millisecond; got != want {
+		t.Fatalf("WaitTimeout(0) = %v, want %v", got, want)
+	}
+	if got, want := cfg.WaitTimeout(1024), 500*time.Millisecond; got != want {
+		t.Fatalf("WaitTimeout(1024) = %v, want %v", got, want)
+	}
+	if got, want := cfg.WaitTimeout(2560), 1100*time.Millisecond; got != want {
+		t.Fatalf("WaitTimeout(2560) = %v, want %v", got, want)
+	}
+	if got, want := cfg.WaitTimeout(10240), 2*time.Second; got != want {
+		t.Fatalf("WaitTimeout(10240) = %v, want clamped %v", got, want)
+	}
+	legacy := PrefetchConfig{Timeout: 750 * time.Millisecond}
+	if got, want := legacy.WaitTimeout(4096), 750*time.Millisecond; got != want {
+		t.Fatalf("legacy WaitTimeout(4096) = %v, want %v", got, want)
+	}
+}
+
+func TestPrefetchQueueEnqueueWithTokensUsesSLO(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := newGateStore(map[string][]byte{"k": []byte("v")})
+		gate := make(chan struct{})
+		store.setGate("k", gate)
+
+		pq := NewPrefetchQueue(store, PrefetchConfig{
+			Timeout:            5 * time.Second,
+			TimeoutBase:        50 * time.Millisecond,
+			TimeoutPerKiToken:  100 * time.Millisecond,
+			MaxConcurrentReads: 1,
+		})
+		defer pq.Stop()
+		defer close(gate)
+
+		if err := pq.EnqueueWithTokens("k", 2048); err != nil {
+			t.Fatalf("EnqueueWithTokens: %v", err)
+		}
+		synctest.Wait()
+
+		start := time.Now()
+		_, _, err := pq.Restore(context.Background(), "k")
+		elapsed := time.Since(start)
+		if !errors.Is(err, ErrPrefetchTimeout) {
+			t.Fatalf("Restore err = %v, want ErrPrefetchTimeout", err)
+		}
+		if want := 250 * time.Millisecond; elapsed != want {
+			t.Fatalf("Restore elapsed = %v, want %v", elapsed, want)
+		}
+	})
+}
