@@ -32,6 +32,18 @@ const (
 	// correlate. Observations older than this at `now` do not count toward K, so a
 	// candidate reflects a currently-shared failure, not a stale coincidence.
 	DefaultCorrelateWindowSecs int64 = 900
+
+	// DefaultSpikeWindowSecs is the 60-second correlation window used to isolate
+	// host-local vs provider-wide ChildCrash and RateLimitExit stalls.
+	DefaultSpikeWindowSecs int64 = 60
+
+	// DefaultSpikeThreshold is the minimum number of ChildCrash + RateLimitExit
+	// events in DefaultSpikeWindowSecs to classify a stall.
+	DefaultSpikeThreshold = 3
+
+	StallScopeHostLocal    = "host_local"
+	StallScopeProviderWide = "provider_wide"
+	StallScopeNone         = "none"
 )
 
 // FleetObservation is one trace's report that a specific shared failure —
@@ -171,5 +183,99 @@ func Correlate(obs []FleetObservation, k int, windowSecs, now int64) []KnownBadC
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].FailureHash < out[j].FailureHash })
+	return out
+}
+
+// NodeExitSpikeObservation is one ChildCrash or RateLimitExit event from a fleet node.
+type NodeExitSpikeObservation struct {
+	NodeID   string
+	Provider string
+	Kind     string // "CHILD_CRASH" or "RATE_LIMIT_EXIT"
+	TS       int64
+}
+
+// StallCorrelation isolates host-local vs provider-wide stalls over a 60s window.
+type StallCorrelation struct {
+	Schema         string   `json:"schema"`
+	Scope          string   `json:"scope"` // "host_local" | "provider_wide" | "none"
+	Provider       string   `json:"provider,omitempty"`
+	AffectedNodes  []string `json:"affected_nodes,omitempty"`
+	ChildCrashes   int      `json:"child_crashes"`
+	RateLimitExits int      `json:"rate_limit_exits"`
+	WindowSecs     int64    `json:"window_secs"`
+}
+
+// CorrelateNodeSpikes correlates ChildCrash and RateLimitExit spikes across fleet
+// nodes within windowSecs (default 60s) to isolate host-local vs provider-wide stalls.
+func CorrelateNodeSpikes(obs []NodeExitSpikeObservation, minEvents int, windowSecs, now int64) []StallCorrelation {
+	if minEvents <= 0 {
+		minEvents = DefaultSpikeThreshold
+	}
+	if windowSecs <= 0 {
+		windowSecs = DefaultSpikeWindowSecs
+	}
+	cutoff := now - windowSecs
+
+	type spikeAgg struct {
+		nodes          map[string]struct{}
+		childCrashes   int
+		rateLimitExits int
+	}
+	byProvider := map[string]*spikeAgg{}
+	for _, o := range obs {
+		if o.TS < cutoff {
+			continue
+		}
+		node := strings.TrimSpace(o.NodeID)
+		prov := strings.TrimSpace(o.Provider)
+		if node == "" {
+			continue
+		}
+		if prov == "" {
+			prov = "unknown"
+		}
+		kind := strings.ToUpper(strings.TrimSpace(o.Kind))
+		if kind != "CHILD_CRASH" && kind != "RATE_LIMIT_EXIT" {
+			continue
+		}
+		agg := byProvider[prov]
+		if agg == nil {
+			agg = &spikeAgg{nodes: map[string]struct{}{}}
+			byProvider[prov] = agg
+		}
+		agg.nodes[node] = struct{}{}
+		if kind == "CHILD_CRASH" {
+			agg.childCrashes++
+		} else {
+			agg.rateLimitExits++
+		}
+	}
+
+	var out []StallCorrelation
+	for prov, agg := range byProvider {
+		total := agg.childCrashes + agg.rateLimitExits
+		if total < minEvents {
+			continue
+		}
+		nodes := make([]string, 0, len(agg.nodes))
+		for n := range agg.nodes {
+			nodes = append(nodes, n)
+		}
+		sort.Strings(nodes)
+		scope := StallScopeHostLocal
+		if len(nodes) >= 2 {
+			scope = StallScopeProviderWide
+		}
+		out = append(out, StallCorrelation{
+			Schema:         FleetCorrelateSchema,
+			Scope:          scope,
+			Provider:       prov,
+			AffectedNodes:  nodes,
+			ChildCrashes:   agg.childCrashes,
+			RateLimitExits: agg.rateLimitExits,
+			WindowSecs:     windowSecs,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Provider < out[j].Provider })
 	return out
 }

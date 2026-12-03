@@ -162,3 +162,32 @@ func TestCorrelateSkipsAnonymousAndHashless(t *testing.T) {
 		t.Fatalf("anonymous/hash-less observations must not count toward K, got %d: %+v", len(got), got)
 	}
 }
+
+func TestFleetCorrelateNodeSpikesHostLocalVsProviderWide60s(t *testing.T) {
+	const now = 10_000
+	obs := []NodeExitSpikeObservation{
+		// Host-local ChildCrash spike on node-1 for provider-a within 60s
+		{NodeID: "node-1", Provider: "provider-a", Kind: "CHILD_CRASH", TS: now - 10},
+		{NodeID: "node-1", Provider: "provider-a", Kind: "CHILD_CRASH", TS: now - 20},
+		{NodeID: "node-1", Provider: "provider-a", Kind: "CHILD_CRASH", TS: now - 30},
+		// Provider-wide RateLimitExit spike across node-1, node-2, node-3 for provider-b within 60s
+		{NodeID: "node-1", Provider: "provider-b", Kind: "RATE_LIMIT_EXIT", TS: now - 5},
+		{NodeID: "node-2", Provider: "provider-b", Kind: "RATE_LIMIT_EXIT", TS: now - 15},
+		{NodeID: "node-3", Provider: "provider-b", Kind: "RATE_LIMIT_EXIT", TS: now - 25},
+		// Stale events outside 60s window for provider-c (should be ignored)
+		{NodeID: "node-1", Provider: "provider-c", Kind: "CHILD_CRASH", TS: now - 120},
+		{NodeID: "node-2", Provider: "provider-c", Kind: "CHILD_CRASH", TS: now - 130},
+		{NodeID: "node-3", Provider: "provider-c", Kind: "CHILD_CRASH", TS: now - 140},
+	}
+
+	got := CorrelateNodeSpikes(obs, DefaultSpikeThreshold, DefaultSpikeWindowSecs, now)
+	if len(got) != 2 {
+		t.Fatalf("got %d correlations, want 2: %+v", len(got), got)
+	}
+	if got[0].Provider != "provider-a" || got[0].Scope != StallScopeHostLocal || got[0].ChildCrashes != 3 {
+		t.Fatalf("unexpected provider-a correlation: %+v", got[0])
+	}
+	if got[1].Provider != "provider-b" || got[1].Scope != StallScopeProviderWide || got[1].RateLimitExits != 3 || len(got[1].AffectedNodes) != 3 {
+		t.Fatalf("unexpected provider-b correlation: %+v", got[1])
+	}
+}
