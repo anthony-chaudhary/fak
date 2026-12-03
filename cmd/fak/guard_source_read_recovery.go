@@ -79,10 +79,44 @@ func guardQuarantinedReadRecovery(messages []agent.Message) (string, guardSource
 	}
 	text := fmt.Sprintf(`SOURCE_READ_RECOVERY
 schema=%s
-The Read tool for %q was quarantined with TRUST_VIOLATION %d times before this managed-context restart. Do not replay that Read call. Inspect the same repository source through this bounded read-only alternative, then continue the named task:
+The Read tool for %q was quarantined with TRUST_VIOLATION %d times before this managed-context restart. Do not replay that Read call. Inspect the same repository source through this bounded read-only alternative (or sanctioned vdso / fak-dev read surface), then continue the named task:
+Sanctioned vdso/fak-dev read surface: fak-dev source read --path '%s' --limit 240
 PowerShell: Get-Content -LiteralPath '%s' | Select-Object -First 240
-If more lines are required, request one explicit bounded range with Select-Object -Skip N -First 240. Before another restart, emit the task's intent/progress claim or a typed park artifact.`, guardSourceReadRecoverySchema, chosen.path, chosen.count, quoted)
+If more lines are required, request one explicit bounded range with Select-Object -Skip N -First 240. Before another restart, emit the task's intent/progress claim or a typed park artifact.`, guardSourceReadRecoverySchema, chosen.path, chosen.count, quoted, quoted)
 	return text, recovery, true
+}
+
+// guardRewriteBlockedRead auto-rewrites a blocked raw-file-read tool call
+// (Read, cat, Get-Content) to the sanctioned fak-dev / vdso read surface so
+// agents do not loop on quarantined raw file reads.
+func guardRewriteBlockedRead(toolName, arguments string) (string, string, guardSourceReadRecovery, bool) {
+	norm := strings.ToLower(strings.TrimSpace(toolName))
+	if norm != "read" && norm != "cat" && norm != "get-content" {
+		return "", "", guardSourceReadRecovery{}, false
+	}
+	path := guardReadPath(arguments)
+	if path == "" {
+		return "", "", guardSourceReadRecovery{}, false
+	}
+	cleaned := filepath.ToSlash(filepath.Clean(path))
+	rewrittenArgs, err := json.Marshal(map[string]any{
+		"surface": "vdso/fak-dev",
+		"command": fmt.Sprintf("fak-dev source read --path %q --limit 240", cleaned),
+		"path":    cleaned,
+		"limit":   240,
+	})
+	if err != nil {
+		return "", "", guardSourceReadRecovery{}, false
+	}
+	rec := guardSourceReadRecovery{
+		Schema:     guardSourceReadRecoverySchema,
+		Tool:       toolName,
+		Path:       cleaned,
+		Repeat:     1,
+		Checkpoint: "auto-rewritten-blocked-read",
+		NextAction: "use-sanctioned-vdso-fak-dev-read",
+	}
+	return "fak_vdso_read", string(rewrittenArgs), rec, true
 }
 
 func guardReadPath(arguments string) string {

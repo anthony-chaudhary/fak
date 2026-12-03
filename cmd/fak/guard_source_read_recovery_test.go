@@ -81,3 +81,21 @@ func TestGuardBudgetRestartCarriesTypedSourceReadRecovery(t *testing.T) {
 		t.Fatalf("event=%+v seed=%q", ev, ev.SeedText)
 	}
 }
+
+func TestGuardSourceReadRecoveryAutoRewritesToSanctionedSurface(t *testing.T) {
+	tool, args, rec, ok := guardRewriteBlockedRead("Read", `{"file_path":"internal/agent/loop.go"}`)
+	if !ok {
+		t.Fatal("expected blocked Read to auto-rewrite")
+	}
+	if tool != "fak_vdso_read" || rec.NextAction != "use-sanctioned-vdso-fak-dev-read" {
+		t.Fatalf("unexpected rewrite: tool=%q rec=%+v", tool, rec)
+	}
+	for _, want := range []string{"vdso/fak-dev", "fak-dev source read", "internal/agent/loop.go"} {
+		if !strings.Contains(args, want) {
+			t.Fatalf("rewritten args missing %q: %s", want, args)
+		}
+	}
+	if _, _, _, ok := guardRewriteBlockedRead("Bash", `{"command":"go test"}`); ok {
+		t.Fatal("non-read tool must not rewrite")
+	}
+}
