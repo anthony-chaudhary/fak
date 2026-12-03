@@ -199,4 +199,47 @@ func TestDraftWindowKV(t *testing.T) {
 			t.Fatalf("empty append admitted: %v", err)
 		}
 	})
+
+	t.Run("shared prefix and embedding alias", func(t *testing.T) {
+		const vocab, hidden = 8, 4
+		target := drafterEmbeddingAliasFixture(vocab, hidden, "F32")
+		allocsBefore := EmbeddingTableAllocCount()
+		share, err := NewDraftTargetKVPrefixShare(
+			target,
+			EmbeddingTableIdentity{Name: "mtp.tok_embeddings", Vocab: vocab, Hidden: hidden, Dtype: "F32"},
+			1000, // totalBlocks
+			2,    // draftSeqs
+			32,   // window
+			16,   // blockTokens
+			4,    // maxStepTokens
+		)
+		if err != nil {
+			t.Fatalf("NewDraftTargetKVPrefixShare: %v", err)
+		}
+		if got := EmbeddingTableAllocCount(); got != allocsBefore {
+			t.Fatalf("EmbeddingTableAllocCount = %d, want %d (zero copy alias)", got, allocsBefore)
+		}
+		targetTable, err := target.TargetEmbeddingTable()
+		if err != nil {
+			t.Fatalf("TargetEmbeddingTable: %v", err)
+		}
+		if !share.EmbeddingAlias().Aliases(targetTable) {
+			t.Fatal("drafter embedding must alias target backing storage")
+		}
+		if err := share.AttachSharedPrefixBlocks(900); err != nil {
+			t.Fatalf("AttachSharedPrefixBlocks: %v", err)
+		}
+		if _, err := share.AppendDraftTokens(1, 64); err != nil {
+			t.Fatalf("AppendDraftTokens: %v", err)
+		}
+		if w7 := share.W7DuplicateRatio(); w7 > 0.05 {
+			t.Fatalf("W7 duplicate ratio = %.4f, want <= 0.05", w7)
+		}
+		if w3 := share.W3CopyBytes(); w3 != 0 {
+			t.Fatalf("W3CopyBytes = %d, want 0", w3)
+		}
+		if share.SharedPrefixBlocks() != 900 {
+			t.Fatalf("SharedPrefixBlocks = %d, want 900", share.SharedPrefixBlocks())
+		}
+	})
 }

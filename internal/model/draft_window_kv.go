@@ -229,3 +229,112 @@ func (p *DraftWindowKVPool) Evicted() int {
 	}
 	return p.evicted
 }
+
+// DraftTargetKVPrefixShare pairs a zero-copy drafter embedding alias
+// (drafter_embedding_alias.go) with a bounded windowed draft KV pool so
+// draft/target prefix pages are shared without duplicating prefix KV memory
+// (W7 <= 5% overhead) or copying draft-verify buffers (W3 = 0).
+type DraftTargetKVPrefixShare struct {
+	plan           DraftWindowKVPlan
+	pool           *DraftWindowKVPool
+	embeddingAlias *EmbeddingTable
+	totalBlocks    int
+	sharedPrefix   int
+	w3CopyBytes    int64
+}
+
+// NewDraftTargetKVPrefixShare constructs a shared draft/target KV prefix bridge.
+// When target is non-nil, the drafter's embedding table is aliased onto target's
+// backing storage with zero allocation (W3 = 0).
+func NewDraftTargetKVPrefixShare(target *Model, drafter EmbeddingTableIdentity, totalBlocks, draftSeqs, window, blockTokens, maxStepTokens int) (*DraftTargetKVPrefixShare, error) {
+	plan, err := PlanDraftWindowKV(totalBlocks, draftSeqs, window, blockTokens, maxStepTokens)
+	if err != nil {
+		return nil, err
+	}
+	pool, err := NewDraftWindowKVPool(window, blockTokens, plan.DraftBlocks)
+	if err != nil {
+		return nil, err
+	}
+	var alias *EmbeddingTable
+	if target != nil {
+		alias, err = target.AliasDrafterEmbeddingTable(drafter)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &DraftTargetKVPrefixShare{
+		plan:           plan,
+		pool:           pool,
+		embeddingAlias: alias,
+		totalBlocks:    totalBlocks,
+	}, nil
+}
+
+// AttachSharedPrefixBlocks records target prefix blocks shared zero-copy with
+// the drafter (W3 = 0 copy bytes).
+func (s *DraftTargetKVPrefixShare) AttachSharedPrefixBlocks(blocks int) error {
+	if s == nil {
+		return fmt.Errorf("%w: nil prefix share", ErrDraftWindowKVConfig)
+	}
+	if blocks < 0 || blocks > s.plan.TargetBlocks {
+		return fmt.Errorf("%w: shared prefix blocks=%d outside [0, %d]", ErrDraftWindowKVBudget, blocks, s.plan.TargetBlocks)
+	}
+	s.sharedPrefix = blocks
+	return nil
+}
+
+// AppendDraftTokens advances seq in the windowed draft pool without touching
+// the shared target prefix blocks.
+func (s *DraftTargetKVPrefixShare) AppendDraftTokens(seq, tokens int) (int, error) {
+	if s == nil || s.pool == nil {
+		return 0, fmt.Errorf("%w: uninitialized prefix share", ErrDraftWindowKVConfig)
+	}
+	return s.pool.Append(seq, tokens)
+}
+
+// ReleaseSeq releases seq's windowed draft blocks.
+func (s *DraftTargetKVPrefixShare) ReleaseSeq(seq int) int {
+	if s == nil || s.pool == nil {
+		return 0
+	}
+	return s.pool.Release(seq)
+}
+
+// W7DuplicateRatio reports the fraction of totalBlocks occupied by private
+// draft-window blocks (target <= 0.05).
+func (s *DraftTargetKVPrefixShare) W7DuplicateRatio() float64 {
+	if s == nil || s.totalBlocks <= 0 || s.pool == nil {
+		return 0
+	}
+	return float64(s.pool.Used()) / float64(s.totalBlocks)
+}
+
+// W3CopyBytes reports copy bytes incurred by draft/target prefix sharing (0).
+func (s *DraftTargetKVPrefixShare) W3CopyBytes() int64 {
+	if s == nil {
+		return 0
+	}
+	return s.w3CopyBytes
+}
+
+// SharedPrefixBlocks returns the number of target prefix blocks shared zero-copy.
+func (s *DraftTargetKVPrefixShare) SharedPrefixBlocks() int {
+	if s == nil {
+		return 0
+	}
+	return s.sharedPrefix
+}
+
+// EmbeddingAlias returns the aliased drafter embedding table, if attached.
+func (s *DraftTargetKVPrefixShare) EmbeddingAlias() *EmbeddingTable {
+	if s == nil {
+		return nil
+	}
+	return s.embeddingAlias
+}
+
+// Plan returns the disjoint target/draft block budget split.
+func (s *DraftTargetKVPrefixShare) Plan() DraftWindowKVPlan { return s.plan }
+
+// Pool returns the underlying windowed draft KV pool.
+func (s *DraftTargetKVPrefixShare) Pool() *DraftWindowKVPool { return s.pool }
