@@ -351,26 +351,48 @@ func (s *WeightSource) tensorReader(info TensorInfo) (io.ReaderAt, int64, error)
 	return r, size, nil
 }
 
+// tensorMappedData returns the retained read-only mapping for the shard that
+// holds info, or nil when that shard is unmapped. Split-shard tensors resolve
+// only their own shard's mapping and never fall back to s.data (shard 1).
+func (s *WeightSource) tensorMappedData(info TensorInfo) []byte {
+	if idx, ok := s.byName[info.Name]; ok {
+		if idx < len(s.dataFor) {
+			return s.dataFor[idx]
+		}
+		if idx < len(s.readerFor) && s.readerFor[idx] != nil && s.readerFor[idx] != s.r {
+			return nil
+		}
+	}
+	return s.data
+}
+
+// mappedShardSpan validates whether info's n-byte payload is fully contained in
+// a retained, page-aligned mmap prefix accepted by the native span consumer.
+// A tensor in a shard's partial final page returns ok=false so callers keep the
+// byte-identical ReadAt fallback rather than exposing bytes outside the mapping.
+func (s *WeightSource) mappedShardSpan(info TensorInfo, size int64, n int) (span []byte, offset int, ok bool) {
+	data := s.tensorMappedData(info)
+	page := os.Getpagesize()
+	if n <= 0 || len(data) == 0 || page <= 0 || info.FileOffset < 0 || info.FileOffset%32 != 0 ||
+		int64(len(data)) != size || uintptr(unsafe.Pointer(&data[0]))%uintptr(page) != 0 {
+		return nil, 0, false
+	}
+	spanLen := len(data) - len(data)%page
+	if spanLen == 0 || info.FileOffset > int64(spanLen) || int64(n) > int64(spanLen)-info.FileOffset {
+		return nil, 0, false
+	}
+	return data[:spanLen:spanLen], int(info.FileOffset), true
+}
+
 // mappedQ4KReader returns the ordinary shard reader unless this tensor is fully
 // contained in a retained, page-aligned mmap prefix accepted by the Metal span
 // upload. A tensor in the shard's partial final page keeps the byte-identical
 // ReadAt path rather than exposing bytes outside the retained mapping.
 func (s *WeightSource) mappedQ4KReader(info TensorInfo, r io.ReaderAt, size int64, n int) io.ReaderAt {
-	data := s.data
-	if idx, ok := s.byName[info.Name]; ok && idx < len(s.dataFor) && s.dataFor[idx] != nil {
-		data = s.dataFor[idx]
-	}
-	page := os.Getpagesize()
-	if n <= 0 || len(data) == 0 || page <= 0 || info.FileOffset < 0 || info.FileOffset%32 != 0 ||
-		int64(len(data)) != size || uintptr(unsafe.Pointer(&data[0]))%uintptr(page) != 0 {
+	span, offset, ok := s.mappedShardSpan(info, size, n)
+	if !ok {
 		return r
 	}
-	spanLen := len(data) - len(data)%page
-	if spanLen == 0 || info.FileOffset > int64(spanLen) || int64(n) > int64(spanLen)-info.FileOffset {
-		return r
-	}
-	offset := int(info.FileOffset)
-	span := data[:spanLen:spanLen]
 	return &mappedQ4KReaderAt{ReaderAt: r, span: span, offset: offset}
 }
 
