@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -199,6 +201,7 @@ func installGuardOpenCodeConfig(command []string, gwURL, modelID string, getenv 
 	}
 	options["baseURL"] = "{env:OPENAI_BASE_URL}"
 	options["apiKey"] = "{env:OPENAI_API_KEY}"
+	withProviderSessionHeader(options, newLaunchSessionID("opencode"))
 	fakProvider["options"] = options
 	fakProvider["models"] = modelsMap
 	providerMap[providerID] = fakProvider
@@ -212,7 +215,7 @@ func installGuardOpenCodeConfig(command []string, gwURL, modelID string, getenv 
 	// (especially a local router opt-in) would clear the guarded provider and
 	// escape the kernel adjudication. Rewrite every explicit child pin onto the
 	// guarded model; an agent with no model still inherits the guarded parent.
-	guardOpenCodeSubagentOverlay(config, guardedModel)
+	guardOpenCodeSubagentOverlay(config, guardedModel, getenv)
 
 	encodedJSON, err := json.Marshal(config)
 	if err != nil {
@@ -318,16 +321,17 @@ func discoverGuardOpenCodeModelLimits(gwURL, modelID string) guardOpenCodeModelL
 }
 
 // guardOpenCodeSubagentOverlay forces every explicitly pinned OpenCode subagent
-// onto the guard-selected model. Unlike the private failover repair (which
-// preserves local router opt-ins), the guard overlay is a security boundary and
-// must repoint local pins too: a child session that kept a local pin would
-// speak to a different endpoint than the guarded gateway. Agents with no model
-// are left to inherit the guarded parent model.
-func guardOpenCodeSubagentOverlay(config map[string]any, guardedModel string) {
-	agents, ok := config["agent"].(map[string]any)
-	if !ok {
-		return
-	}
+// onto the guard-selected model — both pins already present in
+// OPENCODE_CONFIG_CONTENT and explicit agent.<name>.model pins read-only
+// discovered from disk configs (./opencode.json and
+// ~/.config/opencode/opencode.json, respecting XDG_CONFIG_HOME/HOME). Unlike
+// the private failover repair (which preserves local router opt-ins), the guard
+// overlay is a security boundary and must repoint local pins too: a child
+// session that kept a local pin would speak to a different endpoint than the
+// guarded gateway. Agents with no model are left to inherit the guarded parent
+// model, and disk files are never modified.
+func guardOpenCodeSubagentOverlay(config map[string]any, guardedModel string, getenv func(string) string) {
+	agents, _ := config["agent"].(map[string]any)
 	for _, spec := range agents {
 		entry, ok := spec.(map[string]any)
 		if !ok {
@@ -337,6 +341,72 @@ func guardOpenCodeSubagentOverlay(config map[string]any, guardedModel string) {
 			entry["model"] = guardedModel
 		}
 	}
+
+	for _, name := range discoverGuardOpenCodeDiskPinnedAgents(getenv) {
+		if agents == nil {
+			agents = make(map[string]any)
+			config["agent"] = agents
+		}
+		entry, ok := agents[name].(map[string]any)
+		if !ok || entry == nil {
+			entry = make(map[string]any)
+			agents[name] = entry
+		}
+		entry["model"] = guardedModel
+	}
+}
+
+func guardOpenCodeDiskConfigPaths(getenv func(string) string) []string {
+	var paths []string
+	if getenv != nil {
+		if xdg := strings.TrimSpace(getenv("XDG_CONFIG_HOME")); xdg != "" {
+			paths = append(paths, filepath.Join(xdg, "opencode", "opencode.json"))
+		} else if home := strings.TrimSpace(getenv("HOME")); home != "" {
+			paths = append(paths, filepath.Join(home, ".config", "opencode", "opencode.json"))
+		} else if home := strings.TrimSpace(getenv("USERPROFILE")); home != "" {
+			paths = append(paths, filepath.Join(home, ".config", "opencode", "opencode.json"))
+		}
+		if explicit := strings.TrimSpace(getenv("OPENCODE_CONFIG")); explicit != "" {
+			paths = append(paths, explicit)
+		}
+	}
+	paths = append(paths, "opencode.json")
+	return paths
+}
+
+func discoverGuardOpenCodeDiskPinnedAgents(getenv func(string) string) []string {
+	var names []string
+	seen := make(map[string]struct{})
+	for _, path := range guardOpenCodeDiskConfigPaths(getenv) {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil || doc == nil {
+			continue
+		}
+		agents, ok := doc["agent"].(map[string]any)
+		if !ok {
+			continue
+		}
+		for name, spec := range agents {
+			entry, ok := spec.(map[string]any)
+			if !ok {
+				continue
+			}
+			modelVal, ok := entry["model"].(string)
+			if !ok || strings.TrimSpace(modelVal) == "" {
+				continue
+			}
+			if _, dup := seen[name]; dup {
+				continue
+			}
+			seen[name] = struct{}{}
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 func mergeOpenCodeModel(models map[string]any, id string) {

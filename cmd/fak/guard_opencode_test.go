@@ -932,3 +932,215 @@ func TestGuardOpenCodeConfigUsesRouterProviderNamespace(t *testing.T) {
 		}
 	}
 }
+
+func TestInstallGuardOpenCodeInjectsSessionHeader(t *testing.T) {
+	t.Run("default provider injects opencode session header", func(t *testing.T) {
+		injected, install := installGuardOpenCodeConfig([]string{"opencode"}, "http://127.0.0.1:54321", "qwen38", func(string) string { return "" })
+		if !install.Applied {
+			t.Fatalf("install.Applied = false, want true")
+		}
+		var config map[string]any
+		if err := json.Unmarshal([]byte(injected[0][1]), &config); err != nil {
+			t.Fatalf("unmarshal OPENCODE_CONFIG_CONTENT: %v", err)
+		}
+		provider := config["provider"].(map[string]any)["fak"].(map[string]any)
+		options := provider["options"].(map[string]any)
+		headers, ok := options["headers"].(map[string]any)
+		if !ok {
+			t.Fatalf("provider.fak.options.headers missing: %#v", options)
+		}
+		sid, ok := headers[fakSessionHeader].(string)
+		if !ok || !strings.HasPrefix(sid, "opencode-") || len(sid) <= len("opencode-") {
+			t.Fatalf("provider.fak.options.headers[%q] = %#v, want opencode-<hex>", fakSessionHeader, headers[fakSessionHeader])
+		}
+	})
+
+	t.Run("router provider injects session header", func(t *testing.T) {
+		const qualified = "fak-router/example-llm.medium"
+		injected, install := installGuardOpenCodeConfig([]string{"opencode", "--model", qualified}, "http://127.0.0.1:54321", qualified, func(string) string { return "" })
+		if !install.Applied {
+			t.Fatalf("install.Applied = false, want true")
+		}
+		var config map[string]any
+		if err := json.Unmarshal([]byte(injected[0][1]), &config); err != nil {
+			t.Fatalf("unmarshal OPENCODE_CONFIG_CONTENT: %v", err)
+		}
+		provider := config["provider"].(map[string]any)["fak-router"].(map[string]any)
+		headers, ok := provider["options"].(map[string]any)["headers"].(map[string]any)
+		if !ok {
+			t.Fatalf("provider.fak-router.options.headers missing")
+		}
+		sid, ok := headers[fakSessionHeader].(string)
+		if !ok || !strings.HasPrefix(sid, "opencode-") {
+			t.Fatalf("provider.fak-router.options.headers[%q] = %#v, want opencode-<hex>", fakSessionHeader, headers[fakSessionHeader])
+		}
+	})
+
+	t.Run("preserves caller-supplied session header and sibling headers", func(t *testing.T) {
+		existing := `{"provider":{"fak":{"options":{"headers":{"X-Custom":"kept","X-Fak-Session-Id":"caller-session-123"}}}}}`
+		injected, install := installGuardOpenCodeConfig([]string{"opencode"}, "http://127.0.0.1:54321", "qwen38", func(k string) string {
+			if k == "OPENCODE_CONFIG_CONTENT" {
+				return existing
+			}
+			return ""
+		})
+		if !install.Applied {
+			t.Fatalf("install.Applied = false, want true")
+		}
+		var config map[string]any
+		if err := json.Unmarshal([]byte(injected[0][1]), &config); err != nil {
+			t.Fatalf("unmarshal OPENCODE_CONFIG_CONTENT: %v", err)
+		}
+		headers := config["provider"].(map[string]any)["fak"].(map[string]any)["options"].(map[string]any)["headers"].(map[string]any)
+		if headers[fakSessionHeader] != "caller-session-123" {
+			t.Errorf("caller-supplied %s overwritten: got %v", fakSessionHeader, headers[fakSessionHeader])
+		}
+		if headers["X-Custom"] != "kept" {
+			t.Errorf("sibling header X-Custom lost: got %v", headers["X-Custom"])
+		}
+	})
+}
+
+func TestGuardOpenCodeSubagentOverlayOverridesDiskPins(t *testing.T) {
+	t.Run("overrides workspace and HOME disk pins without modifying files", func(t *testing.T) {
+		mockHome := t.TempDir()
+		workDir := t.TempDir()
+		t.Chdir(workDir)
+
+		userConfigDir := filepath.Join(mockHome, ".config", "opencode")
+		if err := os.MkdirAll(userConfigDir, 0o755); err != nil {
+			t.Fatalf("mkdir userConfigDir: %v", err)
+		}
+		userConfigFile := filepath.Join(userConfigDir, "opencode.json")
+		userJSON := []byte(`{"agent":{"global_pinned":{"model":"anthropic/claude-3-5-sonnet"},"global_unpinned":{"description":"inherits"}}}`)
+		if err := os.WriteFile(userConfigFile, userJSON, 0o644); err != nil {
+			t.Fatalf("write userConfigFile: %v", err)
+		}
+
+		workspaceConfigFile := filepath.Join(workDir, "opencode.json")
+		workJSON := []byte(`{"agent":{"workspace_pinned":{"model":"fak-router/deepseek-ai/DeepSeek-V4.1-Flash"},"workspace_unpinned":{"description":"inherits"}}}`)
+		if err := os.WriteFile(workspaceConfigFile, workJSON, 0o644); err != nil {
+			t.Fatalf("write workspaceConfigFile: %v", err)
+		}
+
+		getenv := func(k string) string {
+			if k == "HOME" {
+				return mockHome
+			}
+			return ""
+		}
+		injected, install := installGuardOpenCodeConfig([]string{"opencode"}, "http://127.0.0.1:54321", "qwen38", getenv)
+		if !install.Applied {
+			t.Fatalf("install.Applied = false, want true")
+		}
+
+		var config map[string]any
+		if err := json.Unmarshal([]byte(injected[0][1]), &config); err != nil {
+			t.Fatalf("unmarshal OPENCODE_CONFIG_CONTENT: %v", err)
+		}
+		agents, ok := config["agent"].(map[string]any)
+		if !ok {
+			t.Fatalf("config.agent missing: %#v", config)
+		}
+		if got := agents["global_pinned"].(map[string]any)["model"]; got != "fak/qwen38" {
+			t.Errorf("global_pinned model = %v, want fak/qwen38", got)
+		}
+		if got := agents["workspace_pinned"].(map[string]any)["model"]; got != "fak/qwen38" {
+			t.Errorf("workspace_pinned model = %v, want fak/qwen38", got)
+		}
+		if _, exists := agents["global_unpinned"]; exists {
+			t.Errorf("global_unpinned should not be added to overlay: %#v", agents["global_unpinned"])
+		}
+		if _, exists := agents["workspace_unpinned"]; exists {
+			t.Errorf("workspace_unpinned should not be added to overlay: %#v", agents["workspace_unpinned"])
+		}
+
+		// Disk files must remain untouched.
+		gotUser, err := os.ReadFile(userConfigFile)
+		if err != nil || string(gotUser) != string(userJSON) {
+			t.Errorf("userConfigFile modified: err=%v content=%s", err, gotUser)
+		}
+		gotWork, err := os.ReadFile(workspaceConfigFile)
+		if err != nil || string(gotWork) != string(workJSON) {
+			t.Errorf("workspaceConfigFile modified: err=%v content=%s", err, gotWork)
+		}
+	})
+
+	t.Run("respects XDG_CONFIG_HOME over HOME", func(t *testing.T) {
+		mockHome := t.TempDir()
+		mockXDG := t.TempDir()
+		workDir := t.TempDir()
+		t.Chdir(workDir)
+
+		homeCfgDir := filepath.Join(mockHome, ".config", "opencode")
+		if err := os.MkdirAll(homeCfgDir, 0o755); err != nil {
+			t.Fatalf("mkdir homeCfgDir: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(homeCfgDir, "opencode.json"), []byte(`{"agent":{"home_only":{"model":"anthropic/claude"}}}`), 0o644); err != nil {
+			t.Fatalf("write home opencode.json: %v", err)
+		}
+
+		xdgCfgDir := filepath.Join(mockXDG, "opencode")
+		if err := os.MkdirAll(xdgCfgDir, 0o755); err != nil {
+			t.Fatalf("mkdir xdgCfgDir: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(xdgCfgDir, "opencode.json"), []byte(`{"agent":{"xdg_pinned":{"model":"openai/gpt-5"}}}`), 0o644); err != nil {
+			t.Fatalf("write xdg opencode.json: %v", err)
+		}
+
+		getenv := func(k string) string {
+			switch k {
+			case "XDG_CONFIG_HOME":
+				return mockXDG
+			case "HOME":
+				return mockHome
+			default:
+				return ""
+			}
+		}
+		injected, install := installGuardOpenCodeConfig([]string{"opencode"}, "http://127.0.0.1:54321", "qwen38", getenv)
+		if !install.Applied {
+			t.Fatalf("install.Applied = false, want true")
+		}
+		var config map[string]any
+		if err := json.Unmarshal([]byte(injected[0][1]), &config); err != nil {
+			t.Fatalf("unmarshal OPENCODE_CONFIG_CONTENT: %v", err)
+		}
+		agents := config["agent"].(map[string]any)
+		if got := agents["xdg_pinned"].(map[string]any)["model"]; got != "fak/qwen38" {
+			t.Errorf("xdg_pinned model = %v, want fak/qwen38", got)
+		}
+		if _, exists := agents["home_only"]; exists {
+			t.Errorf("home_only should be ignored when XDG_CONFIG_HOME is set: %#v", agents["home_only"])
+		}
+	})
+
+	t.Run("preserves existing OPENCODE_CONFIG_CONTENT agent fields when overriding disk pin", func(t *testing.T) {
+		workDir := t.TempDir()
+		t.Chdir(workDir)
+		if err := os.WriteFile(filepath.Join(workDir, "opencode.json"), []byte(`{"agent":{"worker":{"model":"openai/gpt-5"}}}`), 0o644); err != nil {
+			t.Fatalf("write workspace opencode.json: %v", err)
+		}
+		getenv := func(k string) string {
+			if k == "OPENCODE_CONFIG_CONTENT" {
+				return `{"agent":{"worker":{"reason":"keep-me"}}}`
+			}
+			return ""
+		}
+		injected, install := installGuardOpenCodeConfig([]string{"opencode"}, "http://127.0.0.1:54321", "qwen38", getenv)
+		if !install.Applied {
+			t.Fatalf("install.Applied = false, want true")
+		}
+		var config map[string]any
+		if err := json.Unmarshal([]byte(injected[0][1]), &config); err != nil {
+			t.Fatalf("unmarshal OPENCODE_CONFIG_CONTENT: %v", err)
+		}
+		worker := config["agent"].(map[string]any)["worker"].(map[string]any)
+		if worker["model"] != "fak/qwen38" {
+			t.Errorf("worker.model = %v, want fak/qwen38", worker["model"])
+		}
+		if worker["reason"] != "keep-me" {
+			t.Errorf("worker.reason = %v, want keep-me", worker["reason"])
+		}
+	})
+}
