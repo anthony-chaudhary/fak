@@ -7,9 +7,35 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"sort"
 
 	"github.com/anthony-chaudhary/fak/internal/gateway"
 )
+
+type mcpToolFilterView struct {
+	Status    gateway.MCPToolFilterStatus `json:"status"`
+	Allowlist []string                    `json:"allowlist"`
+}
+
+func currentMCPToolFilterView() (mcpToolFilterView, error) {
+	srv, err := gateway.New(gateway.Config{Model: "status"})
+	if err != nil {
+		return mcpToolFilterView{}, err
+	}
+	defer srv.Close()
+	descriptors, status := srv.MCPToolListSnapshot(false)
+	allowlist := make([]string, 0, len(descriptors))
+	for _, td := range descriptors {
+		if name, ok := td["name"].(string); ok && name != "" {
+			allowlist = append(allowlist, name)
+		}
+	}
+	sort.Strings(allowlist)
+	return mcpToolFilterView{
+		Status:    status,
+		Allowlist: allowlist,
+	}, nil
+}
 
 func runMCPFilterProof(out, errw io.Writer, argv []string) int {
 	fs := flag.NewFlagSet("fak mcp-filter-proof", flag.ContinueOnError)

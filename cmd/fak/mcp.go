@@ -491,6 +491,9 @@ func runMCPStatus(stdout, stderr io.Writer, argv []string) int {
 		"configured":     false,
 		"workspace_mode": detectWorkspaceMode(),
 	}
+	if tfView, tfErr := currentMCPToolFilterView(); tfErr == nil {
+		status["tool_filter"] = tfView
+	}
 
 	entry, ok, readErr := readMCPConfigServer(client, absTarget, *server)
 	if readErr != nil {
@@ -533,7 +536,7 @@ func runMCPDoctor(stdout, stderr io.Writer, argv []string) int {
 	clientFlag := fs.String("client", "auto", "target client: auto, project, claude, cursor, opencode, or codex")
 	pathFlag := fs.String("path", "", "explicit config path")
 	server := fs.String("server", "fak", "MCP server key name")
-	timeout := fs.Duration("timeout", 10*time.Second, "initialize response timeout")
+	timeout := fs.Duration("timeout", defaultMCPHandshakeProbeTimeout, "initialize response timeout")
 	asJSON := fs.Bool("json", false, "emit structured JSON report")
 	if rc, ok := parseMCPFlags(fs, stdout, stderr, argv); !ok {
 		return rc
