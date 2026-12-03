@@ -38,6 +38,10 @@ func TestLookupReproducesGuardDetectTable(t *testing.T) {
 		{"pi", WireAnthropic, true},                // Pi (earendil-works) speaks Anthropic Messages
 		{"pi.exe", WireAnthropic, true},            // Windows launcher
 		{"/usr/local/bin/pi", WireAnthropic, true}, // absolute POSIX path
+		{"agy", WireGemini, true},                  // Antigravity
+		{"antigravity", WireGemini, true},          // Antigravity long name
+		{"agy.exe", WireGemini, true},              // Windows launcher
+		{"/usr/local/bin/antigravity", WireGemini, true},
 		{"vim", "", false},                         // unrecognized -> miss (caller falls back to anthropic)
 		{"some-unknown-agent", "", false},          // unrecognized -> miss
 		{"", "", false},                            // empty -> miss
@@ -98,6 +102,7 @@ func TestRepointEncodesTodaysWiring(t *testing.T) {
 		"gemini":         {RepointEnv, RepointSystemSettingsEnv},
 		"openai-generic": {RepointEnv},
 		"pi":             {RepointEnv, RepointExtension},
+		"antigravity":    {RepointEnv, RepointSystemSettingsEnv},
 	}
 	for _, p := range Profiles() {
 		got := p.Repoint
@@ -201,6 +206,24 @@ func TestLookupFakHarnessProfile(t *testing.T) {
 		}
 		if p.Identity != IdentityEnvKey {
 			t.Errorf("Lookup(%q).Identity = %q, want env-key", tc.cmd, p.Identity)
+		}
+	}
+}
+
+func TestLookupAntigravityHarnessProfile(t *testing.T) {
+	for _, cmd := range []string{"agy", "antigravity", "AGY.exe", "/usr/local/bin/antigravity"} {
+		p, ok := Lookup(cmd)
+		if !ok {
+			t.Fatalf("Lookup(%q) ok = false, want true", cmd)
+		}
+		if p.Name != "antigravity" {
+			t.Errorf("Lookup(%q).Name = %q, want antigravity", cmd, p.Name)
+		}
+		if p.Wire != WireGemini {
+			t.Errorf("Lookup(%q).Wire = %q, want %q", cmd, p.Wire, WireGemini)
+		}
+		if !p.HasRepoint(RepointEnv) || !p.HasRepoint(RepointSystemSettingsEnv) {
+			t.Errorf("Lookup(%q).Repoint = %v, want env and system-settings-env", cmd, p.Repoint)
 		}
 	}
 }

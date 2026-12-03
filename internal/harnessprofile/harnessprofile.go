@@ -222,6 +222,17 @@ var builtins = []HarnessProfile{
 		Identity:       IdentityCodex,
 	},
 	{
+		Name:           "antigravity",
+		AdapterVersion: "1.0.0",
+		Names:          []string{"agy", "antigravity"},
+		Wire:           WireGemini,
+		DefaultBaseURL: "https://generativelanguage.googleapis.com/v1beta",
+		Repoint:        []RepointMechanism{RepointEnv, RepointSystemSettingsEnv},
+		Credential:     CredentialSource{Kind: CredentialEnvKey, EnvKey: "GEMINI_API_KEY"},
+		ConfigHomeGlob: ".gemini*",
+		Identity:       IdentityEnvKey,
+	},
+	{
 		Name:           "fak",
 		AdapterVersion: "1.0.0",
 		Names:          []string{"fak", "fak-agent"},
