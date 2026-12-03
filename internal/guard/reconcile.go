@@ -6,11 +6,36 @@ import (
 	"strings"
 )
 
+// RouteMisfireKind classifies a live misfire event for RSI ratchet ingestion.
+type RouteMisfireKind string
+
+const (
+	MisfireRefusal            RouteMisfireKind = "refusal"
+	MisfireToolError          RouteMisfireKind = "tool_error"
+	MisfireCircuitBreakerTrip RouteMisfireKind = "circuit_breaker_trip"
+)
+
+// RouteMisfireEvent records one per-route misfire observation.
+type RouteMisfireEvent struct {
+	Route string           `json:"route"`
+	Kind  RouteMisfireKind `json:"kind"`
+}
+
+// RouteMisfireCounters holds per-route refusal, tool-error, and circuit-breaker
+// trip counts emitted in reconciliation receipts for RSI ratchets.
+type RouteMisfireCounters struct {
+	Route               string `json:"route"`
+	Refusals            int    `json:"refusals"`
+	ToolErrors          int    `json:"tool_errors"`
+	CircuitBreakerTrips int    `json:"circuit_breaker_trips"`
+}
+
 // ToolCatalog represents the advertised tools and metadata reported by a harness.
 type ToolCatalog struct {
-	Version string   `json:"version,omitempty"`
-	Harness string   `json:"harness,omitempty"`
-	Tools   []string `json:"tools,omitempty"`
+	Version  string              `json:"version,omitempty"`
+	Harness  string              `json:"harness,omitempty"`
+	Tools    []string            `json:"tools,omitempty"`
+	Misfires []RouteMisfireEvent `json:"misfires,omitempty"`
 }
 
 // CapabilityProfile defines the standard capability profile and allowed tools.
@@ -41,11 +66,40 @@ func (p CapabilityProfile) Allows(tool string) bool {
 
 // ReconciliationResult holds the classification of advertised tools against a capability profile.
 type ReconciliationResult struct {
-	Recognized     []string          `json:"recognized,omitempty"`
-	DriftedAliases map[string]string `json:"drifted_aliases,omitempty"`
-	Unknown        []string          `json:"unknown,omitempty"`
-	Remedies       []string          `json:"remedies,omitempty"`
-	Warning        string            `json:"warning,omitempty"`
+	Recognized     []string                        `json:"recognized,omitempty"`
+	DriftedAliases map[string]string               `json:"drifted_aliases,omitempty"`
+	Unknown        []string                        `json:"unknown,omitempty"`
+	Remedies       []string                        `json:"remedies,omitempty"`
+	Warning        string                          `json:"warning,omitempty"`
+	RouteCounters  map[string]RouteMisfireCounters `json:"route_counters,omitempty"`
+}
+
+// RecordRouteMisfires accumulates per-route refusal, tool-error, and
+// circuit-breaker trip counters onto the reconciliation receipt.
+func (r *ReconciliationResult) RecordRouteMisfires(events []RouteMisfireEvent) {
+	if len(events) == 0 {
+		return
+	}
+	if r.RouteCounters == nil {
+		r.RouteCounters = make(map[string]RouteMisfireCounters)
+	}
+	for _, ev := range events {
+		route := strings.TrimSpace(ev.Route)
+		if route == "" {
+			continue
+		}
+		c := r.RouteCounters[route]
+		c.Route = route
+		switch ev.Kind {
+		case MisfireRefusal:
+			c.Refusals++
+		case MisfireToolError:
+			c.ToolErrors++
+		case MisfireCircuitBreakerTrip:
+			c.CircuitBreakerTrips++
+		}
+		r.RouteCounters[route] = c
+	}
 }
 
 // ReconcileCatalog compares advertised harness tools with a selected capability profile.
@@ -111,6 +165,15 @@ func ReconcileCatalog(catalog ToolCatalog, profile CapabilityProfile) Reconcilia
 	if len(warnings) > 0 {
 		res.Warning = strings.Join(warnings, "; ")
 	}
+	res.RecordRouteMisfires(catalog.Misfires)
 
+	return res
+}
+
+// ReconcileCatalogWithMisfires reconciles the catalog and records additional
+// live per-route misfire events into the returned receipt.
+func ReconcileCatalogWithMisfires(catalog ToolCatalog, profile CapabilityProfile, events []RouteMisfireEvent) ReconciliationResult {
+	res := ReconcileCatalog(catalog, profile)
+	res.RecordRouteMisfires(events)
 	return res
 }

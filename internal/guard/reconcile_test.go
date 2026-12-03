@@ -176,3 +176,36 @@ func TestReconcileRemedyDoesNotAutoAuthorize(t *testing.T) {
 		t.Errorf("profile.AllowedTools was mutated: %v", profile.AllowedTools)
 	}
 }
+
+func TestReconcileRouteMisfireCounters(t *testing.T) {
+	catalog := ToolCatalog{
+		Version: "v1",
+		Tools:   []string{"bash"},
+		Misfires: []RouteMisfireEvent{
+			{Route: "provider-a/qwen3.8", Kind: MisfireRefusal},
+			{Route: "provider-a/qwen3.8", Kind: MisfireToolError},
+			{Route: "provider-a/qwen3.8", Kind: MisfireToolError},
+		},
+	}
+	profile := CapabilityProfile{
+		Version:      "v1",
+		AllowedTools: []string{"bash"},
+	}
+	extra := []RouteMisfireEvent{
+		{Route: "provider-a/qwen3.8", Kind: MisfireCircuitBreakerTrip},
+		{Route: "local/fak-serve", Kind: MisfireRefusal},
+	}
+
+	res := ReconcileCatalogWithMisfires(catalog, profile, extra)
+	if len(res.RouteCounters) != 2 {
+		t.Fatalf("expected 2 route counter entries, got %d (%+v)", len(res.RouteCounters), res.RouteCounters)
+	}
+	pa := res.RouteCounters["provider-a/qwen3.8"]
+	if pa.Refusals != 1 || pa.ToolErrors != 2 || pa.CircuitBreakerTrips != 1 {
+		t.Fatalf("provider-a counters = %+v, want refusals=1 tool_errors=2 trips=1", pa)
+	}
+	loc := res.RouteCounters["local/fak-serve"]
+	if loc.Refusals != 1 || loc.ToolErrors != 0 || loc.CircuitBreakerTrips != 0 {
+		t.Fatalf("local counters = %+v, want refusals=1 tool_errors=0 trips=0", loc)
+	}
+}
