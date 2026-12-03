@@ -36,6 +36,8 @@ var v41HybridVars = expvar.NewMap("fak_v41_hybrid")
 const (
 	v41HybridVarHostCalls   = "host_layer_calls"
 	v41HybridVarDeviceQ8    = "device_q8_calls"
+	v41HybridVarHotDevice   = "hot_device_picks"
+	v41HybridVarHostPicks   = "hot_split_host_picks"
 	v41HybridVarFallback    = "fallback_"
 	v41HybridReasonNoPlace  = "no_placement"
 	v41HybridReasonNoKernel = "no_host_kernel"
@@ -43,6 +45,19 @@ const (
 )
 
 func v41HybridCount(key string) { v41HybridVars.Add(key, 1) }
+
+// recordHeat counts the picks of one routed layer call into the heat counters. Padding ids are
+// skipped by the counter itself.
+func (hs *v41HybridServeState) recordHeat(layer int, picks []routePick) {
+	if hs == nil || hs.heat == nil || len(picks) == 0 {
+		return
+	}
+	ids := make([]int, len(picks))
+	for i, p := range picks {
+		ids[i] = p.expert
+	}
+	hs.heat.Record(layer, ids)
+}
 
 // v41HybridServeState is the per-model hybrid state the loader installs. host is the set of
 // host-placed layers from the placement outcome; kernel evaluates their routed experts.
@@ -58,6 +73,14 @@ type v41HybridServeState struct {
 	binder *MoEExpertBinder
 	// deviceSkip marks device layers with a non-resident projection; they keep the existing route.
 	deviceSkip map[int]bool
+	// heat counts routed picks per (layer, expert) under the static mode; seeded from FAK_V41_EXPERT_HEAT_FILE.
+	heat *v41ExpertHeat
+	// hot is the pinned hot-expert set of host layers; nil or empty means no host layer is split.
+	hot *v41HotResidentSet
+	// hotDev evaluates pinned hot experts on the device; nil keeps every host pick on the host kernel.
+	hotDev v41DeviceQ8Dispatcher
+	// hotMu guards hotDev and hot against a bind racing a decode call.
+	hotMu sync.Mutex
 }
 
 // newV41HybridServeState builds the decode state for a placement outcome. A nil kernel is
@@ -67,7 +90,7 @@ func newV41HybridServeState(placement V41StaticPlacementOutcome, kernel v41HostQ
 	for _, l := range placement.HostLayers {
 		host[l] = true
 	}
-	return &v41HybridServeState{placement: placement, host: host, kernel: kernel}
+	return &v41HybridServeState{placement: placement, host: host, kernel: kernel, heat: newV41ExpertHeat()}
 }
 
 // v41HybridLoadPlacement computes the static placement from measured layer bytes and the
@@ -205,6 +228,7 @@ func (m *Model) v41HybridHostRouted(layer int, ffnX []float32, picks []routePick
 	if !hs.host[layer] {
 		return nil, false, nil
 	}
+	hs.recordHeat(layer, picks)
 	if hs.kernel == nil {
 		v41HybridCount(v41HybridVarFallback + v41HybridReasonNoKernel)
 		return nil, false, nil
@@ -212,6 +236,18 @@ func (m *Model) v41HybridHostRouted(layer int, ffnX []float32, picks []routePick
 	hp := make([]v41HybridPick, len(picks))
 	for i, p := range picks {
 		hp[i] = v41HybridPick{Expert: p.expert, Weight: p.weight}
+	}
+	dev, hot := hs.v41HotDispatcherFor()
+	if dev != nil && hot.hasLayer(layer) {
+		out, st, err := v41HotSplitLayerRouted(hs.kernel, dev, hot.resident, layer, hp, ffnX, m.Cfg.HiddenSize)
+		if err != nil {
+			v41HybridCount(v41HybridVarFallback + v41HybridReasonHostErr)
+			return nil, true, err
+		}
+		v41HybridVars.Add(v41HybridVarHotDevice, int64(st.Device))
+		v41HybridVars.Add(v41HybridVarHostPicks, int64(st.Host))
+		v41HybridCount(v41HybridVarHostCalls)
+		return out, true, nil
 	}
 	out, err := V41HybridHostLayerRouted(hs.kernel, layer, hp, ffnX, m.Cfg.HiddenSize)
 	if err != nil {

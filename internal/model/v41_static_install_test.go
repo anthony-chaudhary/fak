@@ -79,8 +79,12 @@ func TestV41StaticInstallOnInstallsHybridAndPinSet(t *testing.T) {
 	if !strings.HasPrefix(line, want) || !strings.Contains(line, " pinned=6\n") {
 		t.Fatalf("summary line %q, want prefix %q and pinned=6", line, want)
 	}
-	if strings.Count(line, "\n") != 1 {
-		t.Fatalf("want exactly one log line, got %q", line)
+	// Two lines: the placement summary, then the hot-expert residency summary (ticket
+	// ds41-hot-expert-residency-20261202). The residency line carries the planned pin count and
+	// the expected host bytes per token.
+	lines := strings.Split(strings.TrimSuffix(line, "\n"), "\n")
+	if len(lines) != 2 || !strings.HasPrefix(lines[1], "v41 hot expert residency: pinned_experts=") {
+		t.Fatalf("want placement line then residency line, got %q", line)
 	}
 }
 

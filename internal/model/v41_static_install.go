@@ -85,9 +85,39 @@ func (m *Model) InstallV41StaticPlacement(be compute.Backend, checkpointBytes, f
 	if err != nil {
 		return V41StaticPlacementSummary{}, false, err
 	}
+	// Hot-expert residency (ticket ds41-hot-expert-residency-20261202): size the pin set from the
+	// heat counters and the VRAM left after the device layers. The pin set is installed empty until
+	// a device dispatcher for host-layer hot experts is bound (bindV41HotDevice); until then no host
+	// layer is split and the expected bytes below are the plan, not a measurement.
+	// Persist the counters of the previous install before the heat file is read back. Dumping
+	// first means a same-process re-install sizes residency from the counts it just persisted
+	// instead of stale file contents. A failed dump is logged, not fatal: the counts are advisory.
+	if err := m.DumpV41ExpertHeat(); err != nil {
+		fmt.Fprintf(log, "v41 expert heat dump refused: %v\n", err)
+	}
+	heat, err := v41ExpertHeatFromEnv()
+	if err != nil {
+		return V41StaticPlacementSummary{}, false, fmt.Errorf("%w: heat file: %w", ErrV41StaticPlacement, err)
+	}
+	layerBytesByID := make(map[int]int64, len(ids))
+	for i := range ids {
+		layerBytesByID[ids[i]] = layerBytes[i]
+	}
+	residency, err := ComputeV41HotResidency(V41HotResidencyInput{
+		Placement:    placement,
+		Heat:         heat.Snapshot(),
+		LayerBytes:   layerBytesByID,
+		NumExperts:   m.Cfg.NumExperts,
+		TopK:         m.Cfg.NumExpertsPerTok,
+		PrefillPanel: v41PrefillPanelOn(),
+	})
+	if err != nil {
+		return V41StaticPlacementSummary{}, false, err
+	}
 	// Free the previous install's device tables before its state is dropped; they address pinned residents.
 	m.v41ReleaseDeviceQ8()
 	m.v41Hybrid = newV41HybridServeState(placement, m.v41HybridHostKernel())
+	m.v41Hybrid.heat = heat
 	if err := m.v41InstallDeviceQ8(be, sh.ring, placement); err != nil {
 		m.v41ReleaseDeviceQ8()
 		m.v41Hybrid = nil
@@ -96,6 +126,7 @@ func (m *Model) InstallV41StaticPlacement(be compute.Backend, checkpointBytes, f
 	summary = V41StaticPlacementSummary{Placement: placement, Preload: preload, Pin: pin, Seconds: time.Since(start).Seconds()}
 	fmt.Fprintf(log, "v41 static placement: device_layers=%d host_layers=%d device_bytes=%d host_bytes=%d preload_s=%.3f pinned=%d\n",
 		len(placement.DeviceLayers), len(placement.HostLayers), placement.DeviceRoutedBytes, placement.HostRoutedBytes, preload.Seconds, pin.Pinned)
+	logV41HotResidency(log, residency)
 	return summary, true, nil
 }
 

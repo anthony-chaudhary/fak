@@ -156,12 +156,18 @@ func (m *Model) bindV41DeviceQ8(d v41DeviceQ8Dispatcher) {
 // the device q8 dispatcher. handled=false keeps the existing route; a counted reason says
 // why. An error from a dispatched call is returned with handled=true.
 func (m *Model) v41HybridDeviceRouted(layer int, ffnX []float32, picks []routePick) ([]float32, bool, error) {
-	if !V41StaticPlacementEnabled() || !V41Q8ContractEnabled() {
+	if !V41StaticPlacementEnabled() {
 		return nil, false, nil
 	}
 	hs := m.v41Hybrid
 	if hs == nil || hs.host[layer] {
 		// Host-placed layers belong to v41HybridHostRouted; nil state has counted already.
+		return nil, false, nil
+	}
+	// Heat counts device-placed layers under STATIC_PLACEMENT alone, so the heat file is complete
+	// even when the q8 contract is off. Recorded before the q8 gate.
+	hs.recordHeat(layer, picks)
+	if !V41Q8ContractEnabled() {
 		return nil, false, nil
 	}
 	if v41HybridRouteFor(hs.placement, layer, true, true) != v41RouteDeviceQ8 {
