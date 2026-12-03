@@ -14,6 +14,7 @@ const (
 	HL003_SINGLE_PLATFORM    = "SINGLE_PLATFORM_TRAP"
 	HL004_UNPINNED_MCP_TOOLS = "UNPINNED_MCP_TOOLS"
 	HL005_UNKNOWN_FIELDS     = "UNKNOWN_FIELDS"
+	HL006_TOOL_NAME_DRIFT    = "TOOL_NAME_DRIFT"
 )
 
 // Severity levels.
@@ -622,4 +623,62 @@ func isHexString(s string) bool {
 		}
 	}
 	return true
+}
+
+// canonicalHarnessToolNames is the closed 5-harness canonical tool-name table
+// enforced by HL006_TOOL_NAME_DRIFT.
+var canonicalHarnessToolNames = map[string]map[string]string{
+	"claude": {
+		"read": "Read", "write": "Write", "edit": "Edit",
+		"glob": "Glob", "grep": "Grep", "bash": "Bash",
+	},
+	"codex": {
+		"read": "read_file", "write": "write_file", "edit": "apply_patch",
+		"glob": "glob", "grep": "grep_files", "bash": "shell",
+	},
+	"opencode": {
+		"read": "read", "write": "write", "edit": "edit",
+		"glob": "glob", "grep": "grep", "bash": "bash",
+	},
+	"antigravity": {
+		"read": "read_file", "write": "write_to_file", "edit": "replace_file_content",
+		"glob": "find_by_name", "grep": "grep_search", "bash": "run_command",
+	},
+	"pi": {
+		"read": "read", "write": "write", "edit": "edit",
+		"glob": "glob", "grep": "grep", "bash": "bash",
+	},
+}
+
+// LintToolNameParity verifies that a harness's role->tool-name mapping matches
+// the canonical 5-harness table with zero tool-name drift.
+func LintToolNameParity(harness string, roleToTool map[string]string) []Diagnostic {
+	h := strings.ToLower(strings.TrimSpace(harness))
+	if h == "claude-code" {
+		h = "claude"
+	} else if h == "agy" {
+		h = "antigravity"
+	}
+	expected, ok := canonicalHarnessToolNames[h]
+	if !ok {
+		return []Diagnostic{{
+			Rule:     HL006_TOOL_NAME_DRIFT,
+			Severity: SeverityError,
+			Message:  fmt.Sprintf("unknown harness %q in tool-name parity check", harness),
+			Field:    "harness",
+		}}
+	}
+	var diags []Diagnostic
+	for role, want := range expected {
+		got := strings.TrimSpace(roleToTool[role])
+		if got != want {
+			diags = append(diags, Diagnostic{
+				Rule:     HL006_TOOL_NAME_DRIFT,
+				Severity: SeverityError,
+				Message:  fmt.Sprintf("harness %q role %q tool name = %q, want canonical %q", h, role, got, want),
+				Field:    fmt.Sprintf("tools.%s", role),
+			})
+		}
+	}
+	return diags
 }

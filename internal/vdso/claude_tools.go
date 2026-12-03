@@ -23,6 +23,114 @@ const (
 	ToolClaudeBash  = "Bash"
 )
 
+// CanonicalToolRoles lists the closed set of canonical tool roles mapped across
+// all 5 first-class harnesses.
+var CanonicalToolRoles = []string{"read", "write", "edit", "glob", "grep", "bash"}
+
+// CanonicalHarnessToolNames maps each of the 5 first-class harnesses
+// (claude, codex, opencode, antigravity, pi) to its canonical tool name per role.
+var CanonicalHarnessToolNames = map[string]map[string]string{
+	"claude": {
+		"read":  "Read",
+		"write": "Write",
+		"edit":  "Edit",
+		"glob":  "Glob",
+		"grep":  "Grep",
+		"bash":  "Bash",
+	},
+	"codex": {
+		"read":  "read_file",
+		"write": "write_file",
+		"edit":  "apply_patch",
+		"glob":  "glob",
+		"grep":  "grep_files",
+		"bash":  "shell",
+	},
+	"opencode": {
+		"read":  "read",
+		"write": "write",
+		"edit":  "edit",
+		"glob":  "glob",
+		"grep":  "grep",
+		"bash":  "bash",
+	},
+	"antigravity": {
+		"read":  "read_file",
+		"write": "write_to_file",
+		"edit":  "replace_file_content",
+		"glob":  "find_by_name",
+		"grep":  "grep_search",
+		"bash":  "run_command",
+	},
+	"pi": {
+		"read":  "read",
+		"write": "write",
+		"edit":  "edit",
+		"glob":  "glob",
+		"grep":  "grep",
+		"bash":  "bash",
+	},
+}
+
+// HarnessToolForRole returns the canonical tool name for (harness, role).
+func HarnessToolForRole(harness, role string) (string, bool) {
+	h := normalizeHarnessKey(harness)
+	roles, ok := CanonicalHarnessToolNames[h]
+	if !ok {
+		return "", false
+	}
+	name, ok := roles[strings.ToLower(strings.TrimSpace(role))]
+	return name, ok && name != ""
+}
+
+// CanonicalRoleForHarnessTool maps a harness-native tool name back to its
+// canonical role (read, write, edit, glob, grep, bash).
+func CanonicalRoleForHarnessTool(harness, tool string) (string, bool) {
+	h := normalizeHarnessKey(harness)
+	roles, ok := CanonicalHarnessToolNames[h]
+	if !ok {
+		return "", false
+	}
+	t := strings.TrimSpace(tool)
+	for role, canonical := range roles {
+		if canonical == t {
+			return role, true
+		}
+	}
+	return "", false
+}
+
+// ValidateFiveHarnessToolParity checks that all 5 harnesses define a non-empty
+// canonical tool name for every role in CanonicalToolRoles, returning any drift.
+func ValidateFiveHarnessToolParity() []string {
+	var drift []string
+	for _, h := range []string{"claude", "codex", "opencode", "antigravity", "pi"} {
+		roles, ok := CanonicalHarnessToolNames[h]
+		if !ok {
+			drift = append(drift, "missing harness "+h)
+			continue
+		}
+		for _, role := range CanonicalToolRoles {
+			if strings.TrimSpace(roles[role]) == "" {
+				drift = append(drift, h+":"+role+" is empty")
+			}
+		}
+	}
+	return drift
+}
+
+func normalizeHarnessKey(harness string) string {
+	h := strings.ToLower(strings.TrimSpace(harness))
+	switch h {
+	case "claude-code":
+		return "claude"
+	case "agy":
+		return "antigravity"
+	default:
+		return h
+	}
+}
+
 // IsClaudeNativeReadTool reports whether tool is a Claude/Cursor/OpenCode read-only tool.
 func IsClaudeNativeReadTool(tool string) bool {
 	switch strings.ToLower(tool) {
