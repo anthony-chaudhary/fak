@@ -262,3 +262,44 @@ func TestDoctorMCPResolvesRelativeExecutableInCwd(t *testing.T) {
 		t.Fatalf("cwd executable must be reported by absolute path, got %q", rep.Command)
 	}
 }
+
+func TestDoctorMCPBoundedProbeExactFailureTokens(t *testing.T) {
+	if defaultMCPHandshakeProbeTimeout >= 500*time.Millisecond {
+		t.Fatalf("default probe timeout=%v, want <500ms", defaultMCPHandshakeProbeTimeout)
+	}
+
+	makeHangCmd := func(stderrMsg string) (string, []string) {
+		if runtime.GOOS == "windows" {
+			return "cmd.exe", []string{"/d", "/c", "echo " + stderrMsg + " 1>&2 & ping -n 4 127.0.0.1 >nul"}
+		}
+		return "sh", []string{"-c", "echo '" + stderrMsg + "' >&2; sleep 3"}
+	}
+
+	cases := []struct {
+		name      string
+		stderrMsg string
+		wantCause string
+	}{
+		{name: "auth", stderrMsg: "401 Unauthorized: invalid_api_key", wantCause: "AUTH_FAILED"},
+		{name: "conn_refused", stderrMsg: "dial tcp 127.0.0.1:9999: connection refused", wantCause: "TRANSPORT_CONNECTION_REFUSED"},
+		{name: "tls", stderrMsg: "x509: certificate signed by unknown authority", wantCause: "TRANSPORT_TLS_ERROR"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd, args := makeHangCmd(tc.stderrMsg)
+			start := time.Now()
+			rep := diagnoseMCP("fixture", "", cmd, args, defaultMCPHandshakeProbeTimeout)
+			elapsed := time.Since(start)
+			if rep.OK {
+				t.Fatalf("expected failure, got ok=true")
+			}
+			if got := stageCause(rep, "initialize_response"); got != tc.wantCause {
+				t.Fatalf("cause=%q, want %q; stages=%+v", got, tc.wantCause, rep.Stages)
+			}
+			if elapsed > 2*time.Second {
+				t.Fatalf("bounded probe took %v, expected fast <500ms timeout", elapsed)
+			}
+		})
+	}
+}

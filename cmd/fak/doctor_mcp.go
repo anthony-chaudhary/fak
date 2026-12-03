@@ -13,12 +13,16 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/session"
 )
 
-const doctorMCPSchema = "fak-doctor-mcp/1"
+const (
+	doctorMCPSchema                 = "fak-doctor-mcp/1"
+	defaultMCPHandshakeProbeTimeout = 450 * time.Millisecond
+)
 
 type doctorMCPStage struct {
 	Name        string `json:"name"`
@@ -173,20 +177,68 @@ func diagnoseMCP(server, configPath, explicit string, explicitArgs []string, tim
 	}
 	ch := make(chan lineResult, 1)
 	go func() { line, e := bufio.NewReader(out).ReadString('\n'); ch <- lineResult{line, e} }()
+	var stderrMu sync.Mutex
+	var stderrBuf bytes.Buffer
+	stderrDone := make(chan struct{})
+	go func() {
+		defer close(stderrDone)
+		var tmp [1024]byte
+		for {
+			n, e := errPipe.Read(tmp[:])
+			if n > 0 {
+				stderrMu.Lock()
+				if stderrBuf.Len() < 4096 {
+					rem := 4096 - stderrBuf.Len()
+					if n > rem {
+						n = rem
+					}
+					stderrBuf.Write(tmp[:n])
+				}
+				stderrMu.Unlock()
+			}
+			if e != nil {
+				return
+			}
+		}
+	}()
+	readStderr := func() string {
+		select {
+		case <-stderrDone:
+		case <-time.After(50 * time.Millisecond):
+		}
+		stderrMu.Lock()
+		defer stderrMu.Unlock()
+		return strings.TrimSpace(stderrBuf.String())
+	}
 	var lr lineResult
 	select {
 	case lr = <-ch:
 	case <-ctx.Done():
 		_ = cmd.Process.Kill()
 		_, _ = cmd.Process.Wait()
+		stderrSummary := readStderr()
+		if len(stderrSummary) > 500 {
+			stderrSummary = stderrSummary[:500] + "…"
+		}
+		if stderrSummary != "" {
+			add(doctorMCPStage{Name: "stderr_summary", Status: "warn", Detail: stderrSummary})
+		}
+		if cause, remediation, ok := classifyMCPTransportOrAuthFailure(stderrSummary, ctx.Err()); ok {
+			detail := stderrSummary
+			if detail == "" {
+				detail = timeout.String()
+			}
+			add(doctorMCPStage{Name: "initialize_response", Status: "fail", Cause: cause, Detail: detail, Remediation: remediation})
+			add(doctorMCPStage{Name: "exit_status", Status: "fail", Cause: cause, Detail: ctx.Err().Error(), Remediation: remediation})
+			return rep
+		}
 		add(doctorMCPStage{Name: "initialize_response", Status: "fail", Cause: "INITIALIZE_TIMEOUT", Detail: timeout.String(), Remediation: "run the configured command directly; inspect blocking startup work and stderr"})
 		add(doctorMCPStage{Name: "exit_status", Status: "fail", Cause: "CHILD_TIMEOUT", Detail: ctx.Err().Error(), Remediation: "remove blocking startup work or raise --timeout after measuring it"})
 		return rep
 	}
-	stderrBytes, _ := io.ReadAll(io.LimitReader(errPipe, 4096))
 	_ = cmd.Process.Kill()
 	waitErr := cmd.Wait()
-	stderrSummary := strings.TrimSpace(string(stderrBytes))
+	stderrSummary := readStderr()
 	if len(stderrSummary) > 500 {
 		stderrSummary = stderrSummary[:500] + "…"
 	}
@@ -205,11 +257,19 @@ func diagnoseMCP(server, configPath, explicit string, explicitArgs []string, tim
 	if json.Unmarshal([]byte(line), &rpc) != nil || rpc.JSONRPC != "2.0" || len(rpc.ID) == 0 {
 		cause := "STDOUT_CONTAMINATION"
 		detail := line
+		remediation := "write logs only to stderr; stdout must contain newline-delimited JSON-RPC"
 		if line == "" {
 			cause = "EARLY_EXIT"
 			detail = fmt.Sprint(lr.err, "; ", waitErr)
+			if exactCause, exactRemediation, ok := classifyMCPTransportOrAuthFailure(stderrSummary, lr.err); ok {
+				cause = exactCause
+				remediation = exactRemediation
+				if stderrSummary != "" {
+					detail = stderrSummary
+				}
+			}
 		}
-		add(doctorMCPStage{Name: "stdout_protocol_purity", Status: "fail", Cause: cause, Detail: detail, Remediation: "write logs only to stderr; stdout must contain newline-delimited JSON-RPC"})
+		add(doctorMCPStage{Name: "stdout_protocol_purity", Status: "fail", Cause: cause, Detail: detail, Remediation: remediation})
 		add(doctorMCPStage{Name: "exit_status", Status: "fail", Cause: "CHILD_EXIT", Detail: fmt.Sprint(waitErr), Remediation: "run the configured command directly and inspect stderr_summary"})
 		return rep
 	}
@@ -253,6 +313,39 @@ func sessionRegistryRecoveryStage() doctorMCPStage {
 func mcpStageFail(rep doctorMCPReport, name, cause string, err error, remediation string) doctorMCPReport {
 	rep.Stages = append(rep.Stages, doctorMCPStage{Name: name, Status: "fail", Cause: cause, Detail: err.Error(), Remediation: remediation})
 	return rep
+}
+
+func classifyMCPTransportOrAuthFailure(stderr string, streamErr error) (string, string, bool) {
+	combined := strings.ToLower(stderr)
+	if streamErr != nil {
+		combined += " " + strings.ToLower(streamErr.Error())
+	}
+	switch {
+	case strings.Contains(combined, "401") ||
+		strings.Contains(combined, "403") ||
+		strings.Contains(combined, "unauthorized") ||
+		strings.Contains(combined, "forbidden") ||
+		strings.Contains(combined, "invalid_api_key") ||
+		strings.Contains(combined, "invalid api key") ||
+		strings.Contains(combined, "authentication failed") ||
+		strings.Contains(combined, "auth failed") ||
+		strings.Contains(combined, "missing api key"):
+		return "AUTH_FAILED", "verify MCP credentials/API key environment and retry `fak mcp doctor`", true
+	case strings.Contains(combined, "econnrefused") ||
+		strings.Contains(combined, "connection refused"):
+		return "TRANSPORT_CONNECTION_REFUSED", "verify the upstream MCP transport/endpoint is listening and reachable", true
+	case strings.Contains(combined, "tls") ||
+		strings.Contains(combined, "x509") ||
+		strings.Contains(combined, "certificate"):
+		return "TRANSPORT_TLS_ERROR", "verify TLS certificates and trust chain for the MCP transport", true
+	case strings.Contains(combined, "no such host") ||
+		strings.Contains(combined, "network is unreachable") ||
+		strings.Contains(combined, "connection reset") ||
+		strings.Contains(combined, "broken pipe"):
+		return "TRANSPORT_ERROR", "inspect network/transport connectivity for the MCP server", true
+	default:
+		return "", "", false
+	}
 }
 
 func flagValue(args []string, name string) string {
