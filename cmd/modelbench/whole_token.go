@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/benchcli"
+	"github.com/anthony-chaudhary/fak/internal/compute"
 	"github.com/anthony-chaudhary/fak/internal/metalgemm"
 	"github.com/anthony-chaudhary/fak/internal/model"
 )
@@ -178,6 +179,24 @@ func wholeTokenDeviceIdentity(s *model.Session) string {
 		return name
 	}
 	return name + "/" + tier
+}
+
+// wholeTokenHostDeviceIdentity resolves the host block's neutral accelerator
+// identity through wholeTokenDeviceIdentity (#13051): an active compute.Backend
+// session stamps Name[/Tier], a Metal host without a selected backend stamps its
+// Metal device name, and an off-Metal host without a selected backend falls back
+// to compute.Default() through the same seam rather than forking device names.
+func wholeTokenHostDeviceIdentity(s *model.Session, metalDevice string) string {
+	if s != nil && s.Backend != nil {
+		return wholeTokenDeviceIdentity(s)
+	}
+	if metalDevice != "" {
+		return metalDevice
+	}
+	if def := compute.Default(); def != nil {
+		return wholeTokenDeviceIdentity(&model.Session{Backend: def})
+	}
+	return ""
 }
 
 // runWholeToken owns an isolated session through cleanup. An unchanged terminal
@@ -351,15 +370,19 @@ func runWholeTokenCLI(f *benchFlags, m *model.Model, started time.Time, newSessi
 		if source.Modified {
 			return errors.New("whole-token artifact witness requires an immutable committed build; dirty diff identity cannot bind untracked sources")
 		}
-		host, err := captureNativeHost()
-		if err != nil {
-			return err
-		}
 		prompt, err := parsePromptIDs(*wholeTokenPrompt)
 		if err != nil {
 			return err
 		}
-		report, runErr := runWholeToken(newSession(), prompt, *f.decodeSteps, *wholeTokenRoute, started, f.closeTransferredWeights)
+		session := newSession()
+		host, err := captureNativeHostForSession(session)
+		if err != nil {
+			if session != nil {
+				session.Close()
+			}
+			return err
+		}
+		report, runErr := runWholeToken(session, prompt, *f.decodeSteps, *wholeTokenRoute, started, f.closeTransferredWeights)
 		report.Artifact, report.Source, report.Binary, report.Host = artifact, source, binary, host
 		report.Controls = loadReportIdentity(f)
 		report.Controls["argv"] = append([]string(nil), os.Args[1:]...)

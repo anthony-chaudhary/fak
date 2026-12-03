@@ -731,3 +731,184 @@ func TestWholeTokenShapeGeneralization(t *testing.T) {
 		t.Fatal("-checkpoint was admitted alongside whole-token witness")
 	}
 }
+
+func TestWholeTokenHostIdentityDeviceNeutral(t *testing.T) {
+	// Live host: captureNativeHost succeeds on any OS/arch without requiring
+	// darwin/arm64+Metal and records GOOS, GOARCH, and a non-empty neutral device.
+	liveHost, err := captureNativeHost()
+	if err != nil {
+		t.Fatalf("captureNativeHost failed on %s/%s: %v", runtime.GOOS, runtime.GOARCH, err)
+	}
+	if liveHost.GOOS != runtime.GOOS || liveHost.GOARCH != runtime.GOARCH || liveHost.Device == "" {
+		t.Fatalf("live host identity incomplete: %+v", liveHost)
+	}
+
+	cfg := wholeTokenFixtureCfg()
+	m := model.NewSynthetic(cfg)
+	t.Cleanup(func() { _ = m.CloseWeights() })
+	be := &wholeTokenSequenceBackend{wholeTokenBackendFixture: wholeTokenBackendFixture{Backend: compute.Default(), m: m}}
+
+	// 1. Non-darwin fixture host: yields a well-formed identity with GOOS/GOARCH
+	// and a non-empty neutral device matching the #13051 report Device seam, never
+	// invoking macOS sysctl/system_profiler probes, and remaining pairing-compatible.
+	linuxProbe := nativeHostProbe{
+		goos:             "linux",
+		goarch:           "amd64",
+		metalDevice:      func() string { return "" },
+		metalMemoryTotal: func() (uint64, bool) { return 0, false },
+		commandOutput: func(name string, args ...string) (string, error) {
+			t.Fatalf("non-darwin host capture invoked macOS probe %s %v", name, args)
+			return "", nil
+		},
+	}
+	backendSession := m.NewBackendSession(be)
+	linuxHost, err := captureNativeHostWith(linuxProbe, backendSession)
+	if err != nil {
+		backendSession.Close()
+		t.Fatalf("non-darwin host capture failed: %v", err)
+	}
+	if linuxHost.GOOS != "linux" || linuxHost.GOARCH != "amd64" {
+		backendSession.Close()
+		t.Fatalf("non-darwin OS/arch = %s/%s, want linux/amd64", linuxHost.GOOS, linuxHost.GOARCH)
+	}
+	if linuxHost.Device != "linux-cpu-fixture/fixture" {
+		backendSession.Close()
+		t.Fatalf("non-darwin host device = %q, want %q", linuxHost.Device, "linux-cpu-fixture/fixture")
+	}
+	if linuxHost.MetalDevice != "" || linuxHost.CPU != "" || linuxHost.GPUCores != 0 || linuxHost.MemoryBytes != 0 || linuxHost.MetalWorkingSetBytes != 0 {
+		backendSession.Close()
+		t.Fatalf("non-darwin host unexpectedly populated macOS enrichment: %+v", linuxHost)
+	}
+
+	report, err := runWholeToken(backendSession, wholeTokenFixturePrompt(cfg.VocabSize), 2, "whole-token", time.Now(), nil)
+	if err != nil {
+		t.Fatalf("off-Metal whole-token run failed: %v", err)
+	}
+	report.Host = linuxHost
+	if report.Host.Device != report.Device {
+		t.Fatalf("host device %q does not match report device %q", report.Host.Device, report.Device)
+	}
+	encoded, err := json.Marshal(report)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	var decoded wholeTokenReport
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatalf("json.Unmarshal: %v", err)
+	}
+	if decoded.Host != linuxHost {
+		t.Fatalf("decoded host %+v != captured host %+v (pairing broken)", decoded.Host, linuxHost)
+	}
+
+	// Verify wholeTokenReport.Host is cryptographically bound into BindingSHA256
+	// and remains pairing-compatible on serialized readback.
+	const sequencePath = "metal/qwen35-gdn-preprojected-sequence-v1"
+	op := wholeTokenOperation{WholeSequenceOperation: model.WholeSequenceOperation{
+		Before:      model.WholeSequenceReceipt{Tokens: 32},
+		After:       model.WholeSequenceReceipt{Tokens: 1, Committed: true, CompletedWait: true, CommandBuffers: 1, TerminalWaits: 1, TerminalReadbacks: 1, Path: sequencePath, EvidenceState: model.WholeSequenceEvidenceExecuted},
+		CountsAfter: model.WholeSequenceHandoff{BlockAcceptedCalls: 1},
+		CacheBefore: 32,
+		CacheAfter:  33,
+	}}
+	bound := wholeTokenReport{
+		ExpectedRoute: "whole-token",
+		SequencePath:  sequencePath,
+		Device:        linuxHost.Device,
+		Host:          linuxHost,
+		Tokens:        []int{7},
+		Operations:    []wholeTokenOperation{op},
+	}
+	bound.BindingSHA256, err = wholeTokenBinding(bound)
+	if err != nil {
+		t.Fatalf("wholeTokenBinding: %v", err)
+	}
+	boundRaw, err := json.Marshal(bound)
+	if err != nil {
+		t.Fatalf("json.Marshal bound: %v", err)
+	}
+	var boundDecoded wholeTokenReport
+	if err := json.Unmarshal(boundRaw, &boundDecoded); err != nil {
+		t.Fatalf("json.Unmarshal bound: %v", err)
+	}
+	if err := validateWholeTokenReport(boundDecoded); err != nil {
+		t.Fatalf("validateWholeTokenReport rejected device-neutral host: %v", err)
+	}
+	if boundDecoded.Host != bound.Host {
+		t.Fatalf("bound host %+v != original %+v", boundDecoded.Host, bound.Host)
+	}
+	boundDecoded.Host.Device = "tampered-device"
+	if validateWholeTokenReport(boundDecoded) == nil {
+		t.Fatal("validateWholeTokenReport accepted tampered host device without recomputed binding")
+	}
+
+	// Default fallback without a session on non-darwin also records a non-empty neutral device.
+	defaultLinuxHost, err := captureNativeHostWith(linuxProbe, nil)
+	if err != nil {
+		t.Fatalf("non-darwin nil-session capture failed: %v", err)
+	}
+	if defaultLinuxHost.Device == "" || defaultLinuxHost.Device != wholeTokenDeviceIdentity(&model.Session{Backend: compute.Default()}) {
+		t.Fatalf("non-darwin default host device = %q, want default backend identity", defaultLinuxHost.Device)
+	}
+
+	// 2. Mac-shaped fixture: still records sysctl CPU/memory, system_profiler GPU cores,
+	// and Metal working-set enrichment alongside the neutral device field.
+	const wantMem = uint64(36) << 30
+	const wantWorkingSet = uint64(30150672384)
+	macProbe := nativeHostProbe{
+		goos:             "darwin",
+		goarch:           "arm64",
+		metalDevice:      func() string { return "Apple M3 Pro" },
+		metalMemoryTotal: func() (uint64, bool) { return wantWorkingSet, true },
+		commandOutput: func(name string, args ...string) (string, error) {
+			cmd := name + " " + strings.Join(args, " ")
+			switch cmd {
+			case "sysctl -n machdep.cpu.brand_string":
+				return "Apple M3 Pro", nil
+			case "sysctl -n hw.memsize":
+				return strconv.FormatUint(wantMem, 10), nil
+			case "system_profiler SPDisplaysDataType -json":
+				return `{"SPDisplaysDataType":[{"_name":"Apple M3 Pro","sppci_model":"Apple M3 Pro","sppci_cores":"18"}]}`, nil
+			default:
+				return "", errors.New("unexpected command: " + cmd)
+			}
+		},
+	}
+	macHost, err := captureNativeHostWith(macProbe, nil)
+	if err != nil {
+		t.Fatalf("mac-shaped host capture failed: %v", err)
+	}
+	wantMac := nativeHostIdentity{
+		GOOS:                 "darwin",
+		GOARCH:               "arm64",
+		Device:               "Apple M3 Pro",
+		CPU:                  "Apple M3 Pro",
+		MetalDevice:          "Apple M3 Pro",
+		GPUCores:             18,
+		MemoryBytes:          wantMem,
+		MetalWorkingSetBytes: wantWorkingSet,
+	}
+	if macHost != wantMac {
+		t.Fatalf("mac-shaped host = %+v, want %+v", macHost, wantMac)
+	}
+
+	// 3. Optional enrichment: unavailable sysctl/Metal on darwin degrades cleanly
+	// rather than failing host capture.
+	degradedMacProbe := nativeHostProbe{
+		goos:             "darwin",
+		goarch:           "arm64",
+		metalDevice:      func() string { return "" },
+		metalMemoryTotal: func() (uint64, bool) { return 0, false },
+		commandOutput: func(string, ...string) (string, error) {
+			return "", errors.New("sysctl unavailable")
+		},
+	}
+	s2 := m.NewBackendSession(be)
+	defer s2.Close()
+	degradedMacHost, err := captureNativeHostWith(degradedMacProbe, s2)
+	if err != nil {
+		t.Fatalf("degraded darwin host capture failed: %v", err)
+	}
+	if degradedMacHost.GOOS != "darwin" || degradedMacHost.GOARCH != "arm64" || degradedMacHost.Device != "linux-cpu-fixture/fixture" {
+		t.Fatalf("degraded darwin host = %+v", degradedMacHost)
+	}
+}

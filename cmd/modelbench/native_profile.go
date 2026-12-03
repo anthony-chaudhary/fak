@@ -216,6 +216,7 @@ type nativeArtifactIdentity struct {
 type nativeHostIdentity struct {
 	GOOS                 string `json:"goos"`
 	GOARCH               string `json:"goarch"`
+	Device               string `json:"device,omitempty"`
 	CPU                  string `json:"cpu"`
 	MetalDevice          string `json:"metal_device"`
 	GPUCores             int    `json:"gpu_cores"`
@@ -297,54 +298,94 @@ func exactMetalProfileEnvelope(graph nativeperf.Graph, artifact nativeFileIdenti
 }
 
 func commandOutput(name string, args ...string) (string, error) {
-	b, err := exec.Command(name, args...).Output()
+	cmd := exec.Command(name, args...)
+	windowgate.ConfigureBackgroundCommand(cmd)
+	b, err := cmd.Output()
 	if err != nil {
 		return "", err
 	}
 	return strings.TrimSpace(string(b)), nil
 }
 
+type nativeHostProbe struct {
+	goos             string
+	goarch           string
+	metalDevice      func() string
+	metalMemoryTotal func() (uint64, bool)
+	commandOutput    func(name string, args ...string) (string, error)
+}
+
+func defaultNativeHostProbe() nativeHostProbe {
+	return nativeHostProbe{
+		goos:             runtime.GOOS,
+		goarch:           runtime.GOARCH,
+		metalDevice:      metalgemm.DeviceName,
+		metalMemoryTotal: metalgemm.DeviceMemoryTotal,
+		commandOutput:    commandOutput,
+	}
+}
+
 func captureNativeHost() (nativeHostIdentity, error) {
-	host := nativeHostIdentity{GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, MetalDevice: metalgemm.DeviceName()}
-	if host.GOOS != "darwin" || host.GOARCH != "arm64" || host.MetalDevice == "" {
-		return nativeHostIdentity{}, fmt.Errorf("native Metal host unavailable: %s/%s device=%q", host.GOOS, host.GOARCH, host.MetalDevice)
+	return captureNativeHostWith(defaultNativeHostProbe(), nil)
+}
+
+func captureNativeHostForSession(s *model.Session) (nativeHostIdentity, error) {
+	return captureNativeHostWith(defaultNativeHostProbe(), s)
+}
+
+func captureNativeHostWith(probe nativeHostProbe, s *model.Session) (nativeHostIdentity, error) {
+	if probe.goos == "" || probe.goarch == "" {
+		return nativeHostIdentity{}, fmt.Errorf("native host OS/arch identity unavailable: %s/%s", probe.goos, probe.goarch)
 	}
-	var err error
-	if host.CPU, err = commandOutput("sysctl", "-n", "machdep.cpu.brand_string"); err != nil || host.CPU == "" {
-		return nativeHostIdentity{}, fmt.Errorf("CPU identity: %w", err)
+	var metalDevice string
+	if probe.metalDevice != nil {
+		metalDevice = probe.metalDevice()
 	}
-	memory, err := commandOutput("sysctl", "-n", "hw.memsize")
-	if err != nil {
-		return nativeHostIdentity{}, fmt.Errorf("host memory: %w", err)
+	device := wholeTokenHostDeviceIdentity(s, metalDevice)
+	if device == "" {
+		return nativeHostIdentity{}, fmt.Errorf("native host accelerator identity unavailable: %s/%s", probe.goos, probe.goarch)
 	}
-	if host.MemoryBytes, err = strconv.ParseUint(memory, 10, 64); err != nil || host.MemoryBytes == 0 {
-		return nativeHostIdentity{}, fmt.Errorf("host memory value %q: %w", memory, err)
+	host := nativeHostIdentity{
+		GOOS:        probe.goos,
+		GOARCH:      probe.goarch,
+		Device:      device,
+		MetalDevice: metalDevice,
 	}
-	var displays struct {
-		GPUs []struct {
-			Name  string `json:"_name"`
-			Model string `json:"sppci_model"`
-			Cores string `json:"sppci_cores"`
-		} `json:"SPDisplaysDataType"`
-	}
-	displayJSON, err := exec.Command("system_profiler", "SPDisplaysDataType", "-json").Output()
-	if err != nil {
-		return nativeHostIdentity{}, fmt.Errorf("GPU identity unavailable: %w", err)
-	}
-	if err := json.Unmarshal(displayJSON, &displays); err != nil {
-		return nativeHostIdentity{}, fmt.Errorf("GPU identity decode: %w", err)
-	}
-	for _, gpu := range displays.GPUs {
-		if gpu.Name == host.MetalDevice || gpu.Model == host.MetalDevice {
-			host.GPUCores, err = strconv.Atoi(gpu.Cores)
-			break
+	if probe.goos == "darwin" && probe.commandOutput != nil {
+		if cpu, err := probe.commandOutput("sysctl", "-n", "machdep.cpu.brand_string"); err == nil && cpu != "" {
+			host.CPU = cpu
+		}
+		if memory, err := probe.commandOutput("sysctl", "-n", "hw.memsize"); err == nil {
+			if memBytes, err := strconv.ParseUint(memory, 10, 64); err == nil && memBytes > 0 {
+				host.MemoryBytes = memBytes
+			}
+		}
+		if host.MetalDevice != "" {
+			if displayJSON, err := probe.commandOutput("system_profiler", "SPDisplaysDataType", "-json"); err == nil && displayJSON != "" {
+				var displays struct {
+					GPUs []struct {
+						Name  string `json:"_name"`
+						Model string `json:"sppci_model"`
+						Cores string `json:"sppci_cores"`
+					} `json:"SPDisplaysDataType"`
+				}
+				if json.Unmarshal([]byte(displayJSON), &displays) == nil {
+					for _, gpu := range displays.GPUs {
+						if gpu.Name == host.MetalDevice || gpu.Model == host.MetalDevice {
+							if cores, err := strconv.Atoi(gpu.Cores); err == nil && cores > 0 {
+								host.GPUCores = cores
+							}
+							break
+						}
+					}
+				}
+			}
 		}
 	}
-	if err != nil || host.GPUCores <= 0 {
-		return nativeHostIdentity{}, fmt.Errorf("GPU core identity unavailable for %q", host.MetalDevice)
-	}
-	if host.MetalWorkingSetBytes, _ = metalgemm.DeviceMemoryTotal(); host.MetalWorkingSetBytes == 0 {
-		return nativeHostIdentity{}, fmt.Errorf("Metal working-set capacity unavailable")
+	if host.MetalDevice != "" && probe.metalMemoryTotal != nil {
+		if workingSet, ok := probe.metalMemoryTotal(); ok && workingSet > 0 {
+			host.MetalWorkingSetBytes = workingSet
+		}
 	}
 	return host, nil
 }
