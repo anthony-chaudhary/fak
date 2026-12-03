@@ -26,7 +26,7 @@ import (
 // replay promise is exercised rather than asserted.
 func cmdQuality(argv []string) {
 	if len(argv) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: fak quality <run|explain|replay|probe> [flags]")
+		fmt.Fprintln(os.Stderr, "usage: fak quality <run|explain|replay|probe|cascade> [flags]")
 		os.Exit(2)
 	}
 	switch argv[0] {
@@ -38,8 +38,10 @@ func cmdQuality(argv []string) {
 		os.Exit(runQualityReplay(os.Stdout, os.Stderr, os.Stdin, argv[1:]))
 	case "probe":
 		os.Exit(runQualityProbe(os.Stdout, os.Stderr, argv[1:]))
+	case "cascade":
+		os.Exit(runQualityCascade(os.Stdout, os.Stderr, argv[1:]))
 	default:
-		fmt.Fprintf(os.Stderr, "fak quality: unknown subcommand %q (want run|explain|replay|probe)\n", argv[0])
+		fmt.Fprintf(os.Stderr, "fak quality: unknown subcommand %q (want run|explain|replay|probe|cascade)\n", argv[0])
 		os.Exit(2)
 	}
 }
@@ -258,6 +260,67 @@ func runQualityProbe(stdout, stderr io.Writer, argv []string) int {
 	}
 	if report.HasInfrastructureError() {
 		return 2
+	}
+	return 0
+}
+
+// runQualityCascade executes the multi-rung early-exit verification cascade and
+// emits the CascadeReport + EfficiencyReceipt. Exits 0 on pass, 1 on quality
+// fail/inconclusive, and 2 on usage/infrastructure error.
+func runQualityCascade(stdout, stderr io.Writer, argv []string) int {
+	fs := flag.NewFlagSet("fak quality cascade", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	inject := fs.String("inject", "", "demo defect to inject: decode|stop|report (default: none/clean)")
+	cacheWarm := fs.Bool("cache-warm", false, "pre-warm the content-addressed reference trace cache")
+	asJSON := fs.Bool("json", false, "emit the machine-readable CascadeReport JSON to stdout")
+	if !parseFlags(fs, argv) {
+		return 2
+	}
+	switch *inject {
+	case "", "decode", "stop", "report":
+	default:
+		fmt.Fprintf(stderr, "fak quality cascade: unknown --inject %q (want decode|stop|report)\n", *inject)
+		return 2
+	}
+
+	cache := quality.NewTraceCache()
+	if *cacheWarm {
+		rungs, err := quality.DemoCascadeRungs()
+		if err != nil {
+			fmt.Fprintf(stderr, "fak quality cascade: %v\n", err)
+			return 2
+		}
+		ref := quality.ReferenceRunner{}
+		for _, rung := range rungs {
+			for _, c := range rung.Cases {
+				tr, err := ref.Run(c)
+				if err != nil {
+					fmt.Fprintf(stderr, "fak quality cascade: warm cache: %v\n", err)
+					return 2
+				}
+				cache.Put(quality.TraceCacheKey(c, ref.Name()), tr)
+			}
+		}
+	}
+
+	report, err := quality.DemoCascadeWithCache(*inject, cache)
+	if err != nil {
+		fmt.Fprintf(stderr, "fak quality cascade: %v\n", err)
+		return 2
+	}
+
+	if *asJSON {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(report); err != nil {
+			fmt.Fprintf(stderr, "fak quality cascade: encode report: %v\n", err)
+			return 2
+		}
+	} else {
+		fmt.Fprint(stdout, quality.ExplainCascade(report))
+	}
+	if !report.Pass || report.Inconclusive {
+		return 1
 	}
 	return 0
 }
