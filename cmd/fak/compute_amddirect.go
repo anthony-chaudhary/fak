@@ -98,22 +98,27 @@ type AMDDirectBenchOutput struct {
 	NVMeMicrobenchmark map[string]any       `json:"nvme_microbenchmark,omitempty"`
 }
 
+func printComputeUsage(w io.Writer) {
+	fmt.Fprintln(w, "usage: fak compute <subcommand> [flags]")
+	fmt.Fprintln(w, "available subcommands:")
+	fmt.Fprintln(w, "  amd-gpudirect    AMD GPU Direct status, topology audit, and P2P bandwidth benchmark CLI")
+	fmt.Fprintln(w, "  micro-oracle     Run differential micro-oracle against a RosettaSpec manifest")
+}
+
 // runCompute handles subcommand routing for 'fak compute <subcommand>'.
 func runCompute(stdout, stderr io.Writer, args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: fak compute <subcommand> [flags]")
-		fmt.Fprintln(stderr, "available subcommands:")
-		fmt.Fprintln(stderr, "  amd-gpudirect    AMD GPU Direct status, topology audit, and P2P bandwidth benchmark CLI")
+		printComputeUsage(stderr)
 		return 2
 	}
 
 	switch args[0] {
 	case "amd-gpudirect", "amd_gpudirect", "amddirect":
 		return runComputeAMDDirect(stdout, stderr, args[1:])
+	case "micro-oracle", "micro_oracle":
+		return runComputeMicroOracle(stdout, stderr, args[1:])
 	case "-h", "--help", "help":
-		fmt.Fprintln(stdout, "usage: fak compute <subcommand> [flags]")
-		fmt.Fprintln(stdout, "available subcommands:")
-		fmt.Fprintln(stdout, "  amd-gpudirect    AMD GPU Direct status, topology audit, and P2P bandwidth benchmark CLI")
+		printComputeUsage(stdout)
 		return 0
 	default:
 		fmt.Fprintf(stderr, "fak compute: unknown subcommand %q\n", args[0])
