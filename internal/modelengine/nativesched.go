@@ -1851,3 +1851,264 @@ func nativePrefixCacheKey(adapterGen uint64, prompt []int) nativePrefixKey {
 	}
 	return nativePrefixKey{AdapterGen: adapterGen, Prompt: b.String()}
 }
+
+// DPPhase represents the collective execution phase agreed upon across all
+// data-parallel ranks so no rank's local queue choice desynchronizes the group.
+type DPPhase uint8
+
+const (
+	DPPhaseIdle DPPhase = iota
+	DPPhasePrefill
+	DPPhaseDecode
+)
+
+func (p DPPhase) String() string {
+	switch p {
+	case DPPhasePrefill:
+		return "prefill"
+	case DPPhaseDecode:
+		return "decode"
+	default:
+		return "idle"
+	}
+}
+
+// DPRankVote is one data-parallel rank's local queue state submitted to the
+// collective phase vote.
+type DPRankVote struct {
+	Rank              int
+	HasWaitingPrefill bool
+	HasRunningDecode  bool
+	WaitingTokens     int
+	RunningTokens     int
+}
+
+// VoteDPPhase selects a single coherent phase across all DP ranks: if any rank
+// has waiting prefill work, the collective steps prefill together; otherwise if
+// any rank has running decode work, the collective steps decode; otherwise idle.
+func VoteDPPhase(votes []DPRankVote) DPPhase {
+	hasDecode := false
+	for _, v := range votes {
+		if v.HasWaitingPrefill {
+			return DPPhasePrefill
+		}
+		if v.HasRunningDecode {
+			hasDecode = true
+		}
+	}
+	if hasDecode {
+		return DPPhaseDecode
+	}
+	return DPPhaseIdle
+}
+
+// ErrDPImpossibleAllocation is returned when a request's block or state slot
+// requirement exceeds the rank's total capacity and can never fit.
+var ErrDPImpossibleAllocation = errors.New("modelengine: request exceeds total block or state capacity")
+
+// ImageSpan marks a half-open token range [Start, End) belonging to one
+// multimodal image input that must never be split across prefill chunks.
+type ImageSpan struct {
+	Start int
+	End   int
+}
+
+// DPAdmissionRequest describes a prompt admission candidate together with both
+// block and per-sequence state slot capacity so admission is decided atomically.
+type DPAdmissionRequest struct {
+	RequestID           string
+	PromptTokens        int
+	PrefetchedTokens    int
+	PartiallyPrefetched bool
+	TokenBudget         int
+	MaxChunkTokens      int
+	ImageSpans          []ImageSpan
+	NeededBlocks        int
+	FreeBlocks          int
+	MaxBlocks           int
+	NeededStateSlots    int
+	FreeStateSlots      int
+	MaxStateSlots       int
+}
+
+// DPAdmissionDecision records the atomic block+state admission verdict and the
+// image-span-aligned token chunk to schedule.
+type DPAdmissionDecision struct {
+	Admitted         bool
+	Defer            bool
+	ChunkStart       int
+	ChunkEnd         int
+	AdmitTokens      int
+	ReservedBlocks   int
+	ReservedStates   int
+	AdjustedForImage bool
+	HeadPriority     bool
+}
+
+// PlanCoherentPromptAdmission checks block and state capacity as one atomic
+// admission decision, rejects impossible allocations, adjusts chunk boundaries
+// so no ImageSpan is split, and marks partially prefetched requests for head
+// continuation priority.
+func PlanCoherentPromptAdmission(req DPAdmissionRequest) (DPAdmissionDecision, error) {
+	if req.PromptTokens < 0 || req.PrefetchedTokens < 0 || req.PrefetchedTokens > req.PromptTokens {
+		return DPAdmissionDecision{}, fmt.Errorf("modelengine: invalid prompt/prefetched bounds (%d/%d)", req.PrefetchedTokens, req.PromptTokens)
+	}
+	if req.NeededBlocks > req.MaxBlocks || req.NeededStateSlots > req.MaxStateSlots {
+		return DPAdmissionDecision{}, ErrDPImpossibleAllocation
+	}
+	if req.NeededBlocks > req.FreeBlocks || req.NeededStateSlots > req.FreeStateSlots {
+		return DPAdmissionDecision{
+			Admitted:     false,
+			Defer:        true,
+			HeadPriority: req.PartiallyPrefetched,
+		}, nil
+	}
+
+	start := req.PrefetchedTokens
+	remaining := req.PromptTokens - start
+	if remaining == 0 {
+		return DPAdmissionDecision{
+			Admitted:       true,
+			ChunkStart:     start,
+			ChunkEnd:       start,
+			AdmitTokens:    0,
+			ReservedBlocks: req.NeededBlocks,
+			ReservedStates: req.NeededStateSlots,
+			HeadPriority:   req.PartiallyPrefetched,
+		}, nil
+	}
+
+	budget := req.TokenBudget
+	if budget <= 0 || budget > remaining {
+		budget = remaining
+	}
+	maxChunk := req.MaxChunkTokens
+	if maxChunk <= 0 {
+		maxChunk = remaining
+	}
+	if budget > maxChunk {
+		budget = maxChunk
+	}
+
+	end := start + budget
+	adjusted := false
+	for _, span := range req.ImageSpans {
+		if span.End <= span.Start {
+			continue
+		}
+		if span.Start < end && end < span.End {
+			if span.Start > start {
+				end = span.Start
+				adjusted = true
+			} else if span.End <= start+maxChunk {
+				end = span.End
+				adjusted = true
+			} else {
+				return DPAdmissionDecision{}, ErrDPImpossibleAllocation
+			}
+		}
+	}
+	if end <= start {
+		return DPAdmissionDecision{}, ErrDPImpossibleAllocation
+	}
+
+	return DPAdmissionDecision{
+		Admitted:         true,
+		ChunkStart:       start,
+		ChunkEnd:         end,
+		AdmitTokens:      end - start,
+		ReservedBlocks:   req.NeededBlocks,
+		ReservedStates:   req.NeededStateSlots,
+		AdjustedForImage: adjusted,
+		HeadPriority:     req.PartiallyPrefetched,
+	}, nil
+}
+
+// SortDPWaitingQueue orders waiting admission requests so partially prefetched
+// requests stay at the head for continuation while preserving relative order.
+func SortDPWaitingQueue(reqs []DPAdmissionRequest) []DPAdmissionRequest {
+	out := slices.Clone(reqs)
+	slices.SortStableFunc(out, func(a, b DPAdmissionRequest) int {
+		if a.PartiallyPrefetched == b.PartiallyPrefetched {
+			return 0
+		}
+		if a.PartiallyPrefetched {
+			return -1
+		}
+		return 1
+	})
+	return out
+}
+
+// ContextTier defines a prefill worker pool's context-length bucket and
+// remaining compute quota.
+type ContextTier struct {
+	Name         string
+	MaxTokens    int
+	ComputeQuota int64
+}
+
+// PrefillWorkerLoad describes one prefill worker's tier assignment and load.
+type PrefillWorkerLoad struct {
+	WorkerID      string
+	Tier          ContextTier
+	QueuedTokens  int64
+	ActivePrefill int
+}
+
+// SelectPrefillWorker picks the least-loaded prefill worker whose context-length
+// tier fits promptTokens and whose remaining compute quota covers the request.
+func SelectPrefillWorker(workers []PrefillWorkerLoad, promptTokens int, computeCost int64) (PrefillWorkerLoad, bool) {
+	var best PrefillWorkerLoad
+	found := false
+	for _, w := range workers {
+		if promptTokens > w.Tier.MaxTokens {
+			continue
+		}
+		if w.QueuedTokens+computeCost > w.Tier.ComputeQuota {
+			continue
+		}
+		if !found || w.Tier.MaxTokens < best.Tier.MaxTokens ||
+			(w.Tier.MaxTokens == best.Tier.MaxTokens && (w.QueuedTokens < best.QueuedTokens ||
+				(w.QueuedTokens == best.QueuedTokens && w.ActivePrefill < best.ActivePrefill))) {
+			best = w
+			found = true
+		}
+	}
+	return best, found
+}
+
+// DecodeWorkerLoad describes one decode worker's active request count and total
+// resident KV token length for joint P/D load balancing.
+type DecodeWorkerLoad struct {
+	WorkerID       string
+	ActiveRequests int
+	MaxRequests    int
+	TotalKVTokens  int64
+	MaxKVTokens    int64
+}
+
+// SelectDecodeWorker balances both active request count and total KV length,
+// selecting the worker with capacity that minimizes normalized combined load.
+func SelectDecodeWorker(workers []DecodeWorkerLoad, requestKVTokens int64) (DecodeWorkerLoad, bool) {
+	var best DecodeWorkerLoad
+	bestScore := 0.0
+	found := false
+	for _, w := range workers {
+		if w.MaxRequests <= 0 || w.MaxKVTokens <= 0 {
+			continue
+		}
+		if w.ActiveRequests+1 > w.MaxRequests || w.TotalKVTokens+requestKVTokens > w.MaxKVTokens {
+			continue
+		}
+		reqFrac := float64(w.ActiveRequests) / float64(w.MaxRequests)
+		kvFrac := float64(w.TotalKVTokens) / float64(w.MaxKVTokens)
+		score := reqFrac + kvFrac
+		if !found || score < bestScore {
+			best = w
+			bestScore = score
+			found = true
+		}
+	}
+	return best, found
+}
