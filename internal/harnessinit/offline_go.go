@@ -2,6 +2,7 @@ package harnessinit
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"go/build"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/windowgate"
 )
@@ -23,7 +25,52 @@ import (
 // offline. The runner instead pins GOTOOLCHAIN=local and picks a locally installed toolchain
 // that already satisfies the product's and the replaced fak module's go directives.
 
-const goToolchainModulePrefix = "toolchain@v0.0.1-"
+const (
+	goToolchainModulePrefix = "toolchain@v0.0.1-"
+	offlineGoEnvTimeout     = 10 * time.Second
+)
+
+var (
+	lookPathGo    = exec.LookPath
+	runtimeGOROOT = runtime.GOROOT
+)
+
+// offlineGoFacts carries the Go toolchain locations discovered before offlineGoEnv scrubs
+// GOROOT (#13605 / #13609). Former ambient os.Getenv("GOROOT") and os.Getenv("GOMODCACHE")
+// reads are replaced by bounded `<selected-go> env -json GOROOT GOMODCACHE` discovery and
+// passed explicitly into resolveOfflineGoWithFacts:
+//   - Effective source: selected Go executable (`PATH` go, or `runtime.GOROOT()` when PATH
+//     has no Go), queried offline with GOTOOLCHAIN=local and GOPROXY/GONOPROXY/GOSUMDB/GOWORK
+//     disabled before GOROOT is scrubbed.
+//   - Defaults: empty GOROOT falls back to the runtime GOROOT used to locate the probe binary;
+//     empty GOMODCACHE falls back to filepath.Join(GOPATH[0], "pkg", "mod") from go/build.
+//   - Validation: GOROOT candidates must have an existing go executable on disk, and the
+//     chosen binary's scrubbed GOVERSION must satisfy requiredGoVersion(productMod, repoMod).
+type offlineGoFacts struct {
+	GOROOT     string
+	GOMODCACHE string
+	PathGo     string
+	RuntimeGo  string
+}
+
+// offlineToolchainProbeEnv pins local toolchain and offline proxy settings without dropping
+// GOROOT so bounded `go env` discovery observes the selected toolchain's effective GOROOT
+// and GOMODCACHE before offlineGoEnv scrubs GOROOT for candidate execution.
+func offlineToolchainProbeEnv(environ []string) []string {
+	out := make([]string, 0, len(environ)+5)
+	for _, kv := range environ {
+		key, _, _ := strings.Cut(kv, "=")
+		switch strings.ToUpper(key) {
+		case "GOTOOLCHAIN", "GOPROXY", "GONOPROXY", "GOSUMDB", "GOWORK":
+			continue
+		}
+		if strings.HasPrefix(strings.ToUpper(key), "GOTOOLCHAIN_INTERNAL_") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, "GOPROXY=off", "GONOPROXY=none", "GOSUMDB=off", "GOWORK=off", "GOTOOLCHAIN=local")
+}
 
 // offlineGoEnv returns environ with the offline module settings forced and GOROOT removed so
 // the selected go binary derives its own root instead of inheriting a different toolchain's.
@@ -204,7 +251,9 @@ func fileExists(path string) bool {
 }
 
 func goEnvValue(ctx context.Context, bin, dir, key string) (string, error) {
-	cmd := exec.CommandContext(ctx, bin, "env", key)
+	probeCtx, cancel := context.WithTimeout(ctx, offlineGoEnvTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(probeCtx, bin, "env", key)
 	cmd.Dir = dir
 	cmd.Env = offlineGoEnv(os.Environ())
 	windowgate.ConfigureBackgroundCommand(cmd)
@@ -213,6 +262,77 @@ func goEnvValue(ctx context.Context, bin, dir, key string) (string, error) {
 		return "", err
 	}
 	return strings.TrimSpace(string(out)), nil
+}
+
+func queryGoToolchainEnv(ctx context.Context, bin, dir string, environ []string) (goroot, modcache string, err error) {
+	if bin == "" {
+		return "", "", nil
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, offlineGoEnvTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(probeCtx, bin, "env", "-json", "GOROOT", "GOMODCACHE")
+	cmd.Dir = dir
+	cmd.Env = offlineToolchainProbeEnv(environ)
+	windowgate.ConfigureBackgroundCommand(cmd)
+	out, err := cmd.Output()
+	if err != nil {
+		return "", "", err
+	}
+	var parsed struct {
+		GOROOT     string `json:"GOROOT"`
+		GOMODCACHE string `json:"GOMODCACHE"`
+	}
+	if err := json.Unmarshal(out, &parsed); err != nil {
+		return "", "", err
+	}
+	return strings.TrimSpace(parsed.GOROOT), strings.TrimSpace(parsed.GOMODCACHE), nil
+}
+
+func discoverOfflineGoFacts(ctx context.Context, dir string, environ []string) offlineGoFacts {
+	pathGo, _ := lookPathGo("go")
+	runtimeRoot := strings.TrimSpace(runtimeGOROOT())
+	runtimeGo := ""
+	if runtimeRoot != "" && fileExists(goExecutable(runtimeRoot)) {
+		runtimeGo = goExecutable(runtimeRoot)
+	}
+	selectedGo := pathGo
+	if selectedGo == "" {
+		selectedGo = runtimeGo
+	}
+	goroot, modcache, err := queryGoToolchainEnv(ctx, selectedGo, dir, environ)
+	if err != nil && selectedGo == pathGo && runtimeGo != "" {
+		selectedGo = runtimeGo
+		goroot, modcache, _ = queryGoToolchainEnv(ctx, selectedGo, dir, environ)
+	}
+	if goroot == "" && selectedGo == runtimeGo {
+		goroot = runtimeRoot
+	}
+	return offlineGoFacts{
+		GOROOT:     goroot,
+		GOMODCACHE: modcache,
+		PathGo:     pathGo,
+		RuntimeGo:  runtimeGo,
+	}
+}
+
+func appendUniqueGoCandidate(candidates []string, bin string) []string {
+	if bin == "" {
+		return candidates
+	}
+	candidateKey := func(path string) string {
+		key := filepath.Clean(path)
+		if resolved, err := filepath.EvalSymlinks(path); err == nil {
+			key = resolved
+		}
+		return key
+	}
+	want := candidateKey(bin)
+	for _, existing := range candidates {
+		if candidateKey(existing) == want {
+			return candidates
+		}
+	}
+	return append(candidates, bin)
 }
 
 func cachedToolchains(modcache string) []cachedToolchain {
@@ -231,6 +351,11 @@ func cachedToolchains(modcache string) []cachedToolchain {
 // resolveOfflineGo picks a local go binary whose version satisfies the product and repository
 // go directives, so the offline selfcheck never needs a toolchain download.
 func resolveOfflineGo(ctx context.Context, productDir, repoRoot string) (string, error) {
+	facts := discoverOfflineGoFacts(ctx, filepath.Dir(productDir), os.Environ())
+	return resolveOfflineGoWithFacts(ctx, productDir, repoRoot, facts)
+}
+
+func resolveOfflineGoWithFacts(ctx context.Context, productDir, repoRoot string, facts offlineGoFacts) (string, error) {
 	productMod, err := os.ReadFile(filepath.Join(productDir, "go.mod"))
 	if err != nil {
 		return "", err
@@ -243,21 +368,18 @@ func resolveOfflineGo(ctx context.Context, productDir, repoRoot string) (string,
 	probeDir := filepath.Dir(productDir)
 
 	gorootBin := ""
-	if root := os.Getenv("GOROOT"); root != "" && fileExists(goExecutable(root)) {
+	if root := strings.TrimSpace(facts.GOROOT); root != "" && fileExists(goExecutable(root)) {
 		gorootBin = goExecutable(root)
 	}
-	pathGo, _ := exec.LookPath("go")
-	modcache := os.Getenv("GOMODCACHE")
-	for _, bin := range []string{gorootBin, pathGo} {
-		if modcache == "" && bin != "" {
-			modcache, _ = goEnvValue(ctx, bin, probeDir, "GOMODCACHE")
-		}
-	}
+	modcache := strings.TrimSpace(facts.GOMODCACHE)
 	if gopath := filepath.SplitList(build.Default.GOPATH); modcache == "" && len(gopath) > 0 {
 		modcache = filepath.Join(gopath[0], "pkg", "mod")
 	}
 
-	candidates := offlineGoCandidates(gorootBin, pathGo, runtime.Version(), goModDirective(repoMod, "toolchain"), cachedToolchains(modcache))
+	candidates := offlineGoCandidates(gorootBin, facts.PathGo, runtime.Version(), goModDirective(repoMod, "toolchain"), cachedToolchains(modcache))
+	if facts.RuntimeGo != "" && fileExists(facts.RuntimeGo) {
+		candidates = appendUniqueGoCandidate(candidates, facts.RuntimeGo)
+	}
 	var tried []string
 	for _, bin := range candidates {
 		have, err := goEnvValue(ctx, bin, probeDir, "GOVERSION")
