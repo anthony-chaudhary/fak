@@ -582,15 +582,15 @@ func suggestVerbSpelling(tok string) string {
 }
 
 func usageUp(w io.Writer) {
-	fmt.Fprintln(w, `Usage: fak up [serve flags]
-
-Boot the all-in-one fak deployable runtime. This is a semantic product entry
-point over fak serve: every serve flag and behavior is preserved, including
-offline mock, --gguf, upstream/proxy placement, --policy, --require-key-env,
-metrics, and journal/session-state configuration.
-
-Readiness: GET /readyz (503 until startup plus the existing health gates pass).
-Agent sessions: POST /v1/fak/agent/sessions (NDJSON through session.end).
-
-Use fak serve --help for the complete shared flag reference.`)
+	fmt.Fprintln(w, "Usage: fak up [--mode <turnkey|all-in-one|serve>] [flags]")
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "Unified product entry point for local serving, all-in-one runtime supervision, and direct `fak serve` delegation.")
+	fmt.Fprintln(w, "When --mode is omitted, mode is inferred from unambiguous flags (default: turnkey); conflicting mode flags error.")
+	fmt.Fprintln(w, "")
+	printUpModes(w)
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "Readiness: GET /readyz (503 until startup plus the existing health gates pass).")
+	fmt.Fprintln(w, "Agent sessions: POST /v1/fak/agent/sessions (NDJSON through session.end).")
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "Use `fak up --help` for turnkey/all-in-one flags and `fak serve --help` for the complete serve flag reference.")
 }

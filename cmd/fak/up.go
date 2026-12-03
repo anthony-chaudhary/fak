@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,12 +37,80 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/tokenizer"
 )
 
+type upMode string
+
+const (
+	upModeTurnkey  upMode = "turnkey"
+	upModeAllInOne upMode = "all-in-one"
+	upModeServe    upMode = "serve"
+)
+
+type upModeSpec struct {
+	Mode        upMode
+	Summary     string
+	DefaultAddr string
+	Triggers    []string // flag names (without leading dashes) that imply this mode
+}
+
+// upModeTable is the single source of truth for `fak up` modes: resolveMode,
+// printUpHelp, and usageUp all derive from it.
+var upModeTable = []upModeSpec{
+	{
+		Mode:        upModeTurnkey,
+		Summary:     "Zero-config local model provisioner, OpenAI-compatible HTTP server, and interactive chat REPL",
+		DefaultAddr: "127.0.0.1:8080",
+		Triggers: []string{
+			"headless", "json", "memory-gib", "context", "kv-precision",
+			"gpu-idle-exit", "max-rss", "max-rss-sustain", "max-rss-headroom",
+			"max-rss-strict", "code-workspace",
+		},
+	},
+	{
+		Mode:        upModeAllInOne,
+		Summary:     "Deployable runtime supervisor booted from a product lock (--lock) or .fakpack bundle (--bundle)",
+		DefaultAddr: "127.0.0.1:4000",
+		Triggers:    []string{"lock", "bundle", "bundle-verify-key"},
+	},
+	{
+		Mode:        upModeServe,
+		Summary:     "Direct delegation to `fak serve` for explicit GGUF, upstream proxy, backend, or profile flags",
+		DefaultAddr: "127.0.0.1:8080",
+		Triggers: []string{
+			"session-registry", "session-state", "gguf", "base-url",
+			"metrics-snapshot", "require-key-env", "policy-check", "plan-json",
+			"profile", "serve", "config", "backend",
+		},
+	},
+}
+
+func parseUpMode(raw string) (upMode, bool) {
+	switch upMode(strings.ToLower(strings.TrimSpace(raw))) {
+	case upModeTurnkey:
+		return upModeTurnkey, true
+	case upModeAllInOne:
+		return upModeAllInOne, true
+	case upModeServe:
+		return upModeServe, true
+	default:
+		return "", false
+	}
+}
+
+func printUpModes(w io.Writer) {
+	fmt.Fprintln(w, "Modes (--mode <turnkey|all-in-one|serve>):")
+	for _, spec := range upModeTable {
+		fmt.Fprintf(w, "  %-12s %s (default: %s)\n", spec.Mode, spec.Summary, spec.DefaultAddr)
+	}
+}
+
 func printUpHelp(w io.Writer) {
-	fmt.Fprintln(w, "Usage: fak up [flags]")
+	fmt.Fprintln(w, "Usage: fak up [--mode <turnkey|all-in-one|serve>] [flags]")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Turnkey zero-configuration local model provisioner and interactive server.")
-	fmt.Fprintln(w, "Probes host memory, auto-selects optimal model tier and context, picks CUDA/Vulkan/Metal/CPU automatically,")
-	fmt.Fprintln(w, "launches local OpenAI-compatible server on :8080, and opens an interactive chat REPL.")
+	fmt.Fprintln(w, "Turnkey zero-configuration local model provisioner, all-in-one deployable runtime, and `fak serve` entry point.")
+	fmt.Fprintln(w, "In turnkey mode, probes host memory, auto-selects optimal model tier and context, picks CUDA/Vulkan/Metal/CPU automatically,")
+	fmt.Fprintln(w, "launches a local OpenAI-compatible server on :8080, and opens an interactive chat REPL.")
+	fmt.Fprintln(w, "")
+	printUpModes(w)
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Flags:")
 	// Flag names are rendered from the same registration the parser uses, so a
@@ -65,6 +135,7 @@ func printUpHelp(w io.Writer) {
 // while the set of names can never drift from the parser.
 func upHelpFlagLines() []string {
 	synopsis := map[string]string{
+		"mode":             "--mode <mode>               explicit execution mode: turnkey, all-in-one, or serve (default: inferred, else turnkey)",
 		"addr":             "--addr <addr>               address to bind HTTP server (default: 127.0.0.1:8080)",
 		"mock":             "--mock                      enable mock completion responses for testing/offline",
 		"headless":         "--headless                  run server in foreground without interactive REPL",
@@ -83,6 +154,7 @@ func upHelpFlagLines() []string {
 		"code-workspace":   "--code-workspace <dir>      workspace whose AGENTS.md seeds the startup agent KV-cache warm (default: FAK_UP_CODE_WORKSPACE, then the current directory)",
 	}
 	return []string{
+		"  " + synopsis["mode"],
 		"  " + synopsis["addr"],
 		"  " + synopsis["mock"],
 		"  " + synopsis["headless"],
@@ -102,35 +174,252 @@ func upHelpFlagLines() []string {
 	}
 }
 
-func isServeDelegation(argv []string) bool {
-	serveSpecificFlags := []string{
-		"--session-registry", "-session-registry",
-		"--session-state", "-session-state",
-		"--gguf", "-gguf",
-		"--base-url", "-base-url",
-		"--metrics-snapshot", "-metrics-snapshot",
-		"--require-key-env", "-require-key-env",
-		"--policy-check", "-policy-check",
-		"--plan-json", "-plan-json",
-		"--profile", "-profile",
-		"--serve", "-serve",
-		"--config", "-config",
-		"--backend", "-backend",
-	}
-	for _, arg := range argv {
-		for _, f := range serveSpecificFlags {
-			if arg == f || strings.HasPrefix(arg, f+"=") {
-				return true
-			}
-		}
-	}
-	return false
+// upBootPlan is the resolved dispatch plan produced by resolveMode and consumed
+// by launchUp.
+type upBootPlan struct {
+	Mode         upMode
+	ExplicitMode bool
+	Argv         []string
+	Triggers     []string
 }
 
-// cmdUp is the product entry point for the unified deployable runtime and turnkey provisioner.
-// When --lock or --bundle is supplied, it boots the all-in-one orchestrator.
-// When raw serve-specific flags are passed, it delegates directly to serve.
-// Otherwise, it runs the turnkey local model provisioner and interactive server.
+// upExitError carries a process exit code alongside a structured error so
+// runTurnkeyUp, runAllInOneUp, and resolveMode never call os.Exit mid-flow.
+type upExitError struct {
+	Code    int
+	Err     error
+	Printed bool
+}
+
+func (e *upExitError) Error() string {
+	if e == nil || e.Err == nil {
+		return ""
+	}
+	return e.Err.Error()
+}
+
+func (e *upExitError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
+func upExitCode(err error) int {
+	if err == nil {
+		return 0
+	}
+	var xe *upExitError
+	if errors.As(err, &xe) && xe.Code != 0 {
+		return xe.Code
+	}
+	return 1
+}
+
+// upModeConflictError is returned when argv mixes flags belonging to multiple
+// `fak up` modes or passes flags incompatible with an explicit --mode.
+type upModeConflictError struct {
+	ExplicitMode upMode
+	Matches      map[upMode][]string
+}
+
+func (e *upModeConflictError) Error() string {
+	modes := make([]string, 0, len(e.Matches))
+	for m := range e.Matches {
+		modes = append(modes, string(m))
+	}
+	sort.Strings(modes)
+	parts := make([]string, 0, len(modes))
+	for _, m := range modes {
+		flags := e.Matches[upMode(m)]
+		parts = append(parts, fmt.Sprintf("%s (%s)", m, strings.Join(flags, ", ")))
+	}
+	if e.ExplicitMode != "" {
+		return fmt.Sprintf("conflicting flags for --mode %s: incompatible %s", e.ExplicitMode, strings.Join(parts, "; "))
+	}
+	return fmt.Sprintf("conflicting mode flags: %s; pass --mode <turnkey|all-in-one|serve> or remove incompatible flags", strings.Join(parts, " vs "))
+}
+
+func upTriggerIndex() map[string]upMode {
+	idx := make(map[string]upMode, 32)
+	for _, spec := range upModeTable {
+		for _, f := range spec.Triggers {
+			idx[f] = spec.Mode
+		}
+	}
+	return idx
+}
+
+// resolveMode parses explicit --mode (if any) and classifies mode-specific
+// flags into one deterministic upBootPlan. Contradictory or mixed mode flags
+// fail closed with a typed *upModeConflictError (exit code 2).
+func resolveMode(argv []string) (upBootPlan, error) {
+	triggerMode := upTriggerIndex()
+	matches := make(map[upMode][]string)
+	seen := make(map[upMode]map[string]bool)
+	recordMatch := func(m upMode, flagName string) {
+		if seen[m] == nil {
+			seen[m] = make(map[string]bool)
+		}
+		if seen[m][flagName] {
+			return
+		}
+		seen[m][flagName] = true
+		matches[m] = append(matches[m], "--"+flagName)
+	}
+
+	var explicitMode upMode
+	hasExplicitMode := false
+	hasModelFlag := false
+	rest := make([]string, 0, len(argv))
+
+	for i := 0; i < len(argv); i++ {
+		arg := argv[i]
+		if arg == "--" {
+			rest = append(rest, argv[i:]...)
+			break
+		}
+		if !strings.HasPrefix(arg, "-") || arg == "-" {
+			rest = append(rest, arg)
+			continue
+		}
+		trimmed := strings.TrimPrefix(arg, "--")
+		if trimmed == arg {
+			trimmed = strings.TrimPrefix(arg, "-")
+		}
+		name, val, hasEq := strings.Cut(trimmed, "=")
+		if name == "mode" {
+			if !hasEq {
+				if i+1 >= len(argv) || strings.HasPrefix(argv[i+1], "-") {
+					return upBootPlan{}, &upExitError{
+						Code: 2,
+						Err:  errors.New("--mode requires a value (turnkey, all-in-one, or serve)"),
+					}
+				}
+				i++
+				val = argv[i]
+			}
+			parsed, ok := parseUpMode(val)
+			if !ok {
+				return upBootPlan{}, &upExitError{
+					Code: 2,
+					Err:  fmt.Errorf("invalid --mode %q (want turnkey, all-in-one, or serve)", val),
+				}
+			}
+			if hasExplicitMode && explicitMode != parsed {
+				return upBootPlan{}, &upExitError{
+					Code: 2,
+					Err:  fmt.Errorf("conflicting --mode values: %q and %q", explicitMode, parsed),
+				}
+			}
+			explicitMode = parsed
+			hasExplicitMode = true
+			continue
+		}
+
+		rest = append(rest, arg)
+		if name == "model" {
+			hasModelFlag = true
+			continue
+		}
+		if m, ok := triggerMode[name]; ok {
+			recordMatch(m, name)
+		}
+	}
+
+	// `--model` means a turnkey tier override in turnkey mode and an advertised
+	// model ID in serve mode, and is unsupported in all-in-one mode. Without an
+	// explicit --mode, treat `--model` as a turnkey trigger so mixed invocations
+	// like `fak up --model 27B --backend vulkan` fail closed instead of silently
+	// rerouting to serve. With explicit `--mode serve`, `--model` is valid.
+	if hasModelFlag {
+		if !hasExplicitMode || explicitMode != upModeServe {
+			recordMatch(upModeTurnkey, "model")
+		}
+	}
+
+	if hasExplicitMode {
+		incompatible := make(map[upMode][]string)
+		for m, flags := range matches {
+			if m != explicitMode {
+				incompatible[m] = flags
+			}
+		}
+		if len(incompatible) > 0 {
+			return upBootPlan{}, &upExitError{
+				Code: 2,
+				Err:  &upModeConflictError{ExplicitMode: explicitMode, Matches: incompatible},
+			}
+		}
+		return upBootPlan{
+			Mode:         explicitMode,
+			ExplicitMode: true,
+			Argv:         rest,
+			Triggers:     matches[explicitMode],
+		}, nil
+	}
+
+	if len(matches) > 1 {
+		return upBootPlan{}, &upExitError{
+			Code: 2,
+			Err:  &upModeConflictError{Matches: matches},
+		}
+	}
+	for _, spec := range upModeTable {
+		if flags, ok := matches[spec.Mode]; ok {
+			return upBootPlan{
+				Mode:     spec.Mode,
+				Argv:     rest,
+				Triggers: flags,
+			}, nil
+		}
+	}
+	return upBootPlan{
+		Mode: upModeTurnkey,
+		Argv: rest,
+	}, nil
+}
+
+func isServeDelegation(argv []string) bool {
+	plan, err := resolveMode(argv)
+	return err == nil && plan.Mode == upModeServe
+}
+
+type upExecIO struct {
+	In     io.Reader
+	Stdout io.Writer
+	Stderr io.Writer
+}
+
+type upExecutor func(ioCfg upExecIO, plan upBootPlan) error
+
+var defaultUpExecutors = map[upMode]upExecutor{
+	upModeTurnkey: func(ioCfg upExecIO, plan upBootPlan) error {
+		return runTurnkeyUp(ioCfg.In, ioCfg.Stdout, ioCfg.Stderr, plan.Argv)
+	},
+	upModeAllInOne: func(ioCfg upExecIO, plan upBootPlan) error {
+		return runAllInOneUp(ioCfg.Stdout, ioCfg.Stderr, plan.Argv)
+	},
+	upModeServe: func(_ upExecIO, plan upBootPlan) error {
+		cmdServe(plan.Argv)
+		return nil
+	},
+}
+
+func launchUp(ioCfg upExecIO, plan upBootPlan) error {
+	return launchUpWith(ioCfg, plan, defaultUpExecutors)
+}
+
+func launchUpWith(ioCfg upExecIO, plan upBootPlan, executors map[upMode]upExecutor) error {
+	execFn, ok := executors[plan.Mode]
+	if !ok || execFn == nil {
+		return &upExitError{Code: 2, Err: fmt.Errorf("unsupported up mode %q", plan.Mode)}
+	}
+	return execFn(ioCfg, plan)
+}
+
+// cmdUp is the product entry point for the unified deployable runtime,
+// turnkey local model provisioner, and `fak serve` delegation.
 func cmdUp(argv []string) {
 	if isUpServiceVerb(argv) {
 		cmdUpService(argv)
@@ -143,33 +432,23 @@ func cmdUp(argv []string) {
 		}
 	}
 
-	if isServeDelegation(argv) {
-		cmdServe(argv)
-		return
+	plan, err := resolveMode(argv)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "fak up: %v\n", err)
+		os.Exit(upExitCode(err))
 	}
-
-	hasLockOrBundle := false
-	for _, arg := range argv {
-		if arg == "--lock" || strings.HasPrefix(arg, "--lock=") ||
-			arg == "-lock" || strings.HasPrefix(arg, "-lock=") ||
-			arg == "--bundle" || strings.HasPrefix(arg, "--bundle=") ||
-			arg == "-bundle" || strings.HasPrefix(arg, "-bundle=") {
-			hasLockOrBundle = true
-			break
+	if err := launchUp(upExecIO{In: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr}, plan); err != nil {
+		var xe *upExitError
+		if !errors.As(err, &xe) || !xe.Printed {
+			fmt.Fprintf(os.Stderr, "fak up: %v\n", err)
 		}
+		os.Exit(upExitCode(err))
 	}
-
-	if hasLockOrBundle {
-		runAllInOneUp(argv)
-		return
-	}
-
-	runTurnkeyUp(os.Stdin, os.Stdout, os.Stderr, argv)
 }
 
-func runAllInOneUp(argv []string) {
+func runAllInOneUp(stdout, stderr io.Writer, argv []string) error {
 	fs := flag.NewFlagSet("up", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
+	fs.SetOutput(stderr)
 	lockPath := fs.String("lock", "", "path to harness product lock JSON (v2)")
 	bundlePath := fs.String("bundle", "", "path to .fakpack bundle")
 	bundleVerifyKey := fs.String("bundle-verify-key", "", "optional verification key for bundle")
@@ -180,7 +459,7 @@ func runAllInOneUp(argv []string) {
 	mock := fs.Bool("mock", false, "enable mock engine and test components")
 
 	if err := fs.Parse(argv); err != nil {
-		os.Exit(2)
+		return &upExitError{Code: 2, Err: err, Printed: true}
 	}
 
 	explicit := explicitFlagNames(fs)
@@ -202,56 +481,63 @@ func runAllInOneUp(argv []string) {
 
 	sup, err := allinone.NewSupervisor(cfg)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "fak up: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "fak up: %v\n", err)
+		return &upExitError{Code: 1, Err: err, Printed: true}
 	}
 
 	if cfg.DryRun {
 		plan, err := sup.DryRunTopology()
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "fak up dry-run failed: %v\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "fak up dry-run failed: %v\n", err)
+			return &upExitError{Code: 1, Err: fmt.Errorf("dry-run failed: %w", err), Printed: true}
 		}
 		raw, err := json.MarshalIndent(plan, "", "  ")
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "fak up json marshal: %v\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "fak up json marshal: %v\n", err)
+			return &upExitError{Code: 1, Err: fmt.Errorf("json marshal: %w", err), Printed: true}
 		}
-		fmt.Println(string(raw))
-		return
+		fmt.Fprintln(stdout, string(raw))
+		return nil
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	if err := sup.Start(ctx); err != nil {
-		fmt.Fprintf(os.Stderr, "fak up start failed: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "fak up start failed: %v\n", err)
+		return &upExitError{Code: 1, Err: fmt.Errorf("start failed: %w", err), Printed: true}
 	}
 	ver := appversion.Current()
 	if id := guardShortBuildID(); id != "" {
 		ver += " (" + id + ")"
 	}
+	isTTY := false
+	if f, ok := stdout.(*os.File); ok {
+		isTTY = guardFdIsTerminal(int(f.Fd()))
+	}
 	readyBadge := "[READY]"
-	if guardFdIsTerminal(int(os.Stdout.Fd())) && os.Getenv("NO_COLOR") == "" {
+	if isTTY && os.Getenv("NO_COLOR") == "" {
 		readyBadge = tuiSGRGreenBold + "[READY]" + tuiSGRReset
 	}
 	supAddr := sup.Addr()
 	if !strings.HasPrefix(supAddr, "http://") && !strings.HasPrefix(supAddr, "https://") {
 		supAddr = "http://" + supAddr
 	}
-	fmt.Printf("\n%s fak up %s running on %s\n", readyBadge, ver, supAddr)
+	fmt.Fprintf(stdout, "\n%s fak up %s running on %s\n", readyBadge, ver, supAddr)
 	if sup.ServesChatCompletions() {
-		fmt.Printf("  • OpenAI-compatible endpoint: %s/v1/chat/completions\n", supAddr)
+		fmt.Fprintf(stdout, "  • OpenAI-compatible endpoint: %s/v1/chat/completions\n", supAddr)
 	}
-	fmt.Printf("  • Agent sessions endpoint:    %s/v1/fak/agent/sessions\n", supAddr)
-	fmt.Printf("  • Health check endpoint:      %s/healthz\n\n", supAddr)
-	_ = os.Stdout.Sync()
+	fmt.Fprintf(stdout, "  • Agent sessions endpoint:    %s/v1/fak/agent/sessions\n", supAddr)
+	fmt.Fprintf(stdout, "  • Health check endpoint:      %s/healthz\n\n", supAddr)
+	if f, ok := stdout.(*os.File); ok {
+		_ = f.Sync()
+	}
 
 	<-ctx.Done()
 	shutdownTimeout, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = sup.Shutdown(shutdownTimeout)
+	return nil
 }
 
 func turnkeyPlanIsNonTierOverride(plan macfit.TurnkeyProfile) bool {
@@ -293,6 +579,7 @@ func configureUpTurnkey(memoryBytes uint64, opts macfit.TurnkeyOptions, modelOve
 // upFlagSet is the single source of truth for `fak up` flags: the parser and
 // printUpHelp both derive from it, so a new flag cannot become undiscoverable.
 type upFlagSet struct {
+	mode            *string
 	addr            *string
 	mock            *bool
 	headless        *bool
@@ -314,6 +601,7 @@ type upFlagSet struct {
 // registerUpFlags registers every `fak up` flag on fs and returns bound pointers.
 func registerUpFlags(fs *flag.FlagSet) upFlagSet {
 	return upFlagSet{
+		mode:            fs.String("mode", "", "explicit execution mode: turnkey, all-in-one, or serve (default: inferred, else turnkey)"),
 		addr:            fs.String("addr", "127.0.0.1:8080", "address to bind HTTP server"),
 		mock:            fs.Bool("mock", false, "enable mock completion responses for testing/offline"),
 		headless:        fs.Bool("headless", false, "run server only without interactive REPL"),
@@ -333,7 +621,7 @@ func registerUpFlags(fs *flag.FlagSet) upFlagSet {
 	}
 }
 
-func runTurnkeyUp(in io.Reader, stdout, stderr io.Writer, argv []string) {
+func runTurnkeyUp(in io.Reader, stdout, stderr io.Writer, argv []string) error {
 	fs := flag.NewFlagSet("up", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	upFlags := registerUpFlags(fs)
@@ -344,7 +632,7 @@ func runTurnkeyUp(in io.Reader, stdout, stderr io.Writer, argv []string) {
 	codeWorkspace := upFlags.codeWorkspace
 
 	if err := fs.Parse(argv); err != nil {
-		os.Exit(2)
+		return &upExitError{Code: 2, Err: err, Printed: true}
 	}
 
 	explicit := explicitFlagNames(fs)
@@ -361,15 +649,16 @@ func runTurnkeyUp(in io.Reader, stdout, stderr io.Writer, argv []string) {
 
 	topo := resolveTurnkeyTopologyAndMemory(*memoryGiB)
 	if topo.MemoryProbeErr != nil {
-		fmt.Fprintf(stderr, "fak up: cannot determine memory capacity; use --memory-gib: %v\n", topo.MemoryProbeErr)
-		os.Exit(1)
+		err := fmt.Errorf("cannot determine memory capacity; use --memory-gib: %w", topo.MemoryProbeErr)
+		fmt.Fprintf(stderr, "fak up: %v\n", err)
+		return &upExitError{Code: 1, Err: err, Printed: true}
 	}
 	memoryBytes := topo.EffectiveBytes
 
 	kvPrec, err := resolveUpKVPrecision(*kvPrecision)
 	if err != nil {
 		fmt.Fprintf(stderr, "fak up: %v\n", err)
-		os.Exit(1)
+		return &upExitError{Code: 1, Err: err, Printed: true}
 	}
 
 	turnkeyOpts := macfit.TurnkeyOptions{KVPrecision: kvPrec, ContextTokens: *contextOverride}
@@ -380,14 +669,15 @@ func runTurnkeyUp(in io.Reader, stdout, stderr io.Writer, argv []string) {
 	}
 	plan, err := configureUpTurnkey(memoryBytes, turnkeyOpts, *modelOverride)
 	if err != nil {
-		fmt.Fprintf(stderr, "fak up: planning failed: %v\n", err)
-		os.Exit(1)
+		err = fmt.Errorf("planning failed: %w", err)
+		fmt.Fprintf(stderr, "fak up: %v\n", err)
+		return &upExitError{Code: 1, Err: err, Printed: true}
 	}
 
 	maxRSSOpts, err := resolveUpMaxRSSOptions(upFlags, explicit, os.Getenv)
 	if err != nil {
 		fmt.Fprintf(stderr, "fak up: %v\n", err)
-		os.Exit(2)
+		return &upExitError{Code: 2, Err: err, Printed: true}
 	}
 	// The startup agent KV-cache warm resolves its workspace like the memory
 	// guard above: an explicit --code-workspace wins, otherwise FAK_UP_CODE_WORKSPACE,
@@ -410,14 +700,14 @@ func runTurnkeyUp(in io.Reader, stdout, stderr io.Writer, argv []string) {
 		resolvedURI, _ := modelreg.Resolve(ref)
 		if err := validateTurnkeyArtifact(plan.Tier, describeTurnkeyArtifact(resolvedURI, explicit)); err != nil {
 			fmt.Fprintf(stderr, "fak up: %v\n", err)
-			os.Exit(1)
+			return &upExitError{Code: 1, Err: err, Printed: true}
 		}
 
 		if *asJSON {
 			enc := json.NewEncoder(stdout)
 			enc.SetIndent("", "  ")
 			_ = enc.Encode(plan)
-			return
+			return nil
 		}
 		fmt.Fprintln(stdout, "fak up — Turnkey Execution Plan")
 		fmt.Fprintf(stdout, "System Memory  : %.1f GiB\n", float64(plan.MemoryBytes)/float64(macfit.GiB))
@@ -442,7 +732,7 @@ func runTurnkeyUp(in io.Reader, stdout, stderr io.Writer, argv []string) {
 				topo.Mode, topo.DeviceCount, float64(topo.TotalVRAMBytes)/float64(macfit.GiB), float64(topo.FreeVRAMBytes)/float64(macfit.GiB))
 		}
 		printTurnkeyAccelerationSummary(stdout, buildTurnkeyAccelerationReport(topo, plan, kvPrec, *mock, nil))
-		return
+		return nil
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -453,7 +743,7 @@ func runTurnkeyUp(in io.Reader, stdout, stderr io.Writer, argv []string) {
 	server, err := startTurnkeyServerWithTopology(ctx, plan, topo, *addr, *mock)
 	if err != nil {
 		fmt.Fprintf(stderr, "fak up: %v\n", err)
-		os.Exit(1)
+		return &upExitError{Code: 1, Err: err, Printed: true}
 	}
 	plan = server.Plan()
 	defer func() {
@@ -472,7 +762,7 @@ func runTurnkeyUp(in io.Reader, stdout, stderr io.Writer, argv []string) {
 		shutdownTimeout, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = server.Shutdown(shutdownTimeout)
 		cancel()
-		os.Exit(upExitStructural)
+		return &upExitError{Code: upExitStructural, Err: err, Printed: true}
 	}
 	logMaxRSSResolution(stderr, maxRSSRes, maxRSSOpts.headroomPct)
 	maxRSSCeiling := maxRSSRes.Ceiling
@@ -496,20 +786,21 @@ func runTurnkeyUp(in io.Reader, stdout, stderr io.Writer, argv []string) {
 			// The bounded idle exit already ran the graceful shutdown and
 			// released the GPU lease; nothing further to unwind here.
 		}
-		exitIfMemGuardFired(server)
-		return
+		return memGuardExitError(server)
 	}
 
 	_ = runTurnkeyREPL(ctx, in, stdout, "http://"+server.Addr(), plan)
-	exitIfMemGuardFired(server)
+	return memGuardExitError(server)
 }
 
-// exitIfMemGuardFired turns a guard stop into a non-zero transient exit so a supervisor
-// sees a failure instead of a clean stop. The guard's stop already ran Shutdown.
-func exitIfMemGuardFired(server *turnkeyServer) {
+// memGuardExitError turns a guard stop into a non-zero transient exit error so
+// a supervisor sees a failure instead of a clean stop. The guard's stop already
+// ran Shutdown.
+func memGuardExitError(server *turnkeyServer) error {
 	if server.memGuardFired() {
-		os.Exit(upExitTransient)
+		return &upExitError{Code: upExitTransient, Err: errors.New("memory guard stopped server"), Printed: true}
 	}
+	return nil
 }
 
 func printTurnkeyReady(w io.Writer, ver, addr string, plan macfit.TurnkeyProfile) {
