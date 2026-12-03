@@ -429,7 +429,7 @@ func runOpsPi(stdout, stderr io.Writer, args []string) int {
 	receiptPath := fs.String("receipt", "", "execution metadata JSON file (required except dry-run)")
 	policy := fs.String("policy", "", "guard capability-floor policy file")
 	audit := fs.String("audit", "", "guard audit journal file")
-	guardModeFlag := fs.String("guard-mode", "enforce", "guard posture: enforce (audit-only/off are unsupported)")
+	guardModeFlag := fs.String("guard-mode", "", "guard posture: off (default, bounded direct child) or enforce (guarded child); other values refuse")
 	piBin := fs.String("pi-bin", "pi", "Pi executable; use the native .exe on Windows")
 	thinking := fs.String("thinking", "", "Pi thinking effort (omitted when unset)")
 	dryRun := fs.Bool("dry-run", false, "validate and print metadata without launching")
@@ -542,6 +542,7 @@ func runOpsPi(stdout, stderr io.Writer, args []string) int {
 	runID := "ops-" + hex.EncodeToString(nonce[:])
 
 	guardMode, guardPolicy := qualifyOpsRunGuardMode(*guardModeFlag)
+	guardPolicy = opsRunRefuseGuardOptionConflict(guardMode, guardPolicy, *policy, *audit)
 	configPolicy := guardPolicy
 	piArgv := opsPiChildArgv(resolvedPi, promptPath, *provider, *model, *thinking)
 	gatewayProbeURL := strings.TrimSpace(*baseURL)
@@ -555,6 +556,11 @@ func runOpsPi(stdout, stderr io.Writer, args []string) int {
 	}
 	argv := append(append([]string{}, guardArgv...), "--")
 	argv = append(argv, piArgv...)
+	if guardMode == opsRunGuardModeOff {
+		// Off: one bounded direct child; the extension that carries the route is
+		// attached later, after the launch qualifies.
+		argv = append([]string{}, piArgv...)
+	}
 
 	identity := newOpsRunLaunchIdentity(runID, opsPiHarness, resolvedWorkspace, *provider, *baseURL, *model, resolvedPi, "", *policy, guardMode, false, false)
 
@@ -566,7 +572,7 @@ func runOpsPi(stdout, stderr io.Writer, args []string) int {
 			"wire":            wire,
 			"model":           *model,
 			"workspace":       resolvedWorkspace,
-			"guarded":         true,
+			"guarded":         guardMode == opsRunGuardModeEnforce,
 			"guard_mode":      guardMode,
 			"prompt_delivery": "file",
 			"timeout":         timeout.String(),
@@ -636,6 +642,7 @@ func runOpsPi(stdout, stderr io.Writer, args []string) int {
 		return failOpsRunInferencePreflight(stderr, *receiptPath, receipt, preflight)
 	}
 	opsRunAddCapabilityEvidence(receipt.LaunchIdentity, configPolicy.Digest, preflight.ReceiptRef)
+	opsRunBindGuardMode(receipt.LaunchIdentity, guardMode)
 	// Persist the qualifying reference before launch: a receipt write failure
 	// cannot produce an unqualified Pi child process.
 	if err := writeOpsRunReceipt(*receiptPath, receipt); err != nil {
@@ -653,6 +660,20 @@ func runOpsPi(stdout, stderr io.Writer, args []string) int {
 			}
 			return 1
 		}
+	}
+	if guardMode == opsRunGuardModeOff {
+		extDir, mkErr := os.MkdirTemp("", "fak-ops-pi-direct-")
+		if mkErr != nil {
+			fmt.Fprintf(stderr, "ops run pi: create direct route: %v\n", mkErr)
+			return 1
+		}
+		defer os.RemoveAll(extDir)
+		extPath, extErr := writeOpsPiDirectExtension(extDir, *baseURL, *model, *apiKeyEnv)
+		if extErr != nil {
+			fmt.Fprintf(stderr, "ops run pi: create direct route: %v\n", extErr)
+			return 1
+		}
+		argv = appendPiExtensionArg(argv, extPath)
 	}
 	redactedStdout := newOpsRunSecretRedactor(stdout, selectedBearer)
 	redactedStderr := newOpsRunSecretRedactor(stderr, selectedBearer)
@@ -701,6 +722,43 @@ func runOpsPi(stdout, stderr io.Writer, args []string) int {
 		return 1
 	}
 	return code
+}
+
+// writeOpsPiDirectExtension writes the session-only Pi extension for an off
+// (direct) run: it registers the `fak` OpenAI-completions provider at the
+// explicit upstream, with the credential named by env var (resolved by Pi from
+// the isolated child environment) rather than written inline.
+func writeOpsPiDirectExtension(dir, baseURL, model, apiKeyEnv string) (string, error) {
+	raw, err := projectassets.GeneratePiConfig(projectassets.NormalizePiBaseURL(baseURL), model)
+	if err != nil {
+		return "", err
+	}
+	var cfg struct {
+		Providers map[string]map[string]any `json:"providers"`
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return "", fmt.Errorf("decode generated Pi provider: %w", err)
+	}
+	provider, ok := cfg.Providers[projectassets.DefaultPiProviderID]
+	if !ok {
+		return "", fmt.Errorf("generated Pi config omitted provider %q", projectassets.DefaultPiProviderID)
+	}
+	if name := strings.TrimSpace(apiKeyEnv); name != "" {
+		provider["apiKey"] = name
+	}
+	literal, err := guardPiTSLiteral(map[string]any(provider))
+	if err != nil {
+		return "", err
+	}
+	source := "// fak ops run: session-scoped direct Pi route (guard off).\n" +
+		"export default function (pi) {\n" +
+		"  pi.registerProvider(\"" + projectassets.DefaultPiProviderID + "\", " + literal + ");\n" +
+		"}\n"
+	path := filepath.Join(dir, "fak-ops-direct.ts")
+	if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
+		return "", err
+	}
+	return path, nil
 }
 
 // guardProbeBaseURLForPi derives the /v1 probe origin from the router base URL.

@@ -169,26 +169,63 @@ func opsRunBindSessionJournal(identity *opsRunLaunchIdentityReceipt, env []strin
 	}
 }
 
+const (
+	opsRunGuardModeOff     = "off"
+	opsRunGuardModeEnforce = "enforce"
+)
+
+// qualifyOpsRunGuardMode resolves the requested Guard posture for a third-party
+// Ops harness. The mode table is deterministic: absent resolves to off (a bounded
+// direct child, so a baseline arm exists), "enforce" reuses the guarded runner,
+// and every other value (audit-only, disabled, unknown) refuses before spawn.
+// There is no enforce-to-off fallback.
 func qualifyOpsRunGuardMode(raw string) (string, opsRunConfigPolicyReceipt) {
 	requested := strings.ToLower(strings.TrimSpace(raw))
 	if requested == "" {
-		requested = "enforce"
+		requested = opsRunGuardModeOff
 	}
 	receipt := opsRunConfigPolicyReceipt{
 		Source: "--guard-mode",
 		Digest: opsRunDigest(requested),
 		Status: "qualified",
 	}
-	if requested == "enforce" {
-		return requested, receipt
-	}
 	switch requested {
-	case "audit", "audit-only", "off", "disabled":
+	case opsRunGuardModeOff, opsRunGuardModeEnforce:
+		return requested, receipt
+	case "audit", "audit-only", "disabled":
 		receipt.Status, receipt.Reason = "refused", "unsupported_guard_mode"
 	default:
 		receipt.Status, receipt.Reason = "refused", "unknown_guard_mode"
 	}
 	return requested, receipt
+}
+
+// opsRunRefuseGuardOptionConflict turns a qualified policy into a refusal when
+// Guard-only inputs accompany a direct (off) run, so they are never silently
+// dropped.
+func opsRunRefuseGuardOptionConflict(mode string, policy opsRunConfigPolicyReceipt, guardOnly ...string) opsRunConfigPolicyReceipt {
+	if policy.Status != "qualified" || mode != opsRunGuardModeOff {
+		return policy
+	}
+	for _, v := range guardOnly {
+		if strings.TrimSpace(v) != "" {
+			policy.Status, policy.Reason = "refused", "guard_option_requires_enforce"
+			break
+		}
+	}
+	return policy
+}
+
+// opsRunBindGuardMode records the effective posture once the launch is
+// qualified and about to start exactly one child.
+func opsRunBindGuardMode(identity *opsRunLaunchIdentityReceipt, mode string) {
+	if identity == nil {
+		return
+	}
+	identity.GuardModeEffective = mode
+	if mode == opsRunGuardModeOff {
+		identity.GuardRequested, identity.GuardEffective, identity.InferenceGuard = "off", "off", "off"
+	}
 }
 
 func opsRunAddCapabilityEvidence(identity *opsRunLaunchIdentityReceipt, refs ...string) {
@@ -618,7 +655,7 @@ func runOpsRun(stdout, stderr io.Writer, args []string) int {
 	apiKeyEnv := fs.String("api-key-env", "", "environment variable holding the upstream key")
 	policy := fs.String("policy", "", "guard capability-floor policy file")
 	audit := fs.String("audit", "", "guard audit journal file")
-	guardModeFlag := fs.String("guard-mode", "enforce", "guard posture: enforce (audit-only/off are unsupported)")
+	guardModeFlag := fs.String("guard-mode", "", "guard posture: off (default, bounded direct child) or enforce (guarded child); other values refuse")
 	opencodeBin := fs.String("opencode-bin", "opencode", "OpenCode executable; use the native .exe on Windows")
 	auto := fs.Bool("auto", false, "ask OpenCode to approve permissions not explicitly denied")
 	pure := fs.Bool("pure", false, "disable OpenCode external plugins")
@@ -691,6 +728,7 @@ func runOpsRun(stdout, stderr io.Writer, args []string) int {
 	}
 	runID := "ops-" + hex.EncodeToString(nonce[:])
 	guardMode, guardPolicy := qualifyOpsRunGuardMode(*guardModeFlag)
+	guardPolicy = opsRunRefuseGuardOptionConflict(guardMode, guardPolicy, *policy, *audit)
 	if guardPolicy.Status != "qualified" {
 		fmt.Fprintf(stderr, "ops run: guard mode refused: %s\n", guardPolicy.Reason)
 		if *dryRun {
@@ -722,7 +760,12 @@ func runOpsRun(stdout, stderr io.Writer, args []string) int {
 	// global or project config into the route owned by this invocation.
 	providerID := "fak_ops_" + hex.EncodeToString(nonce[:])
 	modelID := providerID + "/" + *model
-	argv = append(argv, "--", *opencodeBin, "run", "--format", "json", "--model", modelID)
+	if guardMode == opsRunGuardModeEnforce {
+		argv = append(argv, "--", *opencodeBin, "run", "--format", "json", "--model", modelID)
+	} else {
+		// Off: one bounded direct child; no Guard wrapper and no retry through it.
+		argv = []string{*opencodeBin, "run", "--format", "json", "--model", modelID}
+	}
 	if *auto {
 		argv = append(argv, "--auto")
 	}
@@ -741,7 +784,23 @@ func runOpsRun(stdout, stderr io.Writer, args []string) int {
 		// adapter used above lost that metadata in the witnessed Gemini tool loop.
 		npm, childBase, childKey = "@ai-sdk/google", "{env:GOOGLE_GEMINI_BASE_URL}/v1beta", "fak-ops-guard"
 	}
-	providers[providerID] = map[string]any{"npm": npm, "options": map[string]string{"baseURL": childBase, "apiKey": childKey}, "models": map[string]any{*model: map[string]any{}}}
+	if guardMode == opsRunGuardModeOff {
+		// Direct child: the route is the explicit upstream, and the credential is
+		// resolved from the session-only child environment, never written inline.
+		childBase = strings.TrimRight(strings.TrimSpace(*baseURL), "/")
+		childKey = ""
+		if name := strings.TrimSpace(*apiKeyEnv); name != "" {
+			childKey = "{env:" + name + "}"
+		}
+		if *provider == "gemini" {
+			childBase += "/v1beta"
+		}
+	}
+	options := map[string]string{"baseURL": childBase}
+	if childKey != "" {
+		options["apiKey"] = childKey
+	}
+	providers[providerID] = map[string]any{"npm": npm, "options": options, "models": map[string]any{*model: map[string]any{}}}
 	config["provider"], config["model"] = providers, modelID
 	config["small_model"] = modelID
 	config["enabled_providers"] = []string{providerID}
@@ -785,6 +844,7 @@ func runOpsRun(stdout, stderr io.Writer, args []string) int {
 		return failOpsRunInferencePreflight(stderr, *receiptPath, receipt, preflight)
 	}
 	opsRunAddCapabilityEvidence(receipt.LaunchIdentity, configPolicy.Digest, preflight.ReceiptRef)
+	opsRunBindGuardMode(receipt.LaunchIdentity, guardMode)
 	// Persist the qualifying reference before launch. A receipt write failure
 	// cannot produce an unqualified child process.
 	if err := writeOpsRunReceipt(*receiptPath, receipt); err != nil {

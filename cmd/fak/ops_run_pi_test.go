@@ -142,7 +142,7 @@ func TestOpsRunPi(t *testing.T) {
 		dir := t.TempDir()
 		prompt := writeOpsPiPrompt(t, dir)
 		var stdout, stderr bytes.Buffer
-		if got := runOpsRun(&stdout, &stderr, []string{"--harness", "pi", "--dry-run", "--model", "fixture-model", "--prompt-file", prompt, "--base-url", "http://127.0.0.1:1"}); got != 0 {
+		if got := runOpsRun(&stdout, &stderr, []string{"--harness", "pi", "--dry-run", "--model", "fixture-model", "--prompt-file", prompt, "--base-url", "http://127.0.0.1:1", "--guard-mode", "enforce"}); got != 0 {
 			t.Fatalf("runOpsRun --harness pi --dry-run exit=%d stderr=%s", got, stderr.String())
 		}
 		var plan map[string]any

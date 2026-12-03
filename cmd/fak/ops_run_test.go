@@ -620,6 +620,7 @@ func TestOpsRunLaunchIdentity(t *testing.T) {
 			"--model", model,
 			"--base-url", gateway.URL + "/v1",
 			"--policy", policyPath,
+			"--guard-mode", "enforce",
 			"--opencode-bin", binaryPath,
 			"--pure",
 		})
@@ -767,7 +768,8 @@ func TestOpsRunGuardMode(t *testing.T) {
 		name  string
 		extra []string
 	}{
-		{name: "absent_defaults_to_enforce"},
+		{name: "absent_defaults_to_off"},
+		{name: "explicit_off", extra: []string{"--guard-mode", "off"}},
 		{name: "explicit_enforce", extra: []string{"--guard-mode", "enforce"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -775,13 +777,16 @@ func TestOpsRunGuardMode(t *testing.T) {
 			gateway := newOpsRunQualifiedGateway(t)
 			code, receipt, stderr := run(t, gateway.URL+"/v1", tc.extra...)
 			if code != 0 || launches.Load() != 1 {
-				t.Fatalf("enforce run code=%d launches=%d stderr=%s receipt=%v", code, launches.Load(), stderr, receipt)
+				t.Fatalf("run code=%d launches=%d stderr=%s receipt=%v", code, launches.Load(), stderr, receipt)
+			}
+			mode := "off"
+			if tc.name == "explicit_enforce" {
+				mode = "enforce"
 			}
 			identity := requireOpsRunLaunchIdentity(t, receipt)
 			for key, want := range map[string]any{
-				"guard_mode_requested":   "enforce",
-				"guard_mode_effective":   "unknown",
-				"inference_guard":        "unknown",
+				"guard_mode_requested":   mode,
+				"guard_mode_effective":   mode,
 				"repository_proof_hooks": "unknown",
 				"native_tool_mediation":  "unknown",
 				"os_isolation":           "unknown",
@@ -837,8 +842,8 @@ func TestOpsRunGuardMode(t *testing.T) {
 			t.Fatalf("missing route code=%d launches=%d receipt=%v", code, launches.Load(), receipt)
 		}
 		identity := requireOpsRunLaunchIdentity(t, receipt)
-		if identity["guard_mode_requested"] != "enforce" {
-			t.Fatalf("default guard mode=%v want enforce", identity["guard_mode_requested"])
+		if identity["guard_mode_requested"] != "off" {
+			t.Fatalf("default guard mode=%v want off", identity["guard_mode_requested"])
 		}
 		preflight, ok := receipt["inference_preflight"].(map[string]any)
 		if !ok || preflight["status"] != "refused" || preflight["reason"] != "missing_explicit_base_url" {
@@ -913,7 +918,7 @@ func TestOpsRunGuardedReceipt(t *testing.T) {
 			}
 			receipt := filepath.Join(dir, tc.name+".json")
 			var out, errs bytes.Buffer
-			got := runOpsRun(&out, &errs, []string{"--workspace", dir, "--prompt-file", prompt, "--receipt", receipt, "--model", "fixture", "--provider", wire, "--base-url", gateway.URL + "/v1", "--api-key-env", "FAK_OPS_TEST_KEY"})
+			got := runOpsRun(&out, &errs, []string{"--workspace", dir, "--prompt-file", prompt, "--receipt", receipt, "--model", "fixture", "--provider", wire, "--base-url", gateway.URL + "/v1", "--api-key-env", "FAK_OPS_TEST_KEY", "--guard-mode", "enforce"})
 			if got != tc.want {
 				t.Fatalf("exit=%d want=%d stderr=%s", got, tc.want, errs.String())
 			}
