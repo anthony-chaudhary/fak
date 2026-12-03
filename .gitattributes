@@ -57,6 +57,11 @@ internal/policy/testdata/redteam_floor_report.md text eol=lf
 # Armbench caveman inputs are SHA-256 addressed; keep LF line endings across all OS checkouts (#12010).
 docs/_witnesses/armbench-caveman-native/inputs/** text eol=lf
 
+# qwen38-27b ladder witness files are SHA-256 checksummed by
+# cmd/fak TestRunModelReadinessInventoryExactLadderScopedHoldReadback; pin LF
+# so core.autocrlf=true Windows checkouts materialize identical bytes (#14486).
+docs/_witnesses/issue-8623-qwen38-27b/** text eol=lf
+
 # DeepSeek pinned-config fixtures are SHA-256 addressed by
 # internal/model/{v41,v4_flash}_config_test.go, which hash raw checkout bytes.
 # Under core.autocrlf=true a Windows checkout rewrites them to CRLF and both
