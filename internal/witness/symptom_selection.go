@@ -29,22 +29,40 @@ type symptomSelection struct {
 // An explicit selector is only a disambiguation hint and still has to match a
 // top-level Test/Example in a changed candidate file.
 func discoverSymptomSelections(ctx context.Context, git Runner, repoDir, commit, parent string, tests, explicit []string) ([]symptomSelection, string) {
+	selections, _, detail := discoverSymptomSelectionsWithOwners(ctx, git, repoDir, commit, parent, tests, explicit)
+	return selections, detail
+}
+
+// discoverSymptomSelectionsWithOwners derives executable selections and maps each
+// selected (package, test) pair to the candidate _test.go files that declare it.
+func discoverSymptomSelectionsWithOwners(ctx context.Context, git Runner, repoDir, commit, parent string, tests, explicit []string) ([]symptomSelection, map[string]map[string][]string, string) {
 	if git == nil {
 		git = gitRunner
 	}
 	type packageTests map[string]string
 	candidateByPackage := map[string]packageTests{}
 	changedByPackage := map[string]map[string]bool{}
+	ownersByPackage := map[string]map[string]map[string]bool{}
 	changedPackages := map[string]bool{}
 	var explicitRegex []*regexp.Regexp
 	for _, selector := range explicit {
 		re, err := regexp.Compile(selector)
 		if err != nil {
-			return nil, "invalid symptom test selector"
+			return nil, nil, "invalid symptom test selector"
 		}
 		explicitRegex = append(explicitRegex, re)
 	}
 	explicitMatched := make([]bool, len(explicitRegex))
+
+	recordOwner := func(pkg, name, rel string) {
+		if ownersByPackage[pkg] == nil {
+			ownersByPackage[pkg] = map[string]map[string]bool{}
+		}
+		if ownersByPackage[pkg][name] == nil {
+			ownersByPackage[pkg][name] = map[string]bool{}
+		}
+		ownersByPackage[pkg][name][rel] = true
+	}
 
 	for _, rel := range tests {
 		rel = strings.ReplaceAll(strings.TrimSpace(rel), "\\", "/")
@@ -58,7 +76,7 @@ func discoverSymptomSelections(ctx context.Context, git Runner, repoDir, commit,
 		}
 		candidateFuncs, err := topLevelGoTests(testSource)
 		if err != nil {
-			return nil, "candidate changed test source did not parse"
+			return nil, nil, "candidate changed test source did not parse"
 		}
 		pkg := goTestPackage(rel)
 		if candidateByPackage[pkg] == nil {
@@ -72,7 +90,7 @@ func discoverSymptomSelections(ctx context.Context, git Runner, repoDir, commit,
 		if parentSource, parentCode, parentErr := git(ctx, repoDir, "show", parent+":"+rel); parentErr == nil && parentCode == 0 {
 			parentFuncs, err = topLevelGoTests(parentSource)
 			if err != nil {
-				return nil, "parent changed test source did not parse"
+				return nil, nil, "parent changed test source did not parse"
 			}
 		}
 		for name, fingerprint := range candidateFuncs {
@@ -88,6 +106,7 @@ func discoverSymptomSelections(ctx context.Context, git Runner, repoDir, commit,
 					changedByPackage[pkg] = map[string]bool{}
 				}
 				changedByPackage[pkg][name] = true
+				recordOwner(pkg, name, rel)
 			}
 		}
 	}
@@ -102,7 +121,7 @@ func discoverSymptomSelections(ctx context.Context, git Runner, repoDir, commit,
 		if paths == nil {
 			tree, code, err := git(ctx, repoDir, "ls-tree", "-r", "--name-only", commit)
 			if err != nil || code != 0 {
-				return nil, "could not inspect candidate tests for explicit selector"
+				return nil, nil, "could not inspect candidate tests for explicit selector"
 			}
 			paths = strings.Split(tree, "\n")
 		}
@@ -114,11 +133,11 @@ func discoverSymptomSelections(ctx context.Context, git Runner, repoDir, commit,
 			}
 			source, showCode, showErr := git(ctx, repoDir, "show", commit+":"+rel)
 			if showErr != nil || showCode != 0 {
-				return nil, "could not inspect candidate test for explicit selector"
+				return nil, nil, "could not inspect candidate test for explicit selector"
 			}
 			funcs, parseErr := topLevelGoTests(source)
 			if parseErr != nil {
-				return nil, "candidate package test source did not parse"
+				return nil, nil, "candidate package test source did not parse"
 			}
 			for name := range funcs {
 				for i, re := range explicitRegex {
@@ -130,6 +149,7 @@ func discoverSymptomSelections(ctx context.Context, git Runner, repoDir, commit,
 						changedByPackage[pkg] = map[string]bool{}
 					}
 					changedByPackage[pkg][name] = true
+					recordOwner(pkg, name, rel)
 				}
 			}
 		}
@@ -137,14 +157,14 @@ func discoverSymptomSelections(ctx context.Context, git Runner, repoDir, commit,
 
 	for _, matched := range explicitMatched {
 		if !matched {
-			return nil, "explicit symptom selector matched no changed top-level Test/Example"
+			return nil, nil, "explicit symptom selector matched no changed top-level Test/Example"
 		}
 	}
 	if len(changedByPackage) == 0 {
 		if len(candidateByPackage) == 0 {
-			return nil, "changed Go tests contain no top-level Test/Example"
+			return nil, nil, "changed Go tests contain no top-level Test/Example"
 		}
-		return nil, "automatic symptom selection ambiguous: no added or modified top-level Test/Example"
+		return nil, nil, "automatic symptom selection ambiguous: no added or modified top-level Test/Example"
 	}
 
 	packages := make([]string, 0, len(changedByPackage))
@@ -153,6 +173,7 @@ func discoverSymptomSelections(ctx context.Context, git Runner, repoDir, commit,
 	}
 	sort.Strings(packages)
 	selections := make([]symptomSelection, 0, len(packages))
+	owners := make(map[string]map[string][]string, len(packages))
 	for _, pkg := range packages {
 		names := make([]string, 0, len(changedByPackage[pkg]))
 		for name := range changedByPackage[pkg] {
@@ -160,8 +181,48 @@ func discoverSymptomSelections(ctx context.Context, git Runner, repoDir, commit,
 		}
 		sort.Strings(names)
 		selections = append(selections, symptomSelection{Package: pkg, Tests: names})
+		if pkgOwners := ownersByPackage[pkg]; len(pkgOwners) > 0 {
+			owners[pkg] = make(map[string][]string, len(names))
+			for _, name := range names {
+				files := make([]string, 0, len(pkgOwners[name]))
+				for rel := range pkgOwners[name] {
+					files = append(files, rel)
+				}
+				sort.Strings(files)
+				owners[pkg][name] = files
+			}
+		}
 	}
-	return selections, ""
+	return selections, owners, ""
+}
+
+// selectedOverlayTestFiles filters Go test files to only those owning at least one
+// surviving selection, while preserving any non-Go (e.g. Python) test files.
+func selectedOverlayTestFiles(tests []string, selections []symptomSelection, owners map[string]map[string][]string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, rel := range tests {
+		norm := strings.ReplaceAll(strings.TrimSpace(rel), "\\", "/")
+		if norm == "" || strings.HasSuffix(norm, "_test.go") || seen[norm] {
+			continue
+		}
+		seen[norm] = true
+		out = append(out, norm)
+	}
+	var goFiles []string
+	for _, sel := range selections {
+		pkgOwners := owners[sel.Package]
+		for _, name := range sel.Tests {
+			for _, rel := range pkgOwners[name] {
+				if !seen[rel] {
+					seen[rel] = true
+					goFiles = append(goFiles, rel)
+				}
+			}
+		}
+	}
+	sort.Strings(goFiles)
+	return append(out, goFiles...)
 }
 
 func exactSelectorsMatchedChangedTests(selectors []string, matched []bool) bool {

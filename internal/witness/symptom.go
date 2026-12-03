@@ -306,9 +306,13 @@ func (r *Resolver) resolveSymptomExec(ctx context.Context, ref string, tests []s
 			}
 		}
 	}
-	selections, selectionDetail := discoverSymptomSelections(ctx, r.run, r.dir, commit, parent, tests, r.symptomTests)
+	selections, owners, selectionDetail := discoverSymptomSelectionsWithOwners(ctx, r.run, r.dir, commit, parent, tests, r.symptomTests)
 	if len(pkgs) > 0 && len(selections) == 0 {
 		return abi.WitnessAbstain, selectionDetail
+	}
+	overlayTests := tests
+	if len(r.symptomTests) > 0 && len(selections) > 0 {
+		overlayTests = selectedOverlayTestFiles(tests, selections, owners)
 	}
 
 	// The build constraints the changed test files declare (#13243). A device-tagged test
@@ -316,16 +320,19 @@ func (r *Resolver) resolveSymptomExec(ctx context.Context, ref string, tests []s
 	// this the package passes trivially at BOTH refs and a genuine witness is falsely refuted.
 	// An explicit caller hint (WithSymptomTags) is UNIONED with the derived truth — the hint
 	// can add a feature tag the derivation missed; GOOS/GOARCH remain target constraints.
-	tags := mergeTags(resolveGoBuildTags(ctx, r.run, r.dir, commit, tests), r.symptomTags)
+	tags := mergeTags(resolveGoBuildTags(ctx, r.run, r.dir, commit, overlayTests), r.symptomTags)
 
 	if len(selections) > 0 {
 		var hostExcluded int
-		selections, hostExcluded = dropHostExcludedSelections(ctx, r.run, r.dir, commit, tests, tags, selections)
+		selections, hostExcluded = dropHostExcludedSelections(ctx, r.run, r.dir, commit, overlayTests, tags, selections)
 		if len(selections) == 0 {
 			return abi.WitnessAbstain, fmt.Sprintf("symptom selector abstained: every selected changed test is excluded on %s/%s (%d host-excluded changed test file(s))", runtime.GOOS, runtime.GOARCH, hostExcluded)
 		}
+		if len(r.symptomTests) > 0 {
+			overlayTests = selectedOverlayTestFiles(tests, selections, owners)
+		}
 	}
-	predicted := fixOnlyTestReferences(ctx, r.run, r.dir, commit, parent, tests)
+	predicted := fixOnlyTestReferences(ctx, r.run, r.dir, commit, parent, overlayTests)
 	if len(pyTests) == 0 {
 		if detail, doomed := staticParentUnbuildable(ctx, r.run, r.dir, commit, selections, predicted); doomed {
 			return abi.WitnessAbstain, detail
@@ -380,7 +387,7 @@ func (r *Resolver) resolveSymptomExec(ctx context.Context, ref string, tests []s
 				vulkanEnvs[filepath.Clean(parentDir)] = env
 			}
 		}
-		if !overlayTestsAtRef(ctx, r.run, r.dir, commit, parentDir, tests) {
+		if !overlayTestsAtRef(ctx, r.run, r.dir, commit, parentDir, overlayTests) {
 			return "could not overlay changed tests onto parent"
 		}
 		return ""
@@ -388,7 +395,7 @@ func (r *Resolver) resolveSymptomExec(ctx context.Context, ref string, tests []s
 
 	proofKey, parentProblem := "", ""
 	cacheCandidate := r.realCommandExecution && len(selections) > 0 && len(pyTests) == 0 &&
-		symptomChangedTestsCheapCacheEligible(ctx, r.run, r.dir, commit, tests)
+		symptomChangedTestsCheapCacheEligible(ctx, r.run, r.dir, commit, overlayTests)
 	if cacheCandidate {
 		parentProblem = prepareParent()
 		if parentProblem == "" {
@@ -506,7 +513,7 @@ func (r *Resolver) resolveSymptomExec(ctx context.Context, ref string, tests []s
 				if len(stillRed[i]) == 0 {
 					continue
 				}
-				declared := parentDeclaresTests(ctx, r.run, r.dir, commit, parent, symptomPackageTestFiles(tests, selection.Package), stillRed[i])
+				declared := parentDeclaresTests(ctx, r.run, r.dir, commit, parent, symptomPackageTestFiles(overlayTests, selection.Package), stillRed[i])
 				for _, name := range stillRed[i] {
 					if declared[name] {
 						ownRed[i] = append(ownRed[i], name)
@@ -560,7 +567,7 @@ func (r *Resolver) resolveSymptomExec(ctx context.Context, ref string, tests []s
 				if len(ownRed[i]) == 0 {
 					continue
 				}
-				own, ok := r.runParentOwnTests(ctx, exec, parentDir, commit, parent, selection.Package, ownRed[i], tests, tags)
+				own, ok := r.runParentOwnTests(ctx, exec, parentDir, commit, parent, selection.Package, ownRed[i], overlayTests, tags)
 				if !ok {
 					r.symptomExcerpt = symptomFailureExcerpt(redOut)
 					return abi.WitnessRefuted, "candidate selected symptom test failed: " + symptomNameList(ownRed[i]) + " gave no explicit verdict at parent"
@@ -627,7 +634,7 @@ func (r *Resolver) resolveSymptomExec(ctx context.Context, ref string, tests []s
 				continue
 			}
 			proof := symptomSelection{Package: selection.Package, Tests: passNames[i]}
-			result, dropped := r.runParentSelection(ctx, exec, parentDir, commit, parent, proof, tests, tags, predicted)
+			result, dropped := r.runParentSelection(ctx, exec, parentDir, commit, parent, proof, overlayTests, tags, predicted)
 			excluded += dropped
 			if result.allExcluded {
 				continue
