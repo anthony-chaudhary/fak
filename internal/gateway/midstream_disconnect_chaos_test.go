@@ -134,7 +134,8 @@ func TestMidstreamDisconnectCancelsDecodeAndDrainsInflight(t *testing.T) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	client := &http.Client{}
+	dialer := &chaosSocketDialer{}
+	client := dialer.client()
 	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("POST /v1/chat/completions: %v", err)
@@ -177,6 +178,7 @@ func TestMidstreamDisconnectCancelsDecodeAndDrainsInflight(t *testing.T) {
 	}
 
 	emittedAtDisconnect := gen.emitted.Load()
+	dialer.abruptClose()
 	_ = resp.Body.Close()
 	cancel()
 	client.CloseIdleConnections()

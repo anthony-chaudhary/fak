@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,6 +19,42 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/model"
 	"github.com/anthony-chaudhary/fak/internal/tokenizer"
 )
+
+// chaosSocketDialer records the TCP connections its client dials so a test can
+// close the socket itself. resp.Body.Close alone does not disconnect: net/http's
+// client transport keeps the connection until its write-wait (up to
+// maxWriteWaitBeforeConnReuse, 50ms) resolves, so the server observes the
+// disconnect ~50ms late. A raw socket close is observed by the server in
+// tens of microseconds (measured on the Go 1.27.3 toolchain), so the abrupt-close
+// tests close the socket directly.
+type chaosSocketDialer struct {
+	mu    sync.Mutex
+	conns []net.Conn
+}
+
+func (d *chaosSocketDialer) client() *http.Client {
+	var nd net.Dialer
+	return &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			c, err := nd.DialContext(ctx, network, addr)
+			if err == nil {
+				d.mu.Lock()
+				d.conns = append(d.conns, c)
+				d.mu.Unlock()
+			}
+			return c, err
+		},
+	}}
+}
+
+// abruptClose closes every recorded client socket immediately.
+func (d *chaosSocketDialer) abruptClose() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, c := range d.conns {
+		_ = c.Close()
+	}
+}
 
 func newDisconnectChaosTokenizer(t *testing.T) *tokenizer.Tokenizer {
 	t.Helper()
@@ -124,7 +161,8 @@ func TestDisconnectChaosAbruptSSECloseDrainsInflight(t *testing.T) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	client := &http.Client{}
+	dialer := &chaosSocketDialer{}
+	client := dialer.client()
 	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("POST /v1/chat/completions: %v", err)
@@ -166,6 +204,7 @@ func TestDisconnectChaosAbruptSSECloseDrainsInflight(t *testing.T) {
 	}
 
 	emittedAtDisconnect := gen.emitted.Load()
+	dialer.abruptClose()
 	_ = resp.Body.Close()
 	client.CloseIdleConnections()
 

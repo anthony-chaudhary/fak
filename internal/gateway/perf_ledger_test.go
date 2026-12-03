@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -83,7 +84,8 @@ func TestPerfLedgerServedTurnEmitsOneRowAndSurvivesRestart(t *testing.T) {
 	if rep.Window.Requests != 1 || rep.Window.RetainedCap != perfledger.RingCap || rep.Window.Capped {
 		t.Fatalf("window = %+v", rep.Window)
 	}
-	if len(rep.Records) != 1 || rep.Records[0] != got {
+	// Records carry a *GPUBusyPercent pointer; compare the pointed-to values, not addresses.
+	if len(rep.Records) != 1 || !reflect.DeepEqual(rep.Records[0], got) {
 		t.Fatalf("restart records = %+v, want [%+v]", rep.Records, got)
 	}
 	if rep.Summary.Count != 1 || rep.Summary.TTFTMeasured != 1 || rep.Summary.TTFTP50MS != 1000 {
