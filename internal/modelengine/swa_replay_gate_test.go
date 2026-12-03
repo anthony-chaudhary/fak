@@ -1,8 +1,12 @@
 package modelengine
 
 import (
+	"context"
 	"errors"
 	"testing"
+
+	"github.com/anthony-chaudhary/fak/internal/abi"
+	"github.com/anthony-chaudhary/fak/internal/model"
 )
 
 // TestSwaBoundedReplayGate pins the closed contract of the host-side SWA
@@ -68,4 +72,32 @@ func TestSwaBoundedReplayGate(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestSwaBoundedReplayGateWiredScheduler(t *testing.T) {
+	s := NewNativeScheduler(model.NewSynthetic(SyntheticConfig()))
+	defer s.Close()
+	if _, err := s.Admit(context.Background(), &abi.ToolCall{
+		Tool: "swa-bad",
+		Meta: map[string]string{
+			"swa_bounded_replay": "1",
+			"prompt_logprobs":    "1",
+		},
+	}); !errors.Is(err, ErrSwaReplayPromptLogprobs) {
+		t.Fatalf("Admit err = %v, want ErrSwaReplayPromptLogprobs", err)
+	}
+	req, err := s.Admit(context.Background(), &abi.ToolCall{
+		Tool: "swa-ok",
+		Meta: map[string]string{
+			"swa_bounded_replay": "1",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Admit clear err = %v", err)
+	}
+	for range req.Tokens() {
+	}
+	if _, err := req.Result(); err != nil {
+		t.Fatalf("Result err = %v", err)
+	}
 }

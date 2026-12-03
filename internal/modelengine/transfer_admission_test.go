@@ -1,10 +1,13 @@
 package modelengine
 
 import (
+	"context"
 	"errors"
 	"testing"
 
+	"github.com/anthony-chaudhary/fak/internal/abi"
 	"github.com/anthony-chaudhary/fak/internal/cachemeta"
+	"github.com/anthony-chaudhary/fak/internal/model"
 )
 
 // These tests pin the two-budget admission contract adapted from vLLM
@@ -198,4 +201,38 @@ func TestTransferAdmission(t *testing.T) {
 			t.Fatalf("stats = %+v, want the exec waiter still queued", st)
 		}
 	})
+}
+
+func TestTransferAdmissionWiredScheduler(t *testing.T) {
+	s := NewNativeScheduler(model.NewSynthetic(SyntheticConfig()))
+	defer s.Close()
+	if err := s.SetTransferAdmission(2, 1); err != nil {
+		t.Fatalf("SetTransferAdmission err = %v", err)
+	}
+	req1, err := s.Admit(context.Background(), &abi.ToolCall{
+		Tool: "t1",
+		Meta: map[string]string{"kv_transfer": "1"},
+	})
+	if err != nil {
+		t.Fatalf("first Admit err = %v", err)
+	}
+	if _, err := s.Admit(context.Background(), &abi.ToolCall{
+		Tool: "t2",
+		Meta: map[string]string{"kv_transfer": "1"},
+	}); !errors.Is(err, ErrTransferAdmissionDeferred) {
+		t.Fatalf("second transfer Admit err = %v, want ErrTransferAdmissionDeferred", err)
+	}
+	st, ok := s.TransferAdmissionStats()
+	if !ok || st.TransferUsed != 1 || st.ExecutionUsed != 0 {
+		t.Fatalf("stats = %+v ok=%v, want TransferUsed=1 ExecutionUsed=0", st, ok)
+	}
+	for range req1.Tokens() {
+	}
+	if _, err := req1.Result(); err != nil {
+		t.Fatalf("req1 Result err = %v", err)
+	}
+	st, ok = s.TransferAdmissionStats()
+	if !ok || st.TransferUsed != 0 {
+		t.Fatalf("after finish stats = %+v ok=%v, want TransferUsed=0", st, ok)
+	}
 }

@@ -1,9 +1,12 @@
 package modelengine
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
+
+	"github.com/anthony-chaudhary/fak/internal/abi"
 )
 
 // These tests pin the O(1)-amortized KV-load bookkeeping contract adapted from
@@ -260,4 +263,41 @@ func TestKVLoadBookkeepingSentinelErrors(t *testing.T) {
 			t.Fatalf("err = %v, want ErrKVLoadCapacityExceeded", err)
 		}
 	})
+}
+
+func TestKVLoadBookkeepingWiredScheduler(t *testing.T) {
+	s := newNativeScheduler(nil, nil)
+	if err := s.EnableKVLoadBookkeeping(32); err != nil {
+		t.Fatalf("EnableKVLoadBookkeeping error = %v", err)
+	}
+	s.mu.Lock()
+	ln := &schedLane{
+		sched:  s,
+		ctx:    context.Background(),
+		seqNo:  1,
+		prompt: []int{1, 2, 3},
+		tokens: make(chan abi.EngineToken, 1),
+		done:   make(chan struct{}),
+		cancel: func() {},
+	}
+	s.enqueueNewWaitingLocked(ln)
+	s.mu.Unlock()
+	agg, ok := s.KVLoadAggregates()
+	if !ok || agg.LoadingRequests != 1 || agg.RunningRequests != 0 {
+		t.Fatalf("after enqueue aggregates = %+v ok=%v, want loading=1 running=0", agg, ok)
+	}
+	s.mu.Lock()
+	s.promoteWaitingLocked(0)
+	s.mu.Unlock()
+	agg, ok = s.KVLoadAggregates()
+	if !ok || agg.LoadingRequests != 0 || agg.RunningRequests != 1 {
+		t.Fatalf("after promote aggregates = %+v ok=%v, want loading=0 running=1", agg, ok)
+	}
+	s.mu.Lock()
+	ln.finish(nil, nil)
+	s.mu.Unlock()
+	agg, ok = s.KVLoadAggregates()
+	if !ok || agg.LoadingRequests != 0 || agg.RunningRequests != 0 || agg.FreeBlocks != 32 {
+		t.Fatalf("after finish aggregates = %+v ok=%v, want loading=0 running=0 free=32", agg, ok)
+	}
 }

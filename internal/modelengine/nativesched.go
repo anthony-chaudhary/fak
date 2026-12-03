@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
+	"github.com/anthony-chaudhary/fak/internal/cachemeta"
 	"github.com/anthony-chaudhary/fak/internal/dispatchtick"
 	"github.com/anthony-chaudhary/fak/internal/enginestep"
 	"github.com/anthony-chaudhary/fak/internal/model"
@@ -447,6 +448,9 @@ type NativeScheduler struct {
 	// so production callers cannot redirect the process recorder; in-package tests
 	// inject a private recorder instead of mutating enginestep.Default.
 	recorder *enginestep.Recorder
+
+	kvLoadBookkeeper  *KVLoadBookkeeper
+	transferAdmission *TransferAdmission
 }
 
 // NativeSessionLifecycle identifies whether a scheduler-created model session is
@@ -1052,7 +1056,31 @@ func (s *NativeScheduler) admitPrepared(ctx context.Context, c *abi.ToolCall, hi
 		return nil, errSchedClosed
 	}
 	overlap := s.overlapScheduling
+	ta := s.transferAdmission
 	s.mu.Unlock()
+
+	if strings.TrimSpace(c.Meta["swa_bounded_replay"]) == "1" {
+		if err := SwaBoundedReplayGate(SwaBoundedReplayConfig{
+			PromptLogprobs:   strings.TrimSpace(c.Meta["prompt_logprobs"]) == "1",
+			PrefillCudaGraph: strings.TrimSpace(c.Meta["prefill_cuda_graph"]) == "1",
+			DPAttention:      strings.TrimSpace(c.Meta["dp_attention"]) == "1",
+		}); err != nil {
+			return nil, err
+		}
+	}
+
+	var transferExecSlot, transferSlot bool
+	if ta != nil {
+		dec := ta.TryAdmit(TransferRequest{
+			ID:            c.Tool,
+			NeedsTransfer: strings.TrimSpace(c.Meta["kv_transfer"]) == "1",
+		})
+		if dec.Verdict == cachemeta.AdmissionDefer {
+			return nil, ErrTransferAdmissionDeferred
+		}
+		transferExecSlot = dec.ExecutionSlot
+		transferSlot = dec.TransferSlot
+	}
 
 	prompt := prep.prompt
 	if len(prompt) == 0 {
@@ -1067,27 +1095,30 @@ func (s *NativeScheduler) admitPrepared(ctx context.Context, c *abi.ToolCall, hi
 
 	cctx, cancel := context.WithCancel(ctx)
 	ln := &schedLane{
-		sched:       s,
-		ctx:         cctx,
-		cancel:      cancel,
-		tool:        c.Tool,
-		prompt:      append([]int(nil), prompt...),
-		putCtx:      ctx,
-		tok:         prep.tok,
-		q4k:         q4k,
-		prefillQ4K:  prep.q4k,
-		kvReuseHits: kvReuseHits,
-		kvPinned:    kvPinned,
-		kvPinUntil:  kvPinUntil,
-		tokens:      newNativeRequestOutboxForLane(overlap, 0),
-		done:        make(chan struct{}),
-		hint:        hint,
-		priority:    priority,
+		sched:            s,
+		ctx:              cctx,
+		cancel:           cancel,
+		tool:             c.Tool,
+		prompt:           append([]int(nil), prompt...),
+		putCtx:           ctx,
+		tok:              prep.tok,
+		q4k:              q4k,
+		prefillQ4K:       prep.q4k,
+		kvReuseHits:      kvReuseHits,
+		kvPinned:         kvPinned,
+		kvPinUntil:       kvPinUntil,
+		tokens:           newNativeRequestOutboxForLane(overlap, 0),
+		done:             make(chan struct{}),
+		hint:             hint,
+		priority:         priority,
+		transferExecSlot: transferExecSlot,
+		transferSlot:     transferSlot,
 	}
 
 	s.mu.Lock()
 	if err := s.queueBoundsRejectLocked(len(prompt)); err != nil {
 		s.mu.Unlock()
+		s.releaseLaneBookkeeping(ln)
 		cancel()
 		return nil, err
 	}
@@ -1226,6 +1257,7 @@ func (s *NativeScheduler) admitPrepared(ctx context.Context, c *abi.ToolCall, hi
 	s.mu.Unlock()
 
 	if err := s.initializeLaneExecution(ln); err != nil {
+		s.releaseLaneBookkeeping(ln)
 		cancel()
 		return nil, err
 	}
@@ -1233,6 +1265,7 @@ func (s *NativeScheduler) admitPrepared(ctx context.Context, c *abi.ToolCall, hi
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
+		s.releaseLaneBookkeeping(ln)
 		// A shutdown that began during synchronous prefill has already retired the
 		// run loop; publishing this lane would orphan its request and KV-bearing
 		// session. Reject it and release the freshly created session exactly once.
@@ -1242,6 +1275,7 @@ func (s *NativeScheduler) admitPrepared(ctx context.Context, c *abi.ToolCall, hi
 	}
 	if err := ctx.Err(); err != nil {
 		s.mu.Unlock()
+		s.releaseLaneBookkeeping(ln)
 		cancel()
 		s.closeLaneSession(ln.sess)
 		return nil, err
@@ -1268,6 +1302,12 @@ func (s *NativeScheduler) enqueueNewWaitingLocked(ln *schedLane) {
 	if s.recorder != nil {
 		ln.queueEnteredAt = s.now()
 		ln.queueWaitPending = true
+	}
+	if s.kvLoadBookkeeper != nil && ln.kvLoadReqID == "" {
+		reqID := fmt.Sprintf("lane-%d", ln.seqNo)
+		if err := s.kvLoadBookkeeper.StartLoad(reqID, max(1, nativePromptBlocks(len(ln.prompt), nativeKVDefaultBlockTokens))); err == nil {
+			ln.kvLoadReqID = reqID
+		}
 	}
 	s.waiting = append(s.waiting, ln)
 }
@@ -1800,6 +1840,71 @@ func (s *NativeScheduler) SetExplicitOffload(on bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.explicitOffload = on
+}
+
+var ErrTransferAdmissionDeferred = errors.New("modelengine: transfer admission deferred")
+
+func (s *NativeScheduler) EnableKVLoadBookkeeping(poolSize int) error {
+	bk, err := NewKVLoadBookkeeper(poolSize)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.kvLoadBookkeeper = bk
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *NativeScheduler) KVLoadAggregates() (KVLoadAggregates, bool) {
+	s.mu.Lock()
+	bk := s.kvLoadBookkeeper
+	s.mu.Unlock()
+	if bk == nil {
+		return KVLoadAggregates{}, false
+	}
+	return bk.Aggregates(), true
+}
+
+func (s *NativeScheduler) SetTransferAdmission(executionSlots, transferSlots int) error {
+	ta, err := NewTransferAdmission(executionSlots, transferSlots)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.transferAdmission = ta
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *NativeScheduler) TransferAdmissionStats() (TransferAdmissionStats, bool) {
+	s.mu.Lock()
+	ta := s.transferAdmission
+	s.mu.Unlock()
+	if ta == nil {
+		return TransferAdmissionStats{}, false
+	}
+	return ta.Stats(), true
+}
+
+func (s *NativeScheduler) releaseLaneBookkeeping(ln *schedLane) {
+	if ln == nil {
+		return
+	}
+	if s.kvLoadBookkeeper != nil && ln.kvLoadReqID != "" {
+		_ = s.kvLoadBookkeeper.FinishLoad(ln.kvLoadReqID)
+		_ = s.kvLoadBookkeeper.ReleaseLoad(ln.kvLoadReqID)
+		ln.kvLoadReqID = ""
+	}
+	if s.transferAdmission != nil {
+		if ln.transferSlot {
+			s.transferAdmission.ReleaseTransfer()
+			ln.transferSlot = false
+		}
+		if ln.transferExecSlot {
+			s.transferAdmission.ReleaseExecution()
+			ln.transferExecSlot = false
+		}
+	}
 }
 
 // prefetchAfterWarmup reports whether model prefetch applies: only when

@@ -119,6 +119,16 @@ func (a *TransferAdmission) Admit(req TransferRequest) TransferAdmissionDecision
 	return a.admitLocked(req)
 }
 
+func (a *TransferAdmission) TryAdmit(req TransferRequest) TransferAdmissionDecision {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.canGrantLocked(req) {
+		a.deferred++
+		return TransferAdmissionDecision{ID: req.ID, Verdict: cachemeta.AdmissionDefer}
+	}
+	return a.grantLocked(req)
+}
+
 func (a *TransferAdmission) admitLocked(req TransferRequest) TransferAdmissionDecision {
 	if !a.canGrantLocked(req) {
 		a.deferred++

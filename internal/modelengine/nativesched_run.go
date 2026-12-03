@@ -81,6 +81,9 @@ func (s *NativeScheduler) promoteWaitingLocked(maxRun int) (queueWaits []time.Du
 			budget -= cost
 		}
 		s.lanes = append(s.lanes, ln)
+		if s.kvLoadBookkeeper != nil && ln.kvLoadReqID != "" {
+			_ = s.kvLoadBookkeeper.PromoteLoad(ln.kvLoadReqID)
+		}
 		if pad > 0 {
 			ln.specAdmissionPad = pad
 			s.specAdmissionPads++
@@ -1159,6 +1162,9 @@ type schedLane struct {
 	kvReuseHits        int
 	kvPinned           bool
 	kvPinUntil         time.Time
+	kvLoadReqID        string
+	transferExecSlot   bool
+	transferSlot       bool
 	terminal           bool
 	hint               dispatchtick.WaveHint
 	seqNo              int64
@@ -1260,6 +1266,7 @@ func (ln *schedLane) finish(res *abi.Result, err error) {
 		// panics or Goexits. Detach handles before handing them to callbacks.
 		if ln.sched != nil {
 			defer ln.sched.finishLaneElasticBlocksLocked(ln)
+			defer ln.sched.releaseLaneBookkeeping(ln)
 			if descriptor != nil && ln.sched.preemption.GPUDirectSwapper != nil {
 				defer ln.sched.preemption.GPUDirectSwapper.FreeDescriptor(descriptor)
 			}
