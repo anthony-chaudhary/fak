@@ -29,7 +29,10 @@ var productionCallerSuffixes = []string{
 	"RefillSource",
 }
 
-func matchesProductionCallerPattern(name string) bool {
+func matchesProductionCallerPattern(pkg, name string) bool {
+	if pkg == "ctxmmu" || pkg == "layoutcontract" {
+		return ast.IsExported(name)
+	}
 	if !strings.HasPrefix(name, "New") {
 		return false
 	}
@@ -48,13 +51,17 @@ func findUncalledConstructors(root string) ([]string, error) {
 	}{
 		{rel: filepath.Join("internal", "compute"), pkg: "compute"},
 		{rel: filepath.Join("internal", "model"), pkg: "model"},
+		{rel: filepath.Join("internal", "ctxmmu"), pkg: "ctxmmu"},
+		{rel: filepath.Join("internal", "compute", "layoutcontract"), pkg: "layoutcontract"},
 	}
 
 	fset := token.NewFileSet()
 	var ctors []*constructorDecl
 	byPkg := map[string]map[string]*constructorDecl{
-		"compute": {},
-		"model":   {},
+		"compute":        {},
+		"model":          {},
+		"ctxmmu":         {},
+		"layoutcontract": {},
 	}
 
 	for _, td := range targetDirs {
@@ -82,7 +89,7 @@ func findUncalledConstructors(root string) ([]string, error) {
 				if !ok || fn.Recv != nil || !fn.Name.IsExported() {
 					continue
 				}
-				if !matchesProductionCallerPattern(fn.Name.Name) {
+				if !matchesProductionCallerPattern(td.pkg, fn.Name.Name) {
 					continue
 				}
 				pos := fset.Position(fn.Pos())
@@ -107,6 +114,8 @@ func findUncalledConstructors(root string) ([]string, error) {
 	callers := make(map[string]int, len(ctors))
 	computeDir := filepath.Clean(filepath.Join(root, "internal", "compute"))
 	modelDir := filepath.Clean(filepath.Join(root, "internal", "model"))
+	ctxmmuDir := filepath.Clean(filepath.Join(root, "internal", "ctxmmu"))
+	layoutcontractDir := filepath.Clean(filepath.Join(root, "internal", "compute", "layoutcontract"))
 
 	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -137,9 +146,13 @@ func findUncalledConstructors(root string) ([]string, error) {
 			samePkg = "compute"
 		case modelDir:
 			samePkg = "model"
+		case ctxmmuDir:
+			samePkg = "ctxmmu"
+		case layoutcontractDir:
+			samePkg = "layoutcontract"
 		}
 
-		importedAliases := make(map[string]string) // local ident -> target pkg ("compute"|"model")
+		importedAliases := make(map[string]string) // local ident -> target pkg
 		for _, imp := range file.Imports {
 			importPath, err := strconv.Unquote(imp.Path.Value)
 			if err != nil {
@@ -151,6 +164,10 @@ func findUncalledConstructors(root string) ([]string, error) {
 				targetPkg = "compute"
 			case importPath == "github.com/anthony-chaudhary/fak/internal/model" || strings.HasSuffix(importPath, "/internal/model"):
 				targetPkg = "model"
+			case importPath == "github.com/anthony-chaudhary/fak/internal/ctxmmu" || strings.HasSuffix(importPath, "/internal/ctxmmu"):
+				targetPkg = "ctxmmu"
+			case importPath == "github.com/anthony-chaudhary/fak/internal/compute/layoutcontract" || strings.HasSuffix(importPath, "/internal/compute/layoutcontract"):
+				targetPkg = "layoutcontract"
 			default:
 				continue
 			}
@@ -228,11 +245,75 @@ func findUncalledConstructors(root string) ([]string, error) {
 }
 
 // legacyUncalledConstructors is a shrinking ratchet for pre-existing exported
-// constructors in internal/compute and internal/model that predated this gate.
+// constructors/functions in internal/compute, internal/model, internal/ctxmmu, and
+// internal/compute/layoutcontract that predated this gate.
 // Never add new entries; remove entries as soon as they gain a production caller.
 var legacyUncalledConstructors = map[string]string{
 	"compute.NewPrefillDecodeKVTransferCoordinator": "pre-existing AMD GPUDirect disagg coordinator awaiting production wiring",
 	"compute.NewBaMKVPagingCoordinator":             "pre-existing AMD GPUDirect BaM KV paging coordinator awaiting production wiring",
+
+	// Pre-existing internal/compute/layoutcontract exports awaiting production wiring.
+	"layoutcontract.ContiguousStrides": "pre-existing layoutcontract export awaiting production wiring",
+	"layoutcontract.EncodeF32LE":       "pre-existing layoutcontract export awaiting production wiring",
+	"layoutcontract.Must":              "pre-existing layoutcontract export awaiting production wiring",
+	"layoutcontract.SHA256Hex":         "pre-existing layoutcontract export awaiting production wiring",
+
+	// Pre-existing internal/ctxmmu exports awaiting production wiring (or test-only helpers).
+	"ctxmmu.AppendCOWTokens":                       "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.CanonicalizeHeader":                    "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.CanonicalizeToolOutput":                "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.CompareLocal":                          "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.DefaultCASStore":                       "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.DefaultGatherOptions":                  "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.DefaultHeadroomPolicy":                 "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.DefaultTieredPromptCache":              "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.ForkCOWCandidate":                      "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.ForkCOWSession":                        "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.GateDisposition":                       "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.GenerateRulerTask":                     "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.IsOpenCodeTarget":                      "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.LCPPreservationRatio":                  "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.NewCASStoreWithDisk":                   "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.NewContigKVCache":                      "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.NewEngramPager":                        "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.NewLazyTensorGather":                   "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.NewLazyTensorGatherFromData":           "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.NewPeerContext":                        "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.NewSharedTokenPool":                    "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.NewSharedTokenPoolFromDevice":          "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.NewSharedTokenPoolWithConfig":          "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.NewTieredPromptCacheWithMaxTokens":     "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.NewTokenReconciler":                    "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.NewVirtualContext":                     "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.NewWithHeldLimit":                      "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.ParseHiCacheWritePolicy":               "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.ParseTombstone":                        "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.PlanPromptBoundaryCompressLayout":      "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.PrefixPreservingByteSplice":            "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.PreserveCurrentTurnReasoning":          "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.PromoteCOWCandidate":                   "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.RecoverTieredPromptCacheFromDisk":      "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.RecoverVirtualContextFromDisk":         "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.ReleaseCOWSession":                     "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.ResetActiveMMUsForTest":                "pre-existing ctxmmu test helper",
+	"ctxmmu.ResetPagedStoreForTest":                "pre-existing ctxmmu test helper",
+	"ctxmmu.ResetQuarantineLedgerForTest":          "pre-existing ctxmmu test helper",
+	"ctxmmu.ScoreRulerResidency":                   "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.ScreenSkillBody":                       "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.SearchPeerContext":                     "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.SetDefaultCheckpointManager":           "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.SetDefaultMetalKVRestorer":             "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.SetDefaultQuarantineLedger":            "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.SetDefaultQuarantineLedgerPathForTest": "pre-existing ctxmmu test helper",
+	"ctxmmu.SkeletonizeGo":                         "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.SnapshotPaging":                        "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.SnapshotPagingStore":                   "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.SquashCOWCandidate":                    "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.SubagentSharingReportSummary":          "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.SubstituteCommittedReasoning":          "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.SurrogateImageTokenIds":                "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.WithBlockCapacity":                     "pre-existing ctxmmu export awaiting production wiring",
+	"ctxmmu.WithBytesPerToken":                     "pre-existing ctxmmu export awaiting production wiring",
 }
 
 // TestProductionCallerGate ensures every exported New*Binder, New*Coordinator,
@@ -301,6 +382,42 @@ func TestFakeCoordinator(t *testing.T) {
 		}
 		if len(uncalled) != 1 || !strings.Contains(uncalled[0], "compute.NewFakeCoordinator") {
 			t.Fatalf("expected compute.NewFakeCoordinator to fail gate, got %v", uncalled)
+		}
+	})
+
+	t.Run("NegativeUncalledCtxmmuExport", func(t *testing.T) {
+		tmpRoot := t.TempDir()
+		ctxmmuDir := filepath.Join(tmpRoot, "internal", "ctxmmu")
+		if err := os.MkdirAll(ctxmmuDir, 0o755); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+
+		prodSrc := `package ctxmmu
+
+func FakeCtxHelper() int { return 42 }
+`
+		if err := os.WriteFile(filepath.Join(ctxmmuDir, "fake_helper.go"), []byte(prodSrc), 0o644); err != nil {
+			t.Fatalf("WriteFile prod: %v", err)
+		}
+
+		testSrc := `package ctxmmu
+
+import "testing"
+
+func TestFakeCtxHelper(t *testing.T) {
+	_ = FakeCtxHelper()
+}
+`
+		if err := os.WriteFile(filepath.Join(ctxmmuDir, "fake_helper_test.go"), []byte(testSrc), 0o644); err != nil {
+			t.Fatalf("WriteFile test: %v", err)
+		}
+
+		uncalled, err := findUncalledConstructors(tmpRoot)
+		if err != nil {
+			t.Fatalf("findUncalledConstructors(tmpRoot): %v", err)
+		}
+		if len(uncalled) != 1 || !strings.Contains(uncalled[0], "ctxmmu.FakeCtxHelper") {
+			t.Fatalf("expected ctxmmu.FakeCtxHelper to fail gate, got %v", uncalled)
 		}
 	})
 }

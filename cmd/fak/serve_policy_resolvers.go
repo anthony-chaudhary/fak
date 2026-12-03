@@ -336,7 +336,7 @@ func isServeVulkan(sf *serveFlags) bool {
 }
 
 // resolveServeLiveIntegrity maps the --live-integrity flag + FAK_LIVE_INTEGRITY
-// env onto the gateway LiveIntegrityMode posture. The default is off.
+// env onto the gateway LiveIntegrityMode posture. The default is advisory.
 func resolveServeLiveIntegrity(mode string, explicit map[string]bool, getenv func(string) string) (string, error) {
 	if getenv == nil {
 		getenv = os.Getenv
@@ -355,5 +355,5 @@ func resolveServeLiveIntegrity(mode string, explicit map[string]bool, getenv fun
 		}
 		return string(parsed), nil
 	}
-	return string(gateway.LiveIntegrityOff), nil
+	return string(gateway.LiveIntegrityAdvisory), nil
 }

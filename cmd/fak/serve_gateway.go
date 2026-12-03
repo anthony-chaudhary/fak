@@ -394,12 +394,15 @@ func (rt *serveRuntime) buildGateway(sf *serveFlags) (result *gateway.DurableCon
 	// call at all, so the served request path is byte-for-byte historical. A malformed or
 	// unenforceable cap fails startup loud (serve_spend.go) — a budget that silently does
 	// not bind is worse than a refused boot.
-	gov, scopeOf, err := buildSpendGovernor(sf.spendCap.Values(), *sf.spendScopeTrace, *sf.budgetWebhook)
+	gov, scopeOf, spendPricing, err := buildSpendGovernorWithPricing(sf.spendCap.Values(), *sf.spendScopeTrace, *sf.budgetWebhook, *sf.provider, *sf.model)
 	if err != nil {
 		return nil, err
 	}
 	if gov != nil {
 		srv.SetSpendGovernor(gov, scopeOf)
+		if spendPricing != nil {
+			srv.SetSpendPricing(*spendPricing)
+		}
 		srv.AddStartupMessages(gateway.StartupMessage{Source: "serve", Kind: "spend-cap", Level: "info", Text: fmt.Sprintf("spend cap armed on %d scope budget(s)", len(sf.spendCap.Values()))})
 	}
 	if rt.useMetal || (sf.memoryGovernor != nil && *sf.memoryGovernor) || os.Getenv("FAK_MEMORY_GOVERNOR") == "1" {

@@ -1239,8 +1239,10 @@ type Server struct {
 	// session-only (Session=trace). A nil governor (the default) leaves the request path
 	// byte-for-byte historical. Guarded by admissionMu alongside tokenRateGate; see
 	// spend_governor.go and the served-boundary wiring in session_admit.go.
-	spendGovernor *SpendGovernor
-	spendScopeOf  func(trace string) ScopeKey
+	spendGovernor   *SpendGovernor
+	spendScopeOf    func(trace string) ScopeKey
+	spendPricing    CachePricing
+	spendPricingSet bool
 
 	// memoryGovernor is the optional Apple Silicon zero-swap memory admission governor (#12509).
 	// When non-nil, inbound request intake evaluates CanAdmit / EvaluateAdmission against live

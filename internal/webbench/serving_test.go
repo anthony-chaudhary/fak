@@ -156,6 +156,9 @@ func TestRunServingParityReportsMissingEndpointsAsNotMeasured(t *testing.T) {
 	if rep.OursVsSGLangTax.Status != "not_measured" {
 		t.Fatalf("tax status = %+v, want not_measured", rep.OursVsSGLangTax)
 	}
+	if rep.Workload.WorkloadMode != "warm_prefix_only" {
+		t.Fatalf("sharedPrefix workload_mode = %q, want warm_prefix_only", rep.Workload.WorkloadMode)
+	}
 }
 
 func TestParsePrefixCacheHitRateMetrics(t *testing.T) {

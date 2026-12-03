@@ -282,7 +282,7 @@ func newServeFlagSet() (*flag.FlagSet, *serveFlags) {
 	sf.workspaceAdmission = fs.String("workspace-admission", os.Getenv("FAK_WORKSPACE_ADMISSION"), "gateway lease-admission posture: open|permissive|strict (default: open — the gateway's own floor admits refused writes with would_deny forensic records after a kernel allow; permissive is the legacy lever (DEFAULT_DENY-class only, LEASE_HELD enforced); strict is the legacy shipped default where every lease-admission refusal stands. Kernel policy denials are never affected. env: FAK_WORKSPACE_ADMISSION)")
 	sf.workspaceAdmissionPermissive = fs.Bool("workspace-admission-permissive", rwEnvBool("FAK_WORKSPACE_ADMISSION_PERMISSIVE"), "legacy compat lever superseded by --workspace-admission (default open); true resolves the mode to permissive when no explicit mode is set (env: FAK_WORKSPACE_ADMISSION_PERMISSIVE)")
 	sf.guard = fs.Bool("guard", false, "arm the tool guard (adjudication + tool-result screening); default is raw pass-through")
-	sf.liveIntegrity = fs.String("live-integrity", "", "execution_integrity observation posture: off|advisory|enforce (default: off; env: FAK_LIVE_INTEGRITY)")
+	sf.liveIntegrity = fs.String("live-integrity", string(gateway.LiveIntegrityAdvisory), "execution_integrity observation posture: off|advisory|enforce (default: advisory; env: FAK_LIVE_INTEGRITY)")
 	sf.stdio = fs.Bool("stdio", false, "serve MCP over stdin/stdout (newline-delimited JSON-RPC) instead of HTTP")
 	sf.provider = fs.String("provider", "openai", "upstream provider transcript wire: openai, anthropic, gemini, or xai")
 	sf.armLeaseStore = fs.String("arm-lease-store", "", "private durable research-arm lease snapshot (Linux/Darwin; fresh store requires initial exclusive lease before inference)")

@@ -231,3 +231,26 @@ func TestBuildSpendGovernorRefusesUnenforceableScope(t *testing.T) {
 			gov, scopeOf == nil, err)
 	}
 }
+
+// TestBuildSpendGovernorRefusesUSDCapWithoutPricing is the regression witness for
+// silent-inert USD caps: configuring `--spend-cap ... usd=N` without pricing must fail
+// loud at startup rather than arming a USDMicros cap that never charges.
+func TestBuildSpendGovernorRefusesUSDCapWithoutPricing(t *testing.T) {
+	t.Setenv(spendInputPriceEnv, "")
+	t.Setenv(spendOutputPriceEnv, "")
+
+	if _, _, _, err := buildSpendGovernorWithPricing([]string{"team:core=usd=250000"}, "team/session", "", "openai", "mock"); err == nil {
+		t.Fatal("usd spend cap without pricing must fail startup, not boot silently inert")
+	} else if !strings.Contains(err.Error(), "pricing") {
+		t.Fatalf("refusal should mention pricing; got %v", err)
+	}
+
+	// Explicit env pricing arms the USD cap and returns non-nil pricing.
+	t.Setenv(spendInputPriceEnv, "5")
+	t.Setenv(spendOutputPriceEnv, "25")
+	gov, scopeOf, pricing, err := buildSpendGovernorWithPricing([]string{"team:core=usd=250000"}, "team/session", "", "openai", "mock")
+	if err != nil || gov == nil || scopeOf == nil || pricing == nil {
+		t.Fatalf("usd cap with env pricing = (gov=%v, scopeOf-nil=%t, pricing=%v, err=%v), want armed governor+pricing",
+			gov, scopeOf == nil, pricing, err)
+	}
+}

@@ -28,6 +28,7 @@ type manageFlagSet struct {
 	oauthTokenEnv                *string
 	workspaceAdmission           *string
 	workspaceAdmissionPermissive *bool
+	liveIntegrity                *string
 	policyPath                   *string
 	postureFlag                  *string
 	selfModifyFlag               *string
@@ -136,6 +137,7 @@ func defineManageFlags(fs *flag.FlagSet) *manageFlagSet {
 	gf.oauthTokenEnv = fs.String("oauth-token-env", "CLAUDE_CODE_OAUTH_TOKEN", "env var to read the subscription OAuth token from first")
 	gf.workspaceAdmission = fs.String("workspace-admission", os.Getenv("FAK_WORKSPACE_ADMISSION"), "gateway lease-admission posture: open|permissive|strict (default: open — the gateway's own floor admits refused writes with would_deny forensic records after a kernel allow; permissive is the legacy lever (DEFAULT_DENY-class only, LEASE_HELD enforced); strict is the legacy shipped default where every lease-admission refusal stands. Kernel policy denials are never affected. env: FAK_WORKSPACE_ADMISSION)")
 	gf.workspaceAdmissionPermissive = fs.Bool("workspace-admission-permissive", rwEnvBool("FAK_WORKSPACE_ADMISSION_PERMISSIVE"), "legacy compat lever superseded by --workspace-admission (default open); true resolves the mode to permissive when no explicit mode is set (env: FAK_WORKSPACE_ADMISSION_PERMISSIVE)")
+	gf.liveIntegrity = fs.String("live-integrity", string(gateway.LiveIntegrityAdvisory), "execution-integrity observation posture on the gateway serving path: off|advisory|enforce (default: advisory)")
 	gf.policyPath = fs.String("policy", "", "capability-floor manifest to enforce (default: the built-in guard floor; see --dump-policy)")
 	gf.postureFlag = fs.String("posture", "", "adjudication posture: default_open|fail_closed|admit_and_log (default: default_open; overrides policy manifest posture; env: FAK_GUARD_POSTURE)")
 	gf.selfModifyFlag = fs.String("self-modify", "", "self-modification mode: permissive|strict (default: permissive; overrides policy manifest self_modify_mode; env: FAK_GUARD_SELF_MODIFY)")

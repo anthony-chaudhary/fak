@@ -29,6 +29,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
 	"strconv"
@@ -885,6 +886,18 @@ func (s *Server) SetSpendGovernor(g *SpendGovernor, scopeOf func(trace string) S
 	s.admissionMu.Unlock()
 }
 
+// SetSpendPricing configures the per-million-token pricing used by chargeSpend to
+// compute SpendCost.USDMicros for usd=N spend caps. Guarded by admissionMu.
+func (s *Server) SetSpendPricing(p CachePricing) {
+	if s == nil {
+		return
+	}
+	s.admissionMu.Lock()
+	s.spendPricing = p
+	s.spendPricingSet = true
+	s.admissionMu.Unlock()
+}
+
 // spendScopeFor resolves the governor and the scope key for a trace under the configured
 // resolver. Returns a nil governor when none is attached or the trace is empty (the
 // fail-open, historical path).
@@ -919,21 +932,38 @@ func (s *Server) chargeSpend(trace string, usage agent.Usage) {
 	if g == nil {
 		return
 	}
-	g.Charge(key, spendCostFromUsage(usage))
+	s.admissionMu.RLock()
+	pricing := s.spendPricing
+	hasPricing := s.spendPricingSet
+	s.admissionMu.RUnlock()
+	g.Charge(key, spendCostFromUsage(usage, pricing, hasPricing))
 }
 
 // spendCostFromUsage folds a completion's provider-reported usage into the spend
 // increment, using the provider-neutral split (UncachedPromptTokens + CachedPromptTokens
 // == the full resident prompt on every provider) so a cache-heavy turn is not double- or
-// under-counted, plus the completion and cache-write axes. The dollar axis is left 0 (the
-// token cap is the axis this increment charges; per-model USD pricing is a follow-on).
-func spendCostFromUsage(u agent.Usage) SpendCost {
-	return SpendCost{
+// under-counted, plus the completion and cache-write axes. When pricing is configured,
+// USDMicros is computed from CachePricing.CostUSD (rounded up to micro-USD); otherwise
+// the dollar axis stays 0.
+func spendCostFromUsage(u agent.Usage, pricing CachePricing, hasPricing bool) SpendCost {
+	cost := SpendCost{
 		InputTokens:      int64(u.UncachedPromptTokens()),
 		OutputTokens:     int64(u.CompletionTokens),
 		CacheReadTokens:  int64(u.CachedPromptTokens()),
 		CacheWriteTokens: int64(u.CacheCreationInputTokens),
 	}
+	if hasPricing {
+		usd := pricing.CostUSD(CacheUsage{
+			InputTokens:         int(cost.InputTokens),
+			OutputTokens:        int(cost.OutputTokens),
+			CacheReadTokens:     int(cost.CacheReadTokens),
+			CacheCreationTokens: int(cost.CacheWriteTokens),
+		})
+		if usd > 0 {
+			cost.USDMicros = int64(math.Ceil(usd * 1_000_000))
+		}
+	}
+	return cost
 }
 
 // spendBreachRunToken maps a breach action onto the session DRIVE run-state token the

@@ -22,13 +22,13 @@ func TestServeLiveIntegrityResolution(t *testing.T) {
 		want string
 		err  bool
 	}{
-		{name: "default is off", want: "off"},
+		{name: "default is advisory", want: "advisory"},
 		{name: "explicit --live-integrity=off", args: []string{"--live-integrity=off"}, want: "off"},
 		{name: "explicit --live-integrity=advisory", args: []string{"--live-integrity=advisory"}, want: "advisory"},
 		{name: "explicit --live-integrity=enforce", args: []string{"--live-integrity=enforce"}, want: "enforce"},
 		{name: "FAK_LIVE_INTEGRITY=advisory", env: map[string]string{"FAK_LIVE_INTEGRITY": "advisory"}, want: "advisory"},
 		{name: "FAK_LIVE_INTEGRITY=enforce", env: map[string]string{"FAK_LIVE_INTEGRITY": "enforce"}, want: "enforce"},
-		{name: "FAK_LIVE_INTEGRITY empty resolves default off", env: map[string]string{"FAK_LIVE_INTEGRITY": ""}, want: "off"},
+		{name: "FAK_LIVE_INTEGRITY empty resolves default advisory", env: map[string]string{"FAK_LIVE_INTEGRITY": ""}, want: "advisory"},
 		{name: "explicit flag beats FAK_LIVE_INTEGRITY", env: map[string]string{"FAK_LIVE_INTEGRITY": "enforce"}, args: []string{"--live-integrity=advisory"}, want: "advisory"},
 		{name: "explicit off beats FAK_LIVE_INTEGRITY=enforce", env: map[string]string{"FAK_LIVE_INTEGRITY": "enforce"}, args: []string{"--live-integrity=off"}, want: "off"},
 		{name: "unparsable FAK_LIVE_INTEGRITY fails loud", env: map[string]string{"FAK_LIVE_INTEGRITY": "bogus"}, err: true},

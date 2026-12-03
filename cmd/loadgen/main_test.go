@@ -76,3 +76,65 @@ func TestNoCacheNonceClientInjectsUniqueNoncesAndHeader(t *testing.T) {
 		t.Fatalf("expected 4 unique nonced prompts to defeat response caching, got %v", seenBodies)
 	}
 }
+
+func TestWarmPrefixOnlyTagAndUniquePromptsOption(t *testing.T) {
+	var mu sync.Mutex
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var payload struct {
+			Messages []struct {
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.Unmarshal(body, &payload); err == nil && len(payload.Messages) > 0 {
+			mu.Lock()
+			seen = append(seen, payload.Messages[0].Content)
+			mu.Unlock()
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":1,\"total_tokens\":5}}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Fixed-prompt run must be tagged warm_prefix_only.
+	fixedRes := Run(ctx, &Config{
+		URL:           srv.URL,
+		Model:         "mock",
+		Prompt:        "Fixed prompt",
+		MaxTokens:     8,
+		Concurrencies: []int{2},
+		RequestsPer:   4,
+		HTTPClient:    srv.Client(),
+	})
+	if fixedRes.WorkloadMode != "warm_prefix_only" {
+		t.Fatalf("fixed-prompt WorkloadMode = %q, want warm_prefix_only", fixedRes.WorkloadMode)
+	}
+
+	// UniquePrompts run must tag unique_prompts and send distinct prompts.
+	seen = nil
+	uniqueRes := Run(ctx, &Config{
+		URL:           srv.URL,
+		Model:         "mock",
+		Prompt:        "Base prompt",
+		MaxTokens:     8,
+		Concurrencies: []int{2},
+		RequestsPer:   4,
+		UniquePrompts: true,
+		HTTPClient:    srv.Client(),
+	})
+	if uniqueRes.WorkloadMode != "unique_prompts" {
+		t.Fatalf("unique-prompts WorkloadMode = %q, want unique_prompts", uniqueRes.WorkloadMode)
+	}
+	uniq := make(map[string]bool, len(seen))
+	for _, p := range seen {
+		uniq[p] = true
+	}
+	if len(uniq) != 4 {
+		t.Fatalf("expected 4 unique prompts, got %d (%v)", len(uniq), seen)
+	}
+}

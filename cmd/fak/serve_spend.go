@@ -242,12 +242,20 @@ func spendBreachWebhookObserver(rawURL string) func(gateway.SpendBreach) {
 // as the breach sink. A (nil, nil, nil) return is the INERT default: no caps configured, so
 // buildGateway never attaches and the request path stays historical.
 func buildSpendGovernor(caps []string, scopeTrace, breachWebhookURL string) (*gateway.SpendGovernor, func(string) gateway.ScopeKey, error) {
+	gov, scopeOf, _, err := buildSpendGovernorWithPricing(caps, scopeTrace, breachWebhookURL, "", "")
+	return gov, scopeOf, err
+}
+
+// buildSpendGovernorWithPricing resolves --spend-cap budgets and validates that any usd=N
+// cap has live pricing (via FAK_SPEND_*_PER_MTOK_USD or DefaultCachePricing(provider, model)).
+// Never silently arm an inert USDMicros cap when pricing is unavailable.
+func buildSpendGovernorWithPricing(caps []string, scopeTrace, breachWebhookURL, provider, model string) (*gateway.SpendGovernor, func(string) gateway.ScopeKey, *gateway.CachePricing, error) {
 	fields, err := parseSpendScopeTrace(scopeTrace)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if len(caps) == 0 {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	// Which scopes can the configured resolver actually populate? A nil template is the
 	// gateway's session-only default; otherwise exactly the templated fields.
@@ -259,16 +267,28 @@ func buildSpendGovernor(caps []string, scopeTrace, breachWebhookURL string) (*ga
 		reachable[f] = true
 	}
 
+	pricing, _, hasPricing := resolveSpendPricing(provider, model)
+	var armedPricing *gateway.CachePricing
+	if hasPricing {
+		p := pricing
+		armedPricing = &p
+	}
+
 	gov := gateway.NewSpendGovernor()
 	for _, raw := range caps {
 		sc, err := parseSpendCap(raw)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		// A cap on a scope no trace can populate would accumulate against the empty id and
 		// never fire — an uncapped server that reads as capped. Refuse it at boot.
 		if !reachable[sc.scope] {
-			return nil, nil, fmt.Errorf("--spend-cap %q: scope %q is never populated by the configured trace mapping (add it to --spend-scope-trace, e.g. --spend-scope-trace %s/session)", raw, sc.scope, sc.scope)
+			return nil, nil, nil, fmt.Errorf("--spend-cap %q: scope %q is never populated by the configured trace mapping (add it to --spend-scope-trace, e.g. --spend-scope-trace %s/session)", raw, sc.scope, sc.scope)
+		}
+		// A usd=N cap without pricing leaves USDMicros == 0 on every served turn, making
+		// the cap silently inert. Fail loud at startup instead.
+		if sc.budget.USDMicros > 0 && !hasPricing {
+			return nil, nil, nil, fmt.Errorf("--spend-cap %q: usd cap requires pricing, but no pricing is configured for provider=%q model=%q (set %s and %s or use a known priced model)", raw, provider, model, spendInputPriceEnv, spendOutputPriceEnv)
 		}
 		if sc.id == "" {
 			gov.SetDefaultBudget(sc.scope, sc.budget)
@@ -279,5 +299,5 @@ func buildSpendGovernor(caps []string, scopeTrace, breachWebhookURL string) (*ga
 	if obs := spendBreachWebhookObserver(breachWebhookURL); obs != nil {
 		gov.OnBreach(obs)
 	}
-	return gov, spendScopeResolver(fields), nil
+	return gov, spendScopeResolver(fields), armedPricing, nil
 }

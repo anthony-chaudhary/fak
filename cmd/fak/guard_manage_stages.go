@@ -423,6 +423,7 @@ func newGuardManageGateway(gf *manageFlagSet, in guardManageGatewayInputs) *gate
 	srv, err := gateway.New(gateway.Config{
 		WorkspaceAdmission:           wsAdmissionMode,
 		WorkspaceAdmissionPermissive: *gf.workspaceAdmissionPermissive,
+		LiveIntegrityMode:            *gf.liveIntegrity,
 		// The guard product pins the interception floor ON regardless of FAK_GUARD: an operator env must not be able to silently disarm the harness guard.
 		ToolGuard:   "on",
 		SessionLane: sessionLane,

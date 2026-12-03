@@ -175,6 +175,28 @@ func TestSpendGovernorPerScopeOverrideAndAxes(t *testing.T) {
 	}
 }
 
+// TestServeSpendUSDCapEnforcedWithPricing verifies that Server.chargeSpend charges
+// USDMicros when SetSpendPricing is armed, so a usd=N SpendBudget actually breaches.
+func TestServeSpendUSDCapEnforcedWithPricing(t *testing.T) {
+	srv, err := New(Config{ExposeProfile: "headless"})
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	defer srv.Close()
+
+	gov := NewSpendGovernor()
+	gov.SetDefaultBudget(SpendScopeSession, SpendBudget{USDMicros: 100, Action: SpendActionKill})
+	srv.SetSpendGovernor(gov, nil)
+	srv.SetSpendPricing(CachePricing{InputPerMTokUSD: 5, OutputPerMTokUSD: 25})
+
+	// 1000 output tokens at $25/MTok = $0.025 = 25,000 micro-USD (> 100 micro-USD cap).
+	srv.chargeSpend("usd-sess-1", agent.Usage{PromptTokens: 100, CompletionTokens: 1000})
+	br := srv.spendBreach("usd-sess-1")
+	if br == nil || br.Action != SpendActionKill || br.SpentUSD <= 0 {
+		t.Fatalf("expected USD breach with armed pricing, got %+v", br)
+	}
+}
+
 func spendBreachCountIn(rows []SpendBreachCount, scope SpendScope, action SpendAction) uint64 {
 	for _, r := range rows {
 		if r.Scope == scope && r.Action == action {

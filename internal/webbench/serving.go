@@ -181,6 +181,25 @@ func BuildServingWorkload(d *Dataset, gm GeometryModel, limit, agents, maxOutput
 	return out
 }
 
+// servingWorkloadMode classifies whether a serving workload repeats an identical
+// sharedPrefix across requests without per-request nonces.
+func servingWorkloadMode(workload []ServingRequest, noCacheNonce bool) string {
+	if noCacheNonce || len(workload) == 0 {
+		return ""
+	}
+	first := workload[0]
+	if len(first.Messages) == 0 || first.Messages[0].Role != "system" || strings.TrimSpace(first.Messages[0].Content) == "" || first.Nonce != "" {
+		return ""
+	}
+	prefix := first.Messages[0].Content
+	for _, req := range workload[1:] {
+		if len(req.Messages) == 0 || req.Messages[0].Role != "system" || req.Messages[0].Content != prefix || req.Nonce != "" {
+			return ""
+		}
+	}
+	return "warm_prefix_only"
+}
+
 type ServingTrackConfig struct {
 	Track      ServingTrack `json:"track"`
 	BaseURL    string       `json:"base_url,omitempty"`
@@ -222,6 +241,7 @@ type ServingWorkloadInfo struct {
 	Concurrency     int    `json:"concurrency"`
 	SLOMillis       int64  `json:"slo_ms"`
 	TokenCountBasis string `json:"token_count_basis"`
+	WorkloadMode    string `json:"workload_mode,omitempty"`
 }
 
 type ServingHonestyContract struct {
@@ -375,6 +395,7 @@ func RunServingParity(ctx context.Context, cfg ServingParityConfig) (*ServingPar
 			Concurrency:     cfg.Concurrency,
 			SLOMillis:       cfg.SLO.Milliseconds(),
 			TokenCountBasis: "sample.output_token_count_basis",
+			WorkloadMode:    servingWorkloadMode(cfg.Workload, cfg.NoCacheNonce),
 		},
 		Honesty: ServingHonestyContract{
 			IdenticalWorkload: true,

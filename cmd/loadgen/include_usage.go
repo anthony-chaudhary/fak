@@ -3,6 +3,13 @@
 
 package main
 
+import (
+	"fmt"
+	"sync/atomic"
+)
+
+var uniquePromptSeq atomic.Uint64
+
 // streamOptions is the OpenAI stream_options object. IncludeUsage has no
 // omitempty so an explicit caller opt-out (false) survives on the wire.
 type streamOptions struct {
@@ -12,9 +19,14 @@ type streamOptions struct {
 // syntheticChatRequest is the chat request oneRequest sends when no stored
 // payload is being replayed.
 func syntheticChatRequest(cfg *Config) chatRequest {
+	prompt := cfg.Prompt
+	if cfg.UniquePrompts {
+		seq := uniquePromptSeq.Add(1)
+		prompt = fmt.Sprintf("%s [unique:%d]", prompt, seq)
+	}
 	return chatRequest{
 		Model:       cfg.Model,
-		Messages:    []chatMessage{{Role: "user", Content: cfg.Prompt}},
+		Messages:    []chatMessage{{Role: "user", Content: prompt}},
 		MaxTokens:   cfg.MaxTokens,
 		Temperature: 0,
 		Stream:      true,

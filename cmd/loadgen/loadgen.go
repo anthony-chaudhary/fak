@@ -334,6 +334,7 @@ type MatrixResult struct {
 	Stack        string `json:"stack,omitempty"`
 	StartedAtUTC string `json:"started_at_utc"`
 	Canceled     bool   `json:"canceled,omitempty"`
+	WorkloadMode string `json:"workload_mode,omitempty"`
 	// Arrival echoes the shape applied across every point.
 	Arrival *ArrivalEcho  `json:"arrival,omitempty"`
 	Points  []PointResult `json:"points"`
@@ -381,6 +382,9 @@ type Config struct {
 	ArrivalSmoothness float64
 	// ArrivalSeed seeds the arrival generator so a shaped run is reproducible.
 	ArrivalSeed int64
+	// UniquePrompts appends a per-request sequence tag to each synthetic prompt so
+	// requests do not share an identical prompt (otherwise tagged warm_prefix_only).
+	UniquePrompts bool
 }
 
 // ArrivalEcho is the top-level MatrixResult block recording the arrival shape a
@@ -1050,9 +1054,18 @@ func percentile(sorted []float64, p float64) float64 {
 
 // Run executes the full concurrency sweep.
 func Run(ctx context.Context, cfg *Config) MatrixResult {
+	workloadMode := ""
+	if cfg.Dataset == nil {
+		if cfg.UniquePrompts {
+			workloadMode = "unique_prompts"
+		} else {
+			workloadMode = "warm_prefix_only"
+		}
+	}
 	mr := MatrixResult{
 		Endpoint: cfg.URL, Model: cfg.Model, Stack: cfg.Stack,
 		StartedAtUTC: cfg.now().UTC().Format(time.RFC3339),
+		WorkloadMode: workloadMode,
 	}
 	if cfg.Arrival != "" {
 		echo := &ArrivalEcho{Pattern: string(cfg.Arrival), Seed: cfg.ArrivalSeed}
