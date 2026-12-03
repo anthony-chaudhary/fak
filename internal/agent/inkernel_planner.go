@@ -67,6 +67,17 @@ type InKernelPlanner struct {
 	// kvPrecisionErr is ValidateKVPrecision's construction-time verdict for the
 	// resolved tier; non-nil refuses every request with a typed *KVPrecisionUnrealizedError.
 	kvPrecisionErr error
+	// reasoningParser is the named reasoning-parser selector resolved once from
+	// FAK_INKERNEL_REASONING_PARSER (reasoning.go). It is the registry's live
+	// consumer: the post-decode split runs through this function value instead of
+	// calling splitReasoning directly, so the name an operator selects is the
+	// segmentation actually applied. Unset resolves to splitReasoning, byte-for-byte
+	// the historical behavior.
+	reasoningParserOnce sync.Once
+	reasoningParser     ReasoningParser
+	// reasoningParserErr is the resolution verdict for an unknown selector; non-nil
+	// refuses every request with a typed *UnknownReasoningParserError.
+	reasoningParserErr error
 	// expertSpill is the resolved graded expert placement (`--n-cpu-moe`, #5612) this planner
 	// installs on every session it builds: how many MoE layers spill to host and how many device
 	// bytes the routed-expert ring may hold. nil ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â the default and every planner that was never
@@ -574,6 +585,9 @@ func (p *InKernelPlanner) Complete(ctx context.Context, messages []Message, tool
 		return nil, p.genericDenseCohortErr
 	}
 	if err := p.validateV41EngramLookAhead(); err != nil {
+		return nil, err
+	}
+	if err := p.validateReasoningParser(); err != nil {
 		return nil, err
 	}
 	offered := offeredToolsFor(ctx, tools)
@@ -1101,7 +1115,7 @@ func (p *InKernelPlanner) completeResolvedNative(ctx context.Context, messages [
 			} else if p.m.Cfg.IsInkling2Loop() {
 				reasoning, content = SplitInkling2Output(sb.String())
 			} else {
-				reasoning, content = splitNativeBudgetReasoning(sb.String(), thinking != nil && startInSpan)
+				reasoning, content = splitNativeBudgetReasoningWith(p.reasoningParserFor(), sb.String(), thinking != nil && startInSpan)
 				for strings.Contains(content, thinkClose) {
 					idx := strings.Index(content, thinkClose)
 					residual := strings.TrimSpace(content[:idx])

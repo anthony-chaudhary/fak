@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"hash"
+	"os"
 	"strings"
 )
 
@@ -48,6 +49,9 @@ func streamResolvedSampleOpts(sp SampleParams) []SampleOpt {
 // the client's view of Content.
 func (p *InKernelPlanner) CompleteStream(ctx context.Context, sink StreamSink, messages []Message, tools []ToolDef, opts ...SampleOpt) (*Completion, error) {
 	if err := p.validateV41EngramLookAhead(); err != nil {
+		return nil, err
+	}
+	if err := p.validateReasoningParser(); err != nil {
 		return nil, err
 	}
 	sp := applySampleOpts(opts...)
@@ -463,12 +467,50 @@ func (s *incrementalStopScanner) reset() {
 	s.total = 0
 }
 
-// splitNativeBudgetReasoning accounts for an opening marker already in the
-// prompt. A length/stop cutoff before a real close remains reasoning; projection
-// never invents an emitted closing token or extends the generation limit.
-func splitNativeBudgetReasoning(raw string, seeded bool) (string, string) {
+// reasoningParserEnv is the operator selector for the in-kernel reasoning parser:
+// the in-kernel spelling of SGLang/vLLM's `--reasoning-parser` flag.
+const reasoningParserEnv = "FAK_INKERNEL_REASONING_PARSER"
+
+// resolveReasoningParser resolves the named selector once per planner. An unset or
+// blank selector, and the registered `qwen3`, resolve to splitReasoning, so the
+// default path is byte-for-byte the historical segmentation. An UNKNOWN name is
+// refused rather than silently defaulted.
+func (p *InKernelPlanner) resolveReasoningParser() {
+	p.reasoningParserOnce.Do(func() {
+		name := strings.TrimSpace(os.Getenv(reasoningParserEnv))
+		if _, ok := LookupReasoningParser(name); !ok {
+			p.reasoningParserErr = &UnknownReasoningParserError{Name: name, Valid: ValidReasoningParsers()}
+		}
+		p.reasoningParser = SelectReasoningParser(name)
+	})
+}
+
+// reasoningParserFor returns the resolved parser, resolving on first use.
+func (p *InKernelPlanner) reasoningParserFor() ReasoningParser {
+	p.resolveReasoningParser()
+	return p.reasoningParser
+}
+
+// validateReasoningParser refuses a request whose planner carries an unknown
+// selector, before tokenization or model work.
+func (p *InKernelPlanner) validateReasoningParser() error {
+	p.resolveReasoningParser()
+	return p.reasoningParserErr
+}
+
+// splitNativeBudgetReasoningWith accounts for an opening marker already in the
+// prompt, using the caller's resolved parser. A length/stop cutoff before a real
+// close remains reasoning; projection never invents an emitted closing token or
+// extends the generation limit.
+func splitNativeBudgetReasoningWith(parser ReasoningParser, raw string, seeded bool) (string, string) {
 	if seeded {
-		return splitReasoning(thinkOpen + raw)
+		return parser(thinkOpen + raw)
 	}
-	return splitReasoning(raw)
+	return parser(raw)
+}
+
+// splitNativeBudgetReasoning is splitNativeBudgetReasoningWith under the default
+// parser, for callers with no planner in hand (beam search).
+func splitNativeBudgetReasoning(raw string, seeded bool) (string, string) {
+	return splitNativeBudgetReasoningWith(splitReasoning, raw, seeded)
 }

@@ -1,6 +1,9 @@
 package agent
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 // ReasoningParser splits a decoded assistant turn into its reasoning and content
 // segments. It is the function signature the named-parser registry resolves to, so
@@ -112,4 +115,18 @@ func splitReasoning(s string) (reasoning, content string) {
 	reasoning = strings.TrimSpace(s[reasonStart:closeIdx])
 	content = strings.TrimSpace(s[closeIdx+len(thinkClose):])
 	return reasoning, content
+}
+
+// UnknownReasoningParserError is the typed refusal for a named reasoning-parser
+// selector this kernel does not implement. It is returned before tokenization or
+// model work, so an operator who asked for a dialect we do not carry is told
+// rather than silently served the default segmentation.
+type UnknownReasoningParserError struct {
+	Name  string
+	Valid []string
+}
+
+func (e *UnknownReasoningParserError) Error() string {
+	return fmt.Sprintf("unknown reasoning parser %q: want one of %s (set with FAK_INKERNEL_REASONING_PARSER)",
+		e.Name, strings.Join(e.Valid, ", "))
 }
