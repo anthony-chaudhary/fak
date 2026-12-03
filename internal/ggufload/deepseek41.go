@@ -949,6 +949,12 @@ func deepseek41EngramTableTensor(name string) bool {
 	return false
 }
 
+// IsDeepSeek41EngramTableTensor reports whether name is a host-only DeepSeek-V4.1
+// Engram table tensor that must not be charged to device VRAM placement budgets.
+func IsDeepSeek41EngramTableTensor(name string) bool {
+	return deepseek41EngramTableTensor(name)
+}
+
 // splitDeepSeek41BlkTensor splits "blk.<layer>.<suffix>" into its layer index and
 // suffix. It is the deepseek41 front half of the name classifiers; ok=false for
 // a non-blk or non-integer-layer name.

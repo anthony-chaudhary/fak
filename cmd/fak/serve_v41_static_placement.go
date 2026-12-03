@@ -35,18 +35,29 @@ func serveInstallV41StaticPlacement(mm *fakmodel.Model, backend compute.Backend,
 	return nil
 }
 
-// serveCheckpointOnDiskBytes sums the on-disk bytes of every tensor in the GGUF checkpoint.
+// serveCheckpointOnDiskBytes sums the on-disk bytes of every tensor in the GGUF checkpoint
+// that can occupy device VRAM, excluding host-only DeepSeek-V4.1 Engram tables.
 func serveCheckpointOnDiskBytes(ggufPath string) (int64, error) {
 	src, err := ggufload.OpenWeights(ggufPath)
 	if err != nil {
 		return 0, err
 	}
-	var total int64
-	for _, ti := range src.File.Tensors {
-		total += ti.OnDiskBytes()
-	}
+	total := serveStaticPlacementCheckpointBytes(src.File.Tensors)
 	if err := src.Close(); err != nil {
 		return 0, err
 	}
 	return total, nil
+}
+
+// serveStaticPlacementCheckpointBytes sums on-disk tensor bytes while skipping
+// host-only DeepSeek-V4.1 Engram tables so they are not charged to non-routed VRAM.
+func serveStaticPlacementCheckpointBytes(tensors []ggufload.TensorInfo) int64 {
+	var total int64
+	for _, ti := range tensors {
+		if ggufload.IsDeepSeek41EngramTableTensor(ti.Name) {
+			continue
+		}
+		total += ti.OnDiskBytes()
+	}
+	return total
 }
