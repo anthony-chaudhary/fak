@@ -219,3 +219,54 @@ func PoolReuseVerdict(stored Entry, want MaterializationKey) LookupVerdict {
 	// is required.
 	return MaterializeVerdict(MatKVSpan, stored, want, QualityEvidence{})
 }
+
+// ChainBlock describes one metadata node in a content-addressed KV prefix
+// hash-chain. Each block binds to its predecessor via ParentHash so a suffix
+// block can only match if its entire prefix chain is intact.
+type ChainBlock struct {
+	Hash       string
+	ParentHash string
+	Tier       ResidencyTier
+	Offset     int64
+	SizeBytes  int64
+	NeedAsync  bool
+}
+
+// HashChainLookupResult reports the longest contiguous hash-chain prefix hit,
+// which matched blocks require async fetch/H2D staging, and the first missing
+// index where recomputation or remote fetch must begin.
+type HashChainLookupResult struct {
+	MatchedBlocks     int
+	MatchedBytes      int64
+	AsyncFetchIndices []int
+	FirstMissingIndex int
+	Complete          bool
+}
+
+// LookupHashChain walks ordered block hashes from index 0, verifying parent-hash
+// linkage at each step and stopping at the first missing or broken-link block.
+func LookupHashChain(want []ChainBlock, index map[string]ChainBlock) HashChainLookupResult {
+	res := HashChainLookupResult{
+		FirstMissingIndex: len(want),
+	}
+	prevHash := ""
+	for i, w := range want {
+		if w.Hash == "" || w.ParentHash != prevHash {
+			res.FirstMissingIndex = i
+			return res
+		}
+		found, ok := index[w.Hash]
+		if !ok || found.ParentHash != prevHash {
+			res.FirstMissingIndex = i
+			return res
+		}
+		res.MatchedBlocks++
+		res.MatchedBytes += found.SizeBytes
+		if found.Tier != TierHBM || found.NeedAsync {
+			res.AsyncFetchIndices = append(res.AsyncFetchIndices, i)
+		}
+		prevHash = w.Hash
+	}
+	res.Complete = res.MatchedBlocks == len(want)
+	return res
+}

@@ -280,3 +280,33 @@ func TestEveryLadderTierHasPoolProfile(t *testing.T) {
 		}
 	}
 }
+
+func TestLookupHashChain(t *testing.T) {
+	want := []ChainBlock{
+		{Hash: "h0", ParentHash: ""},
+		{Hash: "h1", ParentHash: "h0"},
+		{Hash: "h2", ParentHash: "h1"},
+	}
+	index := map[string]ChainBlock{
+		"h0": {Hash: "h0", ParentHash: "", Tier: TierHBM, SizeBytes: 1024},
+		"h1": {Hash: "h1", ParentHash: "h0", Tier: TierDRAM, SizeBytes: 1024, NeedAsync: true},
+		// h2 missing -> stops at index 2
+	}
+	res := LookupHashChain(want, index)
+	if res.Complete {
+		t.Fatalf("expected incomplete lookup when h2 is missing")
+	}
+	if res.MatchedBlocks != 2 || res.MatchedBytes != 2048 || res.FirstMissingIndex != 2 {
+		t.Fatalf("unexpected lookup result: %+v", res)
+	}
+	if len(res.AsyncFetchIndices) != 1 || res.AsyncFetchIndices[0] != 1 {
+		t.Fatalf("expected async fetch index [1] for TierDRAM block, got %v", res.AsyncFetchIndices)
+	}
+
+	// Broken parent link in index fails closed at block 1 even if hash exists.
+	index["h1"] = ChainBlock{Hash: "h1", ParentHash: "wrong-parent", Tier: TierHBM, SizeBytes: 1024}
+	res = LookupHashChain(want, index)
+	if res.MatchedBlocks != 1 || res.FirstMissingIndex != 1 {
+		t.Fatalf("broken parent link must stop at index 1, got %+v", res)
+	}
+}
