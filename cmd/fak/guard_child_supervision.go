@@ -15,6 +15,7 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/cachevalueledger"
 	"github.com/anthony-chaudhary/fak/internal/gateway"
 	"github.com/anthony-chaudhary/fak/internal/goalpark"
+	"github.com/anthony-chaudhary/fak/internal/guardrsi"
 	"github.com/anthony-chaudhary/fak/internal/harnessres"
 	"github.com/anthony-chaudhary/fak/internal/journal"
 	"github.com/anthony-chaudhary/fak/internal/procguard"
@@ -28,6 +29,19 @@ func guardRecordWireRetry(j *journal.Journal, stderr io.Writer, agentName, trace
 	appendGuardChildExitWitness(j, agentName, traceID, runErr, state, started, fuel...)
 	guardEmitRestartHop(j, stderr, agentName, traceID, guardWireRetryHop(traceID, agentName, retries))
 	time.Sleep(guardCrashRestartDelay(retries))
+}
+
+func formatGuardWorstRecoverySummary(j *journal.Journal) string {
+	if j == nil || j.Path() == "" {
+		return ""
+	}
+	rep := guardrsi.FoldRecovery([]string{j.Path()})
+	worst, ok := guardrsi.WorstFailingReason(rep)
+	if !ok {
+		return ""
+	}
+	return fmt.Sprintf("  recovery-worst: %s (clear-rate %.0f%%, wasted-rows %d) — run `fak recover %s`\n",
+		worst.Reason, worst.ClearRate()*100, worst.WastedRows, worst.Reason)
 }
 
 func guardRecordCrashRestart(j *journal.Journal, stderr io.Writer, agentName, traceID string, runErr error, state *os.ProcessState, started time.Time, retries int, fuel ...*promptFuel) {
@@ -1191,6 +1205,7 @@ func finishGuardChildAndReport(runErr error, childState *os.ProcessState, queueL
 		emit(formatAmplification(kc, sum))
 		emit(formatTurnsTimeSaved(kc, sum))
 		emit(formatJournalSummary(auditJournal, auditSeq0))
+		emit(formatGuardWorstRecoverySummary(auditJournal))
 		// The guard-hook wall-clock tax (#1993): what the pre+post adjudication hooks
 		// cost per tool call this session. Best-effort — a hook-less session prints
 		// nothing rather than a vacuous zero row.

@@ -144,3 +144,34 @@ func TestRecoveryEmptyJournalGradesNothing(t *testing.T) {
 		t.Fatalf("render = %q, want an honest empty verdict", out)
 	}
 }
+
+func TestRecoverySurfacesWorstClearRateBelow80(t *testing.T) {
+	// Episode 1 clears; Episode 2 loops once (never clears) -> 1/2 = 50% < 80%.
+	p := writeJournal(t, []map[string]any{
+		row("Bash", "d1", "DENY", "LOW_CLEAR_TOKEN"),
+		row("Bash", "d1", "ALLOW", "NONE"),
+		row("Bash", "d2", "DENY", "LOW_CLEAR_TOKEN"),
+		row("Bash", "d2", "DENY", "LOW_CLEAR_TOKEN"),
+	})
+	rep := FoldRecovery([]string{p})
+	worst, ok := WorstFailingReason(rep)
+	if !ok || worst.Reason != "LOW_CLEAR_TOKEN" {
+		t.Fatalf("WorstFailingReason = (%+v, %v), want LOW_CLEAR_TOKEN", worst, ok)
+	}
+	if worst.ClearRate() >= 0.80 {
+		t.Fatalf("ClearRate = %v, want < 0.80", worst.ClearRate())
+	}
+	out := RenderRecovery(rep)
+	if !strings.Contains(out, "worst: LOW_CLEAR_TOKEN") {
+		t.Fatalf("RenderRecovery missing worst line:\n%s", out)
+	}
+
+	// Clean token (5/5 cleared = 100%, 0 wasted rows) must not be flagged failing.
+	clean := ReasonRecovery{Reason: "CLEAN_TOKEN", RefusedCalls: 5, Cleared: 5, WastedRows: 0}
+	if clean.IsFailing() {
+		t.Fatalf("clean token %+v should not be failing", clean)
+	}
+	if _, ok := WorstFailingReason(RecoveryReport{ByReason: []ReasonRecovery{clean}}); ok {
+		t.Fatal("WorstFailingReason should return false when all tokens have ClearRate >= 0.80 and WastedRows == 0")
+	}
+}

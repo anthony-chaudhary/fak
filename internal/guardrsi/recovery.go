@@ -56,6 +56,24 @@ func (r ReasonRecovery) ClearRate() float64 {
 	return 0
 }
 
+// IsFailing reports whether this refusal token's fix hint is failing to clear:
+// either it burned turns on verbatim retries (WastedRows > 0) or its decided
+// clear rate fell below 0.80.
+func (r ReasonRecovery) IsFailing() bool {
+	return r.WastedRows > 0 || (r.Retried() > 0 && r.ClearRate() < 0.80)
+}
+
+// WorstFailingReason returns the worst-ranked ReasonRecovery token in rep that
+// satisfies IsFailing() (ClearRate < 0.80 or WastedRows > 0).
+func WorstFailingReason(rep RecoveryReport) (ReasonRecovery, bool) {
+	for _, r := range rep.ByReason {
+		if r.IsFailing() {
+			return r, true
+		}
+	}
+	return ReasonRecovery{}, false
+}
+
 // RecoveryReport is the whole-fleet fold, worst token first.
 type RecoveryReport struct {
 	Schema       string           `json:"schema"`
@@ -237,8 +255,7 @@ func RenderRecovery(rep RecoveryReport) string {
 	if rep.Unkeyed > 0 {
 		lines = append(lines, renderUnkeyed(rep.Unkeyed))
 	}
-	worst := rep.ByReason[0]
-	if worst.WastedRows > 0 {
+	if worst, ok := WorstFailingReason(rep); ok {
 		lines = append(lines, "  worst: "+worst.Reason+" — improve the law text / the fix hint for this token: its refusals are re-attempted verbatim and re-denied, so the cited fix is not landing")
 	}
 	lines = append(lines, "  limit: identity is (tool, args-digest) within one session journal; a repaired call (changed args) and an abandoned task both land in no-retry — only exact re-attempts are decided")
