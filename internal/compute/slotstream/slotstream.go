@@ -45,6 +45,8 @@ type ExpertSlot struct {
 	Resident   bool
 	Data       []byte
 	LastAccess int64
+	inFlight   bool
+	done       chan struct{}
 }
 
 // MultiTensorSlotPool manages preallocated VRAM slots for massive MoE models.
@@ -127,44 +129,90 @@ func newMultiTensorSlotPoolWithBudget(numLayers, slotsPerLayer int, budget int64
 // AcquireSlot returns an existing slot for expertID if resident, or evicts the LRU slot.
 func (p *MultiTensorSlotPool) AcquireSlot(layerID, expertID int, now int64) (*ExpertSlot, bool) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	slots, ok := p.Slots[layerID]
-	if !ok {
-		return nil, false
-	}
-
-	// 1. Check if already resident (cache hit)
-	for _, s := range slots {
-		if s.Resident && s.ExpertID == expertID {
-			s.LastAccess = now
-			return s, true
+	for {
+		slots, ok := p.Slots[layerID]
+		if !ok {
+			p.mu.Unlock()
+			return nil, false
 		}
-	}
 
-	// 2. Find empty slot or LRU eviction candidate
-	var victim *ExpertSlot
-	oldest := int64(1<<62 - 1)
-
-	for _, s := range slots {
-		if !s.Resident {
-			victim = s
-			break
+		var waitCh chan struct{}
+		for _, s := range slots {
+			if s.ExpertID == expertID {
+				if s.Resident {
+					s.LastAccess = now
+					p.mu.Unlock()
+					return s, true
+				}
+				if s.inFlight {
+					waitCh = s.done
+					break
+				}
+			}
 		}
-		if s.LastAccess < oldest {
-			oldest = s.LastAccess
-			victim = s
+		if waitCh != nil {
+			p.mu.Unlock()
+			<-waitCh
+			p.mu.Lock()
+			continue
 		}
-	}
 
-	if victim == nil {
-		victim = slots[0]
-	}
+		var victim *ExpertSlot
+		oldest := int64(1<<62 - 1)
+		var fallbackWait chan struct{}
 
-	victim.Resident = false
-	victim.ExpertID = expertID
-	victim.LastAccess = now
-	return victim, false
+		for _, s := range slots {
+			if s.inFlight {
+				if fallbackWait == nil {
+					fallbackWait = s.done
+				}
+				continue
+			}
+			if !s.Resident {
+				victim = s
+				break
+			}
+			if s.LastAccess < oldest {
+				oldest = s.LastAccess
+				victim = s
+			}
+		}
+
+		if victim == nil {
+			if fallbackWait != nil {
+				p.mu.Unlock()
+				<-fallbackWait
+				p.mu.Lock()
+				continue
+			}
+			victim = slots[0]
+		}
+
+		victim.Resident = false
+		victim.inFlight = true
+		victim.done = make(chan struct{})
+		victim.ExpertID = expertID
+		victim.LastAccess = now
+		p.mu.Unlock()
+		return victim, false
+	}
+}
+
+func (p *MultiTensorSlotPool) completeSlot(slot *ExpertSlot, ok bool) {
+	p.mu.Lock()
+	if ok {
+		slot.Resident = true
+	} else {
+		slot.Resident = false
+		slot.ExpertID = -1
+	}
+	slot.inFlight = false
+	done := slot.done
+	slot.done = nil
+	p.mu.Unlock()
+	if done != nil {
+		close(done)
+	}
 }
 
 // StreamEngine coordinates asynchronous streaming of expert weights into the slot pool.
@@ -200,10 +248,11 @@ func (e *StreamEngine) StreamPicks(layerID int, expertIDs []int, now int64) (hit
 			continue
 		}
 		misses++
-		if err := e.SourceStream(expID, slot.Data); err != nil {
+		err := e.SourceStream(expID, slot.Data)
+		e.Pool.completeSlot(slot, err == nil)
+		if err != nil {
 			return hits, misses, time.Since(start), err
 		}
-		slot.Resident = true
 	}
 	return hits, misses, time.Since(start), nil
 }
