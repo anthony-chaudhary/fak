@@ -209,29 +209,24 @@ func inkling2UploadActivation(be compute.Backend, x []float32, cols, padK int) c
 // inkling2DeviceWeight uploads one [rows, cols] GGUF matrix to be in the
 // narrowest form the backend multiplies natively and returns the K width the
 // activation must be padded to.
-func inkling2DeviceWeight(be compute.Backend, typ TensorType, raw []byte, rows, cols int) (w compute.Tensor, padK int, err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			err = fmt.Errorf("inkling2_loop: device upload of %s [%d %d]: %v", typ, rows, cols, r)
-		}
-	}()
+func prepareInkling2HostWeight(be compute.Backend, typ TensorType, raw []byte, rows, cols int) (host compute.Tensor, as compute.Dtype, padK int, err error) {
 	shape := []int{rows, cols}
 	switch typ {
 	case TensorNVFP4:
 		payload, _, err := repackInkling2NVFP4Payload(raw, rows, cols)
 		if err != nil {
-			return compute.Tensor{}, 0, err
+			return compute.Tensor{}, 0, 0, err
 		}
-		host, err := compute.NewNVFP4Owned(be, shape, payload, 1)
+		h, err := compute.NewNVFP4Owned(be, shape, payload, 1)
 		if err != nil {
-			return compute.Tensor{}, 0, err
+			return compute.Tensor{}, 0, 0, err
 		}
-		return be.Upload(host, compute.NVFP4), cols, nil
+		return h, compute.NVFP4, cols, nil
 	case TensorQ8_0:
 		const blk, blkBytes = 32, 34
 		nblk := rows * cols / blk
 		if cols%blk != 0 || len(raw) != nblk*blkBytes {
-			return compute.Tensor{}, 0, fmt.Errorf("inkling2_loop: Q8_0 [%d %d] payload of %d bytes", rows, cols, len(raw))
+			return compute.Tensor{}, 0, 0, fmt.Errorf("inkling2_loop: Q8_0 [%d %d] payload of %d bytes", rows, cols, len(raw))
 		}
 		codes := make([]int8, rows*cols)
 		scale := make([]float32, nblk)
@@ -242,44 +237,55 @@ func inkling2DeviceWeight(be compute.Backend, typ TensorType, raw []byte, rows, 
 				codes[b*blk+i] = int8(v)
 			}
 		}
-		return be.Upload(compute.NewQ8(be, shape, codes, scale, blk), compute.Q8_0), cols, nil
+		return compute.NewQ8(be, shape, codes, scale, blk), compute.Q8_0, cols, nil
 	case TensorQ3_K:
-		return be.Upload(compute.NewQ3K(be, shape, raw), compute.Q3_K), cols, nil
+		return compute.NewQ3K(be, shape, raw), compute.Q3_K, cols, nil
 	case TensorQ4_K:
-		return be.Upload(compute.NewQ4K(be, shape, raw), compute.Q4_K), cols, nil
+		return compute.NewQ4K(be, shape, raw), compute.Q4_K, cols, nil
 	case TensorQ5_K:
-		return be.Upload(compute.NewQ5K(be, shape, raw), compute.Q5_K), cols, nil
+		return compute.NewQ5K(be, shape, raw), compute.Q5_K, cols, nil
 	case TensorQ6_K:
-		return be.Upload(compute.NewQ6K(be, shape, raw), compute.Q6_K), cols, nil
+		return compute.NewQ6K(be, shape, raw), compute.Q6_K, cols, nil
 	case TensorIQ2_XXS, TensorIQ2_XS, TensorIQ2_S, TensorIQ1_M, TensorIQ3_XXS, TensorIQ3_S, TensorIQ4_XS:
 		dt := inkling2RawIQDtype[typ]
-		return be.Upload(compute.NewRawIQ(be, dt, shape, raw), dt), cols, nil
+		return compute.NewRawIQ(be, dt, shape, raw), dt, cols, nil
 	case TensorQ2_0, TensorQ2_0G64:
 		codes, scales, blk, err := inkling2Q2_0Split(typ, raw, rows, cols)
 		if err != nil {
-			return compute.Tensor{}, 0, err
+			return compute.Tensor{}, 0, 0, err
 		}
-		return be.Upload(compute.NewQ2(be, shape, codes, scales, blk), compute.Q2_0), cols, nil
+		return compute.NewQ2(be, shape, codes, scales, blk), compute.Q2_0, cols, nil
 	case TensorIQ4_NL:
 		padded, padK := inkling2PadIQ4NL(raw, rows, cols)
-		return be.Upload(compute.NewRawIQ(be, compute.IQ4_NL, []int{rows, padK}, padded), compute.IQ4_NL), padK, nil
+		return compute.NewRawIQ(be, compute.IQ4_NL, []int{rows, padK}, padded), compute.IQ4_NL, padK, nil
 	case TensorF32, TensorF16, TensorBF16:
 		rb, err := inkling2RowBytes(typ, cols)
 		if err != nil {
-			return compute.Tensor{}, 0, err
+			return compute.Tensor{}, 0, 0, err
 		}
 		f := make([]float32, rows*cols)
 		for r := 0; r < rows; r++ {
 			if err := inkling2DequantRow(typ, raw[r*rb:(r+1)*rb], f[r*cols:(r+1)*cols]); err != nil {
-				return compute.Tensor{}, 0, err
+				return compute.Tensor{}, 0, 0, err
 			}
 		}
-		return be.Upload(compute.NewF32(be, shape, f), compute.F32), cols, nil
+		return compute.NewF32(be, shape, f), compute.F32, cols, nil
 	default:
-		// Tensor types without a device weight layout take the typed unsupported
-		// refusal below.
 	}
-	return compute.Tensor{}, 0, &UnsupportedInkling2LoopTensorTypeError{Type: typ}
+	return compute.Tensor{}, 0, 0, &UnsupportedInkling2LoopTensorTypeError{Type: typ}
+}
+
+func inkling2DeviceWeight(be compute.Backend, typ TensorType, raw []byte, rows, cols int) (w compute.Tensor, padK int, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("inkling2_loop: device upload of %s [%d %d]: %v", typ, rows, cols, r)
+		}
+	}()
+	host, as, padK, err := prepareInkling2HostWeight(be, typ, raw, rows, cols)
+	if err != nil {
+		return compute.Tensor{}, 0, err
+	}
+	return be.Upload(host, as), padK, nil
 }
 
 //enumlint:exempt only these seven i-quant tensor types have a raw device dtype; every other tensor type is uploaded through its own case in inkling2DeviceWeight
@@ -425,16 +431,77 @@ func (s *inkling2DeviceSet) uploadStreamed(m *Inkling2LoopModel, resident []bool
 			defer ra.close()
 		}
 	}
+	type prepItem struct {
+		host     compute.Tensor
+		as       compute.Dtype
+		padK     int
+		name     string
+		rows     int
+		cols     int
+		experts  int
+		stayHost bool
+		isExp    bool
+		err      error
+	}
+	prepCh := make(chan prepItem, 2)
+	doneCh := make(chan struct{})
+	defer close(doneCh)
+	go func() {
+		defer close(prepCh)
+		for _, it := range items {
+			var pi prepItem
+			if it.mat != nil {
+				q, ok := (*it.mat).(*inkling2QuantMatrix)
+				if !ok || inkling2MatrixStaysHost(q) {
+					pi.stayHost = true
+				} else {
+					pi.name, pi.rows, pi.cols = q.name, q.rows, q.cols
+					pi.host, pi.as, pi.padK, pi.err = prepareInkling2HostWeight(s.be, q.typ, q.raw, q.rows, q.cols)
+				}
+			} else if it.exps != nil {
+				pi.isExp = true
+				q, ok := (*it.exps).(*inkling2QuantExperts)
+				if !ok {
+					pi.stayHost = true
+				} else {
+					pi.experts, pi.rows, pi.cols = q.experts, q.rows, q.cols
+					pi.host, pi.as, pi.padK, pi.err = prepareInkling2HostWeight(s.be, q.typ, q.raw, q.experts*q.rows, q.cols)
+				}
+			} else {
+				pi.stayHost = true
+			}
+			select {
+			case prepCh <- pi:
+			case <-doneCh:
+				return
+			}
+		}
+	}()
+
 	for _, it := range items {
 		n := len(it.raw())
-		var err error
-		if it.mat != nil {
-			*it.mat, err = s.matrix(*it.mat)
-		} else {
-			*it.exps, err = s.experts(*it.exps)
+		pi := <-prepCh
+		if pi.err != nil {
+			if pi.name != "" {
+				return fmt.Errorf("%s: %w", pi.name, pi.err)
+			}
+			return pi.err
 		}
-		if err != nil {
-			return err
+		if !pi.stayHost {
+			w := s.be.Upload(pi.host, pi.as)
+			s.keep(w)
+			if pi.isExp {
+				out := &inkling2DeviceExperts{be: s.be, stack: w, w: make([]compute.Tensor, pi.experts), rows: pi.rows, cols: pi.cols, padK: pi.padK}
+				for x := range out.w {
+					var err error
+					if out.w[x], err = compute.RowView(s.be, w, x*pi.rows, pi.rows); err != nil {
+						return fmt.Errorf("inkling2_loop: expert %d stack: %w", x, err)
+					}
+				}
+				*it.exps = out
+			} else {
+				*it.mat = &inkling2DeviceMatrix{be: s.be, w: w, rows: pi.rows, cols: pi.cols, padK: pi.padK}
+			}
 		}
 		if ra != nil && n > 0 {
 			ra.advance(n)

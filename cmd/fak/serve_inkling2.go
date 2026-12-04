@@ -1099,6 +1099,20 @@ func (rt *serveRuntime) loadInkling2LoopModel(sf *serveFlags) bool {
 		solvedEnv ggufload.Inkling2ServeEnvelope
 	)
 	tLoad := time.Now()
+	type tokRes struct {
+		tok *tokenizer.Tokenizer
+		ok  bool
+	}
+	var tokCh chan tokRes
+	if rt.preloadedInk2Tok == nil && !metal {
+		tokCh = make(chan tokRes, 1)
+		shard0 := serveInkling2ShardSet(path)[0]
+		tokFlag := *sf.tokPath
+		go func() {
+			tk, ok := resolveServeTokenizer(tokFlag, shard0, rt.addStartupMessage)
+			tokCh <- tokRes{tk, ok}
+		}()
+	}
 	switch {
 	case metal:
 		sz, err := serveInkling2ResidentSizingOf(path, envLookup)
@@ -1131,6 +1145,10 @@ func (rt *serveRuntime) loadInkling2LoopModel(sf *serveFlags) bool {
 		}
 		placement = inkling2ServeResidentPlacement(m.Arch, m.HP.Layers, m.HP.Hidden, m.HP.Passes, sz)
 	default:
+		if rt.stopEarlyReadahead != nil {
+			rt.stopEarlyReadahead()
+			rt.stopEarlyReadahead = nil
+		}
 		var (
 			m         *ggufload.Inkling2LoopModel
 			placement string
@@ -1202,7 +1220,10 @@ func (rt *serveRuntime) loadInkling2LoopModel(sf *serveFlags) bool {
 	}
 	// only the first split shard carries the tokenizer
 	tok, ok := rt.preloadedInk2Tok, rt.preloadedInk2Tok != nil
-	if !ok {
+	if !ok && tokCh != nil {
+		r := <-tokCh
+		tok, ok = r.tok, r.ok
+	} else if !ok {
 		tok, ok = resolveServeTokenizer(*sf.tokPath, serveInkling2ShardSet(path)[0], rt.addStartupMessage)
 	}
 	if !ok {

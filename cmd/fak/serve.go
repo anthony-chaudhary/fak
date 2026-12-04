@@ -829,6 +829,11 @@ func cmdServe(argv []string) {
 	// session reloads STOPPED with its reason (session.Table.Restore), never silently
 	// resurrected as RUNNING. A missing file is a clean first boot; a present-but-corrupt
 	// file fails loud (a tampered drive record is worse than none).
+	if !*sf.dryAdmit && *sf.ggufPath != "" {
+		stopEarlyRA := startServeEarlyReadahead(*sf.ggufPath)
+		rt.stopEarlyReadahead = stopEarlyRA
+		defer stopEarlyRA()
+	}
 	if err := restoreServeSessions(serveSessions, *sf.sessionStatePath); err != nil {
 		fmt.Fprintln(os.Stderr, "fak serve:", err)
 		os.Exit(1)

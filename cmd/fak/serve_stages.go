@@ -85,6 +85,7 @@ type serveRuntime struct {
 	epCoord               *fakmodel.EPDecodeCoordinator
 	inKernelTok           *tokenizer.Tokenizer
 	preloadedInk2Tok      *tokenizer.Tokenizer
+	stopEarlyReadahead    func()
 	standbyWaitAndLoad    func() error
 	standbyConn           net.Conn
 	standbyRestoreStart   time.Time
