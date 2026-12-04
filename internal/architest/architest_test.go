@@ -772,6 +772,8 @@ var tier = map[string]int{
 	"marketplace":                1,
 	"mtptune":                    1,
 	"mtpeval":                    1,
+	"enginegallery":              1,
+	"engineinit":                 3,
 	"kimik3page":                 1,
 	"kv":                         1,
 	"mcpbroker":                  1,
