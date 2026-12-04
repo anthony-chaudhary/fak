@@ -250,7 +250,7 @@ func TransportForBundle(b *Bundle) *http.Transport {
 		// Something replaced the stdlib default. Build a bare transport rather than
 		// panicking: a governance tool must not die because a host program swapped a
 		// global, and RootCAs is still applied.
-		return &http.Transport{TLSClientConfig: &tls.Config{RootCAs: b.Pool, MinVersion: tls.VersionTLS12}}
+		return &http.Transport{TLSClientConfig: &tls.Config{RootCAs: b.Pool, MinVersion: tls.VersionTLS13}}
 	}
 	out := tr.Clone()
 	if out.TLSClientConfig == nil {
@@ -258,7 +258,7 @@ func TransportForBundle(b *Bundle) *http.Transport {
 	}
 	out.TLSClientConfig.RootCAs = b.Pool
 	if out.TLSClientConfig.MinVersion == 0 {
-		out.TLSClientConfig.MinVersion = tls.VersionTLS12
+		out.TLSClientConfig.MinVersion = tls.VersionTLS13
 	}
 	return out
 }

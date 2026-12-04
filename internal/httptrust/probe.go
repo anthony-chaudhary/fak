@@ -78,7 +78,7 @@ func handshake(ctx context.Context, host string, pool *x509.CertPool, timeout ti
 	defer cancel()
 	d := &tls.Dialer{
 		NetDialer: &net.Dialer{Timeout: timeout},
-		Config:    &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
+		Config:    &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13},
 	}
 	conn, err := d.DialContext(ctx, "tcp", host)
 	if err != nil {

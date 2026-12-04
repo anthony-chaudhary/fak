@@ -1,9 +1,11 @@
 package httptrust
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -11,6 +13,7 @@ import (
 	"fmt"
 	"math/big"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -347,5 +350,81 @@ func TestSubjectSummaryCapsARealCorporateBundle(t *testing.T) {
 	}
 	if !strings.Contains(got, "--json") {
 		t.Fatalf("SubjectSummary = %q, want it to say where the complete list is readable", got)
+	}
+}
+
+func TestTransportForBundleEnforcesTLS13(t *testing.T) {
+	path := writeBundle(t, "Example Corp Root CA", time.Now().Add(24*time.Hour))
+	b, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	tr := TransportForBundle(b)
+	if tr == nil || tr.TLSClientConfig == nil {
+		t.Fatal("TransportForBundle returned nil transport or TLSClientConfig")
+	}
+	if tr.TLSClientConfig.MinVersion != tls.VersionTLS13 {
+		t.Fatalf("MinVersion = %#x, want %#x", tr.TLSClientConfig.MinVersion, tls.VersionTLS13)
+	}
+}
+
+func TestTLS13HandshakeAndRejectsTLS12(t *testing.T) {
+	var negotiated uint16
+	srv13 := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS != nil {
+			negotiated = r.TLS.Version
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv13.Close()
+
+	certPath := filepath.Join(t.TempDir(), "server.pem")
+	if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv13.Certificate().Raw}), 0o600); err != nil {
+		t.Fatalf("write cert: %v", err)
+	}
+	b, err := Load(certPath)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	client := ClientForSource(Source{Path: certPath, Bundle: b}, 5*time.Second)
+	resp, err := client.Get(srv13.URL)
+	if err != nil {
+		t.Fatalf("TLS 1.3 Get: %v", err)
+	}
+	resp.Body.Close()
+	if negotiated != tls.VersionTLS13 {
+		t.Fatalf("negotiated TLS version = %#x, want %#x", negotiated, tls.VersionTLS13)
+	}
+
+	probeRes := ProbeHost(context.Background(), strings.TrimPrefix(srv13.URL, "https://"), b.Pool, 5*time.Second)
+	if !probeRes.Reached || !probeRes.BundleOK {
+		t.Fatalf("ProbeHost TLS 1.3 = %+v, want Reached=true and BundleOK=true", probeRes)
+	}
+
+	srv12 := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	srv12.TLS = &tls.Config{MaxVersion: tls.VersionTLS12}
+	srv12.StartTLS()
+	defer srv12.Close()
+
+	cert12Path := filepath.Join(t.TempDir(), "server12.pem")
+	if err := os.WriteFile(cert12Path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv12.Certificate().Raw}), 0o600); err != nil {
+		t.Fatalf("write cert12: %v", err)
+	}
+	b12, err := Load(cert12Path)
+	if err != nil {
+		t.Fatalf("Load 12: %v", err)
+	}
+	client12 := ClientForSource(Source{Path: cert12Path, Bundle: b12}, 5*time.Second)
+	if resp12, err := client12.Get(srv12.URL); err == nil {
+		resp12.Body.Close()
+		t.Fatal("expected TLS 1.2-only server handshake to fail under MinVersion TLS 1.3")
+	}
+
+	probeRes12 := ProbeHost(context.Background(), strings.TrimPrefix(srv12.URL, "https://"), b12.Pool, 5*time.Second)
+	if probeRes12.DefaultOK || probeRes12.BundleOK {
+		t.Fatalf("ProbeHost TLS 1.2 = %+v, expected handshake refusal", probeRes12)
 	}
 }
