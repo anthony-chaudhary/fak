@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -33,6 +34,11 @@ const (
 	// cap on a long prefill while other requests compete for the step.
 	envNativeLongPrefillTokenThreshold = "FAK_NATIVE_LONG_PREFILL_TOKEN_THRESHOLD"
 	envNativeOverlapScheduling         = "FAK_NATIVE_OVERLAP_SCHEDULING"
+
+	envModelengineKVLoadBookkeeping     = "FAK_MODELENGINE_KV_LOAD_BOOKKEEPING"
+	envModelengineTransferAdmission     = "FAK_MODELENGINE_TRANSFER_ADMISSION"
+	envModelengineLoRAAdapters          = "FAK_MODELENGINE_LORA_ADAPTERS"
+	envModelengineQwenPrefillChunkAlign = "FAK_MODELENGINE_QWEN_PREFILL_CHUNK_ALIGN"
 )
 
 func nativeEnvOn(name string) bool {
@@ -159,6 +165,35 @@ func applyNativeServeKnobs(sched *NativeScheduler, blockTokens int) {
 	}
 	sched.SetOverlapScheduling(nativeEnvBool(envNativeOverlapScheduling, true))
 	applyNativeLongPrefillTokenThreshold(sched)
+	if nativeEnvBool(envModelengineKVLoadBookkeeping, true) {
+		poolSize := 4096
+		if n := nativeEnvPositiveInt(envModelengineKVLoadBookkeeping); n > 1 {
+			poolSize = n
+		}
+		_ = sched.EnableKVLoadBookkeeping(poolSize)
+	}
+	if nativeEnvOn(envModelengineTransferAdmission) {
+		_ = sched.SetTransferAdmission(max(1, runtime.NumCPU()), 4)
+	}
+	if raw := strings.TrimSpace(os.Getenv(envModelengineLoRAAdapters)); raw != "" {
+		var adapters []string
+		for _, part := range strings.Split(raw, ",") {
+			if p := strings.TrimSpace(part); p != "" {
+				adapters = append(adapters, p)
+			}
+		}
+		if len(adapters) > 0 {
+			sched.SetLoRAAdapters(adapters)
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv(envModelengineQwenPrefillChunkAlign)); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			if n == 1 {
+				n = 16
+			}
+			sched.SetQwenPrefillChunkAlign(n)
+		}
+	}
 }
 
 // applyNativeLongPrefillTokenThreshold arms the long-prefill fairness cap from

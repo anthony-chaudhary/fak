@@ -449,8 +449,14 @@ type NativeScheduler struct {
 	// inject a private recorder instead of mutating enginestep.Default.
 	recorder *enginestep.Recorder
 
-	kvLoadBookkeeper  *KVLoadBookkeeper
-	transferAdmission *TransferAdmission
+	kvLoadBookkeeper   *KVLoadBookkeeper
+	transferAdmission  *TransferAdmission
+	stepLatencyHist    *LatencyHistogram
+	inferStats         *InferStatsRegistry
+	lastDecodeBucket   int
+	lastStepMeta       *StepMetaSnapshot
+	lastMixedStepSplit MixedStepSplit
+	lastMoENoOp        bool
 }
 
 // NativeSessionLifecycle identifies whether a scheduler-created model session is
@@ -905,6 +911,8 @@ func newNativeScheduler(m *model.Model, prepare schedPrepareFunc) *NativeSchedul
 		fwd:               NewForwardSlot(DefaultForwardImpl()),
 		closeSession:      func(sess *model.Session) { sess.Close() },
 		recorder:          enginestep.Default,
+		stepLatencyHist:   NewLatencyHistogram("modelengine_step_latency_us", "Native scheduler step latency in microseconds", nil, nil),
+		inferStats:        NewInferStatsRegistry(),
 	}
 	if m != nil && (m.Q4KCount() > 0 || m.Q2Count() > 0) {
 		s.qwenPrefillCap = &residentQ4KPrefillCapability{model: m}
@@ -1092,6 +1100,14 @@ func (s *NativeScheduler) admitPrepared(ctx context.Context, c *abi.ToolCall, hi
 	if err != nil {
 		priority = 0
 	}
+	var kvCont *kvContinuation
+	if nativeEnvOn("FAK_MODELENGINE_KV_CONTINUATION") {
+		if h, herr := strconv.ParseUint(strings.TrimSpace(c.Meta["kv_continuation_handle"]), 10, 64); herr == nil && h > 0 {
+			if d, derr := strconv.Atoi(strings.TrimSpace(c.Meta["kv_continuation_depth"])); derr == nil && d > 0 {
+				kvCont = &kvContinuation{Handle: h, Depth: d}
+			}
+		}
+	}
 
 	cctx, cancel := context.WithCancel(ctx)
 	ln := &schedLane{
@@ -1107,6 +1123,7 @@ func (s *NativeScheduler) admitPrepared(ctx context.Context, c *abi.ToolCall, hi
 		kvReuseHits:      kvReuseHits,
 		kvPinned:         kvPinned,
 		kvPinUntil:       kvPinUntil,
+		kvCont:           kvCont,
 		tokens:           newNativeRequestOutboxForLane(overlap, 0),
 		done:             make(chan struct{}),
 		hint:             hint,
@@ -1309,6 +1326,10 @@ func (s *NativeScheduler) enqueueNewWaitingLocked(ln *schedLane) {
 }
 
 func (s *NativeScheduler) initializeLaneExecution(ln *schedLane) error {
+	prefillTokens, restoredDepth := planKVContinuation(nativeEnvOn("FAK_MODELENGINE_KV_CONTINUATION"), ln.kvCont, len(ln.prompt))
+	if restoredDepth > 0 && prefillTokens >= 0 {
+		ln.kvReuseHits += restoredDepth
+	}
 	sess := s.newLaneSession(ln.q4k, NativeSessionFresh)
 	if s.captureQwenState {
 		if err := sess.EnableQwen35MetalStateIdentityReceipt(ln.prompt); err != nil {
@@ -1937,6 +1958,20 @@ func (s *NativeScheduler) MetricsSnapshot() NativeSchedulerMetrics {
 		Running:    len(s.lanes),
 		QueueDepth: len(s.waiting) + len(s.preempted),
 	}
+}
+
+func (s *NativeScheduler) stepLatencySnapshot() LatencyHistogramSnapshot {
+	if s == nil || s.stepLatencyHist == nil {
+		return LatencyHistogramSnapshot{}
+	}
+	return s.stepLatencyHist.Collect()
+}
+
+func (s *NativeScheduler) inferStatsSnapshot() []ModelInferStatsSnapshot {
+	if s == nil || s.inferStats == nil {
+		return nil
+	}
+	return s.inferStats.Snapshot()
 }
 
 // nativePrefixKey is a prefix-cache key that carries the LoRA adapter

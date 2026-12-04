@@ -65,6 +65,7 @@ type kvLoadRequest struct {
 	id     string
 	phase  kvLoadPhase
 	blocks []int
+	cert   KVLoadCertificate
 }
 
 // KVLoadBookkeeper keeps per-request async KV-load state (start, promote to
@@ -136,10 +137,22 @@ func (b *KVLoadBookkeeper) StartLoad(reqID string, blocks int) error {
 		b.free = b.free[:last]
 		b.poolTouches++
 	}
-	b.reqs[reqID] = &kvLoadRequest{id: reqID, phase: kvLoadPhaseLoading, blocks: owned}
+	cert := NewKVLoadCertificate(owned, "contiguous")
+	b.reqs[reqID] = &kvLoadRequest{id: reqID, phase: kvLoadPhaseLoading, blocks: owned, cert: cert}
 	b.loadingRequests++
 	b.loadingBlocks += blocks
 	return nil
+}
+
+// Certificate returns the KV load certificate recorded for reqID.
+func (b *KVLoadBookkeeper) Certificate(reqID string) (KVLoadCertificate, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	req, exists := b.reqs[reqID]
+	if !exists {
+		return KVLoadCertificate{}, false
+	}
+	return req.cert, true
 }
 
 // PromoteLoad moves a started load into the running phase. O(1); zero pool

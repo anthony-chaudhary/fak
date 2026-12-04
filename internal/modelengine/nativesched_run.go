@@ -652,6 +652,20 @@ func (ln *schedLane) retireDeferredToken(iteration uint64) bool {
 
 	s.observeEvent(nativeSchedulerEvent{Iteration: iteration, Kind: nativeSchedulerEventDecode, Lane: ln, State: state, Token: pending.id})
 	if pending.done {
+		if s.inferStats != nil {
+			modelName := s.modelName
+			if modelName == "" {
+				modelName = Default.ModelName()
+			}
+			nowNS := uint64(max(0, s.now().UnixNano()))
+			startNS := nowNS
+			if !ln.queueEnteredAt.IsZero() {
+				if qns := ln.queueEnteredAt.UnixNano(); qns > 0 && uint64(qns) <= nowNS {
+					startNS = uint64(qns)
+				}
+			}
+			_ = s.inferStats.Model(modelName).UpdateSuccessWithDuration(1, startNS, startNS, startNS, nowNS, 0, nowNS-startNS, 0)
+		}
 		func() {
 			s.mu.Lock()
 			defer s.mu.Unlock()
@@ -704,6 +718,7 @@ func (s *NativeScheduler) stepSoloOne(ln *schedLane, iteration uint64) bool {
 		return gen.Impl.Step(sess, next)
 	})
 	elapsed := s.now().Sub(decodeStarted)
+	s.stepLatencyHist.Observe(elapsed)
 	s.cachePhaseLatency.Observe(modelperfobs.CachePipelinePhaseDecode, elapsed)
 	s.recorder.ObserveDecodeStep(enginestep.PathSerial, 1, elapsed)
 	if !s.publishDecodeSession(ln, sess, logits) {
@@ -749,6 +764,19 @@ func (s *NativeScheduler) stepOnce(active []*schedLane, iteration uint64) {
 // packed mixed panel, including no-effects declines and overflow decode rows.
 func (s *NativeScheduler) stepOnceGeneration(active []*schedLane, iteration uint64, gen ForwardGen) {
 	sort.SliceStable(active, func(i, j int) bool { return active[i].seqNo < active[j].seqNo })
+	if nativeEnvOn("FAK_MODELENGINE_MIXED_STEP_SPLIT") && len(active) > 0 {
+		widths := make([]int, len(active))
+		validLengths := make([]int, len(active))
+		for i, ln := range active {
+			widths[i] = laneStepTokens(ln)
+			validLengths[i] = ln.promptLen + ln.emitted
+		}
+		if rec, err := MixedStepSplitRecord(widths, validLengths, MixedStepDecodeWidth(0)); err == nil {
+			s.mu.Lock()
+			s.lastMixedStepSplit = rec
+			s.mu.Unlock()
+		}
+	}
 	cont := make([]*schedLane, 0, len(active))
 	ids := make([]int, 0, len(active))
 	for _, ln := range active {
@@ -894,12 +922,38 @@ func (s *NativeScheduler) stepDecodeCohort(lanes []*schedLane, ids []int, iterat
 	if live == 0 {
 		return
 	}
+	if nativeEnvOn("FAK_MODELENGINE_DECODE_BATCH_BUCKET_PAD") {
+		if bucket, ok := decodeBatchBucket(live, []int{1, 2, 4, 8, 16, 32, 64}); ok {
+			s.mu.Lock()
+			s.lastDecodeBucket = bucket
+			s.mu.Unlock()
+		}
+	}
+	if nativeEnvOn("FAK_MODELENGINE_STEP_META_PRECOMPUTE") {
+		kvLens := make([]int, len(seqs))
+		for i, seq := range seqs {
+			if seq != nil && seq.Cache != nil {
+				kvLens[i] = seq.Cache.Len()
+			}
+		}
+		if meta, err := PrecomputeStepMeta(iteration, StepRankSpec{WorldSize: 1, KVLengths: kvLens}); err == nil {
+			s.mu.Lock()
+			s.lastStepMeta = meta
+			s.mu.Unlock()
+		}
+	}
+	if noOp, ok := moeDecodeSplitNoOp(live); ok {
+		s.mu.Lock()
+		s.lastMoENoOp = noOp
+		s.mu.Unlock()
+	}
 	if live == 1 {
 		decodeStarted := s.now()
 		logits := RunWithOp(s.coupler, OpDecode, func() []float32 {
 			return gen.Impl.Step(seqs[0], execIDs[0])
 		})
 		elapsed := s.now().Sub(decodeStarted)
+		s.stepLatencyHist.Observe(elapsed)
 		s.cachePhaseLatency.Observe(modelperfobs.CachePipelinePhaseDecode, elapsed)
 		s.recorder.ObserveDecodeStep(enginestep.PathSerial, 1, elapsed)
 		if s.publishDecodeSession(execLanes[0], seqs[0], logits) {
@@ -917,6 +971,7 @@ func (s *NativeScheduler) stepDecodeCohort(lanes []*schedLane, ids []int, iterat
 		return gen.Impl.StepBatch(bs, execIDs)
 	})
 	elapsed := s.now().Sub(decodeStarted)
+	s.stepLatencyHist.Observe(elapsed)
 	s.cachePhaseLatency.Observe(modelperfobs.CachePipelinePhaseDecode, elapsed)
 	if panels := bs.LastStepSharedPanels(); panels > 0 {
 		// Offered cohort size is observed by the outer iteration. These receipts
@@ -1162,6 +1217,7 @@ type schedLane struct {
 	kvReuseHits        int
 	kvPinned           bool
 	kvPinUntil         time.Time
+	kvCont             *kvContinuation
 	kvLoadOwner        *KVLoadBookkeeper
 	kvLoadReqID        string
 	transferExecSlot   bool

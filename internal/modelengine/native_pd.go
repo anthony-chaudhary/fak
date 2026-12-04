@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
 	"github.com/anthony-chaudhary/fak/internal/cachemeta"
@@ -279,6 +280,8 @@ func (w *NativePDWorker) addImport(receipt model.PagedKVTransferReceipt) {
 type NativePDCluster struct {
 	costAdmission  *nativePDCostAdmission
 	receiverFabric map[string]*NativePDReceiverFabric
+	specKV         *SpecKVBootstrap
+	specKVSeq      atomic.Uint64
 	m              *model.Model
 	prefill        *NativePDWorker
 	decode         []*NativePDWorker
@@ -324,7 +327,9 @@ func NewNativePDClusterWithResidency(m *model.Model, decodeWorkers int, residenc
 	if residency == nil {
 		residency = newNativePDLocalResidency()
 	}
+	specKV, _ := NewSpecKVBootstrap(4096, 64)
 	c := &NativePDCluster{
+		specKV:            specKV,
 		m:                 m,
 		prefill:           newNativePDWorker("prefill-0", NativePDRolePrefill, m),
 		decode:            make([]*NativePDWorker, decodeWorkers),
@@ -411,6 +416,20 @@ func (c *NativePDCluster) Admit(ctx context.Context, req NativePDRequest) (Nativ
 	if err := c.checkAdmissionCost(ctx, len(prompt), decode.name); err != nil {
 		return NativePDAdmission{}, err
 	}
+	var specKVID string
+	if c.specKV != nil {
+		specKVID = "pd-" + strconv.FormatUint(c.specKVSeq.Add(1), 10)
+		if err := c.specKV.Admit(specKVID); err == nil {
+			_, _ = c.specKV.Reserve(specKVID, max(1, nativePromptBlocks(len(prompt), nativePDDefaultBlockTokens)))
+			defer func() {
+				if specKVID != "" {
+					_, _ = c.specKV.Abort(specKVID)
+				}
+			}()
+		} else {
+			specKVID = ""
+		}
+	}
 
 	// The prefill-half session takes the cluster's optional decorator exactly
 	// like the decode lane sessions do; without one this is byte-for-byte the
@@ -491,6 +510,10 @@ func (c *NativePDCluster) Admit(ctx context.Context, req NativePDRequest) (Nativ
 		c.prefill.addPrefill(receipt.Transfer.BytesMoved)
 		decode.addImport(receipt)
 		receiverCommitted = true
+	}
+	if c.specKV != nil && specKVID != "" {
+		_, _ = c.specKV.Complete(specKVID)
+		specKVID = ""
 	}
 	c.mu.Lock()
 	c.residency.Observe(decode.name, prefixSegments)
@@ -599,6 +622,15 @@ func (c *NativePDCluster) routeDecode(prefix []string) (*NativePDWorker, int, bo
 func (c *NativePDCluster) bestResidentDecodeLocked(prefix []string) (int, int) {
 	if len(prefix) == 0 || c.residency == nil {
 		return 0, 0
+	}
+	if nativeEnvOn("FAK_MODELENGINE_INDEXER_CP_MERGE") && len(c.decode) > 1 {
+		overlaps := make([]int, len(c.decode))
+		for i, w := range c.decode {
+			overlaps[i] = c.residency.Overlap(w.name, prefix)
+		}
+		if idx, ok := indexerCPBestRank(overlaps); ok {
+			return idx, overlaps[idx]
+		}
 	}
 	bestIdx, bestOverlap := 0, 0
 	bestLoad := int(^uint(0) >> 1)

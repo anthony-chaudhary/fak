@@ -402,6 +402,14 @@ func (e *Engine) WorkerCouplingStats() WorkerCouplingStats {
 	return e.nativeScheduler().WorkerCouplingStats()
 }
 
+// SchedulerMetrics returns the native scheduler's queue and run counts.
+func (e *Engine) SchedulerMetrics() NativeSchedulerMetrics {
+	if e == nil {
+		return NativeSchedulerMetrics{}
+	}
+	return e.nativeScheduler().MetricsSnapshot()
+}
+
 // SetWorkerCouplingConfig reconfigures the live worker coupling configuration.
 func (e *Engine) SetWorkerCouplingConfig(p WorkerCouplingConfig) {
 	if e == nil {

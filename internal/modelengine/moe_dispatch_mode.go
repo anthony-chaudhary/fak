@@ -340,3 +340,11 @@ func MoEDispatchPlanStep(phases []MoEDispatchPhase, numRanks, numSMS, hiddenByte
 	}
 	return MoEDispatchPlanForPhases(phases, numRanks, numSMS, hiddenBytes, numMaxDispatchTokensPerRank, numExperts, numMaxNVLChunkedRecvTokens, numMaxRDMACheckedRecvTokens)
 }
+
+func moeDecodeSplitNoOp(live int) (bool, bool) {
+	plan, err := MoEDispatchPlanStep([]MoEDispatchPhase{MoEDispatchPhaseDecode}, 1, 1, 0, live, 1, 0, 0)
+	if err != nil {
+		return false, false
+	}
+	return plan.NoOp, true
+}

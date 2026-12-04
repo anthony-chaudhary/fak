@@ -136,3 +136,17 @@ func IndexerCPTopK(scores []float32, ranks, k int) ([]IndexerCandidate, error) {
 	}
 	return IndexerCPMerge(perRank, k)
 }
+
+func indexerCPBestRank(overlaps []int) (int, bool) {
+	perRank := make([][]IndexerCandidate, len(overlaps))
+	for i, ov := range overlaps {
+		if ov > 0 {
+			perRank[i] = []IndexerCandidate{{BlockID: i, Score: float32(ov)}}
+		}
+	}
+	merged, err := IndexerCPMerge(perRank, 1)
+	if err != nil || len(merged) != 1 {
+		return 0, false
+	}
+	return merged[0].BlockID, true
+}
