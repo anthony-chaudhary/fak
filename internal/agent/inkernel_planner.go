@@ -45,6 +45,8 @@ import (
 // whatever the caller proposed.
 type InKernelPlanner struct {
 	dflash2                *DFlash2Target
+	dflash2Tree            *dflash2TreeStream
+	artifacts              any
 	m                      *model.Model
 	tok                    *tokenizer.Tokenizer
 	promptEncodeMemo       tokenizer.EncodeMemo

@@ -186,6 +186,9 @@ func sampleLogitsCoinWS(logits []float32, temp, topP float64, topK int, coin flo
 }
 
 func sampleLogitsCoreWS(logits []float32, temp, topP float64, topK int, rng *rand.Rand, coin float64, hasCoin bool, w *samplerWorkspace) int {
+	if samplerArgmaxPredicateEnabled && greedyArgmaxSuffices(topK, false, false, false, 0, false) {
+		temp = 0
+	}
 	return sampleLogitsMinPCoreWS(logits, temp, topP, topK, 0, rng, coin, hasCoin, w)
 }
 

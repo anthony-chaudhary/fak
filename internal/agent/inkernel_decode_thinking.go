@@ -1,6 +1,9 @@
 package agent
 
-import "context"
+import (
+	"context"
+	"os"
+)
 
 type nativeThinkingConstraintContextKey struct{}
 
@@ -13,6 +16,7 @@ type nativeThinkingConstraint struct {
 	startInSpan bool
 	closeID     int
 	forced      bool
+	answerLead  string
 	decodeToken func(int) (string, error)
 	// spanByToken counts reasoning by the structured constraint's token-ID span
 	// instead of decoded marker text, so a spelled-out close cannot end the budget
@@ -102,6 +106,9 @@ func (c *nativeThinkingConstraint) closingToken(vocab int) (int, bool, error) {
 	}
 	if c.budget.InSpan() && !c.budget.canThinkMore() {
 		c.forced = true
+		if os.Getenv("FAK_AGENT_INKLING2_ANSWER_LEAD") == "1" {
+			c.answerLead = Inkling2AnswerLead()
+		}
 		return c.closeID, true, nil
 	}
 	return 0, false, nil

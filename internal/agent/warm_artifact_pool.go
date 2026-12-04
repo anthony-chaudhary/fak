@@ -75,6 +75,10 @@ type WarmArtifactPool struct {
 	entries map[string]StartupArtifactEntry
 }
 
+func newStartupArtifactsIfEnabled() any {
+	return NewWarmArtifactPool()
+}
+
 // NewWarmArtifactPool creates an empty shared startup artifact pool.
 func NewWarmArtifactPool() *WarmArtifactPool {
 	return &WarmArtifactPool{

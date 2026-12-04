@@ -21,6 +21,7 @@ package policy
 
 import (
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 
@@ -73,6 +74,12 @@ func (s SkillSpan) ResidentBytes() int { return len(s.Name) + len(s.Description)
 func CompileSkillSpan(fm SkillFrontmatter) (SkillSpan, error) {
 	if strings.TrimSpace(fm.Name) == "" {
 		return SkillSpan{}, fmt.Errorf("skill: name is required")
+	}
+	if os.Getenv("FAK_POLICY_SKILL_SCAN") == "1" {
+		decision := EvaluateSkillScanGate(fm, SkillScanReport{SkillName: fm.Name}, DefaultSkillScanGate())
+		if !decision.Admitted {
+			return SkillSpan{}, fmt.Errorf("skill %q: %s", fm.Name, decision.Reason)
+		}
 	}
 	allow := make([]string, 0, len(fm.AllowedTools))
 	for _, t := range fm.AllowedTools {

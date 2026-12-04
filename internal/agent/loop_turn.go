@@ -883,6 +883,9 @@ func ActiveToolOutputBound() *toolbound.Bounder {
 // break the loop.
 func (r *armRunner) settleToolResultContent(content string) string {
 	b := armedToolOutputBound.Load()
+	if b == nil && os.Getenv("FAK_AGENT_TOOL_OUTPUT_SPILL") == "1" {
+		b = ArmToolOutputBound(toolbound.Options{})
+	}
 	if b == nil {
 		return content
 	}

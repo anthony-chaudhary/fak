@@ -119,13 +119,14 @@ type counter struct {
 // guarded by one mutex; config (lim/mode) is read under the same lock so SetLimit
 // is safe against a concurrent decide.
 type Limiter struct {
-	mu      sync.Mutex
-	lim     Limit
-	mode    KeyMode
-	byKey   map[string]*counter
-	lru     *list.List
-	index   map[string]*list.Element
-	maxKeys int
+	mu       sync.Mutex
+	lim      Limit
+	mode     KeyMode
+	windowed *WindowedStore
+	byKey    map[string]*counter
+	lru      *list.List
+	index    map[string]*list.Element
+	maxKeys  int
 
 	// forensics / KPI (read via Stats).
 	admits  int64
@@ -225,7 +226,7 @@ func (r *Limiter) Adjudicate(ctx context.Context, c *abi.ToolCall) abi.Verdict {
 	defer r.mu.Unlock()
 
 	// Inert until configured: no cap => abstain, never refuse.
-	if r.lim.unlimited() {
+	if r.lim.unlimited() && r.windowed == nil {
 		return defer_()
 	}
 	if c == nil {
@@ -234,6 +235,20 @@ func (r *Limiter) Adjudicate(ctx context.Context, c *abi.ToolCall) abi.Verdict {
 
 	r.ensureLocked()
 	key := r.keyLocked(c)
+	if r.windowed != nil {
+		if tk, err := r.windowed.Take(key); err == nil && !tk.OK {
+			r.denies++
+			ra := time.Until(tk.Reset)
+			if ra <= 0 {
+				ra = r.retryAfterLocked()
+			}
+			return denyVerdict(key, "window_tokens", int64(tk.Tokens), ra)
+		}
+	}
+	if r.lim.unlimited() {
+		r.admits++
+		return defer_()
+	}
 	st := r.byKey[key]
 	if st == nil {
 		r.evictOldestLocked()
@@ -363,6 +378,12 @@ func init() {
 // configureFromEnv reads the cap from the environment once at process start. With
 // no FAK_RATELIMIT_* set the limiter stays inert.
 func (r *Limiter) configureFromEnv() {
+	if os.Getenv("FAK_RATELIMIT_TOKENBUCKET") == "1" {
+		r.windowed = NewWindowedStore(WindowedConfig{
+			Tokens:   uint64(envInt("FAK_RATELIMIT_WINDOW_TOKENS")),
+			Interval: time.Duration(envInt("FAK_RATELIMIT_WINDOW_INTERVAL_MS")) * time.Millisecond,
+		})
+	}
 	mc := envInt("FAK_RATELIMIT_MAX_CALLS")
 	cost := envInt("FAK_RATELIMIT_MAX_COST")
 	if mc <= 0 && cost <= 0 {

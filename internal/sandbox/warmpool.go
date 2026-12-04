@@ -102,6 +102,28 @@ type WarmPool struct {
 	closed   bool
 }
 
+func executeWithPrewarmed(ctx context.Context, provider Provider, spec Spec, req ExecutionRequest) (ExecutionResult, bool, error) {
+	wp, err := NewWarmPool(WarmPoolConfig{
+		Template: spec,
+		Replicas: 1,
+		Provision: func(c context.Context, s Spec) (Instance, error) {
+			return provider.Create(c, s)
+		},
+	})
+	if err != nil {
+		return ExecutionResult{}, false, err
+	}
+	defer wp.Close()
+	wp.Reconcile(ctx)
+	inst, err := wp.Claim()
+	if err != nil {
+		return ExecutionResult{}, false, nil
+	}
+	defer inst.Close()
+	res, err := inst.Execute(ctx, req)
+	return res, true, err
+}
+
 // NewWarmPool validates cfg and returns an empty pool; call Reconcile to fill it.
 func NewWarmPool(cfg WarmPoolConfig) (*WarmPool, error) {
 	if cfg.Provision == nil {

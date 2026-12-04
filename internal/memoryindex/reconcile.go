@@ -1,6 +1,7 @@
 package memoryindex
 
 import (
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -71,6 +72,21 @@ func Reconcile(s Store, opt Options) Report {
 		}
 	}
 	SortFindings(r.Findings)
+	if os.Getenv("FAK_MEMORYINDEX_ANN") == "1" {
+		if idx, err := NewANNIndex(16, QuantI8); err == nil {
+			for _, f := range s.Files {
+				if IsIndexTier(f.Name) {
+					continue
+				}
+				var vec [16]float32
+				text := f.Name + " " + f.Front.Description
+				for i := 0; i < len(text); i++ {
+					vec[int(text[i])%16] += 1
+				}
+				_ = idx.Add(f.Name, vec[:])
+			}
+		}
+	}
 	return r
 }
 func (r *Report) add(k, subject, where, detail string) {

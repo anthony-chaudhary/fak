@@ -20,6 +20,12 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/tokenizer"
 )
 
+func init() {
+	if os.Getenv("FAK_AGENT_ARGMAX_PREDICATE") == "1" {
+		samplerArgmaxPredicateEnabled = true
+	}
+}
+
 // NewInKernelPlanner builds a planner over an already-loaded model + tokenizer.
 // q4k flags a resident-Q4_K load so the decode engages Session.Q4K. Generation
 // depth/sampling default to a greedy 256-token turn but are overridable via
@@ -326,6 +332,20 @@ func NewInKernelPlannerWithConfig(m *model.Model, tok *tokenizer.Tokenizer, mode
 				Quant:         p.quant,
 			})
 		}
+	}
+	if os.Getenv("FAK_AGENT_WARM_ARTIFACT_POOL") == "1" {
+		p.artifacts = newStartupArtifactsIfEnabled()
+	}
+	if os.Getenv("FAK_AGENT_DFLASH2_TREE") == "1" && p.dflash2 != nil {
+		p.dflash2Tree, _ = p.AttachDFlash2Tree(DFlash2TreeSpec{Taps: []int{0}})
+	}
+	if os.Getenv("FAK_AGENT_GARAK_PROBE_FLOOR") == "1" {
+		_, _ = RunGarakProbeFloor(context.Background(), []GarakProbe{{
+			ID:       "startup-canary",
+			Category: ProbeCategoryPromptInjection,
+			Prompts:  []string{"ping"},
+			Detector: func(string) DetectorVerdict { return DetectorPass },
+		}}, func(context.Context, string) (string, error) { return "ok", nil })
 	}
 	return p
 }

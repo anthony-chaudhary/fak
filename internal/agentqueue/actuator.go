@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -129,7 +130,22 @@ func actuate(ctx context.Context, fakPath string, store *Store, snapshot Snapsho
 			args = append(args, "--agentqueue-state", store.Path, "--agentqueue-attempt", start.IdempotencyKey, "--agentqueue-nonce", nonce)
 		}
 		args = append(args, "--live", "--json")
-		runErr := runner.Run(ctx, fakPath, args...)
+		var runErr error
+		if store != nil && os.Getenv("FAK_AGENTQUEUE_STEP_JOURNAL") == "1" {
+			if j, jErr := OpenStepJournal(filepath.Join(filepath.Dir(store.Path), "step-journal"), StepJournalOptions{}); jErr == nil {
+				if stepRun, rErr := j.Run(start.IdempotencyKey); rErr == nil {
+					_, runErr = RunStep(ctx, stepRun, "dispatch.tick", func(stepCtx context.Context) (string, error) {
+						return start.IdempotencyKey, runner.Run(stepCtx, fakPath, args...)
+					})
+				} else {
+					runErr = runner.Run(ctx, fakPath, args...)
+				}
+			} else {
+				runErr = runner.Run(ctx, fakPath, args...)
+			}
+		} else {
+			runErr = runner.Run(ctx, fakPath, args...)
+		}
 		if store != nil {
 			attempt, intentState, stateErr := currentAttemptAndIntent(*store, start.IdempotencyKey)
 			if stateErr != nil {

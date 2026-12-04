@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -1055,8 +1056,18 @@ func (p *HTTPPlanner) completeStreamOnce(ctx context.Context, sink StreamSink, m
 	// re-arm the byte deadline but are not progress, so only a real delta below calls
 	// sr.noteProgress (#5486).
 	progressWindow := p.streamProgressWindow()
-	sr := newStallReader(resp.Body, p.streamStallWindow(), progressWindow, streamMaxDuration())
-	defer sr.Close()
+	var sr *stallReader
+	var sc *bufio.Scanner
+	if os.Getenv("FAK_AGENT_STALL_WATCHDOG") == "1" {
+		wd := NewComputeProgressWatchdog(resp.Body, p.streamStallWindow(), progressWindow, nil)
+		sr = wd.reader
+		defer wd.Close()
+		sc = bufio.NewScanner(wd)
+	} else {
+		sr = newStallReader(resp.Body, p.streamStallWindow(), progressWindow, streamMaxDuration())
+		defer sr.Close()
+		sc = bufio.NewScanner(sr)
+	}
 	// Arm the SOFT no-progress diagnostic (#10638): it fires WELL BEFORE the hard progress
 	// deadline above, hands the gateway an elapsed-since-progress + retry-attempt receipt, and
 	// leaves the stream RUNNING — a slow-but-alive turn still gets every chance to finish.
@@ -1065,7 +1076,6 @@ func (p *HTTPPlanner) completeStreamOnce(ctx context.Context, sink StreamSink, m
 	reasoningSink := streamReasoningSink(ctx)
 	completionProof := newStreamCompletionProof(call.body)
 	promptProgress := newStreamPromptProgress(call.body)
-	sc := bufio.NewScanner(sr)
 	// A single SSE data line can carry a large tool-call argument fragment; raise the
 	// scanner ceiling well past the 64 KiB default so a big chunk is never truncated.
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)

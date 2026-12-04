@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"fmt"
+	"os"
 	"sync"
 )
 
@@ -66,12 +67,45 @@ func (r *Registry) ResolveTier(tier Tier) (Provider, error) {
 // Execute validates the specification, resolves the provider for spec.Tier, instantiates
 // a sandbox instance, and executes the requested command, ensuring instance teardown.
 func (r *Registry) Execute(ctx context.Context, spec Spec, req ExecutionRequest) (ExecutionResult, error) {
+	if spec.WritableDiskCapBytes == 0 && os.Getenv("FAK_SANDBOX_OVERLAY_DISK_CAP") == "1" {
+		spec.WritableDiskCapBytes = 1 << 30
+	}
 	if err := spec.Validate(); err != nil {
 		return ExecutionResult{}, err
+	}
+	if os.Getenv("FAK_SANDBOX_OPENSHELL_BOUNDARY") == "1" {
+		b := DefaultOpenShellBoundary(spec.WorkspaceDir)
+		d := b.Admit(OpenShellExecRequest{
+			Tier:         spec.Tier,
+			NeedsNetwork: spec.EgressPolicy != "" && spec.EgressPolicy != EgressBlocked,
+		})
+		if !d.Allowed {
+			return ExecutionResult{}, NewSandboxError(ErrSandboxUnavailable, d.Reason)
+		}
 	}
 	provider, err := r.ResolveTier(spec.Tier)
 	if err != nil {
 		return ExecutionResult{}, err
+	}
+	if os.Getenv("FAK_SANDBOX_WARMPOOL") == "1" {
+		res, ok, wpErr := executeWithPrewarmed(ctx, provider, spec, req)
+		if wpErr != nil {
+			return ExecutionResult{}, wpErr
+		}
+		if ok {
+			return res, nil
+		}
+	}
+	if os.Getenv("FAK_SANDBOX_LIFECYCLE") == "1" {
+		rt := &registryLifecycleRuntime{instances: map[string]Instance{}}
+		if lm, lmErr := NewLifecycleManager(LifecycleConfig{Registry: r, Runtime: rt}); lmErr == nil {
+			if sb, cErr := lm.Create(ctx, LifecycleCreateRequest{Spec: spec}); cErr == nil {
+				defer lm.Delete(ctx, sb.ID)
+				if inst := rt.instances[sb.ID]; inst != nil {
+					return inst.Execute(ctx, req)
+				}
+			}
+		}
 	}
 	inst, err := provider.Create(ctx, spec)
 	if err != nil {
@@ -79,6 +113,35 @@ func (r *Registry) Execute(ctx context.Context, spec Spec, req ExecutionRequest)
 	}
 	defer inst.Close()
 	return inst.Execute(ctx, req)
+}
+
+type registryLifecycleRuntime struct {
+	mu        sync.Mutex
+	instances map[string]Instance
+}
+
+func (r *registryLifecycleRuntime) Create(ctx context.Context, id string, p Provider, spec Spec) error {
+	inst, err := p.Create(ctx, spec)
+	if err != nil {
+		return err
+	}
+	r.mu.Lock()
+	r.instances[id] = inst
+	r.mu.Unlock()
+	return nil
+}
+func (r *registryLifecycleRuntime) Pause(context.Context, string) error            { return nil }
+func (r *registryLifecycleRuntime) Resume(context.Context, string) error           { return nil }
+func (r *registryLifecycleRuntime) Snapshot(context.Context, string, string) error { return nil }
+func (r *registryLifecycleRuntime) Terminate(_ context.Context, id string) error {
+	r.mu.Lock()
+	inst := r.instances[id]
+	delete(r.instances, id)
+	r.mu.Unlock()
+	if inst != nil {
+		return inst.Close()
+	}
+	return nil
 }
 
 // Global default registry singleton.

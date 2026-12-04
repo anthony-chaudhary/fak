@@ -32,6 +32,7 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/adjudicator"
 	"github.com/anthony-chaudhary/fak/internal/egresslist"
 	"github.com/anthony-chaudhary/fak/internal/provenance"
+	pkgpolicy "github.com/anthony-chaudhary/fak/pkg/policy"
 )
 
 // Version is the current manifest schema tag. A manifest MAY omit it (treated as
@@ -535,6 +536,18 @@ func (m Manifest) NewTieredEvaluator() *TieredEvaluator {
 // EvaluateAgainstTiers evaluates a tool invocation against the two-tier decoupled safety floor model
 // using this manifest's allowed tools on the convenience surface.
 func (m Manifest) EvaluateAgainstTiers(tool string, args any) TierDecision {
+	if os.Getenv("FAK_POLICY_PERM_RULESET") == "1" {
+		rs := make(pkgpolicy.PermissionRuleset, 0, len(m.Allow)+len(m.Deny))
+		for _, a := range m.Allow {
+			rs = append(rs, pkgpolicy.PermissionRule{Pattern: a, Action: "allow"})
+		}
+		for d := range m.Deny {
+			rs = append(rs, pkgpolicy.PermissionRule{Pattern: d, Action: "deny"})
+		}
+		if action, matched := rs.Evaluate(tool, ""); matched && action == "deny" {
+			return TierDecision{Allowed: false, Reason: "denied by permission ruleset"}
+		}
+	}
 	eval := m.NewTieredEvaluator()
 	return eval.Evaluate(tool, args)
 }
