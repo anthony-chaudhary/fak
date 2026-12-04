@@ -600,6 +600,8 @@ concurrent = [
   # Committed leaves that carried a tier declaration (architest) but no lane seat, or a tree
   # owner with no [lanes] declaration: each lane is declared exactly once here.
   "epistemicscore", "kvcache", "timingspan", "launchvisual", "routing",
+  "buildlease", "claudeprofile", "commentgate", "enginegallery", "engineinit", "enginekit",
+  "mtpeval", "openaibase", "runtimestate", "slopscore", "spec", "stabilityscore",
   # new-leaf:lane -- `fak new-leaf` inserts a generated leaf lane above
 ]
 # `dos.toml` edits change the lane/refusal taxonomy that dispatchers rely on, so
@@ -824,6 +826,18 @@ noticeguard = ["internal/noticeguard/**"]
 policygoal = ["internal/policygoal/**"]
 servereceipt = ["internal/servereceipt/**"]
 slackquiet = ["internal/slackquiet/**"]
+buildlease = ["internal/buildlease/**"]
+claudeprofile = ["internal/claudeprofile/**"]
+commentgate = ["pkg/commentgate/**"]
+enginegallery = ["internal/enginegallery/**"]
+engineinit = ["internal/engineinit/**"]
+enginekit = ["pkg/enginekit/**"]
+mtpeval = ["internal/mtpeval/**"]
+openaibase = ["internal/openaibase/**"]
+runtimestate = ["internal/runtimestate/**"]
+slopscore = ["internal/slopscore/**"]
+spec = ["internal/spec/**"]
+stabilityscore = ["internal/stabilityscore/**"]
 conceptdrift = ["internal/conceptdrift/**"]
 optimize = ["internal/optimize/**"]
 hwspecs = ["pkg/hwspecs/**"]
