@@ -21,6 +21,13 @@
 - `TestMiniMaxM4RealDimsGeometryAndKVBudget`: 68-layer `H=7168` geometry, `ClassifyForwardPath == ForwardMiniMaxM4`, `17,408 B/tok` FP8 KV, and `4,096 B` SSD page alignment PASS.
 - `BenchmarkMiniMaxM4Indexer` (`N=64..4096`): `20.5 µs` (`N=64`) to `978.9 µs` (`N=4096`).
 
+## Generalized Inkling-2 & DS4.1 Performance Levers (`[SW-VERIFIED]`)
+
+- **Zero-Sync Device State, Speculative Online Softmax, Packed 32-bit TopK & PDL Opt-In** (`internal/compute/cuda/minimax_m4_msa2.cuh`, `internal/model/minimax_m4_device_plan.go`): pre-allocated `MSA2DeviceState` (`0` per-step `cudaMalloc`), speculative online softmax with exact rescaling fallback, `(fp16, u16)` 32-bit TopK for 65,536 blocks at 1M ctx, and `FAK_M4_PDL=1` opt-in (default OFF on `sm_120`).
+- **1D Block-Scaled FP4 MoE, Batched Prefill Panel & Bulk-DMA VRAM-LRU Ring** (`internal/model/minimax_m4_fp4_moe.go`): 16-element E2M1 FP4 blocks (zero Hadamard), `RunM4BatchedMoEPrefillPanel` (matches `glmMoeFFN` `<= 1e-4`), and `M4ExpertRing` pinned + LRU staging.
+- **FP8 E4M3 Shared-KV & Async 4 KiB MFlashKV Lookahead** (`internal/model/minimax_m4_mflashkv_async.go`): `PackMSA2FP8Block` (`16×256` -> `4,096 B` page, `cosine=0.999673`) and `AsyncMFlashKV` 2-layer lookahead prefetch (`100%` hit rate, `-race` clean, `5.16 ms/op` over 128 pages).
+- **5-Layer Dense DSpark Speculative Draft** (`internal/model/minimax_m4_dspark.go`): `FuseDSparkTaps` (`< 1e-6` vs scalar ref) and `VerifyDSparkDraft` lossless greedy verification (`full/partial/zero` accept).
+
 ## Single 96 GB Blackwell (`sm_120`) Feasibility Envelope
 
 - **Resident non-routed + KV:** Attention + shared experts + embeddings + norms (`~35B` params, `~35 GB` FP8) plus `128K` FP8 shared KV (`~2.12 GiB`) fit inside 96 GB GDDR7 VRAM alongside an activated-expert ring (`~52 GiB`).

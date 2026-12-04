@@ -1,0 +1,301 @@
+package model
+
+import (
+	"container/list"
+	"fmt"
+	"math"
+	"sync"
+)
+
+func PackMSA2FP8Block(kv []float32, blockTokens, headDim int) ([]byte, float32) {
+	n := blockTokens * headDim
+	if blockTokens <= 0 || headDim <= 0 || len(kv) < n {
+		return nil, 0
+	}
+	var maxAbs float64
+	for _, v := range kv[:n] {
+		if a := math.Abs(float64(v)); !math.IsNaN(a) && a > maxAbs {
+			maxAbs = a
+		}
+	}
+	scale := float32(1.0)
+	if maxAbs > 0 {
+		scale = float32(maxAbs / 448.0)
+	}
+	invScale := 1.0 / scale
+	packed := make([]byte, n)
+	for i, v := range kv[:n] {
+		packed[i] = encodeE4M3FN(v * invScale)
+	}
+	return packed, scale
+}
+
+func UnpackMSA2FP8Block(packed []byte, scale float32) []float32 {
+	out := make([]float32, len(packed))
+	for i, b := range packed {
+		out[i] = fp8E4M3Lookup(b) * scale
+	}
+	return out
+}
+
+func encodeE4M3FN(v float32) byte {
+	bits := math.Float32bits(v)
+	sign := byte((bits >> 24) & 0x80)
+	absBits := bits & 0x7fffffff
+	if absBits > 0x7f800000 {
+		return sign | 0x7f
+	}
+	if absBits >= 0x43e00000 {
+		return sign | 0x7e
+	}
+	if absBits == 0 {
+		return sign
+	}
+	exp := int((absBits>>23)&0xff) - 127 + 7
+	if exp <= 0 {
+		m := int(math.RoundToEven(math.Abs(float64(v)) * 512.0))
+		if m >= 8 {
+			return sign | 0x08
+		}
+		return sign | byte(m)
+	}
+	m := int((absBits >> 20) & 0x7)
+	rem := absBits & 0xfffff
+	if rem > 0x80000 || (rem == 0x80000 && (m&1) != 0) {
+		m++
+		if m == 8 {
+			m = 0
+			exp++
+		}
+	}
+	if exp > 15 || (exp == 15 && m > 6) {
+		return sign | 0x7e
+	}
+	return sign | byte((exp<<3)|m)
+}
+
+type AsyncMFlashKVStats struct {
+	Prefetched uint64
+	WaitHits   uint64
+	WaitMisses uint64
+	Evictions  uint64
+}
+
+type asyncLRUEntry struct {
+	key  uint64
+	data []byte
+}
+
+type asyncInflight struct {
+	done chan struct{}
+	data []byte
+	err  error
+}
+
+type asyncPrefetchReq struct {
+	layer   int
+	blockID int
+	key     uint64
+	inf     *asyncInflight
+}
+
+type AsyncMFlashKV struct {
+	store        *MFlashKVStore
+	maxHotBlocks int
+
+	mu       sync.Mutex
+	lru      *list.List
+	hot      map[uint64]*list.Element
+	inflight map[uint64]*asyncInflight
+	queue    []asyncPrefetchReq
+	notify   chan struct{}
+	closed   bool
+	stats    AsyncMFlashKVStats
+	wg       sync.WaitGroup
+}
+
+func NewAsyncMFlashKV(store *MFlashKVStore, maxHotBlocks int) (*AsyncMFlashKV, error) {
+	if store == nil {
+		return nil, fmt.Errorf("async mflashkv: nil store")
+	}
+	if maxHotBlocks <= 0 {
+		return nil, fmt.Errorf("async mflashkv: invalid maxHotBlocks=%d", maxHotBlocks)
+	}
+	a := &AsyncMFlashKV{
+		store:        store,
+		maxHotBlocks: maxHotBlocks,
+		lru:          list.New(),
+		hot:          make(map[uint64]*list.Element, maxHotBlocks),
+		inflight:     make(map[uint64]*asyncInflight),
+		notify:       make(chan struct{}, 1),
+	}
+	a.wg.Add(1)
+	go a.worker()
+	return a, nil
+}
+
+func (a *AsyncMFlashKV) worker() {
+	defer a.wg.Done()
+	for {
+		a.mu.Lock()
+		for len(a.queue) == 0 && !a.closed {
+			a.mu.Unlock()
+			<-a.notify
+			a.mu.Lock()
+		}
+		if len(a.queue) == 0 && a.closed {
+			a.mu.Unlock()
+			return
+		}
+		req := a.queue[0]
+		a.queue[0] = asyncPrefetchReq{}
+		a.queue = a.queue[1:]
+		if len(a.queue) == 0 {
+			a.queue = a.queue[:0]
+		}
+		a.mu.Unlock()
+
+		var data []byte
+		err := a.store.Prefetch(req.layer, []int{req.blockID})
+		if err == nil {
+			data, err = a.store.GetBlock(req.layer, req.blockID)
+			a.store.EvictHot(req.layer, req.blockID)
+		}
+
+		a.mu.Lock()
+		if err == nil {
+			a.insertHotLocked(req.key, data)
+			a.stats.Prefetched++
+		}
+		req.inf.data = data
+		req.inf.err = err
+		delete(a.inflight, req.key)
+		close(req.inf.done)
+		a.mu.Unlock()
+	}
+}
+
+func (a *AsyncMFlashKV) insertHotLocked(key uint64, data []byte) {
+	if elem, ok := a.hot[key]; ok {
+		elem.Value.(*asyncLRUEntry).data = data
+		a.lru.MoveToFront(elem)
+		return
+	}
+	elem := a.lru.PushFront(&asyncLRUEntry{key: key, data: data})
+	a.hot[key] = elem
+	for a.lru.Len() > a.maxHotBlocks {
+		back := a.lru.Back()
+		if back == nil {
+			break
+		}
+		a.lru.Remove(back)
+		delete(a.hot, back.Value.(*asyncLRUEntry).key)
+		a.stats.Evictions++
+	}
+}
+
+func (a *AsyncMFlashKV) PrefetchAsync(layer int, blockIDs []int) {
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return
+	}
+	enqueued := false
+	for _, bid := range blockIDs {
+		k := mflashKey(layer, bid)
+		if _, ok := a.hot[k]; ok {
+			continue
+		}
+		if _, ok := a.inflight[k]; ok {
+			continue
+		}
+		inf := &asyncInflight{done: make(chan struct{})}
+		a.inflight[k] = inf
+		a.queue = append(a.queue, asyncPrefetchReq{
+			layer:   layer,
+			blockID: bid,
+			key:     k,
+			inf:     inf,
+		})
+		enqueued = true
+	}
+	a.mu.Unlock()
+	if enqueued {
+		select {
+		case a.notify <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (a *AsyncMFlashKV) WaitAndGetBlock(layer, blockID int) ([]byte, error) {
+	k := mflashKey(layer, blockID)
+	a.mu.Lock()
+	if elem, ok := a.hot[k]; ok {
+		a.lru.MoveToFront(elem)
+		a.stats.WaitHits++
+		data := elem.Value.(*asyncLRUEntry).data
+		a.mu.Unlock()
+		return data, nil
+	}
+	if inf, ok := a.inflight[k]; ok {
+		a.mu.Unlock()
+		<-inf.done
+		if inf.err != nil {
+			return nil, inf.err
+		}
+		a.mu.Lock()
+		a.stats.WaitHits++
+		if elem, ok := a.hot[k]; ok {
+			a.lru.MoveToFront(elem)
+			data := elem.Value.(*asyncLRUEntry).data
+			a.mu.Unlock()
+			return data, nil
+		}
+		a.insertHotLocked(k, inf.data)
+		a.mu.Unlock()
+		return inf.data, nil
+	}
+	a.stats.WaitMisses++
+	a.mu.Unlock()
+
+	data, err := a.store.GetBlock(layer, blockID)
+	if err != nil {
+		return nil, err
+	}
+	a.store.EvictHot(layer, blockID)
+
+	a.mu.Lock()
+	a.insertHotLocked(k, data)
+	a.mu.Unlock()
+	return data, nil
+}
+
+func (a *AsyncMFlashKV) HotLen() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.lru.Len()
+}
+
+func (a *AsyncMFlashKV) Stats() AsyncMFlashKVStats {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.stats
+}
+
+func (a *AsyncMFlashKV) Close() error {
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		a.wg.Wait()
+		return nil
+	}
+	a.closed = true
+	a.mu.Unlock()
+	select {
+	case a.notify <- struct{}{}:
+	default:
+	}
+	a.wg.Wait()
+	return a.store.Close()
+}
