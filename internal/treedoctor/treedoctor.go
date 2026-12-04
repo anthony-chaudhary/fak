@@ -321,6 +321,7 @@ func Sweep(ctx context.Context, run Runner, opts Options, apply bool) (Report, [
 			continue
 		}
 		if apply {
+			_, _ = workerworktree.PreserveWorktreeReceipts(opts.RepoRoot, w.Path)
 			_, _, _ = run(ctx, opts.RepoRoot, "worktree", "unlock", w.Path)
 			if _, _, err := run(ctx, opts.RepoRoot, "worktree", "remove", "--force", w.Path); err == nil {
 				actions = append(actions, "pruned "+kind+" "+w.Path)

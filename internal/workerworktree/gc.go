@@ -291,6 +291,7 @@ func GarbageCollect(root string, git GitRunner, opts GCOptions) GCReport {
 					failure = "pool_state_changed"
 					return nil
 				}
+				_, _ = PreserveWorktreeReceipts(root, row.Path)
 				if reason := gcRemoveDirectoryFirst(root, row.Path, git); reason != "" {
 					failure = reason
 					// A failed administrative prune cannot undo filesystem removal.
