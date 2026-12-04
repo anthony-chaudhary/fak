@@ -18,7 +18,7 @@ func cmdEvalSwarmEdit(args []string) {
 func runEvalSwarmEdit(stdout, stderr io.Writer, argv []string) int {
 	fs := flag.NewFlagSet("fak internal eval swarm-edit", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	concurrency := fs.Int("concurrency", swarmedit.DefaultConcurrency, "concurrent file edits (16..128)")
+	concurrency := fs.Int("concurrency", swarmedit.DefaultConcurrency, "concurrent file edits (1..128)")
 	model := fs.String("model", swarmedit.DefaultModel, "model identifier")
 	harness := fs.String("harness", swarmedit.DefaultHarness, "harness identifier")
 	endpoint := fs.String("endpoint", "", "optional OpenAI-compatible HTTP endpoint")
@@ -45,12 +45,14 @@ func runEvalSwarmEdit(stdout, stderr io.Writer, argv []string) int {
 	}
 	fmt.Fprintln(stdout, string(jb))
 	if !*asJSON {
-		fmt.Fprintf(stderr, "swarm-edit: C=%d model=%s harness=%s pass=%d/%d (%.1f%%) vram=%.1f->%.1f MiB (%.2fx) tok/s=%.1f (%.2fx)\n",
-			rec.Concurrency, rec.Model, rec.Harness, rec.EditsPassed, rec.EditsAttempted,
-			rec.PassRate*100, rec.BaselineVRAMMiB, rec.CascadeVRAMMiB, rec.VRAMReductionX,
-			rec.CascadeTokPerSec, rec.ThroughputSpeedupX)
+		fmt.Fprintf(stderr, "swarm-edit C=%d model=%s evidence=%s passed=%d/%d elapsed_ms=%.1f\n",
+			rec.Concurrency, rec.Model, rec.Evidence, rec.EditsPassed, rec.EditsAttempted, rec.ElapsedMS)
 	}
 	if !rec.PostEditTestPassed || rec.EditsPassed != rec.EditsAttempted {
+		return 1
+	}
+	if rec.Evidence == "http_response" && rec.OutputTokens == 0 {
+		fmt.Fprintln(stderr, "swarm-edit: HTTP output-token usage unavailable for the completed cohort")
 		return 1
 	}
 	return 0

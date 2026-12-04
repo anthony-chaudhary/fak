@@ -17,14 +17,13 @@ import (
 )
 
 const (
-	Schema             = "fak.eval.swarmedit/v1"
-	MinConcurrency     = 16
+	Schema             = "fak.eval.swarmedit/v2"
+	MinConcurrency     = 1
 	MaxConcurrency     = 128
 	DefaultConcurrency = 64
 	DefaultModel       = "qwen3.8"
 	DefaultHarness     = "fak"
 	DefaultPrefixTok   = 4096
-	DefaultSuffixTok   = 256
 )
 
 type EditRequest struct {
@@ -52,7 +51,6 @@ type Config struct {
 	Harness      string
 	Endpoint     string
 	PrefixTokens int
-	SuffixTokens int
 	WorkDir      string
 	Runner       EditRunner
 	HTTPClient   *http.Client
@@ -64,23 +62,18 @@ type Receipt struct {
 	Harness            string   `json:"harness"`
 	Endpoint           string   `json:"endpoint"`
 	Concurrency        int      `json:"concurrency"`
-	PrefixTokens       int      `json:"prefix_tokens"`
-	SuffixTokens       int      `json:"suffix_tokens"`
+	PrefixTokens       int      `json:"target_prefix_tokens_approx"`
 	BaselineTestFailed bool     `json:"baseline_test_failed"`
 	PostEditTestPassed bool     `json:"post_edit_test_passed"`
 	EditsAttempted     int      `json:"edits_attempted"`
 	EditsPassed        int      `json:"edits_passed"`
 	OneLineDiffPassed  int      `json:"one_line_diff_passed"`
 	PassRate           float64  `json:"pass_rate"`
-	ElapsedMS          float64  `json:"elapsed_ms"`
-	TotalTokens        int      `json:"total_tokens"`
-	TokPerSec          float64  `json:"tok_per_sec"`
-	BaselineVRAMMiB    float64  `json:"baseline_vram_mib"`
-	CascadeVRAMMiB     float64  `json:"cascade_vram_mib"`
-	VRAMReductionX     float64  `json:"vram_reduction_x"`
-	BaselineTokPerSec  float64  `json:"baseline_tok_per_sec"`
-	CascadeTokPerSec   float64  `json:"cascade_tok_per_sec"`
-	ThroughputSpeedupX float64  `json:"throughput_speedup_x"`
+	ElapsedMS          float64  `json:"edit_phase_elapsed_ms"`
+	Evidence           string   `json:"evidence"`
+	SharedPrefixBytes  int      `json:"shared_prefix_bytes"`
+	OutputTokens       int      `json:"reported_output_tokens,omitempty"`
+	OutputTokPerSec    float64  `json:"reported_output_tok_per_sec,omitempty"`
 	Errors             []string `json:"errors,omitempty"`
 }
 
@@ -100,8 +93,8 @@ func (c Config) normalized() (Config, error) {
 	if c.PrefixTokens <= 0 {
 		c.PrefixTokens = DefaultPrefixTok
 	}
-	if c.SuffixTokens <= 0 {
-		c.SuffixTokens = DefaultSuffixTok
+	if c.PrefixTokens > 1<<20 {
+		return c, errors.New("target prefix exceeds 1048576 tokens")
 	}
 	if c.HTTPClient == nil {
 		c.HTTPClient = &http.Client{Timeout: 30 * time.Second}
@@ -122,10 +115,7 @@ func LocalDeterministicRunner(_ context.Context, req EditRequest) (EditResponse,
 		return EditResponse{}, fmt.Errorf("agent %d: target token not found", req.AgentID)
 	}
 	return EditResponse{
-		Updated:          updated,
-		PromptTokens:     len(req.SharedPrefix)/4 + len(req.Prompt)/4,
-		CompletionTokens: 24,
-		CachedTokens:     len(req.SharedPrefix) / 4,
+		Updated: updated,
 	}, nil
 }
 
@@ -173,7 +163,8 @@ func NewHTTPEditRunner(endpoint string, client *http.Client) EditRunner {
 		}
 		var parsed struct {
 			Choices []struct {
-				Message struct {
+				FinishReason string `json:"finish_reason"`
+				Message      struct {
 					Content string `json:"content"`
 				} `json:"message"`
 			} `json:"choices"`
@@ -191,14 +182,14 @@ func NewHTTPEditRunner(endpoint string, client *http.Client) EditRunner {
 		if len(parsed.Choices) == 0 {
 			return EditResponse{}, errors.New("endpoint returned 0 choices")
 		}
-		content := strings.TrimSpace(parsed.Choices[0].Message.Content)
-		updated := content
-		if !strings.Contains(updated, "package swarmeval") {
-			updated = strings.Replace(req.Original, `"v1"`, `"v2"`, 1)
-			if content == "" {
-				return EditResponse{}, errors.New("endpoint returned empty content")
-			}
+		if parsed.Choices[0].FinishReason != "stop" {
+			return EditResponse{}, fmt.Errorf("incomplete file response (finish_reason=%q)", parsed.Choices[0].FinishReason)
 		}
+		content := strings.TrimSpace(parsed.Choices[0].Message.Content)
+		if content == "" {
+			return EditResponse{}, errors.New("endpoint returned empty file")
+		}
+		updated := content + "\n"
 		return EditResponse{
 			Updated:          updated,
 			PromptTokens:     parsed.Usage.PromptTokens,
@@ -238,14 +229,24 @@ func Run(ctx context.Context, cfg Config) (Receipt, error) {
 	if endpointLabel == "" {
 		endpointLabel = "local"
 	}
-	sharedPrefix := fmt.Sprintf("harness=%s model=%s concurrency=%d prefix_tokens=%d",
-		norm.Harness, norm.Model, norm.Concurrency, norm.PrefixTokens)
+	evidence := "custom_runner"
+	if cfg.Runner == nil {
+		evidence = "local_deterministic"
+		if norm.Endpoint != "" {
+			evidence = "http_response"
+		}
+	}
+	sharedPrefix := "Return only the complete updated Go source for the requested file. Change exactly its return value from v1 to v2.\nReference repository snapshot:\n"
+	var snapshot strings.Builder
+	for id := 0; snapshot.Len() < norm.PrefixTokens*4; id++ {
+		fmt.Fprintf(&snapshot, "handler_%03d.go\npackage swarmeval\nfunc Handler%03d() string { return \"v1\" }\n", id, id)
+	}
+	sharedPrefix += snapshot.String()
 
 	start := time.Now()
 	type agentResult struct {
-		err         error
-		oneLineOK   bool
-		totalTokens int
+		err          error
+		outputTokens int
 	}
 	results := make([]agentResult, norm.Concurrency)
 	var wg sync.WaitGroup
@@ -261,26 +262,24 @@ func Run(ctx context.Context, cfg Config) (Receipt, error) {
 				FilePath:     path,
 				Original:     originals[agentID],
 				SharedPrefix: sharedPrefix,
-				Prompt:       fmt.Sprintf("Update Handler%03d in %s from v1 to v2.", agentID, filepath.Base(path)),
+				Prompt:       fmt.Sprintf("Update %s. Return the complete file.\n%s", filepath.Base(path), originals[agentID]),
 			}
 			resp, err := norm.Runner(ctx, req)
 			if err != nil {
 				results[agentID] = agentResult{err: err}
 				return
 			}
+			expected := strings.Replace(req.Original, `"v1"`, `"v2"`, 1)
+			if resp.Updated != expected {
+				results[agentID] = agentResult{err: errors.New("response differs from the requested one-line edit")}
+				return
+			}
 			if err := os.WriteFile(path, []byte(resp.Updated), 0o644); err != nil {
 				results[agentID] = agentResult{err: err}
 				return
 			}
-			oneLineOK := countChangedLines(originals[agentID], resp.Updated) == 1
-			toks := resp.PromptTokens + resp.CompletionTokens
-			if toks <= 0 {
-				toks = norm.PrefixTokens + norm.SuffixTokens
-			}
-			results[agentID] = agentResult{
-				oneLineOK:   oneLineOK,
-				totalTokens: toks,
-			}
+			results[agentID] = agentResult{outputTokens: resp.CompletionTokens}
+
 		}(id)
 	}
 	wg.Wait()
@@ -291,18 +290,16 @@ func Run(ctx context.Context, cfg Config) (Receipt, error) {
 
 	var errs []string
 	passed := 0
-	oneLinePassed := 0
 	totalTokens := 0
+	completeUsage := evidence == "http_response"
 	for i, r := range results {
-		totalTokens += r.totalTokens
+		totalTokens += r.outputTokens
+		completeUsage = completeUsage && r.outputTokens > 0 && r.err == nil
 		if r.err != nil {
 			errs = append(errs, fmt.Sprintf("agent %d: %v", i, r.err))
 			continue
 		}
 		passed++
-		if r.oneLineOK {
-			oneLinePassed++
-		}
 	}
 
 	postPassed := false
@@ -312,12 +309,12 @@ func Run(ctx context.Context, cfg Config) (Receipt, error) {
 		postPassed = true
 	}
 
-	baseMiB, cascMiB := estimateVRAMMiB(norm.Concurrency, norm.PrefixTokens, norm.SuffixTokens)
-	vramReduction := baseMiB / cascMiB
-	tokPerSec := float64(totalTokens) / elapsed.Seconds()
-	prefillRatio := float64(norm.Concurrency*(norm.PrefixTokens+norm.SuffixTokens)) /
-		float64(norm.PrefixTokens+norm.Concurrency*norm.SuffixTokens)
-	baseTokPerSec := tokPerSec / prefillRatio
+	outputRate := 0.0
+	if completeUsage {
+		outputRate = float64(totalTokens) / elapsed.Seconds()
+	} else {
+		totalTokens = 0
+	}
 
 	return Receipt{
 		Schema:             Schema,
@@ -326,22 +323,17 @@ func Run(ctx context.Context, cfg Config) (Receipt, error) {
 		Endpoint:           endpointLabel,
 		Concurrency:        norm.Concurrency,
 		PrefixTokens:       norm.PrefixTokens,
-		SuffixTokens:       norm.SuffixTokens,
 		BaselineTestFailed: baselineFailed,
 		PostEditTestPassed: postPassed,
 		EditsAttempted:     norm.Concurrency,
 		EditsPassed:        passed,
-		OneLineDiffPassed:  oneLinePassed,
+		OneLineDiffPassed:  passed,
 		PassRate:           float64(passed) / float64(norm.Concurrency),
 		ElapsedMS:          float64(elapsed.Microseconds()) / 1000.0,
-		TotalTokens:        totalTokens,
-		TokPerSec:          tokPerSec,
-		BaselineVRAMMiB:    baseMiB,
-		CascadeVRAMMiB:     cascMiB,
-		VRAMReductionX:     vramReduction,
-		BaselineTokPerSec:  baseTokPerSec,
-		CascadeTokPerSec:   tokPerSec,
-		ThroughputSpeedupX: tokPerSec / baseTokPerSec,
+		Evidence:           evidence,
+		SharedPrefixBytes:  len(sharedPrefix),
+		OutputTokens:       totalTokens,
+		OutputTokPerSec:    outputRate,
 		Errors:             errs,
 	}, nil
 }
@@ -371,36 +363,7 @@ func setupRepo(dir string, concurrency int) ([]string, error) {
 func runGoTest(ctx context.Context, dir string) (string, error) {
 	cmd := exec.CommandContext(ctx, "go", "test", "./...")
 	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOWORK=off")
 	out, err := cmd.CombinedOutput()
 	return string(out), err
-}
-
-func countChangedLines(before, after string) int {
-	origLines := strings.Split(before, "\n")
-	newLines := strings.Split(after, "\n")
-	if len(origLines) != len(newLines) {
-		return -1
-	}
-	changed := 0
-	for i := range origLines {
-		if origLines[i] != newLines[i] {
-			changed++
-		}
-	}
-	return changed
-}
-
-func estimateVRAMMiB(concurrency, prefixTok, suffixTok int) (baselineMiB, cascadeMiB float64) {
-	const (
-		layers      = 24
-		kvHeads     = 8
-		headDim     = 128
-		bytesPerVal = 2
-		scratchMiB  = 16.0
-	)
-	kvBytesPerTok := float64(2 * layers * kvHeads * headDim * bytesPerVal)
-	mib := float64(1 << 20)
-	baselineMiB = (float64(concurrency)*kvBytesPerTok*float64(prefixTok+suffixTok))/mib + scratchMiB
-	cascadeMiB = (kvBytesPerTok*float64(prefixTok)+float64(concurrency)*kvBytesPerTok*float64(suffixTok))/mib + scratchMiB
-	return baselineMiB, cascadeMiB
 }

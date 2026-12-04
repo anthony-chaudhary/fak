@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -35,10 +36,17 @@ func TestEvalSwarmEditCLI(t *testing.T) {
 func TestEvalSwarmEditCLIEndpoint(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{
-			"choices":[{"message":{"content":"\"v2\""}}],
-			"usage":{"prompt_tokens":4352,"completion_tokens":24,"prompt_tokens_details":{"cached_tokens":4096}}
-		}`))
+		var req struct {
+			Metadata struct {
+				ID int `json:"agent_id"`
+			} `json:"metadata"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		source := fmt.Sprintf("package swarmeval\n\nfunc Handler%03d() string {\n\treturn \"v2\"\n}\n", req.Metadata.ID)
+		fmt.Fprintf(w, `{"choices":[{"finish_reason":"stop","message":{"content":%q}}],"usage":{"completion_tokens":24}}`, source)
 	}))
 	defer srv.Close()
 
@@ -65,8 +73,23 @@ func TestEvalSwarmEditCLIEndpoint(t *testing.T) {
 // fak-test:runtime fast est=2s
 func TestEvalSwarmEditCLIInvalidConcurrency(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	code := runEvalSwarmEdit(&stdout, &stderr, []string{"--concurrency", "4"})
+	code := runEvalSwarmEdit(&stdout, &stderr, []string{"--concurrency", "-1"})
 	if code == 0 {
 		t.Fatalf("expected non-zero exit for invalid concurrency")
+	}
+}
+
+func TestEvalSwarmEditCLIRequiresHTTPUsage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"choices":[{"finish_reason":"stop","message":{"content":%q}}]}`,
+			"package swarmeval\n\nfunc Handler000() string {\n\treturn \"v2\"\n}\n")
+	}))
+	defer srv.Close()
+
+	var stdout, stderr bytes.Buffer
+	code := runEvalSwarmEdit(&stdout, &stderr, []string{"--concurrency", "1", "--endpoint", srv.URL, "--json"})
+	var rec swarmedit.Receipt
+	if err := json.Unmarshal(stdout.Bytes(), &rec); err != nil || code == 0 || rec.EditsPassed != 1 || rec.OutputTokens != 0 || !rec.PostEditTestPassed {
+		t.Fatalf("missing-usage receipt=%+v code=%d err=%v", rec, code, err)
 	}
 }
