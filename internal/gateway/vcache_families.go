@@ -47,6 +47,10 @@ const vcacheTurnCap = 4096
 // the window stays bounded. It is a no-op on a nil metrics object so every caller is
 // safe to invoke unconditionally.
 func (m *gatewayMetrics) observeVCacheTurn(family string, unixMillis int64, input, read, create int) {
+	m.observeVCacheTurnWithPreparation(family, unixMillis, input, read, create, nil)
+}
+
+func (m *gatewayMetrics) observeVCacheTurnWithPreparation(family string, unixMillis int64, input, read, create int, preparation *vcacheobserve.PromptPreparation) {
 	if m == nil {
 		return
 	}
@@ -55,11 +59,12 @@ func (m *gatewayMetrics) observeVCacheTurn(family string, unixMillis int64, inpu
 		family = "unknown"
 	}
 	turn := vcacheobserve.Turn{
-		Family:        family,
-		UnixMillis:    unixMillis,
-		InputTokens:   int64(clampNonNeg(input)),
-		CacheRead:     int64(clampNonNeg(read)),
-		CacheCreation: int64(clampNonNeg(create)),
+		PromptPreparation: preparation,
+		Family:            family,
+		UnixMillis:        unixMillis,
+		InputTokens:       int64(clampNonNeg(input)),
+		CacheRead:         int64(clampNonNeg(read)),
+		CacheCreation:     int64(clampNonNeg(create)),
 	}
 	m.vcacheMu.Lock()
 	m.vcacheTurns = append(m.vcacheTurns, turn)
@@ -254,16 +259,17 @@ func vcacheGovernorDecisionCounts(turns []vcacheobserve.Turn) map[vcachegov.Gove
 // the same traffic. It is nil (the block is omitted) until a turn carries provider cache
 // activity — the same no-phantom guard the cumulative `vcache` block keeps.
 type debugVCacheFamiliesVars struct {
-	TurnsObserved   int                      `json:"turns_observed"`    // OBSERVED: turns in the rolling window
-	FamilyCount     int                      `json:"family_count"`      // distinct prefix families seen
-	WindowCapped    bool                     `json:"window_capped"`     // true once drop-oldest trimmed the window
-	SavedTokenEquiv float64                  `json:"saved_token_equiv"` // NET OBSERVED-derived, over the window
-	Status          string                   `json:"status"`            // DECISION: PROVEN/REFUTED over the window
-	Concentration   debugVCacheConcentration `json:"concentration"`     // DECISION: measured Zipf + flat/defeated gate
-	GradeMeasured   string                   `json:"grade_measured"`    // DECISION: scored with the account's measured skew
-	GradeSynthetic  string                   `json:"grade_synthetic"`   // DECISION: scored with the scorecard's synthetic defaults
-	Families        []debugVCacheFamilyVars  `json:"families"`
-	Provenance      map[string]string        `json:"provenance"` // value-class -> OBSERVED|DECISION
+	PromptPreparation *vcacheobserve.PreparationTotals `json:"prompt_preparation,omitempty"`
+	TurnsObserved     int                              `json:"turns_observed"`    // OBSERVED: turns in the rolling window
+	FamilyCount       int                              `json:"family_count"`      // distinct prefix families seen
+	WindowCapped      bool                             `json:"window_capped"`     // true once drop-oldest trimmed the window
+	SavedTokenEquiv   float64                          `json:"saved_token_equiv"` // NET OBSERVED-derived, over the window
+	Status            string                           `json:"status"`            // DECISION: PROVEN/REFUTED over the window
+	Concentration     debugVCacheConcentration         `json:"concentration"`     // DECISION: measured Zipf + flat/defeated gate
+	GradeMeasured     string                           `json:"grade_measured"`    // DECISION: scored with the account's measured skew
+	GradeSynthetic    string                           `json:"grade_synthetic"`   // DECISION: scored with the scorecard's synthetic defaults
+	Families          []debugVCacheFamilyVars          `json:"families"`
+	Provenance        map[string]string                `json:"provenance"` // value-class -> OBSERVED|DECISION
 }
 
 // debugVCacheFamilyVars is one prefix family's live observe slice.
@@ -306,11 +312,12 @@ func vcacheFamiliesVars(turns []vcacheobserve.Turn, windowCapped bool) *debugVCa
 
 	rep := vcacheobserve.Observe(turns, vcacheobserve.DefaultMultipliers())
 	out := &debugVCacheFamiliesVars{
-		TurnsObserved:   rep.Turns,
-		FamilyCount:     rep.FamilyCount,
-		WindowCapped:    windowCapped,
-		SavedTokenEquiv: rep.Aggregate.SavedTokenEquiv,
-		Status:          string(rep.Aggregate.Status),
+		TurnsObserved:     rep.Turns,
+		PromptPreparation: rep.PromptPreparation,
+		FamilyCount:       rep.FamilyCount,
+		WindowCapped:      windowCapped,
+		SavedTokenEquiv:   rep.Aggregate.SavedTokenEquiv,
+		Status:            string(rep.Aggregate.Status),
 		Concentration: debugVCacheConcentration{
 			ZipfS:          rep.Concentration.ZipfS,
 			Measured:       rep.Concentration.Measured,

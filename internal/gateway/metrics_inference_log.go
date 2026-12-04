@@ -1,12 +1,34 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/agent"
+	"github.com/anthony-chaudhary/fak/internal/vcacheobserve"
 )
+
+type promptPreparationKey struct{}
+
+func bindPromptPreparation(ctx context.Context, elapsed time.Duration) context.Context {
+	if o := perfSourceFrom(ctx).observation; o != nil {
+		ns := elapsed.Nanoseconds()
+		o.mu.Lock()
+		o.promptPreparationNS = &ns
+		o.mu.Unlock()
+	}
+	return context.WithValue(ctx, promptPreparationKey{}, elapsed)
+}
+
+func observedPromptPreparation(ctx context.Context, outputTokens int) *vcacheobserve.PromptPreparation {
+	elapsed, ok := ctx.Value(promptPreparationKey{}).(time.Duration)
+	if !ok || elapsed < 0 || outputTokens < 0 {
+		return nil
+	}
+	return &vcacheobserve.PromptPreparation{WallNS: int64(elapsed), OutputTokens: outputTokens}
+}
 
 func (s *Server) logInferenceTurn(traceID, wire string, stream bool, usage agent.Usage, finishReason string, dur time.Duration, compacted bool) {
 	s.logInferenceTurnWithContextEvent(traceID, wire, stream, usage, finishReason, dur, compacted, compacted || s.consumeDecodedCtxViewEvent(traceID))
@@ -16,11 +38,11 @@ func (s *Server) logInferenceTurn(traceID, wire string, stream bool, usage agent
 // holds the request context passes the authenticated keyset principal stamped
 // by withAuth so the usage ledger keys the row on the presenting key, never on
 // a client-chosen trace or header.
-func (s *Server) logInferenceTurnAs(traceID, wire string, stream bool, usage agent.Usage, finishReason string, dur time.Duration, compacted, contextEvent bool, principal string) {
+func (s *Server) logInferenceTurnAs(traceID, wire string, stream bool, usage agent.Usage, finishReason string, dur time.Duration, compacted, contextEvent bool, principal string, requestContext ...context.Context) {
 	if s == nil {
 		return
 	}
-	s.logInferenceTurnForModelAs(traceID, wire, s.model, stream, usage, finishReason, dur, compacted, contextEvent, principal)
+	s.logInferenceTurnForModelAs(traceID, wire, s.model, stream, usage, finishReason, dur, compacted, contextEvent, principal, requestContext...)
 }
 
 func (s *Server) logInferenceTurnWithContextEvent(traceID, wire string, stream bool, usage agent.Usage, finishReason string, dur time.Duration, compacted, contextEvent bool) {
@@ -38,7 +60,7 @@ func (s *Server) logInferenceTurnForModel(traceID, wire, model string, stream bo
 
 // logInferenceTurnForModelAs is the shared per-turn chokepoint with the
 // authenticated principal threaded through for the usage ledger (#14451).
-func (s *Server) logInferenceTurnForModelAs(traceID, wire, model string, stream bool, usage agent.Usage, finishReason string, dur time.Duration, compacted, contextEvent bool, principal string) {
+func (s *Server) logInferenceTurnForModelAs(traceID, wire, model string, stream bool, usage agent.Usage, finishReason string, dur time.Duration, compacted, contextEvent bool, principal string, requestContext ...context.Context) {
 	if s == nil {
 		return
 	}
@@ -70,8 +92,11 @@ func (s *Server) logInferenceTurnForModelAs(traceID, wire, model string, stream 
 	// record (#10670), so the two join exactly instead of by a fragile
 	// nearest-millisecond match.
 	nowMillis := time.Now().UnixMilli()
-	s.metrics.observeVCacheTurn(traceID, nowMillis,
-		uncachedPrompt, cacheRead, usage.CacheCreationInputTokens)
+	var preparation *vcacheobserve.PromptPreparation
+	if len(requestContext) == 1 {
+		preparation = observedPromptPreparation(requestContext[0], usage.CompletionTokens)
+	}
+	s.metrics.observeVCacheTurnWithPreparation(traceID, nowMillis, uncachedPrompt, cacheRead, usage.CacheCreationInputTokens, preparation)
 	// The stable per-request usage record (#10670): exactly one row per
 	// completed request, after the native plane above so its join receipts exist.
 	usageRec, usageRecOK := s.metrics.recordUsageTurn(traceID, wire, stream, usage, nowMillis)

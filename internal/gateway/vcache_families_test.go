@@ -1,7 +1,10 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -511,5 +514,48 @@ func TestVCacheTurnWindowBounded(t *testing.T) {
 	// The oldest survivor is turn index (total-cap); the head was dropped.
 	if snap[0].UnixMillis != int64(total-vcacheTurnCap) {
 		t.Fatalf("oldest retained turn millis: got %d want %d", snap[0].UnixMillis, total-vcacheTurnCap)
+	}
+}
+
+// fak-test:runtime fast est=100ms lane=default
+func TestVCachePromptPreparationWitnessThroughMessages(t *testing.T) {
+	s := newTestServer(t)
+	s.planner = stubPlanner{comp: &agent.Completion{
+		Message:      agent.Message{Role: agent.RoleAssistant, Content: "ok"},
+		FinishReason: "stop",
+		Usage:        agent.Usage{PromptTokens: 12, CompletionTokens: 7, CacheReadInputTokens: 3},
+	}}
+	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(
+		`{"model":"test-model","messages":[{"role":"user","content":"go"}]}`))
+	response := httptest.NewRecorder()
+	s.Handler().ServeHTTP(response, req)
+	if response.Code != http.StatusOK {
+		t.Fatalf("messages status=%d, body=%s", response.Code, response.Body.String())
+	}
+	turns, _ := s.metrics.vcacheTurnsSnapshot()
+	if len(turns) != 1 || turns[0].PromptPreparation == nil {
+		t.Fatalf("expected one observed prompt preparation from served request: %+v", turns)
+	}
+	if got := turns[0].PromptPreparation; got.WallNS < 0 || got.OutputTokens != 7 {
+		t.Fatalf("prompt preparation = %+v, want nonnegative wall and 7 output tokens", got)
+	}
+}
+
+// fak-test:runtime fast est=20ms lane=default
+func TestVCachePromptPreparationWitnessPreservesObservedZero(t *testing.T) {
+	s := newResetShadowServer()
+	s.logInferenceTurnAs("missing", "anthropic_messages", false, agent.Usage{CompletionTokens: 9},
+		"end_turn", time.Second, false, false, "", context.Background())
+	observed := context.WithValue(context.Background(), promptPreparationKey{}, time.Duration(0))
+	s.logInferenceTurnAs("measured-zero", "anthropic_messages", false, agent.Usage{},
+		"end_turn", time.Second, false, false, "", observed)
+	turns, _ := s.metrics.vcacheTurnsSnapshot()
+	if len(turns) != 2 || turns[0].PromptPreparation != nil || turns[1].PromptPreparation == nil ||
+		*turns[1].PromptPreparation != (vcacheobserve.PromptPreparation{}) {
+		t.Fatalf("window did not distinguish missing and measured zero: %+v", turns)
+	}
+	report := vcacheobserve.Observe(turns, vcacheobserve.DefaultMultipliers())
+	if want := (vcacheobserve.PreparationTotals{ObservedTurns: 1}); report.PromptPreparation == nil || *report.PromptPreparation != want {
+		t.Fatalf("prompt preparation report = %+v, want %+v", report.PromptPreparation, want)
 	}
 }

@@ -1,6 +1,7 @@
 package vcacheobserve
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/anthony-chaudhary/fak/internal/vcachecal"
@@ -224,5 +225,45 @@ func TestObserveEmptyIsSafe(t *testing.T) {
 	r := Observe(nil, DefaultMultipliers())
 	if r.Turns != 0 || r.FamilyCount != 0 {
 		t.Fatalf("empty run should be empty, got %d turns / %d families", r.Turns, r.FamilyCount)
+	}
+}
+
+// fak-test:runtime fast est=10ms lane=default
+func TestObservePromptPreparationDistinguishesMissingAndMeasuredZero(t *testing.T) {
+	missing := Turn{Family: "a", InputTokens: 9}
+	zero := Turn{Family: "a", PromptPreparation: &PromptPreparation{}}
+	positive := Turn{Family: "b", PromptPreparation: &PromptPreparation{WallNS: 2_500_000, OutputTokens: 7}}
+	negativeWall := Turn{Family: "b", PromptPreparation: &PromptPreparation{WallNS: -1, OutputTokens: 100}}
+	negativeTokens := Turn{Family: "b", PromptPreparation: &PromptPreparation{WallNS: 100_000_000, OutputTokens: -1}}
+	for _, scenario := range []struct {
+		name  string
+		turns []Turn
+		want  *PreparationTotals
+	}{
+		{"missing", []Turn{missing}, nil},
+		{"invalid", []Turn{missing, negativeWall, negativeTokens}, nil},
+		{"measured-zero", []Turn{missing, zero}, &PreparationTotals{ObservedTurns: 1}},
+		{"only-observed-turns-contribute", []Turn{missing, zero, positive, negativeWall, negativeTokens},
+			&PreparationTotals{ObservedTurns: 2, WallMS: 2.5, OutputTokens: 7}},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			report := Observe(scenario.turns, DefaultMultipliers())
+			if got := report.PromptPreparation; (got == nil) != (scenario.want == nil) ||
+				(got != nil && *got != *scenario.want) {
+				t.Fatalf("prompt preparation = %+v, want %+v", got, scenario.want)
+			}
+			data, err := json.Marshal(report)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(data, &fields); err != nil {
+				t.Fatal(err)
+			}
+			raw := fields["prompt_preparation"]
+			if (len(raw) != 0) != (scenario.want != nil) {
+				t.Fatalf("unexpected prompt preparation JSON field: %s", raw)
+			}
+		})
 	}
 }

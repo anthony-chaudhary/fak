@@ -249,7 +249,10 @@ func (s *Server) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 	req.Messages = messages
 	applySessionPaceToAnthropicRequest(req, sessionTurn)
 	s.injectGuardRecoveryPrompt(req, reqTrace)
+	preparationStart := time.Now()
 	prep := s.prepareServedAnthropicRequest(ctx, r, req, reqTrace, sessionTurn)
+	ctx = bindPromptPreparation(ctx, time.Since(preparationStart))
+	r = r.WithContext(ctx)
 	compacted := prep.compacted
 	contextEvent := prep.contextEvent
 	hcoh := prep.hcoh
@@ -325,7 +328,7 @@ func (s *Server) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 		CompletionTokens:         turn.Usage.OutputTokens,
 		CacheReadInputTokens:     turn.Usage.CacheReadInputTokens,
 		CacheCreationInputTokens: turn.Usage.CacheCreationInputTokens,
-	}, turn.Stop, time.Since(began), compacted, contextEvent, principalFromContext(r.Context()))
+	}, turn.Stop, time.Since(began), compacted, contextEvent, principalFromContext(r.Context()), r.Context())
 
 	s.observeLiveIntegrityMessages(w, reqTrace, turn.Stop, turn.Blocks)
 	writeJSON(w, http.StatusOK, anthropicMessageResponse{
@@ -1152,7 +1155,7 @@ func (s *Server) streamAnthropicPending(w http.ResponseWriter, r *http.Request, 
 			CompletionTokens:         turn.Usage.OutputTokens,
 			CacheReadInputTokens:     turn.Usage.CacheReadInputTokens,
 			CacheCreationInputTokens: turn.Usage.CacheCreationInputTokens,
-		}, turn.Stop, time.Since(began), compacted, contextEvent, principalFromContext(r.Context()))
+		}, turn.Stop, time.Since(began), compacted, contextEvent, principalFromContext(r.Context()), r.Context())
 		writeJSON(w, http.StatusOK, anthropicMessageResponse{
 			ID: turn.ID, Type: "message", Role: "assistant", Model: turn.Model,
 			Content: turn.Blocks, StopReason: turn.Stop, StopSequence: nil, Usage: turn.Usage,
@@ -1232,7 +1235,7 @@ func (s *Server) streamAnthropicPending(w http.ResponseWriter, r *http.Request, 
 				CompletionTokens:         res.turn.Usage.OutputTokens,
 				CacheReadInputTokens:     res.turn.Usage.CacheReadInputTokens,
 				CacheCreationInputTokens: res.turn.Usage.CacheCreationInputTokens,
-			}, res.turn.Stop, time.Since(began), compacted, contextEvent, principalFromContext(r.Context()))
+			}, res.turn.Stop, time.Since(began), compacted, contextEvent, principalFromContext(r.Context()), r.Context())
 			streamAnthropicBlocks(send, res.turn.Blocks, res.turn.Stop, res.turn.Usage)
 			s.observeLiveIntegrityMessages(nil, reqTrace, res.turn.Stop, res.turn.Blocks)
 			return

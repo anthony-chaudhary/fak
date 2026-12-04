@@ -56,8 +56,9 @@ const (
 // PrefillTPS needs at least MinPrefillRateTokens uncached tokens. DecodeTPS is the
 // inter-token rate after the first token: (completion-1) / (e2e-ttft).
 type Record struct {
-	RequestID string `json:"request_id,omitempty"`
-	TraceID   string `json:"trace_id,omitempty"`
+	PromptPreparationNS *int64 `json:"prompt_preparation_ns,omitempty"`
+	RequestID           string `json:"request_id,omitempty"`
+	TraceID             string `json:"trace_id,omitempty"`
 	// InboundRequestID is the caller's own id for this attempt (X-Request-ID, else
 	// the traceparent trace id): the key a router journal row and usage receipt
 	// carry, so a slow turn joins to them. RequestID stays fak-minted and unique.
@@ -246,12 +247,13 @@ type PrefillRoute struct {
 // independent of client TTFT and request wall time, which can include agent-loop
 // tool turns. A zero phase is unknown and omitted.
 type NativeTiming struct {
-	PrefillMS     float64 `json:"prefill_ms,omitempty"`
-	DecodeMS      float64 `json:"decode_ms,omitempty"`
-	PrefillTokens int     `json:"prefill_tokens,omitempty"`
-	DecodeTokens  int     `json:"decode_tokens,omitempty"`
-	PrefillTPS    float64 `json:"prefill_tps,omitempty"`
-	DecodeTPS     float64 `json:"decode_tps,omitempty"`
+	CounterWindow *DecodeCounterWindow `json:"decode_counter_window,omitempty"`
+	PrefillMS     float64              `json:"prefill_ms,omitempty"`
+	DecodeMS      float64              `json:"decode_ms,omitempty"`
+	PrefillTokens int                  `json:"prefill_tokens,omitempty"`
+	DecodeTokens  int                  `json:"decode_tokens,omitempty"`
+	PrefillTPS    float64              `json:"prefill_tps,omitempty"`
+	DecodeTPS     float64              `json:"decode_tps,omitempty"`
 	// CPUMSPerToken is process CPU milliseconds per decode step and HostShare is
 	// process CPU over decode wall in cores (can exceed 1), both sampled around
 	// the decode loop. Nil is unmeasured; a nonnil zero is a measured zero.
@@ -270,6 +272,14 @@ type NativeTiming struct {
 	GPUIdleMSPerToken *float64         `json:"gpu_idle_ms_per_token,omitempty"`
 	SyncsPerToken     *float64         `json:"syncs_per_token,omitempty"`
 	SyncSites         []NativeSyncSite `json:"sync_sites,omitempty"`
+}
+
+type DecodeCounterWindow struct {
+	DecodeWallMS           float64  `json:"decode_wall_ms"`
+	Backend                string   `json:"backend"`
+	DecodeSteps            int      `json:"decode_steps"`
+	SubmitWaitMS           *float64 `json:"submit_wait_ms,omitempty"`
+	DeviceIdleLowerBoundMS *float64 `json:"device_idle_lower_bound_ms,omitempty"`
 }
 
 // NativeSyncSite is one host-sync (site, stage) cell per decode step.

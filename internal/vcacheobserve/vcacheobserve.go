@@ -24,13 +24,14 @@ const ttl5mMillis int64 = 5 * 60 * 1000
 // wall-clock millis it happened at. The CLI parses these from real Claude transcripts;
 // the leaf stays clock-free and pure.
 type Turn struct {
-	Family        string `json:"family"`
-	UnixMillis    int64  `json:"unix_millis"`
-	InputTokens   int64  `json:"input_tokens"`
-	CacheCreation int64  `json:"cache_creation_input_tokens"`
-	CacheRead     int64  `json:"cache_read_input_tokens"`
-	Ephemeral1h   int64  `json:"ephemeral_1h_input_tokens"`
-	Ephemeral5m   int64  `json:"ephemeral_5m_input_tokens"`
+	PromptPreparation *PromptPreparation `json:"prompt_preparation,omitempty"`
+	Family            string             `json:"family"`
+	UnixMillis        int64              `json:"unix_millis"`
+	InputTokens       int64              `json:"input_tokens"`
+	CacheCreation     int64              `json:"cache_creation_input_tokens"`
+	CacheRead         int64              `json:"cache_read_input_tokens"`
+	Ephemeral1h       int64              `json:"ephemeral_1h_input_tokens"`
+	Ephemeral5m       int64              `json:"ephemeral_5m_input_tokens"`
 
 	// Optional fak-authored session evidence attached by the gateway snapshot writer.
 	// Provider telemetry remains the Turn's primary row shape; these fields let the
@@ -40,6 +41,11 @@ type Turn struct {
 	ContextDroppedTurns   int64 `json:"fak_context_dropped_turns,omitempty"`
 	ContextBaselineTokens int64 `json:"fak_context_baseline_tokens,omitempty"`
 	ContextCostTokens     int64 `json:"fak_context_cost_tokens,omitempty"`
+}
+
+type PromptPreparation struct {
+	WallNS       int64 `json:"wall_ns"`
+	OutputTokens int   `json:"output_tokens"`
 }
 
 // Multipliers carries the provider economics constants (Anthropic defaults: a 0.1x
@@ -170,25 +176,32 @@ type OwnerSlice struct {
 
 // Report is the full per-sub-concept observability over one real run.
 type Report struct {
-	Schema           string                          `json:"schema"`
-	Turns            int                             `json:"turns"`
-	TurnsReordered   bool                            `json:"turns_reordered,omitempty"`
-	OutOfOrderTurns  int                             `json:"out_of_order_turns,omitempty"`
-	FamilyCount      int                             `json:"family_count"`
-	Families         []Family                        `json:"families"`
-	Aggregate        vcachegov.TelemetrySavingsProof `json:"aggregate"`
-	HitRate          float64                         `json:"hit_rate"`
-	Multiplier       float64                         `json:"multiplier"`
-	MeanPrefixTokens float64                         `json:"mean_prefix_tokens"`
-	Concentration    vcachecal.Concentration         `json:"concentration"`
-	Prediction       vcachecal.PredictionError       `json:"prediction"`
-	Recall           vcachechain.RecallProof         `json:"recall"`
-	GradeMeasured    string                          `json:"grade_measured"`
-	ScoreMeasured    int                             `json:"score_measured"`
-	GradeSynthetic   string                          `json:"grade_synthetic"`
-	ScoreSynthetic   int                             `json:"score_synthetic"`
-	OwnerSlices      []OwnerSlice                    `json:"owner_slices"`
-	Panels           []Panel                         `json:"panels"`
+	PromptPreparation *PreparationTotals              `json:"prompt_preparation,omitempty"`
+	Schema            string                          `json:"schema"`
+	Turns             int                             `json:"turns"`
+	TurnsReordered    bool                            `json:"turns_reordered,omitempty"`
+	OutOfOrderTurns   int                             `json:"out_of_order_turns,omitempty"`
+	FamilyCount       int                             `json:"family_count"`
+	Families          []Family                        `json:"families"`
+	Aggregate         vcachegov.TelemetrySavingsProof `json:"aggregate"`
+	HitRate           float64                         `json:"hit_rate"`
+	Multiplier        float64                         `json:"multiplier"`
+	MeanPrefixTokens  float64                         `json:"mean_prefix_tokens"`
+	Concentration     vcachecal.Concentration         `json:"concentration"`
+	Prediction        vcachecal.PredictionError       `json:"prediction"`
+	Recall            vcachechain.RecallProof         `json:"recall"`
+	GradeMeasured     string                          `json:"grade_measured"`
+	ScoreMeasured     int                             `json:"score_measured"`
+	GradeSynthetic    string                          `json:"grade_synthetic"`
+	ScoreSynthetic    int                             `json:"score_synthetic"`
+	OwnerSlices       []OwnerSlice                    `json:"owner_slices"`
+	Panels            []Panel                         `json:"panels"`
+}
+
+type PreparationTotals struct {
+	ObservedTurns int     `json:"observed_turns"`
+	WallMS        float64 `json:"wall_ms"`
+	OutputTokens  int64   `json:"output_tokens"`
 }
 
 // Observe groups the run's turns by prefix family and runs every shipped vCache
@@ -205,6 +218,23 @@ func ObserveWithOptions(turns []Turn, opt Options) Report {
 	opt = opt.normalized()
 	m := opt.Multipliers
 	rep := Report{Schema: Schema, Turns: len(turns)}
+	for _, turn := range turns {
+		p := turn.PromptPreparation
+		if p == nil || p.WallNS < 0 || p.OutputTokens < 0 {
+			continue
+		}
+		if rep.PromptPreparation == nil {
+			rep.PromptPreparation = &PreparationTotals{}
+		}
+		totals := rep.PromptPreparation
+		totals.ObservedTurns++
+		totals.WallMS += float64(p.WallNS) / 1e6
+		if int64(p.OutputTokens) <= math.MaxInt64-totals.OutputTokens {
+			totals.OutputTokens += int64(p.OutputTokens)
+		} else {
+			totals.OutputTokens = math.MaxInt64
+		}
+	}
 	if len(turns) == 0 {
 		rep.Concentration = vcachecal.FitConcentration(nil)
 		return rep

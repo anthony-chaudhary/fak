@@ -713,7 +713,7 @@ func (s *Server) streamAnthropicPassthroughLive(w http.ResponseWriter, r *http.R
 			CompletionTokens:         p.complTok,
 			CacheReadInputTokens:     p.cacheRead,
 			CacheCreationInputTokens: p.cacheCreate,
-		}, p.finishReason, dur, compacted, contextEvent, principalFromContext(r.Context()))
+		}, p.finishReason, dur, compacted, contextEvent, principalFromContext(r.Context()), r.Context())
 		s.debitServedSessionTurn(r.Context(), p.turn, agent.Usage{
 			PromptTokens:             p.promptTok,
 			CompletionTokens:         p.complTok,

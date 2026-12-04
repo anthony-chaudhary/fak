@@ -20,17 +20,18 @@ import (
 )
 
 type requestObservation struct {
-	mu                 sync.Mutex
-	requestID, traceID string
-	inboundRequestID   string
-	digest             hash.Hash
-	read, expected     int64
-	complete, failed   bool
-	admitted           bool
-	admittedAt         time.Time
-	lifecycle          modelLoadLifecycle
-	configSHA          string
-	phaseContext       context.Context
+	promptPreparationNS *int64
+	mu                  sync.Mutex
+	requestID, traceID  string
+	inboundRequestID    string
+	digest              hash.Hash
+	read, expected      int64
+	complete, failed    bool
+	admitted            bool
+	admittedAt          time.Time
+	lifecycle           modelLoadLifecycle
+	configSHA           string
+	phaseContext        context.Context
 	// hostOverhead holds the v3 host-overhead decomposition claimed once from
 	// the request's decode-window accumulator when its perf row commits; nil
 	// until a decode window ran and was claimed.
@@ -159,6 +160,7 @@ func applyRequestObservation(o *requestObservation, rec *perfledger.Record) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	rec.RequestID, rec.TraceID, rec.InboundRequestID = o.requestID, o.traceID, o.inboundRequestID
+	rec.PromptPreparationNS = o.promptPreparationNS
 	rec.PartialNativePhases = requestPartialNativePhases(o.phaseContext)
 	if o.hostOverhead != nil && o.hostOverhead.HasHostOverhead() {
 		rec.HostOverhead = hostOverheadFromRepetition(o.hostOverhead)
@@ -172,6 +174,18 @@ func applyRequestObservation(o *requestObservation, rec *perfledger.Record) {
 			idle, idleOK := totals.GPUIdleMSPerToken()
 			syncs, syncsOK := totals.SyncsPerToken()
 			rec.NativeTiming = rec.NativeTiming.WithDeviceSync(idle, idleOK, syncs, syncsOK, nativeSyncSites(totals))
+			if rec.NativeTiming != nil && totals.Steps > 0 && (totals.Kernel != nil || totals.DeviceIdle != nil) {
+				window := &perfledger.DecodeCounterWindow{Backend: totals.Backend, DecodeSteps: totals.Steps, DecodeWallMS: float64(totals.Wall) / float64(time.Millisecond)}
+				if totals.Kernel != nil {
+					ms := float64(*totals.Kernel) / float64(time.Millisecond)
+					window.SubmitWaitMS = &ms
+				}
+				if totals.DeviceIdle != nil {
+					ms := float64(*totals.DeviceIdle) / float64(time.Millisecond)
+					window.DeviceIdleLowerBoundMS = &ms
+				}
+				rec.NativeTiming.CounterWindow = window
+			}
 		}
 	}
 	if o.complete && !o.failed && o.read > 0 {
