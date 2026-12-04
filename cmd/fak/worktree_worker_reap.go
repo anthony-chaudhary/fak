@@ -723,7 +723,7 @@ func isDigitsOnly(s string) bool {
 
 func newCachedColdProcessLive() func(string) (bool, error) {
 	var once sync.Once
-	var procs []procguard.Relation
+	var procs []procguard.Proc
 	var collectErr string
 	return func(path string) (bool, error) {
 		once.Do(func() {
