@@ -180,20 +180,24 @@ func (cb *ContinuousBatcher) hasPendingSessionLocked(sessionID string) bool {
 func (cb *ContinuousBatcher) initSlot(index int, req *SubagentRequest) *Slot {
 	reqKVBytes := cb.RequiredKVCacheBytes(req)
 	depth := req.effectiveDepth()
+	targetCap := req.TargetTokens
+	if depth > 1 && depth > targetCap {
+		targetCap = depth
+	}
 	slot := &Slot{
 		Index:             index,
 		SessionID:         req.SessionID,
 		State:             SlotStateActiveDecode,
 		Request:           req,
 		PromptTokens:      append([]int(nil), req.PromptTokens...),
-		GeneratedTokens:   make([]int, 0, req.TargetTokens),
+		GeneratedTokens:   make([]int, 0, targetCap),
 		TargetTokens:      req.TargetTokens,
 		ExecutionDepth:    depth,
 		KVCacheStationary: true,
 		KVCacheBytes:      reqKVBytes,
 		SubmissionSeq:     req.SubmissionSeq,
 		AdmittedAt:        time.Now(),
-		tokenCh:           make(chan int, req.TargetTokens+16),
+		tokenCh:           make(chan int, targetCap+16),
 		doneCh:            make(chan struct{}),
 	}
 
@@ -341,8 +345,8 @@ func (cb *ContinuousBatcher) RequiredKVCacheBytes(req *SubagentRequest) int64 {
 		bpt = 1024
 	}
 	targetTokens := req.TargetTokens
-	if targetTokens <= 0 {
-		targetTokens = req.effectiveDepth()
+	if targetTokens <= 0 || (depth > 1 && int64(targetTokens) < depth) {
+		targetTokens = int(depth)
 	}
 	tokens := int64(len(req.PromptTokens) + targetTokens)
 	if shape := cb.cfg.LoopedBlock; shape.Declared() {

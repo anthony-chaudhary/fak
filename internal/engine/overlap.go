@@ -48,6 +48,7 @@ type OverlapRunner[T any] struct {
 	transferCapC     int
 	successorCofetch bool
 	inFlight         atomic.Int64
+	nextID           atomic.Uint64
 	sem              chan struct{}
 	closeCh          chan struct{}
 	closed           bool
@@ -118,7 +119,7 @@ func (s *OverlapRunner[T]) InFlightCount() int64 {
 func (s *OverlapRunner[T]) Submit(ctx context.Context, task InFlightTask[T]) (*OverlapResult[T], error) {
 	taskID := task.ID
 	if taskID == "" {
-		taskID = fmt.Sprintf("task-%d", time.Now().UnixNano())
+		taskID = fmt.Sprintf("task-%d-%d", time.Now().UnixNano(), s.nextID.Add(1))
 	}
 	task.ID = taskID
 
