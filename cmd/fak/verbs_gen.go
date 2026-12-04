@@ -289,6 +289,7 @@ var generatedVerbIndex = []generatedVerb{
 	{Name: "qwen36-node-reports", Synopsis: "import Qwen-3.6 node-report archives from the Taildrop inbox and extract them into the per-node report tree", Tier: "dev"},
 	{Name: "qwen36-parity-witness-gate", Synopsis: "gate Qwen-3.6 speed parity against a witness JSON (--require-witness fails closed; --min-ratio sets the bar)", Tier: "dev"},
 	{Name: "readme", Synopsis: "preview, lint, and publish README documentation fragments with structured validation", Aliases: []string{"readmenext"}, Tier: "dev"},
+	{Name: "reap", Synopsis: "agent code deletion, reaping, archiving, and sunsetting toolkit (census/check/plan/apply/archive/restore/sunset)", Aliases: []string{"reap-census"}, Tier: "dev"},
 	{Name: "recall", Synopsis: "persist a finished session as a core dump and reload it in a fresh store (quarantine survives)", Tier: "dev"},
 	{Name: "recover", Synopsis: "closed-vocabulary refusal recovery: print or run the safe commands for a reason token", Tier: "frontdoor"},
 	{Name: "redteam", Synopsis: "run adversarial red-team test batteries with egress containment and honeytoken tripwires", Tier: "dev"},

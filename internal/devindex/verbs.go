@@ -392,6 +392,7 @@ var verbManifest = []Verb{
 	{Name: "qwen36-parity-witness-gate", Synopsis: "gate Qwen-3.6 speed parity against a witness JSON (--require-witness fails closed; --min-ratio sets the bar)", Lane: "cmd"},
 	{Name: "readme", Synopsis: "preview, lint, and publish README documentation fragments with structured validation", Aliases: []string{"readmenext"}, Lane: "cmd"},
 	{Name: "readme-visual-audit", Synopsis: "README visual-quality audit: score the repo README's visual/asset health (json)", Lane: "cmd"},
+	{Name: "reap", Synopsis: "agent code deletion, reaping, archiving, and sunsetting toolkit (census/check/plan/apply/archive/restore/sunset)", Aliases: []string{"reap-census"}, Lane: "cmd"},
 	{Name: "recall", Synopsis: "persist a finished session as a core dump and reload it in a fresh store (quarantine survives)", Lane: "cmd"},
 	{Name: "recover", Synopsis: "closed-vocabulary refusal recovery: print or run the safe commands for a reason token", Lane: "cmd"},
 	{Name: "redteam", Synopsis: "run adversarial red-team test batteries with egress containment and honeytoken tripwires", Lane: "cmd"},

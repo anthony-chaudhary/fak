@@ -9751,6 +9751,16 @@
           "category": "incidental",
           "reason": "Evidence label in the worker-land symptom detail string; a reporting token, not a separate witness-proof concept.",
           "token": "witness_snapshots"
+        },
+        {
+          "category": "incidental",
+          "reason": "Struct field DeleteOptions.WitnessOut is an output file path option, not a witness concept.",
+          "token": "witnessout"
+        },
+        {
+          "category": "incidental",
+          "reason": "Flag --witness-output in cmd/fak/reap.go is an output path flag, not a witness concept.",
+          "token": "witnessoutput"
         }
       ],
       "id": "witness-proof",
@@ -9980,6 +9990,8 @@
         "witnessed_sufficiency_slot_released",
         "witnesses",
         "witnessing",
+        "witnessout",
+        "witnessoutput",
         "witnesssametaskids",
         "writeCodexWorkflowDefaultWitness",
         "writewitness",
@@ -19104,6 +19116,21 @@
           "category": "incidental",
           "reason": "perfrsiscore evidence JSON field candidate_envelope in the perfrsidemo fixture; a schema key, not a plan concept",
           "token": "candidateenvelope"
+        },
+        {
+          "category": "incidental",
+          "reason": "Function PlanDelete is the constructor for DeletePlan in internal/reap/apply.go.",
+          "token": "plandelete"
+        },
+        {
+          "category": "incidental",
+          "reason": "Helper validateSwarmPlan is an internal validation function, not a distinct plan concept.",
+          "token": "validateswarmplan"
+        },
+        {
+          "category": "incidental",
+          "reason": "Sentinel error errScreenPlanInvalid is an error value, not a distinct plan concept.",
+          "token": "errscreenplaninvalid"
         }
       ],
       "exclude": [
@@ -19298,6 +19325,7 @@
         "deviceTransientBytesInPlan",
         "dflash2RefusedPlanner",
         "dispatchWaveExecutionPlanWithSize",
+        "errscreenplaninvalid",
         "estimateqwen35runtimeextramemoryplan",
         "fitandplanserveggufexpertparallelpathondevice",
         "fitsMemoryPlanByScopeWithDevice",
@@ -19335,6 +19363,7 @@
         "planResult",
         "planResumeDedup",
         "planapproval",
+        "plandelete",
         "planned",
         "plannedOK",
         "plannedText",
@@ -19402,6 +19431,7 @@
         "v41PublishedCandidateTopKBlocks",
         "validateCandidateArchiveBytes",
         "validateGroupedPlan",
+        "validateswarmplan",
         "walkHTTPPlanners",
         "watchdogCandidates",
         "watchdogExclusionReason",

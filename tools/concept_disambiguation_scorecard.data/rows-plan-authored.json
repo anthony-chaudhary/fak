@@ -364,5 +364,24 @@
       "verdict": "crystal",
       "gaps": []
     }
+  ,
+    {
+      "id": "reap-deleteplan",
+      "canonical": "DeletePlan",
+      "family": "plan",
+      "kind": "symbol",
+      "definition": "Read-only pre-deletion plan produced by fak reap plan detailing target verdicts, SHA-256 hashes, companion cleanup sites, and rollback commands before any disk mutation.",
+      "distinction": "DeletePlan previews a code-reaping removal and its companion cleanups; PlanTurnTax scores per-turn context acquisition strategies.",
+      "distinct_from": [
+        "planturntax"
+      ],
+      "aliases": [],
+      "grounding": "DeletePlan",
+      "grounding_kind": "symbol",
+      "glossary_anchor": "docs/fak/concept-glossary.md",
+      "parent": "",
+      "verdict": "crystal",
+      "gaps": []
+    }
   ]
 }

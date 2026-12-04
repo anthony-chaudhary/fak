@@ -2872,3 +2872,10 @@ Counter recording how many MoE expert/page/adapter promotions were skipped becau
 The percentage of scanned transcript records decoded by a live trajectory audit.
 
 **Distinct from:** The record coverage floor governs acceptance of malformed records already encountered by a live audit. A present source with no supported parser still produces the unsupported_coverage refusal.
+
+
+### DeletePlan
+
+Read-only pre-deletion plan produced by fak reap plan detailing target verdicts, SHA-256 hashes, companion cleanup sites, and rollback commands before any disk mutation.
+
+**Distinct from:** DeletePlan previews a code-reaping removal and its companion cleanups; PlanTurnTax scores per-turn context acquisition strategies.

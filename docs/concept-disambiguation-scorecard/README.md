@@ -15,24 +15,24 @@ The driver is the UNBOUNDED disambiguation-debt (drive it to 0) plus the positiv
 
 | Metric (primary = unbounded driver) | Value |
 |---|---|
-| **Disambiguation-debt (drive to 0)** | **203** (clarity 17 + coverage 186) |
-| **Crystal-clear concepts (and climbing)** | **1770** crystal of 4250 positioned |
-| **Confusable tokens positioned (covered / discovered)** | **4327 / 4513** (95.9% of the discovered confusable space) |
-| **Undrawn twin-pairs (drive to 0)** | **3** of 322 confusable name-pairs |
-| **Ambiguous lookup names (drive to 0)** | **97** of 5605 indexed names |
+| **Disambiguation-debt (drive to 0)** | **265** (clarity 17 + coverage 248) |
+| **Crystal-clear concepts (and climbing)** | **1782** crystal of 4265 positioned |
+| **Confusable tokens positioned (covered / discovered)** | **4343 / 4591** (94.6% of the discovered confusable space) |
+| **Undrawn twin-pairs (drive to 0)** | **3** of 324 confusable name-pairs |
+| **Ambiguous lookup names (drive to 0)** | **97** of 5623 indexed names |
 | As of | 2026-08-05 (fak 0.43.0) |
-| Legacy bounded score (saturates; not the driver) | 90.4/100 (grade A) |
+| Legacy bounded score (saturates; not the driver) | 89.6/100 (grade B) |
 
 > **Read this right.** The metric to optimize is the UNBOUNDED disambiguation-debt (drive it toward 0) and the counters that climb without a ceiling (crystal concepts, confusable tokens positioned). The bounded /100 score SATURATES - once the catalogued namespace is clean it sits near 100 and can no longer tell you how much confusable space is still un-disambiguated - so it is kept only as a labeled legacy line, not the driver.
 
 ## Standing at a glance
 
 ```text
-concept-disambiguation chart - 4250 concepts - score 90.4/100 (grade A) - disambiguation-debt 203
+concept-disambiguation chart - 4265 concepts - score 89.6/100 (grade B) - disambiguation-debt 265
 
 clarity ladder (count of concepts, best -> fog):
-  * crystal       ####################........ 1770
-  o defined       ############################ 2480
+  * crystal       ####################........ 1782
+  o defined       ############################ 2483
   ~ drifting      ............................ 0
   = entangled     ............................ 0
   x colliding     ............................ 0
@@ -46,53 +46,53 @@ clarity mix by family (each cell = one concept):
   decision         ****************************************ooooooooooooooooooooooooo (65 concept(s); 40 crystal)
   dev-tier         ****               (4 concept(s); 4 crystal)
   evict            ****************************oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (92 concept(s); 28 crystal)
-  gateway-engine   **************************************************************************************************oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (278 concept(s); 98 crystal)
+  gateway-engine   ***************************************************************************************************oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (279 concept(s); 99 crystal)
   guard-gate       ****************************************************************************************************************************************************************************************************************************************oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (520 concept(s); 232 crystal)
   layout           *************************************oooooooooooooooooooooooo (61 concept(s); 37 crystal)
   loop             ***********************************************************************************ooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (140 concept(s); 83 crystal)
-  plan             **************************************************************************************************************************************************************************************************************************************************************ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (597 concept(s); 254 crystal)
-  policy-capability ****************************************************************************************************************************************ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (267 concept(s); 136 crystal)
-  pool             *********************************************ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (116 concept(s); 45 crystal)
+  plan             ********************************************************************************************************************************************************************************************************************************************************************ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (605 concept(s); 260 crystal)
+  policy-capability ******************************************************************************************************************************************ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (269 concept(s); 138 crystal)
+  pool             ***********************************************ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (118 concept(s); 47 crystal)
   render-materialize ****************************************************ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (239 concept(s); 52 crystal)
   score-debt       ************************************oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (126 concept(s); 36 crystal)
   session-runtime  **************************************************************************************************************************************************oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (374 concept(s); 146 crystal)
-  support-maturity ********************************************************************oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (132 concept(s); 68 crystal)
+  support-maturity *********************************************************************ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (134 concept(s); 69 crystal)
   trajectory-control *****              (5 concept(s); 5 crystal)
   vfs              ******             (6 concept(s); 6 crystal)
   witness-proof    *******************************************************************************************ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (220 concept(s); 91 crystal)
 
 coverage by family (positioned / discovered):
-  context-ctx      #########################... 348/385
-  session-runtime  ##########################.. 401/432
-  plan             ###########################. 667/685
-  pool             #########################... 122/138
-  cache            ###########################. 474/487
-  attention        ###########################. 244/255
-  gateway-engine   ###########################. 327/338
-  guard-gate       ############################ 583/593
+  context-ctx      #########################... 348/391
+  session-runtime  ##########################.. 401/438
+  plan             ###########################. 676/709
+  attention        #########################... 244/269
+  pool             ########################.... 124/143
+  cache            ###########################. 474/490
+  gateway-engine   ###########################. 328/344
+  guard-gate       ###########################. 583/596
+  layout           #######################..... 58/70
   loop             ##########################.. 154/164
-  layout           ########################.... 58/67
-  policy-capability ###########################. 294/300
-  support-maturity ###########################. 146/151
-  evict            ###########################. 101/105
+  evict            ##########################.. 101/108
+  support-maturity ###########################. 148/155
+  policy-capability ###########################. 296/302
   render-materialize ############################ 257/260
   witness-proof    ############################ 208/211
   decision         ###########################. 69/71
-  score-debt       ############################ 144/145
+  score-debt       ############################ 144/146
   cross-cluster    ............................ 0/0
   dev-tier         ............................ 0/0
   trajectory-control ............................ 0/0
   vfs              ............................ 0/0
 
-namespace coverage  [###############################.] 95.9%  (4327/4513 confusable tokens positioned)
+namespace coverage  [##############################..] 94.6%  (4343/4591 confusable tokens positioned)
 
 pairwise separation (of the name-pairs a reader cannot keep apart):
-  mutual       ############################ 319
+  mutual       ############################ 321
   one-sided    ............................ 0
   undrawn      #........................... 3
-  pairs separated   [################################] 319/322
+  pairs separated   [################################] 321/324
 
-name index: 5605 lookup name(s) -> 4250 concept(s), 97 ambiguous
+name index: 5623 lookup name(s) -> 4265 concept(s), 97 ambiguous
 
 legend: * crystal   o defined   ~ drifting   = entangled   x colliding   . undocumented
 ```
@@ -114,11 +114,11 @@ Per-concept clarity is not the same question as pairwise separation. A concept i
 
 | Separation metric | Value |
 |---|---|
-| Confusable name-pairs discovered | 322 |
-| **Separated from each other (drive to all)** | **319 / 322** (319 mutual, 0 one-sided) |
+| Confusable name-pairs discovered | 324 |
+| **Separated from each other (drive to all)** | **321 / 324** (321 mutual, 0 one-sided) |
 | **Undrawn twin-pairs (drive to 0)** | **3** |
 | Entangled concepts (own twin undrawn) | 6 |
-| Boundaries drawn (mutual / total) | 3758 / 8171 |
+| Boundaries drawn (mutual / total) | 3768 / 8192 |
 | Dangling `distinct_from` references (drive to 0) | 0 |
 
 ## Indexing - can a reader who meets a NAME find the concept?
@@ -127,10 +127,10 @@ The catalog is organised by concept; a reader arrives with a **spelling**. [`IND
 
 | Index metric | Value |
 |---|---|
-| Lookup names indexed | 5605 over 4250 concepts |
+| Lookup names indexed | 5623 over 4265 concepts |
 | Lookup names landing on several concepts | 97 |
 | **Shared names whose concepts stay unseparated (drive to 0)** | **0** |
-| Concepts carrying a contrast set | 4250 |
+| Concepts carrying a contrast set | 4265 |
 
 ## The concepts (best verdict first)
 
@@ -651,6 +651,7 @@ The catalog is organised by concept; a reader arrives with a **spelling**. [`IND
 | * | crystal | symbol | gateway-engine | **KernelLedger** - The cachevalue-status source field (Sources.KernelLedger, JSON kernel_ledger) naming the kernel-side ledger a savings report reads from. |
 | * | crystal | symbol | gateway-engine | **NewVLLMEngine** - The constructor (NewVLLMEngine(VLLMConfig)) that builds fak's vLLM engine adapter, defaulting an empty WorkerID and normalizing trailing slashes. |
 | * | crystal | symbol | gateway-engine | **KernelFamily** - The nativeperfbackend dashboard-label type that groups kernel measurements into bounded families such as matmul, attention, and transfer. |
+| * | crystal | symbol | gateway-engine | **v41HostQ8ExpertKernel** - Interface contract for evaluating one routed expert of a host-resident MoE layer on a q8 activation, returning that expert's output vector; the hostiq expert implementation satisfies it. |
 | * | crystal | config | gateway-engine | **ExecutionEngine (campaign evidence)** - The campaign evidence field naming the runtime that actually executed model math (fak-native or llama.cpp), which the validator uses to decide whether a result is eligible for promotion. |
 | * | crystal | config | gateway-engine | **ExecutionEngine values (fak-native / llama.cpp)** - The closed qwen38 campaign values selecting either fak-native model math for promotion eligibility or the pinned llama.cpp comparison-only runtime. |
 | * | crystal | symbol | gateway-engine | **FeatureActivationTracker** - The request-owned, concurrent-safe observation of which closed ServeFeature identifiers actually executed. It captures configured active/standby identifiers at ingress separately from accepted uses and freezes the used set at request completion. |
@@ -1077,6 +1078,9 @@ The catalog is organised by concept; a reader arrives with a **spelling**. [`IND
 | * | crystal | symbol | plan | **GoCacheReport.CandidateBytesUnknown** - GoCacheReport.CandidateBytesUnknown is the count of candidate Go build-cache entries whose sizes could not be measured. |
 | * | crystal | symbol | plan | **FeatureMockPlanner** - Serve feature catalog identifier for the deterministic mock-planner configuration and its evaluated enablement state. |
 | * | crystal | symbol | plan | **chatPlanner** - chatPlanner selects the planner stored in the admitted request binding, falling back to the gateway boot planner only when no binding exists. |
+| * | crystal | symbol | plan | **claudeLaunchPlan** - `ClaudeLaunchPlan` is the resumeactuator entry point that resolves the permission posture for one Claude child launched by the resume path: it takes the launcher name, project directory, child user dir, and default profile, and returns the claudeprofile plan the child is started with. |
+| * | crystal | symbol | plan | **claudePermissionPlan** - `claudePermissionPlan` is the per-command wrapper that resolves the permission posture for one `claude -p` worker (goal runner, dispatch tick, fleet monitor) before the worker is launched. It returns the claudeprofile plan the launcher applies to that worker's argv and settings. |
+| * | crystal | symbol | plan | **ModePlan** - `ModePlan` is the claudeprofile permission-mode value `plan`: a Claude child started in plan mode may read and propose but may not edit files or run mutating tools. It is one value of the claudeprofile mode enum, set from the operator, local, or default layer. |
 | * | crystal | symbol | plan | **RefusePagedHostPlanIfTooBig** - The demand-paged host fit guard: refuses a MemoryPlan whose host-scoped demands exceed HostBudgetForPagedWeights, the tighter of the fractional headroom budget and MemAvailable minus the absolute page-cache floor. |
 | * | crystal | symbol | plan | **refusePagedHostPlanForHostMem** - The injectable core of RefusePagedHostPlanIfTooBig: takes the host (total, free, known) triple explicitly so the demand-paged refusal is testable without a live /proc/meminfo probe. |
 | * | crystal | symbol | plan | **refuseHostScopedPlanForHostMem** - The injectable core of RefuseHostScopedPlanIfTooBig (capacity.go): given a plan and an explicit host (total, free, known), it refuses when the plan's host-scoped demands exceed BudgetAfterHeadroom — the FRACTION-only host budget. Taking the host explicitly is what makes the refusal testable without a live /proc/meminfo. |
@@ -1091,6 +1095,7 @@ The catalog is organised by concept; a reader arrives with a **spelling**. [`IND
 | * | crystal | symbol | plan | **Qwen35GDNPackedInputPlan** - Checked representation metadata for canonical Qwen GDN QKV or Z weights: admitted Q4_K/Q6_K dtype, exact matrix rows and columns, block size and raw byte extent for shared use by loading and estimation; consumer wiring is separate. |
 | * | crystal | symbol | plan | **kvFP8EvictionPlan** - Generation-bound canonical-row relocation map with copied per-layer rotary contracts for complete-image eager FP8 KV eviction. |
 | * | crystal | symbol | plan | **kvFP8Owner.planEvict** - Constructs a canonical-row FP8 eviction mapping from the current owner generation, row range and copied per-layer rotary contracts without device effects. |
+| * | crystal | symbol | plan | **PlanConceptUnion (safesync read-only concept union planner)** - PlanConceptUnion in internal/safesync/concept_union.go derives the exact union of two concept-artifact sides over a shared base. It is read-only: it plans the union and returns a typed refusal instead of writing. |
 | * | crystal | symbol | plan | **PerContextMemoryPlan** - ContextSizeConfig.PerContextMemoryPlan projects model geometry and a context token count into classed KV and scratch memory demands. Native serve combines this contextPlan with its selected load arm's weight demands for memory sizing and plan JSON. |
 | * | crystal | symbol | plan | **plan implementation surface for candidatedigest** - `candidateDigest` is the plan symbol declared or used at `internal/experiments/nativeperf_transaction.go:101`. This row positions that concrete implementation surface, not merely the family label. |
 | * | crystal | symbol | plan | **plan implementation surface for plandigest** - `PlanDigest` is the plan symbol declared or used at `internal/contextq/tree_explore.go:69`. This row positions that concrete implementation surface, not merely the family label. |
@@ -1140,6 +1145,8 @@ The catalog is organised by concept; a reader arrives with a **spelling**. [`IND
 | * | crystal | symbol | plan | **PlanTurnTax** - The pure per-turn function that scores the three context-acquisition strategies (prefix reuse, session-index query, cold prefill) by their token tax and returns the single cheapest AVAILABLE one together with the reason it won. |
 | * | crystal | symbol | plan | **CachePlanningAvailable (device memory facts are sufficient)** - DeviceMemoryProfile.CachePlanningAvailable in internal/compute/device_memory_profile.go requires established positive cache capacity, allocation alignment, and subgroup width before ROCm QSA or Vulkan scratch policy can make a cache-bounded planning decision (#12440). |
 | * | crystal | concept | plan | **replanning** - The property/act of re-deriving a plan for the same turn (ctxplan PlanView, supervisoragent action) - a deterministic re-admission that reuses the existing admit receipt, not a new authority. |
+| * | crystal | symbol | plan | **PlanMoEHotExperts** - Pure MoE hot-expert residency sizer that takes per-(layer, expert) routing heat, the host-placed layer set and the VRAM left after whole device layers, and returns which individual experts of host layers to pin on the device. |
+| * | crystal | symbol | plan | **PlanMoEStaticPlacement** - Pure MoE static-placement planner that takes measured per-layer routed bytes, free VRAM, non-routed bytes and a KV/workspace reserve, and returns which whole MoE layers are device-resident and which stay host-resident, refusing when the non-routed set does not fit. |
 | * | crystal | symbol | plan | **validBytePlan (V41DSparkResidency byte validation)** - Pure V41DSparkResidency helper in internal/model/v41_dspark_residency.go checking that declared draft and target byte counts are both nonnegative and their int64 sum is representable before residency admission uses that sum. FitsHost requires it before comparing ResidentBytes with HostBudgetBytes. |
 | * | crystal | symbol | plan | **PlanDeepSeekV41Placement** - Model V4.1 package function that admits exact official Flash-1017 metadata and computes a conservative single-GPU text weight/context/workspace placement with caller-bounded host cache and residual SSD demand. |
 | * | crystal | symbol | plan | **newPlanner** - The unexported constructor that binds a fitplan Input (hardware, weights, demand, calibration) to the internal planner struct shared by Plan's single-arm pricing and the T04 joint context x KV-dtype x slots search. |
@@ -1328,6 +1335,7 @@ The catalog is organised by concept; a reader arrives with a **spelling**. [`IND
 | * | crystal | symbol | policy-capability | **benchmark capability insufficient** - The stable benchmark preflight refusal emitted when a compute resource is present but its observed quantity is below the task minimum. |
 | * | crystal | symbol | policy-capability | **benchmark capability forbidden** - The stable benchmark preflight refusal emitted when the provider environment exposes a capability the task contract requires to be absent. |
 | * | crystal | symbol | policy-capability | **strixPreflight** - Serve runtime field retaining detected Strix appliance capabilities for gateway configuration and hardware-derived feature provenance. |
+| * | crystal | symbol | policy-capability | **policy_unreadable** - `policy_unreadable` is the claudeprofile launch finding code emitted when a configured permission-policy layer exists but cannot be read or parsed. The launch refuses with this error finding rather than falling back to a looser posture. |
 | * | crystal | symbol | policy-capability | **Qwen35GDNPackedInputCapability** - Versioned backend source declaration that the existing whole-GDN decode and sequence implementations understand canonical row-major block-256 Q4_K or Q6_K QKV/Z weights with F32 mutable state. |
 | * | crystal | symbol | policy-capability | **Qwen35GDNPackedInputPolicy** - Immutable per-load Q4_K/Q6_K admission decision resolved from explicit enable and force-off controls, the versioned whole-GDN implementation contract and actual backend residency/upload/dtype probes. Its zero value admits no packed GDN inputs. |
 | * | crystal | symbol | policy-capability | **ResolveQwen35GDNPackedInputPolicy** - Resolver that honors default-off and both force-off controls, checks actual whole-GDN decode and sequence method/path contracts, validates the versioned declaration and probes each admitted resident dtype before returning a copied per-load policy or typed refusal. |
@@ -1386,6 +1394,7 @@ The catalog is organised by concept; a reader arrives with a **spelling**. [`IND
 | * | crystal | symbol | policy-capability | **LegacyStrixHaloRooflinePolicy** - Named compatibility preset selecting the original Strix Halo theoretical device-DRAM roofline campaign, accepted device aliases, full-ceiling denominator kind, 80-percent attainment target and legacy numerical-similarity floor; it supplies no bandwidth ceiling. |
 | * | crystal | symbol | policy-capability | **ValidateRooflineAttainmentWithPolicy** - Pure roofline receipt validation operation that checks an explicit RooflinePolicy, full-ceiling provenance and matching device, metric, units and scope before computing attainment and enforcing the declared numerical thresholds. |
 | * | crystal | symbol | policy-capability | **ErrInvalidRooflinePolicy** - Stable error sentinel for an invalid explicit roofline-policy configuration, including missing identity or scope, unsupported denominator dimensions, invalid aliases, and nonfinite or out-of-range thresholds. |
+| * | crystal | symbol | policy-capability | **V41DSparkVarlenPolicy** - Deterministic scheduler policy that allocates variable-length V4.1 DSpark verification slots across requests from age-separated N-2/N-1 confidence queues and profiled decode curves. |
 | * | crystal | symbol | policy-capability | **SetKVPreemptionPolicy (scheduler mutator)** - SetKVPreemptionPolicy installs a normalized NativePreemptionPolicy on a NativeScheduler and initializes or reconfigures its paged-KV block capacity before execution. |
 | * | crystal | symbol | policy-capability | **WithPolicySnapshot (agent run option)** - The agent loop run option that pins one caller-supplied adjudicator policy value so Configure cannot replace the capability floor during that run, including native child-task execution. |
 | * | crystal | symbol | policy-capability | **ExpertTierPolicy** - The opt-in policy that gates the two transitions between the expert waterfall's L2 and NVMe rungs: an NVMe->L2 fill on a checkpoint miss and its inverse L2->NVMe demotion that never drops a pinned expert. |
@@ -1477,6 +1486,8 @@ The catalog is organised by concept; a reader arrives with a **spelling**. [`IND
 | * | crystal | symbol | pool | **MultiLayerExpertSlotPool** - Coordinator holding one ExpertSlotPool per MoE layer, aggregating hit/miss/refill/eviction-blocked statistics and batching cross-layer slot lookups. |
 | * | crystal | symbol | pool | **NewExpertSlotPoolWithAdmit** - Constructor for ExpertSlotPool that attaches an admission predicate controlling which expert misses may occupy a VRAM slot. |
 | * | crystal | symbol | pool | **NewMultiLayerExpertSlotPool** - Constructor allocating a MultiLayerExpertSlotPool across all MoE layers with uniform per-layer slot capacity. |
+| * | crystal | symbol | pool | **PhysicalPoolLedger** - The SEAM-01 physical-pool charge/release ledger shared by estimator, loader, and serve planner that accounts every resident byte once to one PoolRowClass. |
+| * | crystal | symbol | pool | **PoolRowClass** - Closed-set identifier (RowDevice or RowHost) naming one physical memory tier accounted by PhysicalPoolLedger. |
 | * | crystal | symbol | pool | **DeviceTransientPoolStats** - Optional backend observation of request-transient buffers currently parked for reuse: backend name, current parked buffer count and bytes, and parked-byte high-water mark since backend start. Unsupported planners report absence; the counters do not grant memory capacity. |
 | * | crystal | symbol | pool | **cpuRefScratchPool** - The CPU reference backend's sync.Pool of fixed 256-element float32 dequantization panels, borrowed by quantized MatMul/BatchedMatMul row-dot work and returned after use to avoid a fresh panel allocation per call. |
 | * | crystal | symbol | pool | **NewMultiTensorSlotPoolForDevice** - Constructor that sizes a MultiTensorSlotPool against a device's reported total VRAM via VRAMBudgetForDevice instead of the 24 GiB fallback. |
@@ -1798,6 +1809,7 @@ The catalog is organised by concept; a reader arrives with a **spelling**. [`IND
 | * | crystal | concept | support-maturity | **parity** - Parity is a same-workload comparison against a named peer, baseline, or oracle, reporting match, lead, or trailing behavior under the stated conditions. |
 | * | crystal | concept | support-maturity | **maturity** - Maturity is the readiness level of a supported capability after considering implementation completeness, evidence breadth, correctness witnesses, parity results, guardrails, and operating posture. |
 | * | crystal | symbol | support-maturity | **cuda_coverage** - The closed classification CUDACoverage (internal/compute) for how a detected CUDA GPU arch maps to the kernels fak was built with: CUDANative (the arch carries native SASS in the build), CUDAJITFromPTX (no SASS but PTX for a lower arch, so kernels JIT at runtime), or CUDAUncovered (neither). |
+| * | crystal | symbol | support-maturity | **Trajectory audit record coverage** - The percentage of scanned transcript records decoded by a live trajectory audit. |
 | * | crystal | symbol | support-maturity | **unsupported_coverage** - Machine-readable trajectory audit refusal code emitted when an OpenCode source root is present but its corpus parser is unavailable, marking the source unscanned rather than successfully empty. |
 | * | crystal | symbol | support-maturity | **SupportsV41RoutedFusedGateUp (fused routed gate/up pipeline availability)** - The optional backend predicate reports whether the loaded Vulkan bundle's fused routed-FFN gate/up module serves the given (gate, up) dtype pair, checked before a batched routed layer picks the two-dispatch fused path over the five-dispatch id path. |
 | * | crystal | symbol | support-maturity | **SupportsV41RoutedFusedDown (fused routed down/sum pipeline availability)** - The optional backend predicate reports whether the loaded Vulkan bundle's fused routed-FFN down/sum module serves the given down-projection dtype, checked before a batched routed layer picks the two-dispatch fused path over the five-dispatch id path. |
@@ -3163,6 +3175,8 @@ The catalog is organised by concept; a reader arrives with a **spelling**. [`IND
 | o | defined | symbol | plan | **selectChatPlanner (chat backend selection)** - internal/gateway/gateway.go: picks the chat backend for the /v1/chat/completions and /v1/messages surfaces from the wired configuration - a dual local-alongside-API planner, a proxy planner, the in-kernel chat planner, or the deterministic mock - and records the planner-init startup phase. |
 | o | defined | symbol | plan | **SuitePlan (quality suite corpus split)** - internal/quality/suite_corpus.go: the planned shape of a quality suite run over its corpus - what suite_split.go then splits into the executed parts. |
 | o | defined | symbol | plan | **PlanMeta (agentdemo plan provenance)** - agentdemo.PlanMeta is the provenance block a model arm attaches to a proposed plan - the Provider, Model, Rung, AsOf, and Source recording which model produced the Steps - carried as the `plan` field of the trychatdemo response and rendered by renderPlanMeta. |
+| o | defined | symbol | plan | **failoverPlanner** - failoverPlanner is the chat-route planner that wraps an ordered list of admitted account planners for one request and tries each candidate in health order until one answers. |
+| o | defined | symbol | plan | **failoverCandidate** - failoverCandidate is one admitted account-planner entry inside a failoverPlanner: the planner, its upstream model, and its cooling state for a single failover attempt. |
 | o | defined | symbol | plan | **DualPlanner** - DualPlanner (internal/gateway/dual_planner.go) is the gateway Planner that wraps an upstream proxy planner and a local planner behind one Planner interface, answering Model() with the proxy's identity. |
 | o | defined | symbol | plan | **NewDualPlanner** - NewDualPlanner is the validating constructor that builds a DualPlanner from a proxy planner, a local planner, and the local model id. |
 | o | defined | symbol | plan | **testPlan** - testPlan (cmd/fak/test.go) is the parsed invocation plan of a `fak test` run - what the runner will execute for a given GOOS and argument list. |
@@ -4200,6 +4214,7 @@ The catalog is organised by concept; a reader arrives with a **spelling**. [`IND
 | o | defined | symbol | support-maturity | **fvk_v41_bf16_checked_count_supported** - The read-only native geometry predicate for one checked BF16 publication row. It requires a positive count within INT32_MAX, a nonzero device X workgroup limit, a checked four-byte-per-element extent representable by host and Vulkan sizes, and compliance with any nonzero device buffer-byte cap including the 16-byte status buffer. The grid-stride shader uses the smaller of ceil(count/64) and that workgroup limit. |
 | o | defined | symbol | support-maturity | **fvk_v41_logit_scale_count_supported** - The read-only native admission predicate for a scalar logit row. It requires the dedicated witness pipeline and its selected-device FloatControls to be available, a positive element count, and ceil(count/64) within that device's X workgroup limit. The Go adapter checks it before allocating the output because this shader has no grid-stride loop. |
 | o | defined | symbol | support-maturity | **fvk_v41_query_prefix_geometry_supported** - The native read-only geometry predicate for the warm F32 query prefix. It applies the existing checked-BF16 count predicate to hidden and rank, bounds their product by INT32_MAX, checks its four-byte extent against host and Vulkan sizes, requires a nonzero sufficient storage-buffer range, and enforces any nonzero device buffer-byte limit. |
+| o | defined | symbol | support-maturity | **SupportsV41PrefillExpertPanel** - Effect-free CUDA backend capability query for one resident row-major 2-D IQ1_M, IQ2_XXS or IQ2_XS weight with input width a multiple of 256 and a row count from 2 through the minimum of the prefill panel row cap and the IQ GEMV token cap; it answers whether the CUDA build can run the expert-panel prefill for that weight and row count. |
 | o | defined | subsystem | support-maturity | **arch_support.go (in-kernel architecture support surface)** - internal/model/arch_support.go: the surface stating which checkpoint architectures fak's in-kernel forward actually implements - it carries the forward-path classification and the typed refusal for anything it does not. |
 | o | defined | symbol | support-maturity | **UnsupportedArchError (typed unsupported-arch refusal)** - internal/model/arch_support.go: the typed refusal newModel returns when a checkpoint carries weights for an architecture whose in-kernel forward fak does not yet implement, so `fak serve` can surface a named refusal before serving a token instead of binding the gateway and panicking on the first turn. |
 | o | defined | symbol | support-maturity | **CoverageReport (four same-named per-package coverage folds)** - CoverageReport is a REUSED name, not one type: internal/accountprobe grades an enrolled seat roster (and separately reports whether the ledger said anything at all); internal/issuefanout is the two-rate adoption scorecard with per-leaf evidence; internal/productscorecard.CoverageReport is a FUNCTION over a catalog; and cmd/fak/route_coverage.go's lowercase coverageReport renders model-route coverage. |
@@ -4539,37 +4554,37 @@ abstraction overclaims (20) - head reads clearer than its subtree supports:
 | separation | `pair_separated` | 40 | 3 | 3 confusable pair(s) with no line drawn |
 | honesty | `kind_grounding_soft` | 60 | 0 | 32 kind/grounding mismatch |
 | honesty | `hierarchy_soft` | 70 | 0 | 34 hierarchy issue(s) |
-| separation | `mutuality_soft` | 80 | 0 | 4413/8171 boundaries drawn one-way only |
-| well-formed | `well_formed` | 100 | 0 | all 4250 rows well-formed |
+| separation | `mutuality_soft` | 80 | 0 | 4424/8192 boundaries drawn one-way only |
+| well-formed | `well_formed` | 100 | 0 | all 4265 rows well-formed |
 | distinctness | `canonical_unique` | 100 | 0 | every concept has a unique canonical name |
 | distinctness | `defined` | 100 | 0 | every concept has a definition |
 | distinctness | `disambiguated` | 100 | 0 | every confusable concept names what it is NOT |
 | separation | `reference_resolves` | 100 | 0 | every distinct_from reference resolves to a real concept |
 | separation | `pair_mutual` | 100 | 0 | every confusable pair draws its line from both sides |
 | grounded | `anchored` | 100 | 0 | every crystal concept's distinction is anchored on disk |
-| indexed | `index_resolves` | 100 | 0 | every one of 5605 lookup name(s) resolves - 97 land on several concepts, all separated |
+| indexed | `index_resolves` | 100 | 0 | every one of 5623 lookup name(s) resolves - 97 land on several concepts, all separated |
 
 ## Coverage by family (how much of each confusable space is positioned)
 
 | Family | Positioned | Discovered | Unpositioned |
 |---|---:|---:|---:|
-| context-ctx | 348 | 385 | 37 |
-| session-runtime | 401 | 432 | 31 |
-| plan | 667 | 685 | 18 |
-| pool | 122 | 138 | 16 |
-| cache | 474 | 487 | 13 |
-| attention | 244 | 255 | 11 |
-| gateway-engine | 327 | 338 | 11 |
-| guard-gate | 583 | 593 | 10 |
+| context-ctx | 348 | 391 | 43 |
+| session-runtime | 401 | 438 | 37 |
+| plan | 676 | 709 | 33 |
+| attention | 244 | 269 | 25 |
+| pool | 124 | 143 | 19 |
+| cache | 474 | 490 | 16 |
+| gateway-engine | 328 | 344 | 16 |
+| guard-gate | 583 | 596 | 13 |
+| layout | 58 | 70 | 12 |
 | loop | 154 | 164 | 10 |
-| layout | 58 | 67 | 9 |
-| policy-capability | 294 | 300 | 6 |
-| support-maturity | 146 | 151 | 5 |
-| evict | 101 | 105 | 4 |
+| evict | 101 | 108 | 7 |
+| support-maturity | 148 | 155 | 7 |
+| policy-capability | 296 | 302 | 6 |
 | render-materialize | 257 | 260 | 3 |
 | witness-proof | 208 | 211 | 3 |
 | decision | 69 | 71 | 2 |
-| score-debt | 144 | 145 | 1 |
+| score-debt | 144 | 146 | 2 |
 | cross-cluster | 0 | 0 | 0 |
 | dev-tier | 0 | 0 | 0 |
 | trajectory-control | 0 | 0 | 0 |

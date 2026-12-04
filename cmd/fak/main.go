@@ -971,6 +971,10 @@ func dispatchPrimaryVerb(name string, args []string, start time.Time, verb *stri
 		cmdWip(args)
 	case "tree-doctor":
 		cmdTreeDoctor(args)
+	case "reap":
+		os.Exit(runReap(os.Stdout, os.Stderr, args))
+	case "reap-census":
+		os.Exit(runReap(os.Stdout, os.Stderr, append([]string{"census"}, args...)))
 	case "storage-pressure":
 		cmdStoragePressure(args)
 	case "git-maint":

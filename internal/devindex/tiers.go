@@ -421,6 +421,8 @@ var verbTiers = map[string]VerbTier{
 	"qwen36-node-reports":           TierDev,
 	"qwen36-parity-witness-gate":    TierDev,
 	"readme-visual-audit":           TierDev,
+	"reap":                          TierDev,
+	"reap-census":                   TierDev,
 	"recall":                        TierDev,
 	"refactor-verify":               TierDev,
 	"regime":                        TierDev,
