@@ -193,7 +193,7 @@ func (s *inkling2Resident) verifyGraphEligible() bool {
 		return false
 	}
 	dtype := s.kvDType()
-	if dtype == Inkling2KVF16 || s.localKVDtype == Inkling2KVF16 {
+	if dtype == Inkling2KVF16 {
 		return false
 	}
 	return inkling2GraphEligible(s.be, s.hostRouting, dtype, os.LookupEnv)

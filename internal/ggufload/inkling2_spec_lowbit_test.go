@@ -161,6 +161,10 @@ func TestInkling2LowBitGraphEligibility(t *testing.T) {
 	if sHalf.verifyGraphEligible() {
 		t.Fatal("verifyGraphEligible(f16) = true, want false")
 	}
+	sLocalHalf := &inkling2Resident{be: be, graph: true, batched: true, localKVDtype: Inkling2KVF16}
+	if !sLocalHalf.verifyGraphEligible() {
+		t.Fatal("verifyGraphEligible(global f32, local f16) = false, want true")
+	}
 }
 
 // fak-test:runtime fast est=50ms
