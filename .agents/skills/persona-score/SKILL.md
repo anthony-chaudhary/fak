@@ -1,6 +1,6 @@
 ---
 name: persona-score
-description: One repeatable pass that keeps fak serving the top-10 personas who land on it — from the free-tier dev who downloads a binary and won't read a word, through the infra engineer who has to operate it, to the researcher who wants to reproduce it. Runs the persona-readiness scorecard (tools/persona_readiness_scorecard.py) over the git-tracked tree, turns each unmet HARD affordance into a required thing to ADD (a prebuilt-binary release, a deployment guide, a determinism witness, a refusal vocabulary, a green gate). Use when this named workflow matches the task.
+description: Run tools/persona_readiness_scorecard.py and add unmet top-10 persona affordances. Use for persona readiness.
 metadata:
   generated-by: fak project-assets sync
   canonical: ../../../.claude/skills/persona-score/SKILL.md

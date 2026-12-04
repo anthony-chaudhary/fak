@@ -1,6 +1,6 @@
 ---
 name: spine-fanout
-description: Apply the two new-work defaults — ship the minimal WORKING end-to-end spine first (or file the spine as its own issue), then file 0–2 critical follow-ons (E2E witness + doc), gating broader `fak issue fanout` on observed usage. Use when starting any new feature/leaf/verb/demo, when a spine just shipped, when asked to "fan out", "file follow-ons", "create the e2e spin", or at the end of a super-loop turn that landed new work.
+description: Ship minimal working end-to-end spine first, then file 0-2 follow-ons via fak issue fanout. Use on new work.
 allowed-tools: Read, Bash, Write
 metadata:
   generated-by: fak project-assets sync

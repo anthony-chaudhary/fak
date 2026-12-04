@@ -1,6 +1,6 @@
 ---
 name: dos-replan
-description: "Refresh a plan portfolio from evidence: close shipped queue items, update cooldown state, and surface the few decisions an operator must make. Use after dispatch bursts, drained backlogs, or recurring findings."
+description: Refresh plan portfolio from dos verify evidence, update cooldowns, and surface decisions. Use after bursts.
 ---
 
 # dos-replan — the generic portfolio gardening sweep

@@ -1,6 +1,6 @@
 ---
 name: guard-rsi-score
-description: One repeatable pass that keeps the RSI loop for `fak guard` actually CLOSING on our own usage - the real, hash-chained decision journal `fak guard` writes - instead of a plan-mode scaffold that never closes. Runs the native guard-RSI scorecard (`fak guard-rsi-scorecard`) over the two guard RSI loops (the hardware-gated LATENCY loop tools/guard_hop_rsi.py and the hardware-free VERDICT loop `fak guard-verdict-rsi`), scores maturity (can it honestly close?) + realized value (does it run on our usage?), turns each HARD defect into. Use when this named workflow matches the task.
+description: Run fak guard-rsi-scorecard over guard RSI loops to close verdict/latency debt. Use when tuning guard RSI.
 metadata:
   generated-by: fak project-assets sync
   canonical: ../../../.claude/skills/guard-rsi-score/SKILL.md

@@ -1,6 +1,6 @@
 ---
 name: resume-watchdog-audit
-description: Audit and recover crashed Claude and Codex sessions through one dry-run-first cohort surface, with exact provider identity and post-launch transcript/thread advancement; then audit the scheduler tower that keeps automatic recovery alive. Use when this named workflow matches the task.
+description: Audit and recover crashed Claude/Codex sessions and check scheduler tower. Use when auditing session recovery.
 disable-model-invocation: false
 user-invocable: true
 allowed-tools: Read, Bash, PowerShell, Grep, Glob, Write

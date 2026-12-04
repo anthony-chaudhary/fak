@@ -1,6 +1,6 @@
 ---
 name: trajectory-audit
-description: "Audit recent Claude and Codex transcript JSONL with the first-class Go `fak trajectory audit` verb: exact token/cache buckets, source coverage, behavior, deterministic bottlenecks, semantic confusion checks, and baseline regressions. Use for cross-session cost, efficiency, repetition, reasoning-quality, and churn questions."
+description: Audit Claude/Codex transcripts with fak trajectory audit for cost and churn. Use when auditing trajectories.
 disable-model-invocation: false
 user-invocable: true
 allowed-tools: Read, Grep, Glob, Bash

@@ -1,6 +1,6 @@
 ---
 name: plan-audit
-description: Reconcile every plan-state surface a project tracks into one completion audit — how many recent plan tasks shipped, how many remain, and which surfaces disagree. Runs the project's plan-audit helper and renders a dated operator snapshot. Use when the user asks "where do we stand on the plans", "audit plan completion", "what's shipped vs remaining", or wants the portfolio percent-complete picture. Read-only — never edits a plan file.
+description: Reconcile plan-state surfaces into a read-only completion audit. Use when checking shipped vs remaining plans.
 disable-model-invocation: false
 user-invocable: true
 allowed-tools: Read, Bash, Write, Grep, Glob

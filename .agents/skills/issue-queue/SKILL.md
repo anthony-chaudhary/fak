@@ -1,6 +1,6 @@
 ---
 name: issue-queue
-description: One repeatable, evidence-backed pass that prioritizes and resolves a bounded batch of backlog issues worst-first using specialized subagents. Inspects the queue via `fak issue-orchestrator` and `fak dispatch order`, partitions into ready-leaves, triage, and subdivide cohorts, arbitrates lane leases via `dos arbitrate`, dispatches isolated workers, independently witnesses reproduction tests, re-measures burndown with `--compare`, and commits with `(fak <leaf>)`. Use when managing the issue queue, picking the next bounded batch of issues, or advancing issue burndown.
+description: Prioritize and resolve a bounded batch of backlog issues via fak dispatch order. Use when draining issue queue.
 disable-model-invocation: false
 user-invocable: true
 allowed-tools: Read, Bash, Write, Edit, Grep, Glob, Task
@@ -20,11 +20,11 @@ metadata:
 > `/issue-queue` executes the **atomic, bounded issue management and resolution pass**:
 > baseline and inspect the issue queue, partition issues into actionable cohorts (ready dispatchable
 > leaves, epics needing decomposition, and scope triage), pick a bounded batch of 1–3 high-priority
-> units, arbitrate lane leases (`dos arbitrate`), delegate implementation to a coordinated team of
+> units, acquire binding lane leases (`dos lease-lane acquire`), delegate implementation to a coordinated team of
 > specialized subagents (`researcher`, `worker`, `cross-validator`, `issue-auditor`), independently
 > witness the reproduction test and fix, prove burndown with `--compare`, and commit by explicit path.
 
-The shape: **baseline issue queue (`fak issue-queue --json` / `fak dispatch order`) → partition into ready/subdivide/triage cohorts → research & explore candidates (parallel `researcher` / `explore` subagents) → arbitrate leases (`dos arbitrate`) → parallel implementation wave (`worker` subagents via `task`) → adversarial verification & gap audit (`cross-validator` & `issue-auditor` subagents) → prove queue burndown (`--compare`) → commit cleanly by explicit path with `(#N)` and `(fak <lane>)` → release lease.**
+The shape: **baseline issue queue (`fak issue-queue --json` / `fak dispatch order`) → partition into ready/subdivide/triage cohorts → research & explore candidates (parallel `researcher` / `explore` subagents) → acquire binding leases (`dos lease-lane acquire`) → parallel implementation wave (`worker` subagents via `task`) → adversarial verification & gap audit (`cross-validator` & `issue-auditor` subagents) → prove queue burndown (`--compare`) → commit cleanly by explicit path with `(#N)` and `(fak <lane>)` → release lease.**
 
 ---
 
@@ -32,15 +32,15 @@ The shape: **baseline issue queue (`fak issue-queue --json` / `fak dispatch orde
 
 Never attempt a repository-wide sweep in one pass. Enforce strict scoping:
 
-1. **Batch Scaling (4–8 issues)**: Scale the batch to 4–8 issues whenever candidate issues map to pairwise tree-disjoint lanes (`dos.toml`). Focus on atomic leaves with verified independent packages.
+1. **Batch Scaling (1–3 issues default)**: Default to 1–3 ready issues per pass; scale up (e.g. 4–8) only when all candidate issues map to pairwise tree-disjoint lanes (`dos.toml`) with verified independent packages.
 2. **Shift-left proof by default**: Every bug fix must ship with a reproduction unit test that fails before the fix and passes after. Features must ship with concrete unit/contract tests. Never accept mocks or self-report claims.
 3. **Queue taxonomy discipline**:
    - **Ready Leaves**: Atomic S0/S1 tasks with a single witness and bounded package tree (`internal/<lane>/`).
    - **Subdivide Queue**: Epics or multi-subsystem issues (>15 expected steps or touching 3+ packages) routed to decomposition before dispatch.
    - **Triage Queue**: Issues with missing acceptance criteria, ambiguous scope, or missing likely files routed to repair before dispatch.
    - **Cooling / Held Queue**: Issues under backoff cooldown or held by active lane leases in `.dos/lane-journal.jsonl`.
-4. **Collision safety**: Pre-dispatch lane arbitration via `dos arbitrate` is mandatory before touching files.
-5. **Coordinator stays clean via specialized subagents**: Substantive investigation, code edits, and verification are delegated to isolated subagents via the `task` tool (Gemini 3.8 Flash high `variant: high`). The coordinator verifies, witnesses, and commits.
+4. **Collision safety**: Pre-dispatch lane locking via `dos lease-lane acquire` is mandatory before touching files (do not use `dos_arbitrate` MCP, which reads zero live leases).
+5. **Coordinator stays clean via specialized subagents**: Substantive investigation, code edits, and verification are delegated to isolated subagents via the `task` tool (routed by task-class policy; see `AGENTS.md`). The coordinator verifies, witnesses, and commits.
 6. **Non-forgeable witness**: Issues are closed only by git ancestry on trunk (`Fixes #N` with `(fak <lane>)`), verified by `dos commit-audit` and `dos verify`.
 
 ---
@@ -120,12 +120,11 @@ fak dispatch issue-smallness-lint --issue <number> --json
 fak-dev issue contract --from-issues _scratch/issue-queue/live-issues.json --json
 ```
 
-### 4. Arbitrate Lane Leases
-Verify lane lease availability before dispatch:
+### 4. Acquire Binding Lane Leases
+Acquire the binding lane lease before dispatch (do NOT use `dos_arbitrate` MCP, which reads zero live leases):
 ```bash
-dos arbitrate --workspace . --lane <lane> --kind keyword --mode exclusive
+dos lease-lane --workspace . acquire --lane <lane> --kind keyword --mode exclusive --owner <owner>
 ```
-*(Or invoke the `dos_arbitrate` MCP tool).*
 
 - **Outcome `acquire`**: Admitted. Proceed to dispatch.
 - **Outcome `refuse`**: Lane is held by a peer. Pick another candidate from the queue or wait out the lease.
@@ -134,7 +133,7 @@ dos arbitrate --workspace . --lane <lane> --kind keyword --mode exclusive
 
 ## Step 3 — Parallel Implementation Worker Wave
 
-Launch all selected issues' implementation workers in parallel in a single turn using multiple `task` tool calls with `subagent_type="worker"` (using Gemini 3.8 Flash high `variant: high`). Each worker operates under strict package fences:
+Launch all selected issues' implementation workers in parallel in a single turn using multiple `task` tool calls with `subagent_type="worker"` (model routed by task-class policy). Each worker operates under strict package fences:
 
 ```json
 [

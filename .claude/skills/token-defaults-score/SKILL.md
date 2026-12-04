@@ -1,6 +1,6 @@
 ---
 name: token-defaults-score
-description: One repeatable pass that keeps fak's OUT-OF-THE-BOX token economy amazing — every stacking token-saving method that can SAFELY default is on by default, honestly noted, and locked against regression. Runs the token-saving-defaults scorecard (`fak token-defaults-scorecard`) over the entrypoint source (cmd/fak/guard.go, cmd/fak/serve.go, the gateway Default* constants, and the audited servewiringData rows), turns each HARD defect into a required fix — turn a WITNESSED-safe bounded-loss saver on by default with an honest note, write the missing regression lock, document a dark lever's. Use when this named workflow matches the task.
+description: Run fak token-defaults-scorecard to keep safe token savers on by default. Use when auditing token defaults.
 ---
 
 # token-defaults-score — keep the out-of-the-box token economy amazing

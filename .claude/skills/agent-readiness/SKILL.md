@@ -1,6 +1,6 @@
 ---
 name: agent-readiness
-description: One repeatable pass that keeps fak the path of least resistance for an AI agent — Claude Code, OpenAI Codex, Cursor, an MCP client — to discover, adopt, and build on. Runs the agent-readiness scorecard (`fak score agent-readiness`, backed by internal/agentreadinessscore) over the git-tracked tree, turns each HARD defect into a required affordance to ADD (a missing agents.md entry point, a missing harness config, a dead orientation link, no copy-pasteable first command, no install one-liner, an untagged claim, a missing. Use when this named workflow matches the task.
+description: Run fak score agent-readiness over the repo and retire HARD readiness defects. Use when auditing agent readiness.
 ---
 
 # agent-readiness — keep fak the path of least resistance for an agent, and prove it

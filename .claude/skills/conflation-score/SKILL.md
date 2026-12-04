@@ -1,6 +1,6 @@
 ---
 name: conflation-score
-description: One repeatable pass that keeps every number and status fak reports PROVENANCE-HONEST - each value labeled by what fak CONTROLS (witnessed/authored) vs what it only OBSERVES (relayed from an external party), and no bad observed value blamed on a fak action. Runs the conflation scorecard (`fak conflation-scorecard`, the Go verb backed by internal/conflationscore) over the fact-reporting surfaces (Prometheus metric help, the fak guard exit summary), turns each HARD defect into a required edit (label an unlabeled external value OBSERVED; correct. Use when this named workflow matches the task.
+description: Run fak conflation-scorecard to tag CONTROLLED vs OBSERVED numbers. Use when auditing provenance-honest reporting.
 ---
 
 # conflation-score - the anti-conflation / provenance-honesty pass

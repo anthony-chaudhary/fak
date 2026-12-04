@@ -1,6 +1,6 @@
 ---
 name: study-pr-queue
-description: Inventory and deeply study innovation in upstream pull-request queues, including open and unmerged PRs, then turn selected mechanisms into provenance-honest fak research and deduplicated GitHub issue drafts. Use for vLLM or any high-value repository when useful work may exist before release or merge, when maintainers cannot review a busy queue fast enough, or when asked what fak should learn, borrow, watch, reject, or track from incoming PRs.
+description: Study upstream open PR queues (vLLM/SGLang) and extract deduplicated issue drafts. Use for PR queue mining.
 metadata:
   generated-by: fak project-assets sync
   canonical: ../../../.claude/skills/study-pr-queue/SKILL.md

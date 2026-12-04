@@ -1,6 +1,6 @@
 ---
 name: modularize
-description: "One focused, repeatable pass that retires the code-quality scorecard's `architecture` debt — the god-files (>1500 lines) and god-functions (>200 lines) that /quality-score flags as RISKY and explicitly defers to \"a focused pass\". Splits a monolith along REAL concern seams via behavior-preserving code motion (hazard-check → plan → extract → goimports/gofmt → verify with go build/vet/test and git diff decl checks → commit by explicit path), and extracts long functions into named helpers. Use when this named workflow matches the task."
+description: Split god-files (>1500L) and god-functions (>200L) along real seams. Use when retiring architecture debt.
 disable-model-invocation: false
 user-invocable: true
 allowed-tools: Read, Bash, Write, Edit, Grep, Glob

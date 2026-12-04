@@ -1,6 +1,6 @@
 ---
 name: disambiguation-score
-description: One repeatable pass that keeps fak's growing namespace CRYSTAL-CLEAR - each similar-sounding concept (cache / vCache / KV cache / cachemeta / the provider prompt-cache; guard vs gate; the two witnesses) given one canonical name, a written definition, and an explicit line drawn against the siblings it is confused with. Runs the concept-disambiguation scorecard (tools/concept_disambiguation_scorecard.py) over a data dir of confusable-concept rows cross-checked against the tree (the grounding token must appear in the production corpus; the glossary anchor must exist. Use when this named workflow matches the task.
+description: Run tools/concept_disambiguation_scorecard.py to keep fak concepts distinct. Use when disambiguating terms.
 metadata:
   generated-by: fak project-assets sync
   canonical: ../../../.claude/skills/disambiguation-score/SKILL.md

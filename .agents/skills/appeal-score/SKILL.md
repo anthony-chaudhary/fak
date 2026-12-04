@@ -1,6 +1,6 @@
 ---
 name: appeal-score
-description: One repeatable pass that makes a doc read like a person wrote it, not a model. Runs the doc-appeal scorecard (tools/doc_appeal_scorecard.py), turns each HARD defect into a required edit (em-dash flood, bold-emphasis flood, run-on / overlong sentences, walls of text, stacked "X, not Y" contrast frames, a dense or unanchored lead, LLM-scaffolding phrases) and each SOFT signal into a judgment call, retires appeal-debt worst-axis-first WITHOUT changing any claim, number, or link, re-measures to PROVE the debt dropped, and commits only. Use when this named workflow matches the task.
+description: Run tools/doc_appeal_scorecard.py and retire doc-appeal debt without altering claims. Use when polishing prose.
 metadata:
   generated-by: fak project-assets sync
   canonical: ../../../.claude/skills/appeal-score/SKILL.md

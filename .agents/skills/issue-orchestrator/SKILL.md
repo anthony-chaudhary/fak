@@ -1,6 +1,6 @@
 ---
 name: issue-orchestrator
-description: Plan, partition, and coordinate multi-wave parallel subagent campaigns to resolve and close GitHub issues. Uses `fak issue-orchestrator --plan-waves` (or `fak issue-lanes`) to partition the backlog into tree-disjoint cohorts, arbitrates lane and tree leases via `dos arbitrate`, dispatches isolated worker subagents per wave, independently witnesses landed fixes, commits with explicit paths and issue citations, and drives burndowns. Use when running bulk issue resolution, feature wave burndowns, or multi-agent issue campaigns.
+description: Plan and run multi-wave subagent campaigns via fak issue-orchestrator and dos leases. Use for bulk issues.
 disable-model-invocation: false
 user-invocable: true
 allowed-tools: Read, Bash, Write, Edit, Grep, Glob, Task
@@ -16,12 +16,12 @@ metadata:
 > issues in isolation via [`/issue-queue`](../issue-queue/SKILL.md) (the issue counterpart of [`/debt-clean`](../debt-clean/SKILL.md)),
 > `/issue-orchestrator` coordinates **large volumes of general issue work**
 > across multiple concurrent subagent waves. It partitions the active issue backlog into
-> **pairwise tree-disjoint, concurrent-safe cohorts**, verifies or acquires lane leases via
-> `dos arbitrate`, dispatches parallel workers (via in-harness subagents or fresh OpenCode chat sessions),
+> **pairwise tree-disjoint, concurrent-safe cohorts**, acquires binding lane leases via
+> `dos lease-lane acquire`, dispatches parallel workers (via in-harness subagents or fresh OpenCode chat sessions),
 > independently witnesses each worker's effects, commits explicit paths with issue citations `(#N)`, and
 > tracks campaign burndown velocity against a baseline.
 
-The shape: **baseline campaign (`fak issue-orchestrator --json`) → automated safe wave planning (`fak issue-orchestrator --plan-waves`) → pre-dispatch arbitration (`dos arbitrate`) → parallel dispatch (in-harness `task` or `fak issue-orchestrator --spawn-opencode`) → harvest & independently witness → commit leaf-by-leaf with `(#N)` → compare burndown → loop.**
+The shape: **baseline campaign (`fak issue-orchestrator --json`) → automated safe wave planning (`fak issue-orchestrator --plan-waves`) → pre-dispatch lease acquisition (`dos lease-lane acquire`) → parallel dispatch (in-harness `task` or `fak issue-orchestrator --spawn-opencode`) → harvest & independently witness → commit leaf-by-leaf with `(#N)` → compare burndown → loop.**
 
 ---
 
@@ -60,16 +60,16 @@ When invoked without explicit arguments or under underspecified requests, apply 
    editing the same Go package break compilation for each other. Use `fak issue-orchestrator --plan-waves --wave-size N`
    to partition candidate issues into verified pairwise tree-disjoint waves with zero cross-package
    import contention.
-2. **Live Lease Arbitration & Exclusion**:
-   Before dispatching any subagent, the coordinator must verify or acquire the lane lease via
-   `dos arbitrate --workspace . --lane <lane> --kind keyword --mode exclusive` (or the `dos_arbitrate` MCP tool).
+2. **Live Lease Acquisition & Exclusion**:
+   Before dispatching any subagent, the coordinator must acquire the binding lane lease via
+   `dos lease-lane --workspace . acquire --lane <lane> --kind keyword --mode exclusive --owner <owner>` (do NOT use the `dos_arbitrate` MCP tool, which reads zero live leases).
    `fak issue-orchestrator --plan-waves` automatically discovers and excludes any active leases held in
    `.dos/lane-journal.jsonl`. If an issue's lane is held by another agent, the orchestrator skips it and advances
    the next candidate from the wave plan without colliding.
 3. **Multi-Orchestrator Concurrency**:
    Multiple orchestrator loops or independent agents can operate concurrently on the repository:
    each agent respects the shared lane taxonomy and lease journal. When two agents seek work simultaneously,
-   `dos arbitrate` grants mutually disjoint lanes to each, preventing collision by construction.
+   `dos lease-lane acquire` grants mutually disjoint lanes to each, preventing collision by construction.
 4. **Serial Core Gates**:
    High-blast-radius core leaves (`internal/abi`, `internal/kernel`, `internal/adjudicator`,
    `internal/policy`, `internal/gateway`, `internal/vdso`, `internal/shipgate`, `internal/architest`) touch root types imported across the repository.
@@ -86,8 +86,8 @@ When invoked without explicit arguments or under underspecified requests, apply 
    criteria are routed to `Triage`. The orchestrator dispatches only concrete leaf units.
 7. **Coordinator Stays Clean**:
    The coordinator dispatches, adjudicates conflicts, witnesses proofs, and tracks the campaign burndown.
-   Substantive implementation and test runs happen inside isolated subagent tasks (`subagent_type="general"`
-   using Gemini 3.8 Flash high `variant: high`).
+   Substantive implementation and test runs happen inside isolated subagent tasks (`subagent_type="worker"`,
+   routed by task-class policy; see `AGENTS.md`).
 8. **Witness Before Close**:
    An issue is resolved only when its reproduction or contract test passes green on disk. The commit message
    must cite the issue number `(#N)` and carry the `(fak <lane>)` trailer.
@@ -148,14 +148,13 @@ The planner automatically:
 
 For each wave in the plan:
 
-### 1. Pre-Dispatch Lane Arbitration
+### 1. Pre-Dispatch Lane Lease Acquisition
 
-Before launching workers, verify each lane in the wave is free to acquire:
+Before launching workers, acquire the binding lease for each lane in the wave (do NOT use `dos_arbitrate` MCP, which reads zero live leases):
 
 ```bash
-dos arbitrate --workspace . --lane <lane> --kind keyword --mode exclusive
+dos lease-lane --workspace . acquire --lane <lane> --kind keyword --mode exclusive --owner <owner>
 ```
-*(Or invoke the `dos_arbitrate` tool).*
 
 - **Admitted (`outcome: acquire`)**: Proceed to dispatch worker on `<lane>`.
 - **Refused (`outcome: refuse`)**: Another peer agent took the lane. Log refusal, skip this lane, and advance the next candidate issue from the wave plan.
@@ -166,7 +165,7 @@ Choose between in-harness subagents (Option A) or spawning fresh OpenCode chat s
 
 #### Option A: In-Harness Subagents (`task` tool)
 
-Launch all admitted workers in parallel in a single turn using multiple `task` tool calls with `subagent_type="worker"` under strict fences (using Gemini 3.8 Flash high `variant: high` for hard work):
+Launch all admitted workers in parallel in a single turn using multiple `task` tool calls with `subagent_type="worker"` under strict fences (model routed by task-class policy):
 
 ```json
 [

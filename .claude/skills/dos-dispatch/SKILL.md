@@ -1,6 +1,6 @@
 ---
 name: dos-dispatch
-description: "Plan and ship the next batch on one lane: run `dos-next-up`, acquire a lease with `dos arbitrate`, gate empty work, dispatch the packet, and archive the run. Use when a single lane should move end to end with collision safety."
+description: Plan and ship next batch on one lane via dos-next-up, dos arbitrate, and dos gate. Use for single-lane dispatch.
 ---
 
 # dos-dispatch — the generic chained snapshot→ship cycle

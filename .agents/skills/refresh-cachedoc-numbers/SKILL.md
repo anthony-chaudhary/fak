@@ -1,6 +1,6 @@
 ---
 name: refresh-cachedoc-numbers
-description: Refresh the recent-operational cachevalue numbers in a guarded doc (e.g. docs/integrations/fable5-more-usage-for-free.md) when this-week's telemetry has moved on. Re-derives the frozen snapshots from live `fak cachevalue report`, reconciles the doc's rendered numbers + snapshot_date to the fresh capture, and re-runs the hermetic audit (fak cachedoc-numbers-audit, gated in `make cachedoc-numbers-lint`) until every rendered number binds to a committed snapshot field and the doc's arithmetic invariants hold. Use when this named workflow matches the task.
+description: Re-derive fak cachevalue report snapshots and run fak cachedoc-numbers-audit. Use when cache docs drift.
 disable-model-invocation: false
 user-invocable: true
 allowed-tools: Read, Bash, Edit, Grep, Glob

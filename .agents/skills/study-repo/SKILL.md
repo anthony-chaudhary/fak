@@ -1,6 +1,6 @@
 ---
 name: study-repo
-description: High-priority deep study of external code and proposals for fak. Invoke proactively whenever a repository, package, PR, issue, release, paper-with-code, or implementation is relevant—not only on explicit study requests. Acquire into scratch and pin revisions; mine code, tests, docs, history, issues, PRs, roadmaps, and license/provenance; date every observation; port or adapt directly when licensing permits; explore shipped mechanisms and the transferable spirit of incomplete ideas; extract source-anchored candidates. Use when this named workflow matches the task.
+description: Deep-study external repos or papers at pinned revisions for license-clean borrows. Use when studying a repo.
 disable-model-invocation: false
 user-invocable: true
 allowed-tools: Read, Bash, Grep, Glob, Write, Edit, WebFetch, WebSearch, Agent, mcp__fak__fak_feature_query, mcp__fak__fak_capabilities, mcp__fak__fak_index_docs, mcp__fak__fak_index_leaves, mcp__fak__fak_index_verbs, mcp__fak__fak_index_claims

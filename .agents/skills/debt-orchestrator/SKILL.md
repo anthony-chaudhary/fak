@@ -1,6 +1,6 @@
 ---
 name: debt-orchestrator
-description: Coordinate bounded, evidence-backed maturity debt work in the current repository, with isolated workers and independent verification. Use for debt burndowns or explicitly requested sustained campaigns.
+description: Coordinate bounded maturity debt campaigns with isolated workers and verification. Use for debt burndowns.
 disable-model-invocation: false
 user-invocable: true
 allowed-tools: Read, Bash, Write, Edit, Grep, Glob, Task

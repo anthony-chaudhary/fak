@@ -1,6 +1,6 @@
 ---
 name: signal-first
-description: Shape an answer for fast scanning with result-first sentences, concrete verbs, compact structure, and selectable compression while preserving every correctness-critical detail. Use when the user asks for Caveman-style output, terse or low-token prose, executive scanning, fewer words, or a concise rewrite whose substance must remain intact.
+description: Shape answers with result-first prose and compact structure. Use when asked for terse or Caveman-style output.
 ---
 
 # Signal First

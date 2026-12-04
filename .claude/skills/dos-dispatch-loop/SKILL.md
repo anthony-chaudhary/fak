@@ -1,6 +1,6 @@
 ---
 name: dos-dispatch-loop
-description: "Run recurring `dos-dispatch` cycles, switching to `dos-replan` when the backlog drains and stopping on the kernel's loop verdict. Use for unattended dispatch->replan->dispatch work across disjoint lanes."
+description: Run recurring dos-dispatch cycles, switching to dos-replan on drain. Use for unattended loop dispatch.
 ---
 
 # dos-dispatch-loop — the generic dispatch⇄replan cadence

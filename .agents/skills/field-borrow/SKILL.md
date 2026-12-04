@@ -1,6 +1,6 @@
 ---
 name: field-borrow
-description: High-priority default "inspired by" workflow. Invoke proactively whenever an external product, repository, paper, standard, benchmark, release, issue, PR, or field practice could improve fak—not only on explicit borrow requests. Mine code, tests, docs, history, issues, PRs, roadmaps, and provenance; date observations; port/adapt directly when exact-source licensing permits; explore the spirit of promising incomplete ideas; then dogfood fak self-query to classify PRESENT/PARTIAL/ABSENT before shipping or filing witnessed gaps. Use when this named workflow matches the task.
+description: Study external repos, papers, or PRs and port license-clean ideas to fak. Use when borrowing outside art.
 metadata:
   generated-by: fak project-assets sync
   canonical: ../../../.claude/skills/field-borrow/SKILL.md

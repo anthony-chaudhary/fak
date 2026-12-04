@@ -1,6 +1,6 @@
 ---
 name: trajectory-control
-description: "Operator on-ramp to `fak trajctl` — declare an objective + plan + budget, read the progress curve (`HEALTHY | STALL | DRIFT | DETOUR_OVERRUN`), and nudge only by regime. Use when steering a live objective."
+description: Declare objective/budget with fak trajctl and nudge by progress curve. Use when steering live objectives.
 ---
 
 # trajectory-control — declare an objective, steer by curve, nudge only by regime

@@ -1,6 +1,6 @@
 ---
 name: issue-orchestrator
-description: Plan, partition, and coordinate multi-wave parallel subagent campaigns to resolve and close GitHub issues. Uses `fak issue-orchestrator --plan-waves` (or `fak issue-lanes`) to partition the backlog into tree-disjoint cohorts, acquires binding lane and tree leases via `dos lease-lane acquire`, dispatches isolated worker subagents per wave, independently witnesses landed fixes, commits with explicit paths and issue citations, and drives burndowns. Use when running bulk issue resolution, feature wave burndowns, or multi-agent issue campaigns.
+description: Plan and run multi-wave subagent campaigns via fak issue-orchestrator and dos leases. Use for bulk issues.
 disable-model-invocation: false
 user-invocable: true
 allowed-tools: Read, Bash, Write, Edit, Grep, Glob, Task

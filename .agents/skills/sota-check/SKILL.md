@@ -1,6 +1,6 @@
 ---
 name: sota-check
-description: One repeatable pass that stops fak from re-inventing known kernel art - before writing or optimizing a compute kernel (a quantized GEMM, a fused attention, a KV-cache reuse, a MoE dispatch, a Metal/CUDA kernel), it checks the SOTA prior-art matrix for the production reference (llama.cpp / Marlin / CUTLASS / FlashInfer / vLLM / SGLang / a named paper), decides the route (borrow / bind / stay-minimal), holds the result to the named oracle, and records what was consulted in. Use when this named workflow matches the task.
+description: Check SOTA prior-art matrix before writing or optimizing compute kernels. Use before kernel work.
 metadata:
   generated-by: fak project-assets sync
   canonical: ../../../.claude/skills/sota-check/SKILL.md

@@ -1,6 +1,6 @@
 ---
 name: refresh-readme
-description: One event-driven pass over README.md — the front door — keeping ONLY the first-run path and key points current, honest, and accurate on a clean clone. Triggered by release, doc, or install-surface events (not a 14-day calendar re-stamp): runs tools/readme_freshness_audit.py, fixes FAILs, verifies clean-clone command accuracy, keeps evidence in linked pages, and commits only the README lane.
+description: Run tools/readme_freshness_audit.py and keep README first-run paths accurate. Use after release or doc shifts.
 metadata:
   generated-by: fak project-assets sync
   canonical: ../../../.claude/skills/refresh-readme/SKILL.md

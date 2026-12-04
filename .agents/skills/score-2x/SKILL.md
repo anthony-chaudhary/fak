@@ -1,7 +1,7 @@
 ---
 name: score-2x
 intent: Drive one scorecard surface's raw debt down 2×, rescore to prove the drop, then extend discovery without bounding or erasing the ledger.
-description: Drive one scorecard surface's raw debt down 2× with `fak score <name> --json`, rescore to prove the drop, and extend discovery under a new metric version without capping debt. Use when this workflow matches the task.
+description: Drive one scorecard's debt down 2x with fak score <name> --json and rescore. Use when halving scorecard debt.
 disable-model-invocation: false
 user-invocable: true
 allowed-tools: Read, Bash, Write, Edit, Grep, Glob
@@ -49,12 +49,9 @@ The primary front door is the native Go dispatcher `fak score <name> --json`
 `conflation`, `agent-readiness`, `milestone`, `negframe`, `token-defaults`,
 `issue-hygiene`, `repo-hygiene`, `sota-coverage`, `lightgap`, `product`, …).
 The shared doctrine is [`scorecard`](../scorecard/SKILL.md) and the unified
-ratchet is `fak scorecard control-pane`. Python scripts in `tools/*_scorecard.py`
-remain only as fallback for surfaces not yet routed through `fak score` (such as
-`tools/industry_scorecard.py`, `tools/persona_readiness_scorecard.py`,
-`tools/steerability_scorecard.py`, and `tools/doc_appeal_scorecard.py`).
+ratchet is `fak scorecard control-pane`.
 
-- **A surface named?** Use `fak score <name> --json` (or its Python fallback if not in `fak score list`).
+- **A surface named?** Use `fak score <name> --json`.
 - **No surface?** Run the native control pane to see the portfolio, then pick
   the surface with the **most room** — the worst grade / heaviest `*-debt`,
   *unless* a surface is already at grade A (then it's a harden candidate, Step 4):
@@ -82,11 +79,8 @@ fak score <name> --json | Out-File -Encoding utf8 _scratch/<name>-before.json
 
 ```bash
 # Bash
-fak score <name> --json > /tmp/<name>-base.json
+fak score <name> --json > _scratch/<name>-before.json
 ```
-
-*(For surfaces not yet under `fak score`, run `python tools/<x>_scorecard.py --json`
-with the same UTF-8-safe capture.)*
 
 Read `corpus.score`, `corpus.grade`, `corpus.<x>_debt`, and `corpus.breakdown` (per-KPI
 debt, worst first). The per-KPI `defects` arrays ARE the work-list. **Write down
@@ -133,7 +127,7 @@ fak score <name> --compare _scratch/<name>-before.json
 
 ```bash
 # Bash
-fak score <name> --compare /tmp/<name>-base.json
+fak score <name> --compare _scratch/<name>-before.json
 ```
 
 The `--compare` renderer prints the per-group debt deltas and a VERDICT ladder:

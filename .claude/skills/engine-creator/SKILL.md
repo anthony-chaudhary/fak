@@ -1,6 +1,6 @@
 ---
 name: engine-creator
-description: Create or customize a fak-native composable inference engine from a user's needs using pkg/enginekit (v1alpha1). Use when someone asks to build a custom inference engine, compose hardware/model/kvmmu/scheduler/decoding/cybernetics/cyber/surface planes, start from an engine gallery preset, or customize engine/spec.go and engine/hooks.go with offline selfcheck verification.
+description: Create or customize a fak-native inference engine with pkg/enginekit. Use when building a custom engine.
 ---
 
 # /engine-creator — user need to rebuilt fak-native inference engine

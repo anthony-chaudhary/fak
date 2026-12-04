@@ -1,6 +1,6 @@
 ---
 name: dos-witness-claim
-description: "Verify subagent or worker results before folding them into a synthesis. Use when another agent claims it shipped, created, found, or changed something and your next step would otherwise trust its return string."
+description: Verify subagent or worker claims with independent witnesses before folding. Use before trusting worker output.
 metadata:
   generated-by: fak project-assets sync
   canonical: ../../../.claude/skills/dos-witness-claim/SKILL.md

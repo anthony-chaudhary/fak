@@ -1,6 +1,6 @@
 ---
 name: dos-next-up
-description: "Snapshot the repo's phased-plan portfolio into a dispatch packet: audit candidates with `dos verify`, render who-does-what, and emit a `dos gate` verdict. Use when you need the current next-work view before dispatching agents."
+description: Snapshot phased-plan portfolio with dos verify and dos gate into a dispatch packet. Use before dispatching.
 ---
 
 # dos-next-up — the generic plan-and-ship snapshot

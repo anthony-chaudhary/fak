@@ -1,6 +1,6 @@
 ---
 name: question-loop
-description: The super-loop-family member that ASKS instead of ships. It launches detached workers whose only job is to ask 5–10 hard, honest questions about what the repo is doing — the question no other agent has asked, the one everyone's afraid to ask, the one that's opposite what the repo claims, the steelman of the other side — and append them to a durable ledger (docs/questions/asked.jsonl). A SEPARATE next-step loop, in a SEPARATE context window, turns qualifying questions into gh tickets. Use when this named workflow matches the task.
+description: Launch workers to log 5-10 hard repo questions to docs/questions/asked.jsonl. Use when running question-loop.
 allowed-tools: Read, Bash, Write
 metadata:
   opencode: claude-only   # the ask/next-step context separation + the honesty boundary are load-bearing

@@ -1,6 +1,6 @@
 ---
 name: cross-validate
-description: "Cross-validate code changes with independent subagents, execute on-device test witnesses, and generate GitHub issues for discovered follow-ons by default (DOS style). Use after implementing any fix or feature, before reporting completion."
+description: Cross-validate changes with independent subagents and run test witnesses. Use after fixing or implementing.
 ---
 
 # cross-validate — adversarial subagent audit, on-device proof & auto-ticketing

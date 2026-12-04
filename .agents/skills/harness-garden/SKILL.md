@@ -1,6 +1,6 @@
 ---
 name: harness-garden
-description: Use when recent trajectories, notes, or refusals should become one evidence-backed harness improvement ticket and at most one guarded worker.
+description: Turn recent trajectories, notes, or refusals into one harness ticket and worker. Use when gardening harness.
 metadata:
   generated-by: fak project-assets sync
   canonical: ../../../.claude/skills/harness-garden/SKILL.md

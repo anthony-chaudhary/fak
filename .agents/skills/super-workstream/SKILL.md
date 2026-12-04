@@ -1,6 +1,6 @@
 ---
 name: super-workstream
-description: "Organize and progress multi-task queues under dynamic lane leases with long-turn context safety. Use when an operator or loop needs to execute a sequence of work units across lanes while preventing context degradation and trunk lock contention."
+description: Progress multi-task queues under dynamic lane leases with context safety. Use for multi-unit lane queues.
 metadata:
   generated-by: fak project-assets sync
   canonical: ../../../.claude/skills/super-workstream/SKILL.md

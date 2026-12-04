@@ -1,7 +1,7 @@
 ---
 name: score-2x
 intent: Drive one scorecard surface's raw debt down 2×, rescore to prove the drop, then extend discovery without bounding or erasing the ledger.
-description: Drive one scorecard surface's raw debt down 2× with `fak score <name> --json`, rescore to prove the drop, and extend discovery under a new metric version without capping debt. Use when this workflow matches the task.
+description: Drive one scorecard's debt down 2x with fak score <name> --json and rescore. Use when halving scorecard debt.
 disable-model-invocation: false
 user-invocable: true
 allowed-tools: Read, Bash, Write, Edit, Grep, Glob

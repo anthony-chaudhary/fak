@@ -1,6 +1,6 @@
 ---
 name: dojo-rsi-score
-description: One repeatable pass that keeps the dojo's self-improving RSI loop actually CLOSING on our own billed usage - the real calibration history the dojo measures - instead of a plan-mode scaffold that never acts. Drives the native dojo-RSI verbs (`fak dojo-rsi fold|propose|rewrite|run|loop|trend`) over a scored dojo report, picks the worst-calibrated MEASURED, NON-FLOOR cell, previews the one-literal recalibration, self-scores it on a strict FoldCalibrable drop + a sample floor + an external witness, routes REPROJECT/HARVEST/floor cells to the human/agent arm, and. Use when this named workflow matches the task.
+description: Run fak dojo-rsi verbs over scored dojo reports to recalibrate and route cells. Use when closing dojo RSI.
 metadata:
   generated-by: fak project-assets sync
   canonical: ../../../.claude/skills/dojo-rsi-score/SKILL.md

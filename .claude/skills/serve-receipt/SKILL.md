@@ -1,6 +1,6 @@
 ---
 name: serve-receipt
-description: On-demand research protocol + deterministic receipt for serving a Hugging Face model on a concrete GPU target — fan out research lanes (model facts/files, engine support matrix, serving recipes, KV/state memory math), compute the tiered feasibility verdict with `fak serve-receipt` (never narrated math), and emit a witnessed launch receipt. Use when asked for an "initial config", "serving receipt", or "how do I serve <model> on <GPUs>".
+description: Compute tiered feasibility verdict with fak serve-receipt for HF models on GPUs. Use for serving receipts.
 disable-model-invocation: false
 user-invocable: true
 allowed-tools: Read, Grep, Glob, Bash, WebFetch, WebSearch, Agent
