@@ -24,7 +24,7 @@ func TestCapturedSelfcheckReceipt(t *testing.T) {
 		"normal=8 resumed=2 approval=4 failure=3",
 		"skins=2 runs=3 goals=1 dashboards=8",
 		"personalities=1",
-		"html_sha256=abd4af36cb6cd3bec09af313192c9d28999477419f31c147c8d7845dcad85547",
+		"html_sha256=5d76e4aa8c15e04a2a55c7ea8213579b9758f2fa192fd83cc575c890e42e4782",
 	} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Fatalf("receipt missing %q: %s", want, stdout.String())

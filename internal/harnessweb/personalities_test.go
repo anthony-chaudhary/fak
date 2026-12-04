@@ -33,8 +33,17 @@ func TestUserViewHidesSystemInternalsAndThreads(t *testing.T) {
 	}
 	body := buf.String()
 
+	if !strings.Contains(body, `color-scheme:light`) {
+		t.Errorf("expected default light theme in page")
+	}
 	if !strings.Contains(body, `<aside id="debug-panel" hidden`) {
 		t.Fatalf("expected hidden debug panel in page")
+	}
+	if strings.Contains(body, `<details id="debug-overview" class="drawer" open>`) {
+		t.Errorf("expected all debug drawers to start collapsed")
+	}
+	if !strings.Contains(body, `debugPanel.scrollIntoView`) {
+		t.Errorf("expected debug toggle to scroll debug panel into view")
 	}
 
 	start := strings.Index(body, `<main id="user-view">`)
@@ -225,8 +234,32 @@ func TestResultDistillationPresentation(t *testing.T) {
 		if got.Body != "Second sentence belongs in the body." {
 			t.Fatalf("body = %q", got.Body)
 		}
-		if len(got.Artifacts) != 2 || got.Artifacts[0].Label != "Offline receipt" || got.Artifacts[1].Label != "Updated files" {
+		if len(got.Artifacts) != 1 || got.Artifacts[0].Label != "Updated files" {
 			t.Fatalf("unexpected artifacts: %+v", got.Artifacts)
+		}
+	})
+
+	t.Run("offline_prompt_echo_not_repeated", func(t *testing.T) {
+		events := []harnesskit.Envelope{
+			event("r-echo", 1, harnesskit.EventMessageCompleted, harnesskit.MessagePayload{
+				MessageID: "m1",
+				Role:      "assistant",
+				Text:      "offline reply: Summarize today's priorities",
+			}),
+			event("r-echo", 2, harnesskit.EventArtifactPublished, harnesskit.ArtifactPayload{
+				ArtifactID: "receipt-1",
+				MediaType:  "text/plain",
+				URI:        "memory://selfcheck-receipt",
+				Name:       "Offline receipt",
+			}),
+			event("r-echo", 3, harnesskit.EventRunCompleted, harnesskit.RunPayload{Status: "completed"}),
+		}
+		got := distillRunEvents("r-echo", "Summarize today's priorities", events, now)
+		if got.Headline != "Not connected yet" {
+			t.Fatalf("headline = %q, want Not connected yet", got.Headline)
+		}
+		if len(got.Artifacts) != 0 {
+			t.Fatalf("expected synthetic offline receipt to be omitted, got %+v", got.Artifacts)
 		}
 	})
 

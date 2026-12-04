@@ -111,7 +111,9 @@ func distillRunEvents(runID, prompt string, events []harnesskit.Envelope, now ti
 		case harnesskit.EventArtifactPublished:
 			var p harnesskit.ArtifactPayload
 			if err := ev.DecodePayload(&p); err == nil {
-				entry.Artifacts = append(entry.Artifacts, distillArtifact(p))
+				if p.URI != "memory://selfcheck-receipt" && !strings.EqualFold(strings.TrimSpace(p.Name), "Offline receipt") {
+					entry.Artifacts = append(entry.Artifacts, distillArtifact(p))
+				}
 			}
 		case harnesskit.EventApprovalRequested:
 			var p harnesskit.ApprovalPayload
@@ -170,12 +172,17 @@ func distillRunEvents(runID, prompt string, events []harnesskit.Envelope, now ti
 	}
 	entry.Approval = approval
 
-	msg := strings.TrimSpace(completedText)
-	if msg == "" {
-		msg = strings.TrimSpace(deltaText.String())
+	rawMsg := strings.TrimSpace(completedText)
+	if rawMsg == "" {
+		rawMsg = strings.TrimSpace(deltaText.String())
 	}
-	msg = stripOfflineReplyPrefix(msg)
-	msg = sanitizePresentedText(msg)
+	stripped := stripOfflineReplyPrefix(rawMsg)
+	if len(rawMsg) >= len("offline reply: ") && strings.EqualFold(rawMsg[:len("offline reply: ")], "offline reply: ") && strings.EqualFold(stripped, strings.TrimSpace(prompt)) {
+		entry.Headline = "Not connected yet"
+		entry.Body = "Your request was saved here. Start the local service to run it live."
+		return entry
+	}
+	msg := sanitizePresentedText(stripped)
 
 	entry.Headline, entry.Body = splitHeadlineAndBody(msg, entry.Status)
 	return entry
