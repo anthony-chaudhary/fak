@@ -44,6 +44,7 @@ type inkling2DeviceExperts struct {
 	rows, cols, padK int
 	devPtrs          unsafe.Pointer
 	pool             *ink2LayerLRUPool
+	demandPaged      bool
 }
 
 func (e *inkling2DeviceExperts) Experts() int { return len(e.w) }

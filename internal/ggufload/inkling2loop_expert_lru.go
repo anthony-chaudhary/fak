@@ -211,6 +211,8 @@ type ink2ExpertLRU struct {
 	slotOwner      []int // VRAM slot -> expert id
 	missSeen       []int
 	freeSlots      []int
+	activeGen      int
+	activeMark     []int
 
 	hits    atomic.Int64
 	misses  atomic.Int64
@@ -240,6 +242,7 @@ func newInk2ExpertLRUBase(numExperts, expertLimit, admitThreshold int) *ink2Expe
 		expertIdx:      make([]int, numExperts),
 		slotOwner:      make([]int, expertLimit),
 		missSeen:       make([]int, numExperts),
+		activeMark:     make([]int, numExperts),
 	}
 	for i := range l.expertIdx {
 		l.expertIdx[i] = -1
@@ -283,15 +286,23 @@ func (l *ink2ExpertLRU) access(ids []int32) []ink2SlotRefill {
 	if l == nil || l.expertLimit <= 0 {
 		return nil
 	}
-	var refills []ink2SlotRefill
+	l.activeGen++
+	gen := l.activeGen
 	for _, rawID := range ids {
 		eid := int(rawID)
 		if eid < 0 || eid >= l.numExperts {
 			continue
 		}
+		l.activeMark[eid] = gen
 		if l.expertIdx[eid] >= 0 {
 			l.hits.Add(1)
 			l.order.MoveToFront(l.nodes[eid])
+		}
+	}
+	var refills []ink2SlotRefill
+	for _, rawID := range ids {
+		eid := int(rawID)
+		if eid < 0 || eid >= l.numExperts || l.expertIdx[eid] >= 0 {
 			continue
 		}
 		l.misses.Add(1)
@@ -300,6 +311,12 @@ func (l *ink2ExpertLRU) access(ids []int32) []ink2SlotRefill {
 			continue
 		}
 		l.missSeen[eid] = 0
+		if len(l.freeSlots) == 0 {
+			back := l.order.Back()
+			if back == nil || l.activeMark[back.Value.(int)] == gen {
+				continue
+			}
+		}
 		refills = append(refills, l.admit(eid))
 	}
 	return refills
@@ -631,13 +648,14 @@ func (s *inkling2DeviceSet) bindExpertLRUPool(m *Inkling2LoopModel, budget int64
 				stackTensor.Shape = []int{q.experts * q.rows, padK}
 			}
 			*dst = &inkling2DeviceExperts{
-				be:      s.be,
-				stack:   stackTensor,
-				devPtrs: devPtrs,
-				pool:    pool,
-				rows:    q.rows,
-				cols:    q.cols,
-				padK:    padK,
+				be:          s.be,
+				stack:       stackTensor,
+				devPtrs:     devPtrs,
+				pool:        pool,
+				demandPaged: useDemand,
+				rows:        q.rows,
+				cols:        q.cols,
+				padK:        padK,
 			}
 			return nil
 		}

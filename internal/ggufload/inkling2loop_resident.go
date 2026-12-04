@@ -83,12 +83,13 @@ type ink2Mat struct {
 }
 
 type ink2Experts struct {
-	stack      compute.Tensor
-	views      []compute.Tensor
-	rows, padK int
-	scale      ink2Ref
-	devPtrs    unsafe.Pointer
-	pool       *ink2LayerLRUPool
+	stack       compute.Tensor
+	views       []compute.Tensor
+	rows, padK  int
+	scale       ink2Ref
+	devPtrs     unsafe.Pointer
+	pool        *ink2LayerLRUPool
+	demandPaged bool
 }
 
 type ink2Layer struct {
@@ -335,7 +336,7 @@ func (s *inkling2Resident) experts(e model.Inkling2LoopExperts, scale []float32)
 		s.fail(fmt.Errorf("inkling2 resident: experts %T are not device-resident", e))
 		return ink2Experts{}
 	}
-	return ink2Experts{stack: d.stack, views: d.w, rows: d.rows, padK: d.padK, scale: s.upload(scale), devPtrs: d.devPtrs, pool: d.pool}
+	return ink2Experts{stack: d.stack, views: d.w, rows: d.rows, padK: d.padK, scale: s.upload(scale), devPtrs: d.devPtrs, pool: d.pool, demandPaged: d.demandPaged}
 }
 
 func concatRows(rows [][]float32) []float32 {
@@ -1728,11 +1729,15 @@ func (s *inkling2Resident) expertMatVec(e *ink2Experts, ids, x ink2Ref, xStride 
 	var err error
 	if e.devPtrs != nil && s.ptrDev != nil {
 		ok, err = s.ptrDev.Ink2ExpertMatVecPtrs(e.stack, e.devPtrs, rows, ids, x, xStride, y, hp.ExpertsUsed, e.scale, situ)
-	} else {
+	} else if !e.demandPaged {
 		ok, err = s.dev.Ink2ExpertMatVec(e.stack, rows, ids, x, xStride, y, hp.ExpertsUsed, e.scale, situ)
 	}
 	if err != nil || ok {
 		s.fail(err)
+		return
+	}
+	if e.demandPaged || len(e.views) == 0 {
+		s.fail(fmt.Errorf("inkling2 resident: demand-paged or un-viewed experts require pointer-table kernel"))
 		return
 	}
 	if situ != nil {

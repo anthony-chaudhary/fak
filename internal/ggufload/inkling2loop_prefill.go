@@ -901,6 +901,10 @@ func (p *ink2Prefill) experts(e *ink2Experts, ids, x ink2Ref, xDiv, xStride int,
 			return
 		}
 	}
+	if e.demandPaged {
+		p.fail(fmt.Errorf("inkling2 prefill: demand-paged experts require staged LRU execution"))
+		return
+	}
 	nexp := e.stack.Shape[0] / rows
 	if b.nexp != nexp {
 		*b = ink2Bucket{nexp: nexp, scratch: p.tmp(compute.Ink2PGroupScratch(npairs, nexp))}
@@ -959,6 +963,10 @@ func (p *ink2Prefill) moeRows(l *ink2Layer, x ink2Ref) (ink2Ref, ink2Ref) {
 		} else if berr := l.gateUp.pool.applyBatch(hostIDs); berr == nil {
 			usePairwiseLRU = true
 		}
+	}
+	if pairwise && !usePairwiseLRU && (l.gateUp.demandPaged || l.down.demandPaged) {
+		p.fail(fmt.Errorf("inkling2 prefill: demand-paged pairwise MoE requires pointer-table LRU"))
+		return p.tmp(npairs * hp.Hidden), wts
 	}
 	gu := p.tmp(npairs * 2 * width)
 	var bucket ink2Bucket
@@ -1369,6 +1377,9 @@ func (p *ink2Prefill) expertsLRUStaged(e *ink2Experts, ids, x ink2Ref, xDiv, xSt
 // all its pairs, on a device whose grouped kernel keeps the decode GEMV's bits;
 // false (nothing launched) sends the caller to the pairwise GEMV.
 func (p *ink2Prefill) verifyExperts(e *ink2Experts, ids, x ink2Ref, xDiv, xStride int, y ink2Ref, rows, npairs int) bool {
+	if e.demandPaged {
+		return false
+	}
 	s := p.s
 	ve, ok := s.be.(compute.Inkling2VerifyMoE)
 	if !ok || s.err != nil {
@@ -1392,11 +1403,15 @@ func (p *ink2Prefill) pairExperts(e *ink2Experts, ids, x ink2Ref, xStride int, y
 	)
 	if usePtrs && s.ptrDev != nil && e.devPtrs != nil {
 		ok, err = s.ptrDev.Ink2ExpertMatVecPtrs(e.stack, e.devPtrs, rows, ids, x, xStride, y, npairs, e.scale, nil)
-	} else {
+	} else if !e.demandPaged {
 		ok, err = s.dev.Ink2ExpertMatVec(e.stack, rows, ids, x, xStride, y, npairs, e.scale, nil)
 	}
 	if err == nil && !ok {
-		err = fmt.Errorf("inkling2 verify: expert dtype %s has no indexed kernel", e.stack.Dtype)
+		if e.demandPaged {
+			err = fmt.Errorf("inkling2 verify: demand-paged experts require pointer-table kernel")
+		} else {
+			err = fmt.Errorf("inkling2 verify: expert dtype %s has no indexed kernel", e.stack.Dtype)
+		}
 	}
 	p.fail(err)
 }

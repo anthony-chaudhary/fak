@@ -1061,9 +1061,19 @@ func (b *inkling2Batch) expertMatVecC1(e *ink2Experts, ids, x ink2Ref, xStride i
 	if s.err != nil {
 		return
 	}
-	ok, err := s.dev.Ink2ExpertMatVec(e.stack, rows, ids, x, xStride, y, hp.ExpertsUsed, e.scale, nil)
+	var ok bool
+	var err error
+	if e.devPtrs != nil && s.ptrDev != nil {
+		ok, err = s.ptrDev.Ink2ExpertMatVecPtrs(e.stack, e.devPtrs, rows, ids, x, xStride, y, hp.ExpertsUsed, e.scale, nil)
+	} else if !e.demandPaged {
+		ok, err = s.dev.Ink2ExpertMatVec(e.stack, rows, ids, x, xStride, y, hp.ExpertsUsed, e.scale, nil)
+	}
 	if err != nil || ok {
 		s.fail(err)
+		return
+	}
+	if e.demandPaged || len(e.views) == 0 {
+		s.fail(fmt.Errorf("inkling2 batch: demand-paged or un-viewed experts require pointer-table kernel"))
 		return
 	}
 	got, err := s.dev.Ink2ReadInts(ids, hp.ExpertsUsed)
@@ -1090,6 +1100,13 @@ func (b *inkling2Batch) moeConvC1(l *ink2Layer, x ink2Ref, slot int, resid ink2R
 	ids, wts := p.tmp(k), p.tmp(k)
 	if s.err == nil {
 		s.fail(s.dev.Ink2Route(logits, l.probsBias, ids, wts, l.router.rows, k, hp.ExpertWeightsScale))
+	}
+	if s.err == nil && l.gateUp.pool != nil {
+		if got, rerr := s.dev.Ink2ReadInts(ids, k); rerr != nil {
+			s.fail(rerr)
+		} else {
+			s.fail(l.gateUp.pool.apply(got))
+		}
 	}
 	gu := p.tmp(k * 2 * width)
 	b.expertMatVecC1(&l.gateUp, ids, x, 0, gu, 2*width)
