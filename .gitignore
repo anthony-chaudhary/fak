@@ -978,3 +978,9 @@ Microsoft/
 # self-heal tooling (private platform/cadence OpsHarnessQualificationPath);
 # per-host state regenerated on every qualify-harness run, never tracked.
 /ops/qualifications/
+
+# Rust build artifacts for pure-Rust agent UI
+rust/*/target/
+
+# Rust build artifacts for pure-Rust agent UI
+rust/*/target/
