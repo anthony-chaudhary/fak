@@ -133,6 +133,7 @@ type DecodeHostWork struct {
 	CPU              *time.Duration
 	Kernel           *time.Duration
 	Submits          *uint64
+	VulkanQueue      *perfledger.VulkanQueueWindow
 	Backend          string
 	Dispatches       uint64
 	Readback         uint64
@@ -205,9 +206,10 @@ func (s *DecodeSpan) Finish(ctx context.Context, steps int) DecodeHostWork {
 		// Each candidate owns its values. A later backend with unavailable or
 		// reset counters must not inherit the prior backend's measurement.
 		w.Readback, w.Kernel = 0, nil
-		w.Submits = nil
+		w.Submits, w.VulkanQueue = nil, nil
 		if count, ok := compute.SubmitCountDelta(prev, after); ok {
 			w.Submits = &count
+			w.VulkanQueue = vulkanQueueWindow(prev, after, count, dispatches)
 		}
 		w.DeviceIdle, w.SyncSites, w.SyncsObserved = nil, nil, false
 		if !w.Overlapped && prev.SyncObserved && after.SyncObserved {
@@ -250,7 +252,7 @@ func (s *DecodeSpan) Finish(ctx context.Context, steps int) DecodeHostWork {
 	w.Overlapped = s.inFlight > 1 || decodeSpanStarts.Load() != s.startSeq
 	w.NonDecodeOverlap = s.nonDecodeBusy || nonDecodeWorkStarts.Load() != s.nonDecodeSeq
 	if w.Overlapped || w.NonDecodeOverlap {
-		w.Submits = nil
+		w.Submits, w.VulkanQueue = nil, nil
 		w.RemovalSources = nil
 		w.CPU, w.Kernel, w.Kernels = nil, nil, nil
 		w.DeviceIdle, w.SyncSites, w.SyncsObserved = nil, nil, false
@@ -262,6 +264,19 @@ func (s *DecodeSpan) Finish(ctx context.Context, steps int) DecodeHostWork {
 		acc.add(w)
 	}
 	return w
+}
+
+func vulkanQueueWindow(before, after compute.DeviceWork, submits, dispatches uint64) *perfledger.VulkanQueueWindow {
+	if before.Backend != "vulkan" || after.Backend != "vulkan" || !before.SyncObserved || !after.SyncObserved ||
+		before.PipelinedSubmits != before.PipelinedDrains || after.PipelinedSubmits != after.PipelinedDrains ||
+		after.PipelinedSubmits < before.PipelinedSubmits {
+		return nil
+	}
+	pipelined := after.PipelinedSubmits - before.PipelinedSubmits
+	if pipelined > submits {
+		return nil
+	}
+	return &perfledger.VulkanQueueWindow{Dispatches: dispatches, PipelinedSubmits: pipelined}
 }
 
 func (s *DecodeSpan) MeasureWasteRemoval(source perfledger.WasteRemovalSource, work func() error) error {
@@ -338,6 +353,7 @@ type DecodeHostWorkAccumulator struct {
 	kernelGap           bool
 	submits             uint64
 	submitsGap          bool
+	vulkanQueue         *perfledger.VulkanQueueWindow
 	deviceIdle          time.Duration
 	deviceIdleGap       bool
 	syncSites           []compute.DeviceSyncSite
@@ -378,8 +394,10 @@ func (a *DecodeHostWorkAccumulator) add(w DecodeHostWork) {
 	defer a.mu.Unlock()
 	a.windows++
 	if a.windows == 1 {
+		a.vulkanQueue = w.VulkanQueue
 		a.removalSources = append(a.removalSources, w.RemovalSources...)
 	} else {
+		a.vulkanQueue = nil
 		a.removalSources = nil
 	}
 	a.wall += w.Wall
@@ -455,6 +473,7 @@ type DecodeHostWorkTotals struct {
 	CPU            *time.Duration
 	Kernel         *time.Duration
 	Submits        *uint64
+	VulkanQueue    *perfledger.VulkanQueueWindow
 	Backend        string
 	Kernels        *compute.KernelProfile
 	// DeviceIdle and SyncSites fold every window's device-idle wall and host
@@ -501,6 +520,10 @@ func (a *DecodeHostWorkAccumulator) Totals() (DecodeHostWorkTotals, bool) {
 	if !a.submitsGap {
 		submits := a.submits
 		t.Submits = &submits
+	}
+	if a.vulkanQueue != nil {
+		queue := *a.vulkanQueue
+		t.VulkanQueue = &queue
 	}
 	if !a.kernelGap && a.kernelWindows == a.windows && a.kernels != nil {
 		k := *a.kernels

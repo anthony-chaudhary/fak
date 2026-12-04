@@ -179,7 +179,11 @@ func applyRequestObservation(o *requestObservation, rec *perfledger.Record) {
 			}
 			if rec.NativeTiming != nil && totals.Steps > 0 && (totals.Kernel != nil || totals.DeviceIdle != nil || totals.Submits != nil) {
 				window := &perfledger.DecodeCounterWindow{Backend: totals.Backend, DecodeSteps: totals.Steps,
-					DecodeWallMS: float64(totals.Wall) / float64(time.Millisecond), Submits: totals.Submits}
+					DecodeWallMS: float64(totals.Wall) / float64(time.Millisecond), Submits: totals.Submits, VulkanQueue: totals.VulkanQueue}
+				if totals.CPU != nil && totals.Windows == 1 {
+					ns := totals.CPU.Nanoseconds()
+					window.ProcessCPUNS = &ns
+				}
 				if totals.Kernel != nil {
 					ms := float64(*totals.Kernel) / float64(time.Millisecond)
 					window.SubmitWaitMS = &ms

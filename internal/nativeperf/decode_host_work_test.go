@@ -165,3 +165,35 @@ func TestDecodeSubmitWaitCoverageNeverFabricatesZero(t *testing.T) {
 		}
 	})
 }
+
+func TestVulkanQueueWindowRequiresBalancedCoverage(t *testing.T) {
+	before := compute.DeviceWork{Backend: "vulkan", SyncObserved: true, PipelinedSubmits: 6, PipelinedDrains: 6}
+	after := compute.DeviceWork{Backend: "vulkan", SyncObserved: true, PipelinedSubmits: 8, PipelinedDrains: 8}
+	if got := vulkanQueueWindow(before, after, 4, 9); got == nil || got.PipelinedSubmits != 2 || got.Dispatches != 9 {
+		t.Fatalf("pipelined counts = %+v", got)
+	}
+	if got := vulkanQueueWindow(before, before, 4, 9); got == nil || got.PipelinedSubmits != 0 {
+		t.Fatalf("synchronous counts = %+v", got)
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(*compute.DeviceWork, *compute.DeviceWork)
+	}{
+		{"unknown backend", func(a, b *compute.DeviceWork) { b.Backend = "cuda" }},
+		{"missing coverage", func(a, b *compute.DeviceWork) { b.SyncObserved = false }},
+		{"late retire", func(a, b *compute.DeviceWork) { b.PipelinedDrains-- }},
+		{"early submit", func(a, b *compute.DeviceWork) { a.PipelinedSubmits++ }},
+		{"counter reset", func(a, b *compute.DeviceWork) { b.PipelinedSubmits, b.PipelinedDrains = 0, 0 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, b := before, after
+			tc.edit(&a, &b)
+			if got := vulkanQueueWindow(a, b, 4, 9); got != nil {
+				t.Fatalf("accepted unowned queue delta: %+v", got)
+			}
+		})
+	}
+	if got := vulkanQueueWindow(before, after, 1, 9); got != nil {
+		t.Fatalf("accepted more pipelined submits than total submits: %+v", got)
+	}
+}

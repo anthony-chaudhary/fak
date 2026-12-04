@@ -289,12 +289,19 @@ type WasteRemovalSource struct {
 }
 
 type DecodeCounterWindow struct {
-	DecodeWallMS           float64  `json:"decode_wall_ms"`
-	Backend                string   `json:"backend"`
-	DecodeSteps            int      `json:"decode_steps"`
-	SubmitWaitMS           *float64 `json:"submit_wait_ms,omitempty"`
-	DeviceIdleLowerBoundMS *float64 `json:"device_idle_lower_bound_ms,omitempty"`
-	Submits                *uint64  `json:"submits,omitempty"`
+	DecodeWallMS           float64            `json:"decode_wall_ms"`
+	Backend                string             `json:"backend"`
+	DecodeSteps            int                `json:"decode_steps"`
+	SubmitWaitMS           *float64           `json:"submit_wait_ms,omitempty"`
+	DeviceIdleLowerBoundMS *float64           `json:"device_idle_lower_bound_ms,omitempty"`
+	Submits                *uint64            `json:"submits,omitempty"`
+	VulkanQueue            *VulkanQueueWindow `json:"vulkan_queue,omitempty"`
+	ProcessCPUNS           *int64             `json:"process_cpu_ns,omitempty"`
+}
+
+type VulkanQueueWindow struct {
+	Dispatches       uint64 `json:"dispatches"`
+	PipelinedSubmits uint64 `json:"pipelined_submits"`
 }
 
 // NativeSyncSite is one host-sync (site, stage) cell per decode step.

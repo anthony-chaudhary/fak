@@ -221,3 +221,30 @@ func TestRequestObservationPartialPhaseUnknownAndMeasuredZero(t *testing.T) {
 		t.Fatal("wire representation lost measured zero or fabricated prefill")
 	}
 }
+
+func TestRequestObservationPublishesBalancedVulkanQueueWindow(t *testing.T) {
+	work := compute.DeviceWork{SubmitsObserved: true, SyncObserved: true}
+	t.Cleanup(compute.RegisterDeviceWorkReader("vulkan", func() compute.DeviceWork { return work }))
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"fixture"}`))
+	o := newRequestObservation(req)
+	ctx, _ := nativeperf.WithDecodeHostWork(req.Context())
+	o.phaseContext = ctx
+	span := nativeperf.StartDecodeSpan()
+	work.Dispatches, work.Submits = 21, 6
+	work.PipelinedSubmits, work.PipelinedDrains = 4, 4
+	span.Finish(ctx, 2)
+	row := perfledger.Record{NativeTiming: &perfledger.NativeTiming{}}
+	applyRequestObservation(o, &row)
+	window := row.NativeTiming.CounterWindow
+	if window == nil || window.VulkanQueue == nil || window.VulkanQueue.Dispatches != 21 || window.VulkanQueue.PipelinedSubmits != 4 {
+		t.Fatalf("first decode counter window = %+v", window)
+	}
+	span = nativeperf.StartDecodeSpan()
+	work.Dispatches++
+	work.Submits++
+	span.Finish(ctx, 1)
+	applyRequestObservation(o, &row)
+	if window := row.NativeTiming.CounterWindow; window == nil || window.VulkanQueue != nil || window.ProcessCPUNS != nil {
+		t.Fatalf("multi-span decode counter window = %+v", window)
+	}
+}
