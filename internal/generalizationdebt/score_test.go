@@ -113,6 +113,49 @@ func TestScanJSONAndOrderingAreDeterministic(t *testing.T) {
 	}
 }
 
+func TestScanDetectsActiveInferenceModelFamilies(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, root, "internal/m/models.go", `package m
+func Inkling2Cascade() {}
+func ink2Slab() {}
+func DeepSeekPrefill() {}
+func dsv41Route() {}
+func qwen35Decode() {}
+func KimiWire() {}
+func GemmaQuant() {}
+type ModelRegistry interface{ Run() }
+`)
+
+	report, err := Scan(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bySubject := findingsBySubject(report.Findings)
+	for _, tc := range []struct {
+		subject string
+		band    InterestBand
+		rate    string
+		points  int
+	}{
+		{"Inkling2Cascade", InterestCritical, "compounding", 10},
+		{"ink2Slab", InterestHigh, "accelerating", 8},
+		{"DeepSeekPrefill", InterestCritical, "compounding", 10},
+		{"dsv41Route", InterestHigh, "accelerating", 8},
+		{"qwen35Decode", InterestHigh, "accelerating", 8},
+		{"KimiWire", InterestCritical, "compounding", 10},
+		{"GemmaQuant", InterestCritical, "compounding", 10},
+	} {
+		f, ok := bySubject[tc.subject]
+		if !ok {
+			t.Fatalf("missing finding for %s", tc.subject)
+		}
+		assertFinding(t, f, "model_specific", DispositionAccidental, tc.band, tc.rate, tc.points)
+	}
+	if _, ok := bySubject["ModelRegistry"]; ok {
+		t.Fatalf("unexpected finding for interface ModelRegistry")
+	}
+}
+
 func writeFixture(t *testing.T, root, path, body string) {
 	t.Helper()
 	full := filepath.Join(root, filepath.FromSlash(path))
