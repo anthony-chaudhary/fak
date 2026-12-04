@@ -91,6 +91,14 @@ func runPerf(stdout, stderr io.Writer, argv []string) int {
 		if path == "" {
 			path = perfLedgerDefaultPath()
 		}
+		if os.Getenv("FAK_PERFLEDGER_ARTIFACT_GATE") == "1" {
+			if _, statErr := os.Stat(path); statErr == nil {
+				v := perfledger.GateArtifact(perfledger.ArtifactContract{Path: path})
+				if !v.Accepted() {
+					fmt.Fprintf(stderr, "fak perf: artifact gate warning for %s: %s\n", path, strings.Join(v.Errors, "; "))
+				}
+			}
+		}
 		recs, truncated := perfledger.ReadTail(path)
 		rep = perfledger.BuildReport(recs, *n, truncated, 0)
 		rep.Source = path
@@ -130,12 +138,22 @@ func runPerf(stdout, stderr io.Writer, argv []string) int {
 		return 0
 	}
 	if *asJSON {
-		enc := json.NewEncoder(stdout)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(rep); err != nil {
+		if os.Getenv("FAK_PERFLEDGER_COMPRESS_REPORT") == "1" {
+			_, _ = perfledger.CompressRunPayload(rep)
+		}
+		raw, err := perfledger.MarshalScrubbedJSON(rep)
+		if err != nil {
 			fmt.Fprintf(stderr, "fak perf: %v\n", err)
 			return 1
 		}
+		var pretty strings.Builder
+		enc := json.NewEncoder(&pretty)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(json.RawMessage(raw)); err != nil {
+			fmt.Fprintf(stderr, "fak perf: %v\n", err)
+			return 1
+		}
+		fmt.Fprint(stdout, pretty.String())
 		return 0
 	}
 	fmt.Fprintln(stdout, perfledger.RenderCompact(rep))

@@ -12,6 +12,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -67,4 +68,8 @@ func StableSweepSeed(plan SweepPlan) (uint32, error) {
 	}
 	sum := sha256.Sum256([]byte(identity))
 	return binary.BigEndian.Uint32(sum[:4]), nil
+}
+
+func seedForCount(count int) (uint32, error) {
+	return StableSweepSeed(SweepPlan{Axes: []Axis{{Name: "count", Values: []string{strconv.Itoa(count)}}}})
 }

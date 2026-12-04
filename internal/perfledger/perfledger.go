@@ -580,6 +580,35 @@ type Summary struct {
 	// Slowest names the window's slowest served turn so it can be joined to its
 	// router attempt and usage receipt.
 	Slowest *SlowestTurn `json:"slowest,omitempty"`
+
+	Diagnostics *FoldDiagnostics `json:"diagnostics,omitempty"`
+}
+
+type FoldDiagnostics struct {
+	Interactivity            *Interactivity          `json:"interactivity,omitempty"`
+	SpecMeanAcceptanceLength float64                 `json:"spec_mean_acceptance_length,omitempty"`
+	WorkloadSHA256           string                  `json:"workload_sha256,omitempty"`
+	ClockOffsetMS            *float64                `json:"clock_offset_ms,omitempty"`
+	PrefixAnalysis           *AnalysisStats          `json:"prefix_analysis,omitempty"`
+	SynthesisTurnCount       int                     `json:"synthesis_turn_count,omitempty"`
+	SamplerStats             *EmpiricalSamplerStats  `json:"sampler_stats,omitempty"`
+	SpecDecode               *SpecDecodeStats        `json:"spec_decode,omitempty"`
+	AdjustedE2E              *AdjustedPercentileBand `json:"adjusted_e2e,omitempty"`
+	UsageDiff                *UsageDiffSummary       `json:"usage_diff,omitempty"`
+	Goodput                  *GoodputSummary         `json:"goodput,omitempty"`
+	TimesliceCount           int                     `json:"timeslice_count,omitempty"`
+	PhaseCoverage            *PhaseCoverageReport    `json:"phase_coverage,omitempty"`
+	Submission               *SubmissionOutcome      `json:"submission,omitempty"`
+	MemoryEstimate           *MemoryEstimate         `json:"memory_estimate,omitempty"`
+	ModeledQueueDepth        int                     `json:"modeled_queue_depth,omitempty"`
+	SweepSeed                uint32                  `json:"sweep_seed,omitempty"`
+	LogspaceGrid             []int                   `json:"logspace_grid,omitempty"`
+	Converged                *bool                   `json:"converged,omitempty"`
+	ConvergeReason           string                  `json:"converge_reason,omitempty"`
+	EarlyStop                *bool                   `json:"early_stop,omitempty"`
+	EarlyStopReason          string                  `json:"early_stop_reason,omitempty"`
+	ConfidenceEllipse        *ConfidenceEllipse      `json:"confidence_ellipse,omitempty"`
+	StatusSummary            map[string]any          `json:"status_summary,omitempty"`
 }
 
 type SlowestTurn struct {

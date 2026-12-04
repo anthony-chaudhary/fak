@@ -35,6 +35,9 @@ type Writer struct {
 	written atomic.Uint64
 	errMu   sync.Mutex
 	lastErr error
+
+	lockstep  *LockstepBarrier
+	bufWriter *BufferedJSONLWriter
 }
 
 // OpenWriter starts the background appender. maxBytes<=0 takes DefaultMaxBytes;
@@ -49,6 +52,14 @@ func OpenWriter(path string, maxBytes int64) *Writer {
 		ch:       make(chan Record, writerQueue),
 		stop:     make(chan struct{}),
 		done:     make(chan struct{}),
+	}
+	if perfledgerGateEnabled("FAK_PERFLEDGER_LOCKSTEP_BARRIER") {
+		w.lockstep = NewLockstepBarrier(NewWriterRecordSink(w))
+	}
+	if perfledgerGateEnabled("FAK_PERFLEDGER_BUFFERED_WRITER") && path != "" {
+		if bw, err := NewBufferedJSONLWriter(path+".buf.jsonl", BufferedWriterConfig{BatchSize: writerBatch}); err == nil {
+			w.bufWriter = bw
+		}
 	}
 	go w.run()
 	return w
@@ -116,6 +127,13 @@ func (w *Writer) Close() error {
 	})
 	select {
 	case <-w.done:
+		if w.bufWriter != nil {
+			_ = w.bufWriter.Close()
+		}
+		if w.lockstep != nil {
+			w.lockstep.FinalizeRegistered()
+			_ = w.lockstep.Verify()
+		}
 		return w.LastError()
 	case <-time.After(writerCloseGrace):
 		return ErrCloseTimeout
@@ -169,6 +187,12 @@ func (w *Writer) flush(batch []Record) {
 		}
 		buf = append(append(buf, line...), '\n')
 		rows++
+		if w.bufWriter != nil {
+			var m map[string]any
+			if err := json.Unmarshal(line, &m); err == nil {
+				_ = w.bufWriter.Write(m)
+			}
+		}
 	}
 	if rows == 0 {
 		return

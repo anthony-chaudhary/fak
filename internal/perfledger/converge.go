@@ -218,3 +218,12 @@ func plateaued(values []float64, window int, threshold float64) bool {
 	}
 	return std/math.Abs(mean) < threshold
 }
+
+func evaluateE2EConvergence(vals []float64) (bool, string) {
+	cfg := ConvergenceConfig{
+		Planner:          PlannerMonotonicSLA,
+		SearchSpacePaths: []string{"e2e_ms"},
+		MaxIterations:    max(len(vals), 1),
+	}
+	return cfg.Evaluate(vals, true)
+}

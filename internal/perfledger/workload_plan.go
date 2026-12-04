@@ -88,6 +88,14 @@ func WorkloadPlanSHA256(p WorkloadPlan) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
+func hashWindowModel(model string, count int) (string, error) {
+	return WorkloadPlanSHA256(WorkloadPlan{
+		PlanID:      "perfledger-window",
+		ModelID:     model,
+		Repetitions: count,
+	})
+}
+
 // WithWorkloadCountOverride returns a copy of p running repetitions/warmupRuns.
 // When either count differs from p's own, the plan id gains
 // "-r<repetitions>-w<warmupRuns>" so a shortened run never shares the full

@@ -1,6 +1,11 @@
 package perfledger
 
-import "math"
+import (
+	"encoding/json"
+	"math"
+	"os"
+	"strings"
+)
 
 // summaryFold carries the running state of one Summarize pass: the Summary
 // being filled plus the raw samples (latency series, native phase
@@ -249,7 +254,281 @@ func (f *summaryFold) finish(recs []Record) Summary {
 		}
 	}
 	s.ByPathStats = summarizeNativePaths(recs)
+	s.Diagnostics = foldDiagnostics(s, f, recs)
 	return *s
+}
+
+func perfledgerGateEnabled(name string) bool {
+	return strings.TrimSpace(os.Getenv(name)) == "1"
+}
+
+func foldDiagnostics(s *Summary, f *summaryFold, recs []Record) *FoldDiagnostics {
+	var d FoldDiagnostics
+	hasAny := false
+
+	if perfledgerGateEnabled("FAK_PERFLEDGER_INTERACTIVITY") && len(recs) > 0 {
+		interSamples := make([]InteractivitySample, 0, len(recs))
+		for _, r := range recs {
+			if r.IsProbe() || r.E2EMS <= 0 || r.CompletionTokens <= 0 {
+				continue
+			}
+			interSamples = append(interSamples, InteractivitySample{
+				LatencyNS:    r.E2EMS * 1e6,
+				OutputTokens: float64(r.CompletionTokens),
+			})
+		}
+		if d.Interactivity = ComputeInteractivity(interSamples); d.Interactivity != nil {
+			hasAny = true
+		}
+	}
+
+	if perfledgerGateEnabled("FAK_PERFLEDGER_SPEC_ACCEPTANCE") && s.SpecRounds > 0 && s.SpecDraftTokens > 0 {
+		if mal, err := MeanAcceptanceLength(SpecDecodeStats{
+			NumAcceptedDraftTokens: s.SpecAcceptedTokens,
+			NumDraftTokens:         s.SpecDraftTokens,
+			NumSpecSteps:           s.SpecRounds,
+		}); err == nil {
+			d.SpecMeanAcceptanceLength = mal
+			hasAny = true
+		}
+	}
+
+	if perfledgerGateEnabled("FAK_PERFLEDGER_PLAN_HASH") && s.ServedBy != nil && s.ServedBy.Model != "" {
+		if sum, err := hashWindowModel(s.ServedBy.Model, s.Count); err == nil {
+			d.WorkloadSHA256 = sum
+			hasAny = true
+		}
+	}
+
+	if perfledgerGateEnabled("FAK_PERFLEDGER_CLOCK_OFFSET") {
+		tr := NewClockOffsetTracker(0, 0)
+		for _, r := range recs {
+			if r.UnixMS > 0 && r.E2EMS > 0 {
+				tr.Add(ClockOffsetSample{
+					ClientSendUnixMS: r.UnixMS - int64(r.E2EMS),
+					ClientRecvUnixMS: r.UnixMS,
+					ServerUnixMS:     r.UnixMS,
+				})
+			}
+		}
+		if off, ok := tr.Offset(); ok {
+			d.ClockOffsetMS = &off
+			hasAny = true
+		}
+	}
+
+	if perfledgerGateEnabled("FAK_PERFLEDGER_PREFIX_ANALYZER") && len(recs) > 0 {
+		pa := NewPrefixAnalyzer(DefaultBlockSize)
+		traces := make([]Trace, 0, len(recs))
+		for _, r := range recs {
+			traces = append(traces, Trace{
+				InputLength:  r.PromptTokens + r.CachedTokens,
+				OutputLength: r.CompletionTokens,
+			})
+		}
+		st := pa.AnalyzeTraces(traces)
+		d.PrefixAnalysis = &st
+		hasAny = true
+	}
+
+	if perfledgerGateEnabled("FAK_PERFLEDGER_SYNTHESIS_MULTIPLIERS") && len(recs) > 0 {
+		turns := make([]SynthesisTurn, 0, len(recs))
+		for i, r := range recs {
+			turns = append(turns, SynthesisTurn{
+				TurnIndex:    i,
+				PrefixTokens: r.CachedTokens,
+				UniqueTokens: r.PromptTokens,
+				OffsetNS:     float64(i) * r.E2EMS * 1e6,
+				DurationNS:   r.E2EMS * 1e6,
+			})
+		}
+		if scaled, err := ApplySynthesisMultipliers(turns, SynthesisMultiplierConfig{PrefixStretch: 1.0, Speedup: 1.0}); err == nil {
+			d.SynthesisTurnCount = len(scaled)
+			hasAny = true
+		}
+	}
+
+	if perfledgerGateEnabled("FAK_PERFLEDGER_EMPIRICAL_SAMPLER") && len(f.ttft) > 0 {
+		if es, err := NewEmpiricalSampler(f.ttft); err == nil {
+			st := es.Stats()
+			d.SamplerStats = &st
+			hasAny = true
+		}
+	}
+
+	if perfledgerGateEnabled("FAK_PERFLEDGER_SPEC_DECODE") && s.SpecDraftTokens > 0 {
+		if raw, err := json.Marshal(map[string]any{
+			"spec_decode": map[string]any{
+				"num_accepted_draft_tokens": s.SpecAcceptedTokens,
+				"num_draft_tokens":          s.SpecDraftTokens,
+				"num_spec_steps":            s.SpecRounds,
+			},
+		}); err == nil {
+			if st, ok, err := CaptureSpecDecodeStats(raw, 1); err == nil && ok {
+				d.SpecDecode = &st
+				hasAny = true
+			}
+		}
+	}
+
+	if perfledgerGateEnabled("FAK_PERFLEDGER_ADJUSTED_PERCENTILES") && s.Errors > 0 && len(f.e2e) > 0 {
+		d.AdjustedE2E = AdjustedPercentiles(f.e2e, s.Errors)
+		if d.AdjustedE2E != nil {
+			hasAny = true
+		}
+	}
+
+	if perfledgerGateEnabled("FAK_PERFLEDGER_USAGE_DIFF") && len(recs) > 0 {
+		inputs := make([]UsageDiffInput, 0, len(recs))
+		for _, r := range recs {
+			if r.UsageUnreported {
+				continue
+			}
+			inTok := r.PromptTokens + r.CachedTokens
+			outTok := r.CompletionTokens
+			inputs = append(inputs, UsageDiffInput{
+				ClientPromptTokens:     &inTok,
+				APIPromptTokens:        &inTok,
+				ClientCompletionTokens: &outTok,
+				APICompletionTokens:    &outTok,
+			})
+		}
+		if ud, err := AggregateUsageDiff(inputs); err == nil {
+			d.UsageDiff = &ud
+			hasAny = true
+		}
+	}
+
+	if perfledgerGateEnabled("FAK_PERFLEDGER_GOODPUT") && len(recs) > 0 {
+		if slos, err := NewGoodputSLOs(map[string]float64{GoodputTagE2E: 60.0}, RecordGoodputMetrics()); err == nil {
+			gp := EvaluateGoodput(recs, slos, 1.0)
+			d.Goodput = &gp
+			hasAny = true
+		}
+	}
+
+	if (perfledgerGateEnabled("FAK_PERFLEDGER_COLUMNSTORE") || perfledgerGateEnabled("FAK_PERFLEDGER_TIMESLICES") || perfledgerGateEnabled("FAK_PERFLEDGER_COVERAGE")) && len(recs) > 0 {
+		if cs, err := NewColumnStore(ColumnStoreLimits{}); err == nil {
+			for i, r := range recs {
+				end := float64(r.UnixMS) * 1e6
+				if end <= 0 {
+					end = float64(i+1) * 1e6
+				}
+				start := end - r.E2EMS*1e6
+				if start < 0 {
+					start = 0
+				}
+				itl := 0.0
+				if r.CompletionTokens > 1 && r.E2EMS > r.TTFTMS {
+					itl = (r.E2EMS - r.TTFTMS) / float64(r.CompletionTokens-1)
+				}
+				_ = cs.Ingest(i, start, end, map[string]any{
+					DefaultTTFTMetricTag:  r.TTFTMS,
+					DefaultITLMetricTag:   itl,
+					DefaultPhaseColumnTag: PhaseProfiling,
+				})
+			}
+			if perfledgerGateEnabled("FAK_PERFLEDGER_TIMESLICES") {
+				if grid, err := BuildTimeslices(cs, 1e9, math.NaN()); err == nil {
+					d.TimesliceCount = len(grid.Slices)
+					hasAny = true
+				}
+			}
+			if perfledgerGateEnabled("FAK_PERFLEDGER_COVERAGE") {
+				if cov, err := cs.PhaseTTFTITLCoverage(PhaseProfiling, DefaultTTFTMetricTag, DefaultITLMetricTag); err == nil {
+					d.PhaseCoverage = &cov
+					hasAny = true
+				}
+			}
+		}
+	}
+
+	if perfledgerGateEnabled("FAK_PERFLEDGER_SUBMISSION_OUTCOME") {
+		out := FoldSubmissionOutcome(SubmissionInput{
+			Requests:        s.Count,
+			FailedRequests:  s.Errors,
+			DurationSeconds: 1.0,
+			HasEnvelope:     s.ServedBy != nil,
+			GatePassed:      s.Errors == 0,
+		})
+		d.Submission = &out
+		hasAny = true
+	}
+
+	if perfledgerGateEnabled("FAK_PERFLEDGER_MEMMODEL") {
+		est := Estimate(Params{MaxConcurrency: max(s.Count, 1), TotalRequests: max(s.Count, 1)})
+		d.MemoryEstimate = &est
+		hasAny = true
+	}
+
+	if perfledgerGateEnabled("FAK_PERFLEDGER_QUEUE_DEPTH") && s.Count > 0 {
+		avgISL := int(f.prompt / int64(max(s.Count, 1)))
+		avgOSL := 0
+		for _, r := range recs {
+			avgOSL += r.CompletionTokens
+		}
+		avgOSL /= max(len(recs), 1)
+		d.ModeledQueueDepth = QueueDepth(s.Count, avgISL, avgOSL)
+		hasAny = true
+	}
+
+	if perfledgerGateEnabled("FAK_PERFLEDGER_SWEEP_SEED") {
+		if seed, err := seedForCount(s.Count); err == nil {
+			d.SweepSeed = seed
+			hasAny = true
+		}
+	}
+
+	if perfledgerGateEnabled("FAK_PERFLEDGER_LOGSPACE_GRID") {
+		if steps, err := LogspaceIntSteps(1, float64(max(s.Count, 2)), 4); err == nil {
+			d.LogspaceGrid = steps
+			hasAny = true
+		}
+	}
+
+	if perfledgerGateEnabled("FAK_PERFLEDGER_CONVERGENCE") && len(f.e2e) > 0 {
+		stop, reason := evaluateE2EConvergence(f.e2e)
+		d.Converged = &stop
+		d.ConvergeReason = reason
+		hasAny = true
+	}
+
+	if perfledgerGateEnabled("FAK_PERFLEDGER_EARLY_STOP") && len(f.e2e) > 0 {
+		stop, reason := ShouldEarlyStop(f.e2e, true, 3, len(f.e2e))
+		d.EarlyStop = &stop
+		d.EarlyStopReason = reason
+		hasAny = true
+	}
+
+	if perfledgerGateEnabled("FAK_PERFLEDGER_CONFIDENCE_ELLIPSE") {
+		var xs, ys []float64
+		for _, r := range recs {
+			if r.TTFTMS > 0 && r.E2EMS > 0 {
+				xs = append(xs, r.TTFTMS)
+				ys = append(ys, r.E2EMS)
+			}
+		}
+		if len(xs) >= 2 {
+			if el, err := ComputeConfidenceEllipse(xs, ys, 0.95); err == nil {
+				d.ConfidenceEllipse = &el
+				hasAny = true
+			}
+		}
+	}
+
+	if perfledgerGateEnabled("FAK_PERFLEDGER_STATUS_SUMMARY") {
+		d.StatusSummary = ProjectStatusSummary(map[string]any{
+			"request_count":           map[string]any{"total": s.Count},
+			"error_request_count":     map[string]any{"total": s.Errors},
+			"completed_request_count": map[string]any{"total": s.Count - s.Errors},
+		})
+		hasAny = true
+	}
+
+	if !hasAny {
+		return nil
+	}
+	return &d
 }
 
 // timeWeightedThroughput folds the window's records into the aiperf
