@@ -9,11 +9,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/leaseref"
 	"github.com/anthony-chaudhary/fak/internal/procguard"
 	"github.com/anthony-chaudhary/fak/internal/workerworktree"
+	"github.com/anthony-chaudhary/fak/internal/worktree"
 	"github.com/anthony-chaudhary/fak/internal/worktreeprune"
 	"github.com/anthony-chaudhary/fak/internal/worktreereapcli"
 	"github.com/anthony-chaudhary/fak/pkg/worktreecheck"
@@ -237,6 +239,7 @@ type worktreeColdReapOut struct {
 	HeldByWorkBytesUnknown int                                    `json:"held_by_work_bytes_unknown"`
 	UnregisteredResidue    []workerworktree.ResidueItem           `json:"unregistered_residue,omitempty"`
 	LockedInitializing     []worktreeprune.LockedInitializingItem `json:"locked_initializing,omitempty"`
+	HuskDirs               *worktree.HuskPruneReport              `json:"husk_dirs,omitempty"`
 }
 
 // worktreeWorkerReapAllCold is the bulk cold sweep (#5351): enumerate every worker
@@ -294,6 +297,16 @@ func worktreeWorkerReapAllColdTo(repoRoot string, apply bool, ageFloor time.Dura
 			}
 			out.LockedInitializing = initItems
 		}
+	}
+	if huskReport, huskErr := worktree.NewManager(repoRoot).PruneHuskDirs(context.Background(), worktree.HuskPruneOptions{
+		Apply:    apply,
+		AgeFloor: ageFloor,
+		Now:      now,
+		IsLive:   newCachedColdProcessLive(),
+	}); huskErr != nil {
+		out.Failures = append(out.Failures, worktreeColdReapFailure{Path: "husk-dirs", Reason: huskErr.Error()})
+	} else if huskReport != nil && huskReport.ScannedCount > 0 {
+		out.HuskDirs = huskReport
 	}
 	final := json.NewEncoder(stdout)
 	final.SetEscapeHTML(false)
@@ -706,4 +719,46 @@ func isDigitsOnly(s string) bool {
 		}
 	}
 	return true
+}
+
+func newCachedColdProcessLive() func(string) (bool, error) {
+	var once sync.Once
+	var procs []procguard.Relation
+	var collectErr string
+	return func(path string) (bool, error) {
+		once.Do(func() {
+			procs, collectErr = procguard.CollectRelations()
+		})
+		if collectErr != "" {
+			return true, fmt.Errorf("process census: %s", collectErr)
+		}
+		cleanPath := filepath.Clean(path)
+		self := os.Getpid()
+		for _, proc := range procs {
+			if proc.PID == self {
+				continue
+			}
+			if strings.Contains(proc.Cmdline, cleanPath) {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+}
+
+func runBoundedAutomaticColdReapHook(repoRoot string) {
+	if strings.TrimSpace(repoRoot) == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, _ = worktree.NewManager(repoRoot).PruneHuskDirs(ctx, worktree.HuskPruneOptions{
+		Apply:      true,
+		MaxCount:   8,
+		TimeBudget: 1500 * time.Millisecond,
+		AgeFloor:   workerworktree.DefaultColdAgeFloor,
+		Now:        time.Now(),
+		IsLive:     newCachedColdProcessLive(),
+	})
+	_ = workerworktree.BoundedAutoReapBeforePrepare(repoRoot, "", nil, 1500*time.Millisecond, 4)
 }

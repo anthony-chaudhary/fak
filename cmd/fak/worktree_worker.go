@@ -260,6 +260,7 @@ func worktreeWorkerPrepare(argv []string) {
 	}
 	capacityCensus := workerworktree.CapacityCensusFor(repoRoot, nil)
 	if !*preserveExisting {
+		runBoundedAutomaticColdReapHook(repoRoot)
 		effectiveCap := *wipCap
 		if effectiveCap < 0 {
 			effectiveCap = workerworktree.ActiveWorktreeWIPCap()
@@ -1158,6 +1159,7 @@ func runWorktreeWorkerLand(stdout, stderr io.Writer, argv []string) (workerworkt
 			if !res.OK {
 				return res, 1
 			}
+			runBoundedAutomaticColdReapHook(repoRoot)
 			return res, 0
 		}
 		fixPolicy := "not-required"
@@ -1224,6 +1226,7 @@ func runWorktreeWorkerLand(stdout, stderr io.Writer, argv []string) (workerworkt
 		if !res.OK {
 			return res, 1
 		}
+		runBoundedAutomaticColdReapHook(repoRoot)
 		return res, 0
 	}
 	timeoutSet := flagWasSet(fs, "disambiguation-timeout-ms")
@@ -1253,6 +1256,9 @@ func runWorktreeWorkerLand(stdout, stderr io.Writer, argv []string) (workerworkt
 	res = withSymptomVerdict(res, symptomRes, stderr)
 	if !res.OK && res.Code == "SYMPTOM_UNWITNESSED" {
 		return res, 1
+	}
+	if res.OK {
+		runBoundedAutomaticColdReapHook(repoRoot)
 	}
 	return res, 0
 }
