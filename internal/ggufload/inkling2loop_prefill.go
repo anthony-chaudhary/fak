@@ -1010,13 +1010,25 @@ type ink2LRUWave struct {
 	ids     []int32
 }
 
-func partitionLRUExpertWaves(hostIDs []int32, nexp, slots int) ([]ink2LRUWave, int) {
+func partitionLRUExpertWaves(hostIDs []int32, nexp, slots int, isResident func(int) bool) ([]ink2LRUWave, int) {
 	if len(hostIDs) == 0 || nexp <= 0 || slots <= 0 {
 		return nil, 0
 	}
 	unique := filterValidUniqueExpertIDs(hostIDs, nexp)
 	if len(unique) == 0 {
 		return nil, 0
+	}
+	if isResident != nil {
+		resident := make([]int32, 0, len(unique))
+		cold := make([]int32, 0, len(unique))
+		for _, eid := range unique {
+			if isResident(int(eid)) {
+				resident = append(resident, eid)
+			} else {
+				cold = append(cold, eid)
+			}
+		}
+		unique = append(resident, cold...)
 	}
 	nwaves := (len(unique) + slots - 1) / slots
 	waves := make([]ink2LRUWave, nwaves)
@@ -1112,7 +1124,9 @@ func (p *ink2Prefill) moeRowsLRUStaged(l *ink2Layer, x, ids ink2Ref) (ink2Ref, b
 		p.fail(err)
 		return ink2Ref{}, true
 	}
-	waves, maxWinPairs := partitionLRUExpertWaves(hostIDs, nexp, slots)
+	waves, maxWinPairs := partitionLRUExpertWaves(hostIDs, nexp, slots, func(eid int) bool {
+		return pool.lru.expertIdx[eid] >= 0
+	})
 	down := p.tmp(npairs * hp.Hidden)
 	if s.err != nil || len(waves) == 0 || maxWinPairs == 0 {
 		return down, true
@@ -1265,7 +1279,9 @@ func (p *ink2Prefill) expertsLRUStaged(e *ink2Experts, ids, x ink2Ref, xDiv, xSt
 		p.fail(err)
 		return true
 	}
-	waves, maxWinPairs := partitionLRUExpertWaves(hostIDs, nexp, slots)
+	waves, maxWinPairs := partitionLRUExpertWaves(hostIDs, nexp, slots, func(eid int) bool {
+		return e.pool.lru.expertIdx[eid] >= 0
+	})
 	if len(waves) == 0 || maxWinPairs == 0 {
 		return true
 	}

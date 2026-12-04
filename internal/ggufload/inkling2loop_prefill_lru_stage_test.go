@@ -22,9 +22,10 @@ type lruStageTestDev struct {
 }
 
 type lruStageGroupedCall struct {
-	stack    compute.Tensor
-	nexp     int
-	bucketed bool
+	stack     compute.Tensor
+	nexp      int
+	bucketed  bool
+	copyCalls int
 }
 
 func newLRUStageTestDev() *lruStageTestDev {
@@ -136,7 +137,7 @@ func (d *lruStageTestDev) Ink2PSitu(gu, act ink2Ref, npairs, width, actStride in
 
 func (d *lruStageTestDev) Ink2PExpertGrouped(stack compute.Tensor, expertRows, nexp int, ids, x ink2Ref, xDiv, xStride int, y ink2Ref, npairs int, scale, scratch ink2Ref, bucketed bool) (bool, error) {
 	d.groupedRuns++
-	d.groupedArgs = append(d.groupedArgs, lruStageGroupedCall{stack: stack, nexp: nexp, bucketed: bucketed})
+	d.groupedArgs = append(d.groupedArgs, lruStageGroupedCall{stack: stack, nexp: nexp, bucketed: bucketed, copyCalls: d.copyCalls})
 	wBuf := d.bufs[stack.Buf()]
 	idBuf := d.bufs[ids.T.Buf()]
 	xBuf := d.bufs[x.T.Buf()]
@@ -190,7 +191,7 @@ func TestInkling2PrefillLRUStageEnvFlag(t *testing.T) {
 
 func TestInkling2PrefillLRUStagePartitionWaves(t *testing.T) {
 	ids := []int32{10, 3, 10, 7, 1, 2, 3, 9, -1, 15, 0, 14, 13, 12, 11, 8}
-	waves, maxPairs := partitionLRUExpertWaves(ids, 16, 4)
+	waves, maxPairs := partitionLRUExpertWaves(ids, 16, 4, nil)
 	if len(waves) != 4 {
 		t.Fatalf("expected 4 waves, got %d", len(waves))
 	}
@@ -711,5 +712,167 @@ func TestInkling2PrefillPairwiseVerifyUsesLRUBatch(t *testing.T) {
 	}
 	if dev.matVecPtrCalls != 2 || dev.matVecCalls != 0 {
 		t.Fatalf("expected 2 matVecPtrCalls and 0 matVecCalls, got %d/%d", dev.matVecPtrCalls, dev.matVecCalls)
+	}
+}
+
+func TestInkling2PrefillLRUStageResidentFirstWave0(t *testing.T) {
+	const (
+		nexp       = 16
+		slots      = 4
+		rows       = 4
+		cols       = 4
+		T          = 8
+		k          = 2
+		npairs     = T * k
+		expertSize = rows * cols * 4
+	)
+
+	dev := newLRUStageTestDev()
+	wData := make([]float32, nexp*rows*cols)
+	for i := range wData {
+		wData[i] = float32((i%19)-9) * 0.125
+	}
+	mappedStack := compute.NewF32(dev, []int{nexp * rows, cols}, wData)
+	dev.bufs[mappedStack.Buf()] = wData
+
+	vramData := make([]float32, slots*rows*cols)
+	vramStack := compute.NewF32(dev, []int{slots * rows, cols}, vramData)
+	dev.bufs[vramStack.Buf()] = vramData
+
+	scaleData := make([]float32, nexp)
+	for i := range scaleData {
+		scaleData[i] = 0.5 + float32(i%5)*0.25
+	}
+	scaleT, err := dev.Ink2Alloc(nexp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dev.Ink2Write(compute.Ink2At(scaleT, 0), scaleData); err != nil {
+		t.Fatal(err)
+	}
+
+	routed := []int32{
+		0, 1, 2, 3, 10, 11, 12, 13,
+		0, 10, 1, 11, 2, 12, 3, 13,
+	}
+	idBits := make([]float32, npairs)
+	for i, id := range routed {
+		idBits[i] = math.Float32frombits(uint32(id))
+	}
+	idsT, _ := dev.Ink2Alloc(npairs)
+	_ = dev.Ink2Write(compute.Ink2At(idsT, 0), idBits)
+
+	xData := make([]float32, T*cols)
+	for i := range xData {
+		xData[i] = float32((i%13)-6) * 0.25
+	}
+	xT, _ := dev.Ink2Alloc(T * cols)
+	_ = dev.Ink2Write(compute.Ink2At(xT, 0), xData)
+
+	yRefT, _ := dev.Ink2Alloc(npairs * rows)
+	yStagedT, _ := dev.Ink2Alloc(npairs * rows)
+	scrT, _ := dev.Ink2Alloc(1 << 16)
+
+	s := &inkling2Resident{dev: dev}
+	s.hp.ExpertsUsed = k
+
+	mappedBytes := float32SliceAsBytes(wData)
+	vramBytes := float32SliceAsBytes(vramData)
+	devPtrDummy := make([]unsafe.Pointer, nexp)
+	st := &ink2ExpertBufStack{
+		devPtrs:     unsafe.Pointer(&devPtrDummy[0]),
+		hostPtrs:    make([]unsafe.Pointer, nexp),
+		mappedBase:  unsafe.Pointer(&mappedBytes[0]),
+		vramBase:    unsafe.Pointer(&vramBytes[0]),
+		vramStack:   vramStack,
+		expertBytes: expertSize,
+	}
+	pool := &ink2LayerLRUPool{
+		lru:    newInk2ExpertLRU(nexp, slots),
+		ptrDev: dev,
+		gateUp: st,
+	}
+	if err := pool.applyWave([]int32{10, 11, 12, 13}); err != nil {
+		t.Fatalf("seed applyWave: %v", err)
+	}
+
+	waves, maxPairs := partitionLRUExpertWaves(routed, nexp, slots, func(eid int) bool {
+		return pool.lru.expertIdx[eid] >= 0
+	})
+	if len(waves) != 2 || maxPairs != 8 {
+		t.Fatalf("expected 2 waves with maxPairs=8, got %d waves maxPairs=%d", len(waves), maxPairs)
+	}
+	wantWave0 := []int32{10, 11, 12, 13}
+	for i, wantID := range wantWave0 {
+		if i >= len(waves[0].experts) || waves[0].experts[i] != wantID {
+			t.Fatalf("wave 0 experts = %v, want %v", waves[0].experts, wantWave0)
+		}
+	}
+	wantWave1 := []int32{0, 1, 2, 3}
+	for i, wantID := range wantWave1 {
+		if i >= len(waves[1].experts) || waves[1].experts[i] != wantID {
+			t.Fatalf("wave 1 experts = %v, want %v", waves[1].experts, wantWave1)
+		}
+	}
+
+	e := &ink2Experts{
+		stack:   mappedStack,
+		rows:    rows,
+		padK:    cols,
+		scale:   compute.Ink2At(scaleT, 0),
+		devPtrs: st.devPtrs,
+		pool:    pool,
+	}
+
+	t.Setenv("FAK_INKLING2_PREFILL_LRU_STAGE", "0")
+	pRef := &ink2Prefill{
+		s:         s,
+		pd:        dev,
+		T:         T,
+		grouped:   true,
+		scr:       compute.Ink2At(scrT, 0),
+		scrFloats: 1 << 16,
+	}
+	var bRef ink2Bucket
+	pRef.experts(e, compute.Ink2At(idsT, 0), compute.Ink2At(xT, 0), k, cols, compute.Ink2At(yRefT, 0), rows, &bRef)
+	if s.err != nil {
+		t.Fatalf("ref failed: %v", s.err)
+	}
+	want, _ := dev.Ink2Read(compute.Ink2At(yRefT, 0), npairs*rows)
+
+	dev.groupedRuns = 0
+	dev.groupedArgs = nil
+	dev.copyCalls = 0
+	dev.ptrWrites = 0
+
+	t.Setenv("FAK_INKLING2_PREFILL_LRU_STAGE", "1")
+	pStaged := &ink2Prefill{
+		s:         s,
+		pd:        dev,
+		T:         T,
+		grouped:   true,
+		scr:       compute.Ink2At(scrT, 0),
+		scrFloats: 1 << 16,
+	}
+	var bStaged ink2Bucket
+	pStaged.experts(e, compute.Ink2At(idsT, 0), compute.Ink2At(xT, 0), k, cols, compute.Ink2At(yStagedT, 0), rows, &bStaged)
+	if s.err != nil {
+		t.Fatalf("staged failed: %v", s.err)
+	}
+	got, _ := dev.Ink2Read(compute.Ink2At(yStagedT, 0), npairs*rows)
+
+	for i := range want {
+		if math.Float32bits(got[i]) != math.Float32bits(want[i]) {
+			t.Fatalf("parity mismatch at %d: got %v (%08x) want %v (%08x)", i, got[i], math.Float32bits(got[i]), want[i], math.Float32bits(want[i]))
+		}
+	}
+	if dev.groupedRuns != 2 {
+		t.Fatalf("expected 2 grouped runs, got %d", dev.groupedRuns)
+	}
+	if dev.groupedArgs[0].copyCalls != 0 {
+		t.Fatalf("expected 0 refills on wave 0, got %d copyCalls", dev.groupedArgs[0].copyCalls)
+	}
+	if dev.groupedArgs[1].copyCalls != slots || dev.copyCalls != slots {
+		t.Fatalf("expected %d cold refills on wave 1, got wave1=%d total=%d", slots, dev.groupedArgs[1].copyCalls, dev.copyCalls)
 	}
 }
