@@ -103,6 +103,7 @@ func (w nativePreemptionMetricWriter) WriteKVPreemptionMetrics(b *strings.Builde
 	if w.scheduler == nil || b == nil {
 		return
 	}
+	w.scheduler.writeElasticLedgerMetrics(b)
 	stats := w.scheduler.KVPreemptionStats()
 	if stats.MaxBlocks <= 0 {
 		return

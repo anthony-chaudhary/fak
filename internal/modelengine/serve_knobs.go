@@ -1,6 +1,7 @@
 package modelengine
 
 import (
+	"fmt"
 	"log"
 	"os"
 	"strconv"
@@ -286,4 +287,12 @@ func (s *NativeScheduler) ElasticLedgerStats() (NativeElasticLedgerStats, bool) 
 		return NativeElasticLedgerStats{}, false
 	}
 	return s.elastic.snapshot(), true
+}
+
+func (s *NativeScheduler) writeElasticLedgerMetrics(b *strings.Builder) {
+	if elastic, ok := s.ElasticLedgerStats(); ok {
+		fmt.Fprintf(b, "# TYPE fak_sched_elastic_cached_free_blocks gauge\nfak_sched_elastic_cached_free_blocks %d\n", elastic.Allocator.CachedFreeBlocks)
+		fmt.Fprintf(b, "# TYPE fak_sched_elastic_cached_releases_total counter\nfak_sched_elastic_cached_releases_total %d\n", elastic.CachedReleases)
+		fmt.Fprintf(b, "# TYPE fak_sched_elastic_cached_reuses_total counter\nfak_sched_elastic_cached_reuses_total %d\n", elastic.Allocator.CachedReuses)
+	}
 }

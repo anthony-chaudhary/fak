@@ -73,6 +73,8 @@ type ElasticBlockStats struct {
 	TargetBlocks       int
 	AllocatedBlocks    int
 	FreeBlocks         int
+	CachedFreeBlocks   int
+	CachedReuses       uint64
 	DrainingBlocks     int
 	ActiveSequences    int
 	TotalExpansions    int64
@@ -140,6 +142,7 @@ type ElasticBlockAllocator struct {
 	totalDrains        int64
 	reclaimedBlocks    int64
 	preemptedSequences int64
+	cachedReuses       uint64
 }
 
 // NewElasticBlockAllocator creates a new allocator initialized to initialBlocks.
@@ -200,6 +203,8 @@ func (a *ElasticBlockAllocator) Stats() ElasticBlockStats {
 		TargetBlocks:       a.targetBlocks,
 		AllocatedBlocks:    len(a.allocatedBlocks),
 		FreeBlocks:         len(a.freeBlocks),
+		CachedFreeBlocks:   len(a.cachedFree),
+		CachedReuses:       a.cachedReuses,
 		DrainingBlocks:     draining,
 		ActiveSequences:    len(a.sequences),
 		TotalExpansions:    a.totalExpansions,
@@ -328,6 +333,7 @@ func (a *ElasticBlockAllocator) AllocBlock(seqID string) (int, error) {
 	if blkID == -1 {
 		return -1, ErrAllocCapacityExceeded
 	}
+	reusedCached := a.cachedFree[blkID]
 	delete(a.cachedFree, blkID)
 	delete(a.freeBlocks, blkID)
 	a.allocatedBlocks[blkID] = true
@@ -336,6 +342,9 @@ func (a *ElasticBlockAllocator) AllocBlock(seqID string) (int, error) {
 
 	if err := a.verifyInvariantLocked(); err != nil {
 		return -1, err
+	}
+	if reusedCached {
+		a.cachedReuses++
 	}
 	return blkID, nil
 }

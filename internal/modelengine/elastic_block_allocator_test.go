@@ -3,6 +3,7 @@ package modelengine
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -812,6 +813,9 @@ func TestElasticBlockAllocatorReusesCachedBlocksFIFOAfterUncachedLIFO(t *testing
 		}
 		checkInvariant(fmt.Sprintf("cached release %d", id))
 	}
+	if st := alloc.Stats(); st.CachedFreeBlocks != 2 || st.CachedReuses != 0 {
+		t.Fatalf("cached releases: depth=%d reuses=%d, want 2 and 0", st.CachedFreeBlocks, st.CachedReuses)
+	}
 
 	var fresh []int
 	used := map[int]bool{first[0]: true, first[1]: true, first[2]: true, first[3]: true}
@@ -832,9 +836,47 @@ func TestElasticBlockAllocatorReusesCachedBlocksFIFOAfterUncachedLIFO(t *testing
 		if err := alloc.VerifyInvariant(); err != nil {
 			t.Fatalf("invariant after alloc %d: %v", i, err)
 		}
+		wantReuses := max(0, i-3)
+		if st := alloc.Stats(); st.CachedFreeBlocks != 2-wantReuses || st.CachedReuses != uint64(wantReuses) {
+			t.Fatalf("alloc %d: cached depth=%d reuses=%d, want %d and %d", i, st.CachedFreeBlocks, st.CachedReuses, 2-wantReuses, wantReuses)
+		}
 	}
 	if _, err := alloc.AllocBlock("seq"); !errors.Is(err, ErrAllocCapacityExceeded) {
 		t.Fatalf("alloc past capacity err = %v, want ErrAllocCapacityExceeded", err)
 	}
 	checkInvariant("capacity refusal")
+}
+
+func TestNativeElasticFIFOObservability(t *testing.T) {
+	sched := &NativeScheduler{}
+	metrics := nativePreemptionMetricWriter{scheduler: sched}
+	var out strings.Builder
+	metrics.WriteKVPreemptionMetrics(&out)
+	if strings.Contains(out.String(), "fak_sched_elastic_") {
+		t.Fatal("disabled elastic ledger emitted metrics")
+	}
+
+	ledger, err := newNativeElasticLedger(2, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sched.elastic = ledger
+	first, second := &schedLane{}, &schedLane{}
+	ledger.laneStarted(first, 32)
+	ledger.laneFinished(first)
+	out.Reset()
+	metrics.WriteKVPreemptionMetrics(&out)
+	if !strings.Contains(out.String(), "\nfak_sched_elastic_cached_free_blocks 2\n") ||
+		!strings.Contains(out.String(), "\nfak_sched_elastic_cached_releases_total 2\n") ||
+		!strings.Contains(out.String(), "\nfak_sched_elastic_cached_reuses_total 0\n") {
+		t.Fatalf("metric series after release:\n%s", out.String())
+	}
+	ledger.laneStarted(second, 32)
+	out.Reset()
+	metrics.WriteKVPreemptionMetrics(&out)
+	if !strings.Contains(out.String(), "\nfak_sched_elastic_cached_free_blocks 0\n") ||
+		!strings.Contains(out.String(), "\nfak_sched_elastic_cached_releases_total 2\n") ||
+		!strings.Contains(out.String(), "\nfak_sched_elastic_cached_reuses_total 2\n") {
+		t.Fatalf("metric series after reuse:\n%s", out.String())
+	}
 }
