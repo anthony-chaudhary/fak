@@ -480,3 +480,149 @@ func TestAffectedTestCommandRouting(t *testing.T) {
 		}
 	}
 }
+
+func TestAffectedNarrowingAndFailFast(t *testing.T) {
+	origCF, origLG, origRT, origDL, origRF := affectedChangedFiles, affectedListGraph, affectedRunGoTest, affectedDiffLines, affectedReadPkgFiles
+	t.Cleanup(func() {
+		affectedChangedFiles, affectedListGraph, affectedRunGoTest, affectedDiffLines, affectedReadPkgFiles = origCF, origLG, origRT, origDL, origRF
+	})
+
+	leafProd := []byte("package leaf\n\nfunc Target() int {\n\treturn 1\n}\n\nfunc Other() int {\n\treturn 2\n}\n")
+	leafTest := []byte("package leaf\n\nimport \"testing\"\n\nfunc TestTarget(t *testing.T) {\n\tif Target() != 1 {\n\t\tt.Fatal(\"bad\")\n\t}\n}\n\nfunc TestOther(t *testing.T) {\n\tif Other() != 2 {\n\t\tt.Fatal(\"bad\")\n\t}\n}\n")
+
+	affectedChangedFiles = func(root, base string) ([]string, error) {
+		return []string{"leaf/leaf.go"}, nil
+	}
+	affectedListGraph = func(root string) (map[string]string, map[string][]string, int, error) {
+		return map[string]string{
+				"leaf/leaf.go":      "m/leaf",
+				"leaf/leaf_test.go": "m/leaf",
+				"dep/dep.go":        "m/dep",
+			}, map[string][]string{
+				"m/dep": {"m/leaf"},
+			}, 2, nil
+	}
+	affectedDiffLines = func(root, baseRef string, files []string) (map[string]map[int]bool, error) {
+		return map[string]map[int]bool{
+			"leaf/leaf.go": {4: true},
+		}, nil
+	}
+	affectedReadPkgFiles = func(root, pkgDir string) ([]affectedtests.SourceFile, error) {
+		if pkgDir == "leaf" {
+			return []affectedtests.SourceFile{
+				{RelPath: "leaf/leaf.go", Src: leafProd},
+				{RelPath: "leaf/leaf_test.go", Src: leafTest},
+			}, nil
+		}
+		return nil, nil
+	}
+
+	var calls [][]string
+	affectedRunGoTest = func(root string, args []string, stdout, stderr io.Writer) (int, error) {
+		calls = append(calls, append([]string(nil), args...))
+		return 0, nil
+	}
+
+	var out, errb bytes.Buffer
+	if code := runAffected(&out, &errb, []string{"--failfast"}); code != 0 {
+		t.Fatalf("runAffected(--failfast) = %d, want 0; stderr=%s", code, errb.String())
+	}
+	wantCalls := [][]string{
+		{"test", "-failfast", "-run", "^TestTarget$", "m/leaf"},
+		{"test", "-failfast", "m/dep"},
+	}
+	if !reflect.DeepEqual(calls, wantCalls) {
+		t.Fatalf("calls = %v, want %v", calls, wantCalls)
+	}
+
+	out.Reset()
+	errb.Reset()
+	if code := runAffected(&out, &errb, []string{"--json"}); code != 0 {
+		t.Fatalf("runAffected(--json) = %d, want 0; stderr=%s", code, errb.String())
+	}
+	var plan affectedPlan
+	if err := json.Unmarshal(out.Bytes(), &plan); err != nil {
+		t.Fatalf("json plan: %v\n%s", err, out.String())
+	}
+	if !plan.Narrowed["m/leaf"].Narrowed() || plan.Narrowed["m/leaf"].RunRegex != "^TestTarget$" {
+		t.Fatalf("plan.Narrowed = %+v, want m/leaf narrowed to ^TestTarget$", plan.Narrowed)
+	}
+
+	calls = nil
+	affectedRunGoTest = func(root string, args []string, stdout, stderr io.Writer) (int, error) {
+		calls = append(calls, append([]string(nil), args...))
+		return 1, nil
+	}
+	out.Reset()
+	errb.Reset()
+	if code := runAffected(&out, &errb, []string{"--failfast"}); code != 1 {
+		t.Fatalf("failfast on red batch = %d, want 1", code)
+	}
+	if len(calls) != 1 {
+		t.Fatalf("failfast ran %d batches, want 1 (%v)", len(calls), calls)
+	}
+
+	calls = nil
+	affectedRunGoTest = func(root string, args []string, stdout, stderr io.Writer) (int, error) {
+		calls = append(calls, append([]string(nil), args...))
+		return 0, nil
+	}
+	out.Reset()
+	errb.Reset()
+	if code := runAffected(&out, &errb, []string{"--narrow=false"}); code != 0 {
+		t.Fatalf("--narrow=false = %d, want 0", code)
+	}
+	wantUnnarrowed := [][]string{{"test", "m/dep", "m/leaf"}}
+	if !reflect.DeepEqual(calls, wantUnnarrowed) {
+		t.Fatalf("--narrow=false calls = %v, want %v", calls, wantUnnarrowed)
+	}
+
+	affectedReadPkgFiles = func(root, pkgDir string) ([]affectedtests.SourceFile, error) {
+		if pkgDir == "leaf" {
+			return []affectedtests.SourceFile{
+				{RelPath: "leaf/leaf.go", Src: []byte("package leaf\n\nfunc init() {\n\t_ = 1\n}\n\nfunc Target() int { return 1 }\n")},
+				{RelPath: "leaf/leaf_test.go", Src: leafTest},
+			}, nil
+		}
+		return nil, nil
+	}
+	calls = nil
+	out.Reset()
+	errb.Reset()
+	if code := runAffected(&out, &errb, nil); code != 0 {
+		t.Fatalf("init fallback = %d, want 0", code)
+	}
+	if !reflect.DeepEqual(calls, wantUnnarrowed) {
+		t.Fatalf("init fallback calls = %v, want %v", calls, wantUnnarrowed)
+	}
+
+	affectedReadPkgFiles = func(root, pkgDir string) ([]affectedtests.SourceFile, error) {
+		if pkgDir == "leaf" {
+			return []affectedtests.SourceFile{
+				{RelPath: "leaf/leaf.go", Src: leafProd},
+				{RelPath: "leaf/leaf_test.go", Src: leafTest},
+			}, nil
+		}
+		return nil, nil
+	}
+	for _, tc := range []struct {
+		line     int
+		wantTest string
+	}{
+		{line: 4, wantTest: "TestTarget"},
+		{line: 8, wantTest: "TestOther"},
+	} {
+		affectedDiffLines = func(root, baseRef string, files []string) (map[string]map[int]bool, error) {
+			return map[string]map[int]bool{"leaf/leaf.go": {tc.line: true}}, nil
+		}
+		calls = nil
+		out.Reset()
+		errb.Reset()
+		if code := runAffected(&out, &errb, nil); code != 0 {
+			t.Fatalf("line %d = %d, want 0", tc.line, code)
+		}
+		if len(calls) < 1 || !strings.Contains(strings.Join(calls[0], " "), tc.wantTest) {
+			t.Fatalf("line %d missed %s in calls=%v", tc.line, tc.wantTest, calls)
+		}
+	}
+}

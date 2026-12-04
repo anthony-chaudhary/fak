@@ -35,6 +35,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -56,17 +57,21 @@ var (
 	affectedRunGoTest    = runAffectedGoTest
 	affectedBaselineRed  = runAffectedBaselineRed
 	affectedRerunFailed  = runAffectedRerunFailed
+	affectedDiffLines    = gitDiffChangedLines
+	affectedReadPkgFiles = readPackageGoFiles
 	affectedNow          = time.Now
 )
 
 // affectedPlan is the JSON view (-json): the deterministic selection the shell derived
 // before running any test, so a peer can reproduce it from the same tree.
 type affectedPlan struct {
-	Base             string   `json:"base"`
-	ChangedFiles     []string `json:"changed_files"`
-	ChangedPackages  []string `json:"changed_packages"`
-	SelectedPackages []string `json:"selected_packages"`
-	TotalPackages    int      `json:"total_packages"`
+	Base             string                                `json:"base"`
+	ChangedFiles     []string                              `json:"changed_files"`
+	ChangedPackages  []string                              `json:"changed_packages"`
+	SelectedPackages []string                              `json:"selected_packages"`
+	TotalPackages    int                                   `json:"total_packages"`
+	Narrowed         map[string]affectedtests.NarrowResult `json:"narrowed,omitempty"`
+	Batches          []affectedtests.ExecutionBatch        `json:"batches,omitempty"`
 }
 
 type affectedRunReport struct {
@@ -103,6 +108,8 @@ func runAffected(stdout, stderr io.Writer, argv []string) int {
 	asJSON := fs.Bool("json", false, "print the selection plan as JSON and exit without running tests")
 	short := fs.Bool("short", false, "pass -short to go test")
 	verbose := fs.Bool("v", false, "pass -v to go test")
+	failfast := fs.Bool("failfast", false, "pass -failfast to go test and stop on the first failing batch")
+	narrow := fs.Bool("narrow", true, "narrow touched packages via AST symbol analysis to a -run regex (use --narrow=false to disable)")
 	run := fs.String("run", "", "pass -run <regexp> to go test")
 	count := fs.Int("count", 0, "pass -count <n> to go test (0 = omit; -count=1 bypasses the test cache)")
 	timeout := fs.String("timeout", "", "pass -timeout <dur> to go test (e.g. 120s)")
@@ -154,6 +161,13 @@ func runAffected(stdout, stderr io.Writer, argv []string) int {
 	changedPkgs := affectedtests.ChangedPackages(fileToPkg, changedFiles)
 	selected := affectedtests.Select(edges, changedPkgs)
 
+	var narrowed map[string]affectedtests.NarrowResult
+	if *narrow && *run == "" && len(changedPkgs) > 0 {
+		narrowed = computeAffectedNarrowing(root, *base, changedFiles, changedPkgs, fileToPkg)
+	}
+	steps := affectedtests.PlanExecution(selected, narrowed)
+	batches := affectedtests.GroupExecutionBatches(steps)
+
 	if *asJSON {
 		plan := affectedPlan{
 			Base:             *base,
@@ -161,6 +175,10 @@ func runAffected(stdout, stderr io.Writer, argv []string) int {
 			ChangedPackages:  changedPkgs,
 			SelectedPackages: selected,
 			TotalPackages:    total,
+		}
+		if len(narrowed) > 0 {
+			plan.Narrowed = narrowed
+			plan.Batches = batches
 		}
 		_ = writeIndentedJSONNoEscape(stdout, plan)
 		return 0
@@ -187,8 +205,12 @@ func runAffected(stdout, stderr io.Writer, argv []string) int {
 
 	fmt.Fprintf(stderr, "fak affected: testing %d/%d package(s) affected by %d changed file(s)%s\n",
 		len(selected), total, len(changedFiles), baseNote(*base))
-
-	args, goTestFlags := affectedGoTestArgs(*short, *verbose, *run, *count, *timeout, passthrough, selected)
+	for _, st := range steps {
+		if st.Narrowed {
+			fmt.Fprintf(stderr, "fak affected: narrowed %s -run %s (%d/%d tests)\n",
+				st.Pkg, st.RunRegex, st.EstimatedTests, narrowed[st.Pkg].TotalTests)
+		}
+	}
 
 	// With --blame or --rerun-fail the test stream is additionally teed into a buffer so
 	// the per-package FAIL verdict lines can be parsed (for attribution / rerun); the
@@ -198,7 +220,30 @@ func runAffected(stdout, stderr io.Writer, argv []string) int {
 	if *blame || *rerunFail > 0 {
 		testOut = io.MultiWriter(stdout, &teed)
 	}
-	code, runErr := affectedRunGoTest(root, args, testOut, stderr)
+	var args, goTestFlags []string
+	code := 0
+	var runErr error
+	for _, b := range batches {
+		runRegex := *run
+		if runRegex == "" {
+			runRegex = b.RunRegex
+		}
+		bArgs, bFlags := affectedGoTestArgs(*short, *verbose, *failfast, runRegex, *count, *timeout, passthrough, b.Packages)
+		if len(args) == 0 {
+			args = bArgs
+			goTestFlags = bFlags
+		}
+		bCode, bErr := affectedRunGoTest(root, bArgs, testOut, stderr)
+		if bErr != nil && runErr == nil {
+			runErr = bErr
+		}
+		if bCode != 0 && code == 0 {
+			code = bCode
+		}
+		if *failfast && (bErr != nil || bCode != 0) {
+			break
+		}
+	}
 	elapsed := affectedNow().Sub(start)
 	verdict, reason := affectedInitialVerdict(code, runErr, elapsed, *budget)
 
@@ -292,13 +337,16 @@ func runAffected(stdout, stderr io.Writer, argv []string) int {
 // slice replayed verbatim on a flaky rerun. goTestFlags is everything between the "test" verb
 // and the selected packages — the -short/-v/-run/… flags plus post-`--` passthrough — so a
 // rerun re-tests exactly what failed under the same filters.
-func affectedGoTestArgs(short, verbose bool, run string, count int, timeout string, passthrough, selected []string) (args, goTestFlags []string) {
+func affectedGoTestArgs(short, verbose, failfast bool, run string, count int, timeout string, passthrough, selected []string) (args, goTestFlags []string) {
 	args = []string{"test"}
 	if short {
 		args = append(args, "-short")
 	}
 	if verbose {
 		args = append(args, "-v")
+	}
+	if failfast {
+		args = append(args, "-failfast")
 	}
 	if run != "" {
 		args = append(args, "-run", run)
@@ -313,6 +361,112 @@ func affectedGoTestArgs(short, verbose bool, run string, count int, timeout stri
 	args = append(args, selected...)
 	goTestFlags = append([]string(nil), args[1:len(args)-len(selected)]...)
 	return args, goTestFlags
+}
+
+func computeAffectedNarrowing(root, baseRef string, changedFiles, changedPkgs []string, fileToPkg map[string]string) map[string]affectedtests.NarrowResult {
+	diffByFile, err := affectedDiffLines(root, baseRef, changedFiles)
+	if err != nil {
+		out := make(map[string]affectedtests.NarrowResult, len(changedPkgs))
+		for _, pkg := range changedPkgs {
+			out[pkg] = affectedtests.NarrowResult{FallbackReason: err.Error()}
+		}
+		return out
+	}
+	out := make(map[string]affectedtests.NarrowResult, len(changedPkgs))
+	for _, pkg := range changedPkgs {
+		pkgDir := pkgDirFromFiles(fileToPkg, pkg)
+		if pkgDir == "" {
+			out[pkg] = affectedtests.NarrowResult{FallbackReason: "package directory unknown"}
+			continue
+		}
+		srcFiles, rerr := affectedReadPkgFiles(root, pkgDir)
+		if rerr != nil {
+			out[pkg] = affectedtests.NarrowResult{FallbackReason: rerr.Error()}
+			continue
+		}
+		out[pkg] = affectedtests.NarrowPackage(pkgDir, srcFiles, changedFiles, diffByFile)
+	}
+	return out
+}
+
+func pkgDirFromFiles(fileToPkg map[string]string, pkg string) string {
+	var best string
+	for f, p := range fileToPkg {
+		if p != pkg {
+			continue
+		}
+		d := path.Dir(f)
+		if best == "" || d < best {
+			best = d
+		}
+	}
+	return best
+}
+
+func gitDiffChangedLines(root, baseRef string, files []string) (map[string]map[int]bool, error) {
+	if baseRef == "" {
+		baseRef = "HEAD"
+	}
+	out := make(map[string]map[int]bool, len(files))
+	if len(files) == 0 {
+		return out, nil
+	}
+	args := append([]string{"diff", "--unified=0", "--no-color", baseRef, "--"}, files...)
+	if diffOut, err := gitOut(root, args...); err == nil && diffOut != "" {
+		for k, v := range affectedtests.ParseUnifiedDiffLines([]byte(diffOut)) {
+			out[k] = v
+		}
+	}
+	var missing []string
+	for _, rel := range files {
+		if len(out[rel]) == 0 {
+			missing = append(missing, rel)
+		}
+	}
+	if len(missing) > 0 {
+		lsArgs := append([]string{"ls-files", "--others", "--exclude-standard", "--"}, missing...)
+		if lsOut, err := gitOut(root, lsArgs...); err == nil {
+			for _, ln := range strings.Split(lsOut, "\n") {
+				rel := strings.TrimSpace(strings.ReplaceAll(ln, "\\", "/"))
+				if rel == "" {
+					continue
+				}
+				if data, rerr := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel))); rerr == nil {
+					lines := make(map[int]bool)
+					total := bytes.Count(data, []byte("\n")) + 1
+					for i := 1; i <= total; i++ {
+						lines[i] = true
+					}
+					out[rel] = lines
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+func readPackageGoFiles(root, pkgDir string) ([]affectedtests.SourceFile, error) {
+	absDir := filepath.Join(root, filepath.FromSlash(pkgDir))
+	entries, err := os.ReadDir(absDir)
+	if err != nil {
+		return nil, fmt.Errorf("read package dir: %w", err)
+	}
+	var out []affectedtests.SourceFile
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") {
+			continue
+		}
+		rel := e.Name()
+		if pkgDir != "." && pkgDir != "" {
+			rel = pkgDir + "/" + e.Name()
+		}
+		data, rerr := os.ReadFile(filepath.Join(absDir, e.Name()))
+		if rerr != nil {
+			return nil, fmt.Errorf("read %s: %w", rel, rerr)
+		}
+		out = append(out, affectedtests.SourceFile{RelPath: rel, Src: data})
+	}
+	return out, nil
 }
 
 // affectedInitialVerdict classifies the raw go test outcome before any flaky-rerun or blame
