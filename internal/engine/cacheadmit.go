@@ -144,3 +144,38 @@ func AdmitActiveCache(cc CacheCapability, op CacheVerdict) CacheRefusal {
 	}
 	return RefusalNone
 }
+
+type TransferAdmission struct {
+	AdmittedCount int
+	RefusedCount  int
+	Refusal       CacheRefusal
+}
+
+func AdmitCappedTransfer(cc CacheCapability, op CacheVerdict, requestedMisses, transferCapC int) TransferAdmission {
+	if requestedMisses < 0 {
+		requestedMisses = 0
+	}
+	if refusal := AdmitActiveCache(cc, op); refusal.Refused() {
+		return TransferAdmission{
+			AdmittedCount: 0,
+			RefusedCount:  requestedMisses,
+			Refusal:       refusal,
+		}
+	}
+	if requestedMisses == 0 || transferCapC <= 0 {
+		return TransferAdmission{
+			AdmittedCount: 0,
+			RefusedCount:  requestedMisses,
+			Refusal:       RefusalNone,
+		}
+	}
+	admitted := requestedMisses
+	if transferCapC < admitted {
+		admitted = transferCapC
+	}
+	return TransferAdmission{
+		AdmittedCount: admitted,
+		RefusedCount:  requestedMisses - admitted,
+		Refusal:       RefusalNone,
+	}
+}

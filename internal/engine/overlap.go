@@ -11,8 +11,12 @@ import (
 
 // OverlapConfig holds concurrency configuration.
 type OverlapConfig struct {
-	InFlightDepth int `json:"in_flight_depth"`
+	InFlightDepth    int  `json:"in_flight_depth"`
+	TransferCapC     int  `json:"transfer_cap_c,omitempty"`
+	SuccessorCofetch bool `json:"successor_cofetch,omitempty"`
 }
+
+type LookaheadCofetchFunc[T any] func(ctx context.Context, transferCapC int, successorCofetch bool) (T, error)
 
 // InFlightTask defines an executable task.
 type InFlightTask[T any] struct {
@@ -40,11 +44,13 @@ type taskRecord[T any] struct {
 
 // OverlapRunner coordinates concurrent task execution.
 type OverlapRunner[T any] struct {
-	depth    int
-	inFlight atomic.Int64
-	sem      chan struct{}
-	closeCh  chan struct{}
-	closed   bool
+	depth            int
+	transferCapC     int
+	successorCofetch bool
+	inFlight         atomic.Int64
+	sem              chan struct{}
+	closeCh          chan struct{}
+	closed           bool
 
 	mu       sync.Mutex
 	tasks    map[string]*taskRecord[T]
@@ -72,9 +78,30 @@ func NewOverlapRunner[T any](depth int) *OverlapRunner[T] {
 	}
 }
 
-// NewOverlapRunnerWithConfig constructs a scheduler using an OverlapConfig.
 func NewOverlapRunnerWithConfig[T any](cfg OverlapConfig) *OverlapRunner[T] {
-	return NewOverlapRunner[T](cfg.InFlightDepth)
+	r := NewOverlapRunner[T](cfg.InFlightDepth)
+	if cfg.TransferCapC > 0 {
+		r.transferCapC = cfg.TransferCapC
+	}
+	r.successorCofetch = cfg.SuccessorCofetch
+	return r
+}
+
+func (s *OverlapRunner[T]) SubmitLookahead(
+	ctx context.Context,
+	id string,
+	dependsOn []string,
+	fn LookaheadCofetchFunc[T],
+) (*OverlapResult[T], error) {
+	capC := s.transferCapC
+	cofetch := s.successorCofetch
+	return s.Submit(ctx, InFlightTask[T]{
+		ID:        id,
+		DependsOn: dependsOn,
+		Execute: func(execCtx context.Context) (T, error) {
+			return fn(execCtx, capC, cofetch)
+		},
+	})
 }
 
 // Depth returns configured in-flight depth.

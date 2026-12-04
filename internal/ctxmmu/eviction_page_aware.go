@@ -23,3 +23,23 @@ func (p *KVPool) EvictUnreferencedSessions(targetBlocks int) (int, error) {
 	reclaimed, err := p.allocator.RecycleLRU(targetBlocks)
 	return len(reclaimed), err
 }
+
+// EvictWorkingSetLRS runs capped-C LRS sparse eviction over ws, optionally applying 1-hop successor co-fetch.
+func (p *KVPool) EvictWorkingSetLRS(
+	ws *WorkingSetLRS,
+	scores []float64,
+	step int64,
+	localStartBlk int,
+	numValidBlocks int,
+	transferCapC int,
+	successorCofetch bool,
+) (TransferBatch, error) {
+	if p == nil || ws == nil {
+		return TransferBatch{}, ErrInvalidWorkingSetPartition
+	}
+	effScores := scores
+	if successorCofetch {
+		effScores = PropagateSuccessorScores(scores)
+	}
+	return ws.DeltaSelectAndEvict(effScores, step, localStartBlk, numValidBlocks, transferCapC)
+}
