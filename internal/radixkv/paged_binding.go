@@ -97,6 +97,7 @@ func (s *PagedBlockTable) MetalPageTableBytes() []byte {
 //     and tree references reach zero.
 type PagedRadixKVPool struct {
 	*Tree
+	treeMu        sync.Mutex
 	mu            sync.RWMutex
 	pool          *ctxmmu.KVPool
 	tokensPerPage int
@@ -204,9 +205,15 @@ func (p *PagedRadixKVPool) SetNodeBlocks(n *Node, blockIDs []int) error {
 		return ErrNilNode
 	}
 
+	p.treeMu.Lock()
+	defer p.treeMu.Unlock()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	return p.setNodeBlocksLocked(n, blockIDs)
+}
+
+func (p *PagedRadixKVPool) setNodeBlocksLocked(n *Node, blockIDs []int) error {
 	// Retain each block in the allocator for the tree
 	alloc := p.pool.Allocator()
 	if _, err := retainBlocks(alloc, blockIDs); err != nil {
@@ -255,6 +262,8 @@ func (p *PagedRadixKVPool) ResolveBlockIDs(n *Node) []int {
 	if p == nil || n == nil {
 		return nil
 	}
+	p.treeMu.Lock()
+	defer p.treeMu.Unlock()
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 
@@ -274,6 +283,8 @@ func (p *PagedRadixKVPool) RetractPublishedHash(n *Node) {
 	if p == nil || n == nil {
 		return
 	}
+	p.treeMu.Lock()
+	defer p.treeMu.Unlock()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.retractLocked(n)
@@ -300,12 +311,16 @@ func (p *PagedRadixKVPool) ResolvePublishedChain(tokens []int) []uint32 {
 	if p == nil || len(tokens) == 0 {
 		return nil
 	}
+	p.treeMu.Lock()
+	defer p.treeMu.Unlock()
 	boundary, matched := p.Tree.Lookup(tokens)
 	if boundary == nil || matched == 0 {
 		return nil
 	}
 	p.Tree.Done(boundary)
-	return p.ResolveMetalPageTable(boundary)
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.resolveMetalPageTableLocked(boundary)
 }
 
 func (p *PagedRadixKVPool) resolveBlockIDsLocked(n *node) []int {
@@ -449,9 +464,15 @@ func (p *PagedRadixKVPool) ResolveMetalPageTable(n *Node) []uint32 {
 	if p == nil || n == nil {
 		return nil
 	}
+	p.treeMu.Lock()
+	defer p.treeMu.Unlock()
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 
+	return p.resolveMetalPageTableLocked(n)
+}
+
+func (p *PagedRadixKVPool) resolveMetalPageTableLocked(n *Node) []uint32 {
 	blocks := p.resolveBlockIDsLocked(n)
 	if len(blocks) == 0 {
 		return nil
@@ -471,13 +492,18 @@ func (p *PagedRadixKVPool) InsertPaged(boundary *Node, suffix []int, blockIDs []
 		return nil, ErrNilPool
 	}
 
+	p.treeMu.Lock()
+	defer p.treeMu.Unlock()
+
 	// Insert into underlying radix tree (kv can be nil as physical pages back storage)
 	leaf := p.Tree.Insert(boundary, suffix, nil)
 	if leaf == nil {
 		return nil, errors.New("radixkv: failed to insert leaf node")
 	}
 
-	if err := p.SetNodeBlocks(leaf, blockIDs); err != nil {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := p.setNodeBlocksLocked(leaf, blockIDs); err != nil {
 		return nil, err
 	}
 
@@ -541,6 +567,9 @@ func (p *PagedRadixKVPool) BindPrefix(tokens []int, streamID string) (*PagedBloc
 	if len(tokens) == 0 {
 		return nil, 0, false, nil
 	}
+
+	p.treeMu.Lock()
+	defer p.treeMu.Unlock()
 
 	boundary, matched := p.Tree.Lookup(tokens)
 	if boundary == nil || matched == 0 {
@@ -628,6 +657,8 @@ func (p *PagedRadixKVPool) BindNode(n *Node, streamID string) (*PagedBlockTable,
 		return nil, ErrNilNode
 	}
 
+	p.treeMu.Lock()
+	defer p.treeMu.Unlock()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -806,9 +837,15 @@ func (p *PagedRadixKVPool) EvictNodePaged(n *Node) (int, error) {
 		return 0, nil
 	}
 
+	p.treeMu.Lock()
+	defer p.treeMu.Unlock()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	return p.evictNodePagedLocked(n)
+}
+
+func (p *PagedRadixKVPool) evictNodePagedLocked(n *Node) (int, error) {
 	// Collect blocks to release from n and all descendants
 	var nodesToClean []*node
 	var collectNodes func(curr *node)
@@ -847,12 +884,16 @@ func (p *PagedRadixKVPool) EvictPrefixPaged(tokens []int) (int, error) {
 	if p == nil {
 		return 0, ErrNilPool
 	}
+	p.treeMu.Lock()
+	defer p.treeMu.Unlock()
 	boundary, matched := p.Tree.Lookup(tokens)
 	if boundary == nil || matched == 0 {
 		return 0, nil
 	}
 	p.Tree.Done(boundary)
-	return p.EvictNodePaged(boundary)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.evictNodePagedLocked(boundary)
 }
 
 // ReconcileEvictions scans tracked nodes and releases physical block references for any nodes
@@ -861,6 +902,8 @@ func (p *PagedRadixKVPool) ReconcileEvictions() int {
 	if p == nil {
 		return 0
 	}
+	p.treeMu.Lock()
+	defer p.treeMu.Unlock()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 

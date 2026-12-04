@@ -585,6 +585,7 @@ func (g *PrefixFlightGroup) CoalescePrefix(ctx context.Context, ns string, prefi
 			if f.node != nil && g.tree != nil {
 				g.treeLock()
 				g.tree.AbortFlight(f.node, err)
+				g.tree.Done(f.node)
 				g.treeUnlock()
 			}
 			closeReady(f.ready)
@@ -603,6 +604,7 @@ func (g *PrefixFlightGroup) CoalescePrefix(ctx context.Context, ns string, prefi
 		if f.node != nil && g.tree != nil {
 			g.treeLock()
 			g.tree.AbortFlight(f.node, execErr)
+			g.tree.Done(f.node)
 			g.treeUnlock()
 		}
 	} else {
@@ -732,19 +734,27 @@ func (t *Tree) attachComputingLeaf(boundary *node, suffix []int, ready chan stru
 // removeComputingNode detaches a failed or abandoned in-flight computing node
 // from the tree and adjusts token accounting.
 func (t *Tree) removeComputingNode(n *node) {
-	if n == nil || n.parent == nil {
-		return
-	}
-	if len(n.key) > 0 {
-		first := n.key[0]
-		if n.parent.children[first] == n {
-			releaseDenseSubtree(n)
-			delete(n.parent.children, first)
-			t.tokens -= len(n.key)
-			if t.tokens < 0 {
-				t.tokens = 0
+	for cur := n; cur != nil && cur.parent != nil; {
+		if len(cur.children) > 0 {
+			cur.releaseDensePrefix()
+			return
+		}
+		parent := cur.parent
+		if len(cur.key) > 0 {
+			first := cur.key[0]
+			if parent.children[first] == cur {
+				releaseDenseSubtree(cur)
+				delete(parent.children, first)
+				t.tokens -= len(cur.key)
+				if t.tokens < 0 {
+					t.tokens = 0
+				}
 			}
 		}
+		if parent.State() != NodeFailed {
+			return
+		}
+		cur = parent
 	}
 }
 
