@@ -356,3 +356,5 @@ static int g_qwen35_gdn_test_fault_stage = 0;
 #include "cuda/v41_fp4_dense_gemm.cuh"
 #include "cuda/session.cuh"
 #include "cuda/vmm_slab.cuh"
+#include "cuda/cascade_attention.cuh"
+#include "cuda/cascade_2d_tile.cuh"

@@ -72,16 +72,16 @@ __global__ void __launch_bounds__(CASCADE_2D_WARPS * 32)
   bool act[kQueriesPerWarp];
   float qReg[kQueriesPerWarp][8];
   float acc[kQueriesPerWarp][8];
-  double m[kQueriesPerWarp];
-  double l[kQueriesPerWarp];
+  float m[kQueriesPerWarp];
+  float l[kQueriesPerWarp];
 
 #pragma unroll
   for (int qi = 0; qi < kQueriesPerWarp; ++qi) {
     const int qOff = warp + qi * CASCADE_2D_WARPS;
     seq[qi] = qBase + qOff;
     act[qi] = (qOff < BM) && (seq[qi] < C);
-    m[qi] = -1e30;
-    l[qi] = 0.0;
+    m[qi] = -1e30f;
+    l[qi] = 0.f;
 #pragma unroll
     for (int u = 0; u < 8; ++u) {
       acc[qi][u] = 0.f;
@@ -129,11 +129,11 @@ __global__ void __launch_bounds__(CASCADE_2D_WARPS * 32)
           dot += __shfl_xor_sync(0xffffffff, dot, o);
         }
         if (act[qi]) {
-          const double s = (double)(dot * scale);
-          const double mn = fmax(m[qi], s);
-          const float a = (float)exp(m[qi] - mn);
-          const float b = (float)exp(s - mn);
-          l[qi] = l[qi] * (double)a + (double)b;
+          const float s = dot * scale;
+          const float mn = fmaxf(m[qi], s);
+          const float a = __expf(m[qi] - mn);
+          const float b = __expf(s - mn);
+          l[qi] = l[qi] * a + b;
           m[qi] = mn;
 #pragma unroll
           for (int u = 0; u < 8; ++u) {
@@ -182,11 +182,11 @@ __global__ void __launch_bounds__(CASCADE_2D_WARPS * 32)
         for (int o = 16; o > 0; o >>= 1) {
           dot += __shfl_xor_sync(0xffffffff, dot, o);
         }
-        const double sc = (double)(dot * scale);
-        const double mn = fmax(m[qi], sc);
-        const float a = (float)exp(m[qi] - mn);
-        const float b = (float)exp(sc - mn);
-        l[qi] = l[qi] * (double)a + (double)b;
+        const float sc = dot * scale;
+        const float mn = fmaxf(m[qi], sc);
+        const float a = __expf(m[qi] - mn);
+        const float b = __expf(sc - mn);
+        l[qi] = l[qi] * a + b;
         m[qi] = mn;
 #pragma unroll
         for (int u = 0; u < 8; ++u) {
@@ -207,8 +207,8 @@ __global__ void __launch_bounds__(CASCADE_2D_WARPS * 32)
       if (u < regDims && d < headDim) po[d] = acc[qi][u];
     }
     if (lane == 0) {
-      partML[base * 2 + 0] = (float)m[qi];
-      partML[base * 2 + 1] = (float)l[qi];
+      partML[base * 2 + 0] = m[qi];
+      partML[base * 2 + 1] = l[qi];
     }
   }
 }

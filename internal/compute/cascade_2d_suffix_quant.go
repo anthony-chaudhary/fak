@@ -234,7 +234,7 @@ func DequantizeFP8E4M3Row(src []uint8, scale float32, dst []float32) {
 	}
 }
 
-func f32ToF16Bits(f float32) uint16 {
+func cascade2DF32ToF16Bits(f float32) uint16 {
 	bits := math.Float32bits(f)
 	sign := uint16((bits >> 16) & 0x8000)
 	exp := int((bits>>23)&0xFF) - 127 + 15
@@ -252,7 +252,7 @@ func f32ToF16Bits(f float32) uint16 {
 	return sign | uint16(exp<<10) | uint16((mant+0x1000)>>13)
 }
 
-func f16BitsToF32(h uint16) float32 {
+func cascade2DF16BitsToF32(h uint16) float32 {
 	sign := uint32(h&0x8000) << 16
 	exp := uint32(h>>10) & 0x1F
 	mant := uint32(h & 0x3FF)
@@ -291,7 +291,7 @@ func QuantizeQ8_0Row(src []float32, dst []byte) error {
 			}
 		}
 		d := amax / 127.0
-		binary.LittleEndian.PutUint16(out[0:2], f32ToF16Bits(d))
+		binary.LittleEndian.PutUint16(out[0:2], cascade2DF32ToF16Bits(d))
 		var inv float32
 		if d > 0 {
 			inv = 1.0 / d
@@ -320,7 +320,7 @@ func DequantizeQ8_0Row(src []byte, dst []float32) error {
 	for b := 0; b < nb; b++ {
 		in := src[b*Cascade2DQ8_0BlockB : (b+1)*Cascade2DQ8_0BlockB]
 		out := dst[b*Cascade2DQ8_0BlockLen : (b+1)*Cascade2DQ8_0BlockLen]
-		d := f16BitsToF32(binary.LittleEndian.Uint16(in[0:2]))
+		d := cascade2DF16BitsToF32(binary.LittleEndian.Uint16(in[0:2]))
 		for i := 0; i < Cascade2DQ8_0BlockLen; i++ {
 			out[i] = float32(int8(in[2+i])) * d
 		}

@@ -241,7 +241,7 @@ func untiledAttendRef(
 		if !f16Quant {
 			return v
 		}
-		return f16BitsToF32(f32ToF16Bits(v))
+		return cascade2DF16BitsToF32(cascade2DF32ToF16Bits(v))
 	}
 	grp := heads / kvHeads
 	out := make([]float32, agents*heads*headDim)
