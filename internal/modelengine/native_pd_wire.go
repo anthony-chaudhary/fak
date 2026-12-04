@@ -316,33 +316,46 @@ func (c *NativePDCluster) PrefillForWire(ctx context.Context, req NativePDReques
 	if len(prompt) == 0 {
 		return nil, nil, errors.New("modelengine: native P/D request has empty prompt")
 	}
-	prefillSess := c.newPrefillSession()
-	logits = prefillSess.Prefill(prompt)
 	srcPool := model.NewPagedKVPoolWithRaw(c.m.Cfg, nativePDDefaultBlockTokens)
-	src, perr := model.KVCacheToPaged(srcPool, prefillSess.Cache)
-	prefillSess.Close()
-	if perr != nil {
-		return nil, nil, perr
+	src, logits, err := c.prefillPaged(ctx, prompt, srcPool)
+	if err != nil {
+		return nil, nil, err
 	}
 	defer src.Free()
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
 	transfer := c.transferDescriptor(req, "", len(prompt))
 	frame, merr := model.MarshalPagedKVTransfer(src, transfer, 0, len(prompt))
 	if merr != nil {
 		return nil, nil, merr
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
 	c.prefill.addPrefill(transfer.BytesMoved)
 	return frame, logits, nil
 }
 
-// newPrefillSession mints the prefill-half session with the cluster's optional
-// session decorator applied (e.g. a device backend bound by a serve role).
-// Without a decorator it is byte-for-byte the historical m.NewSession().
-func (c *NativePDCluster) newPrefillSession() *model.Session {
+func (c *NativePDCluster) prefillPaged(ctx context.Context, prompt []int, srcPool *model.PagedKVPool) (*model.PagedKV, []float32, error) {
 	sess := c.m.NewSession()
+	complete := false
+	defer func() {
+		if !complete {
+			defer func() { _ = recover() }()
+		}
+		sess.Close()
+	}()
 	if c.sessionHook != nil {
 		c.sessionHook(sess)
 	}
-	return sess
+	logits, err := sess.PrefillContext(ctx, prompt)
+	if err != nil {
+		return nil, nil, err
+	}
+	src, err := model.KVCacheToPaged(srcPool, sess.Cache)
+	complete = err == nil
+	return src, logits, err
 }
 
 // PDWireClient dials a decode role's listener and performs one handoff per

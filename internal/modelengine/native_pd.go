@@ -403,6 +403,9 @@ func (c *NativePDCluster) Admit(ctx context.Context, req NativePDRequest) (Nativ
 	if c == nil || c.m == nil || c.prefill == nil || len(c.decode) == 0 {
 		return NativePDAdmission{}, errors.New("modelengine: native P/D cluster is not initialized")
 	}
+	if err := ctx.Err(); err != nil {
+		return NativePDAdmission{}, err
+	}
 	prompt := c.promptFor(ctx, req)
 	if len(prompt) == 0 {
 		return NativePDAdmission{}, errors.New("modelengine: native P/D request has empty prompt")
@@ -431,18 +434,15 @@ func (c *NativePDCluster) Admit(ctx context.Context, req NativePDRequest) (Nativ
 		}
 	}
 
-	// The prefill-half session takes the cluster's optional decorator exactly
-	// like the decode lane sessions do; without one this is byte-for-byte the
-	// historical m.NewSession().
-	prefillSess := c.newPrefillSession()
-	logits := prefillSess.Prefill(prompt)
 	srcPool := model.NewPagedKVPoolWithRaw(c.m.Cfg, nativePDDefaultBlockTokens)
-	src, err := model.KVCacheToPaged(srcPool, prefillSess.Cache)
-	prefillSess.Close()
+	src, logits, err := c.prefillPaged(ctx, prompt, srcPool)
 	if err != nil {
 		return NativePDAdmission{}, err
 	}
 	defer src.Free()
+	if err := ctx.Err(); err != nil {
+		return NativePDAdmission{}, err
+	}
 
 	receiverSelected := c.receiverFabric != nil
 	var receipt model.PagedKVTransferReceipt

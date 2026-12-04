@@ -3,7 +3,6 @@ package tokenizer
 import (
 	"fmt"
 	"sort"
-	"strings"
 	"time"
 )
 
@@ -116,29 +115,15 @@ func encodeNaive(tok *Tokenizer, text string) ([]int, error) {
 	if tok.mergeRank == nil {
 		return nil, ErrEncodeUnsupported
 	}
-	split := tok.split
-	if split == nil {
-		split = preTokenizeByteLevel
-	}
 	var ids []int
-	for len(text) > 0 {
-		if sp, ok := tok.matchAdded(text); ok {
-			ids = append(ids, sp.id)
-			text = text[len(sp.content):]
-			continue
+	end := len(text)
+	for run, search := 0, 0; run < end || search < end; {
+		match, found := tok.nextAddedMatch(text, run, search, end)
+		chunk := text[run:end]
+		if found {
+			chunk = text[run:match.start]
 		}
-		nextAdded := len(text)
-		for _, sp := range tok.addedByContent {
-			if i := strings.Index(text, sp.content); i >= 0 && i < nextAdded {
-				nextAdded = i
-			}
-		}
-		chunk := text[:nextAdded]
-		text = text[nextAdded:]
-		pieces := []string{chunk}
-		if !tok.metaspace {
-			pieces = split(chunk)
-		}
+		pieces := tok.ordinaryPieces(chunk)
 		for _, piece := range pieces {
 			encoded := byteLevelEncode(piece)
 			if tok.metaspace {
@@ -150,13 +135,20 @@ func encodeNaive(tok *Tokenizer, text string) ([]int, error) {
 			}
 			ids = append(ids, pieceIDs...)
 		}
+		if !found {
+			break
+		}
+		ids = append(ids, match.id)
+		run, search = match.end, match.next
 	}
 	return ids, nil
 }
 
 func (t *Tokenizer) encodePieceNaive(piece string) ([]int, error) {
-	if id, ok := t.tokenToID[piece]; ok {
-		return []int{id}, nil
+	if t.ignoreMerges {
+		if id, ok := t.tokenToID[piece]; ok {
+			return []int{id}, nil
+		}
 	}
 	tokens := splitRunes(piece)
 	for {

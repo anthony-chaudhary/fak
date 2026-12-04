@@ -1,7 +1,10 @@
 package ggufload
 
 import (
+	"crypto/rand"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -24,12 +27,13 @@ type inkling2PrefixStore struct {
 	// loopSlots is the KV slot count of the loop config the store is bound to; a
 	// checkpoint at another loop depth has a different slot layout and is refused.
 	// Zero leaves the store unbound.
-	loopSlots int
-	held      int64
-	tick      uint64
-	entries   []*ink2PrefixEntry
-	disk      *ink2PrefixDisk
-	stats     Inkling2PrefixStoreStats
+	loopSlots   int
+	held        int64
+	tick        uint64
+	entries     []*ink2PrefixEntry
+	disk        *ink2PrefixDisk
+	ownsDiskDir bool
+	stats       Inkling2PrefixStoreStats
 }
 
 type ink2PrefixEntry struct {
@@ -158,9 +162,15 @@ func (bt *Inkling2LoopCohorts) UsePrefixStore(lookup func(string) (string, bool)
 	if err != nil {
 		return false, err
 	}
-	if st != nil && bt.m != nil {
-		st.loopSlots = inkling2LoopSlots(bt.m.HP)
+	if st != nil {
+		if bt.m != nil {
+			st.loopSlots = inkling2LoopSlots(bt.m.HP)
+		}
+		if st.disk != nil {
+			st.enableDisk(st.disk.dir, st.disk.capBytes)
+		}
 	}
+	bt.store.closeDisk()
 	bt.store = st
 	return st != nil, nil
 }
@@ -177,6 +187,23 @@ func (bt *Inkling2LoopCohorts) PrefixStats() Inkling2PrefixStoreStats {
 		return Inkling2PrefixStoreStats{}
 	}
 	return bt.store.snapshot()
+}
+
+func (st *inkling2PrefixStore) enableDisk(dir string, capBytes int64) {
+	st.disk = newInkling2PrefixDisk(filepath.Join(dir, "ink2-"+rand.Text()), capBytes)
+	st.ownsDiskDir = true
+}
+
+func (st *inkling2PrefixStore) closeDisk() {
+	if st == nil || st.disk == nil {
+		return
+	}
+	for len(st.disk.entries) > 0 {
+		st.disk.removeAt(len(st.disk.entries) - 1)
+	}
+	if st.ownsDiskDir {
+		_ = os.Remove(st.disk.dir)
+	}
 }
 
 func inkling2HasPrefix(prompt, tokens []int) bool {

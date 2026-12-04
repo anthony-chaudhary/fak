@@ -111,6 +111,14 @@ func (w *samplerWorkspace) effBuf(n int) []float32 {
 	return w.eff[:n]
 }
 
+// effectiveLogits borrows the processed row after the matching sampler call.
+func (w *samplerWorkspace) effectiveLogits(logits []float32, bias model.LogitBias, freqPenalty, presPenalty float64) []float32 {
+	if len(bias) > 0 || freqPenalty != 0 || presPenalty != 0 {
+		return w.eff[:len(logits)]
+	}
+	return logits
+}
+
 // probSorter is the concrete sort.Interface over an index permutation. Unlike the
 // sort.Slice closure it replaces, constructing and sorting it allocates nothing once
 // its probs/idx slices are wired to a workspace buffer. tieByIndex makes equal
@@ -206,6 +214,10 @@ func greedyArgmaxSuffices(topK int, constrained, hasProcessors, hasPenalty bool,
 	return topK == 1 && !constrained && !hasProcessors && !hasPenalty && minNewTokens <= 0 && !scoring
 }
 
+func samplerUsesArgmax(temp float64, topK, vocab int) bool {
+	return temp <= 0 || (samplerArgmaxPredicateEnabled && topK == 1 && vocab > 1)
+}
+
 // sampleLogitsMinPCoreWS is the sampler core with a min-p cutoff. A positive minP
 // drops every token whose temperature-scaled probability is below minP times the
 // most probable token's; top-k and then top-p truncate the survivors. That is
@@ -217,8 +229,8 @@ func greedyArgmaxSuffices(topK int, constrained, hasProcessors, hasPenalty bool,
 // is bit-identical to the path without it.
 func sampleLogitsMinPCoreWS(logits []float32, temp, topP float64, topK int, minP float64, rng *rand.Rand, coin float64, hasCoin bool, w *samplerWorkspace) int {
 	nonFinite, finite := false, false
-	if temp <= 0 || (samplerArgmaxPredicateEnabled && topK == 1 && len(logits) > 1) {
-		best, bi := float32(-math.MaxFloat32), 0
+	if samplerUsesArgmax(temp, topK, len(logits)) {
+		best, bi := float32(math.Inf(-1)), 0
 		for i, x := range logits {
 			if x != x || x > math.MaxFloat32 {
 				nonFinite = true
@@ -413,13 +425,12 @@ func applyLogitBias(logits []float32, bias model.LogitBias) {
 		if tok < 0 || tok >= len(logits) {
 			continue
 		}
-		if b > model.LogitBiasClamp {
-			b = model.LogitBiasClamp
-		} else if b < -model.LogitBiasClamp {
-			b = -model.LogitBiasClamp
-		}
-		logits[tok] += float32(b)
+		logits[tok] += float32(clampLogitBias(b))
 	}
+}
+
+func clampLogitBias(bias float64) float64 {
+	return min(max(bias, -model.LogitBiasClamp), model.LogitBiasClamp)
 }
 
 // sampleLogitsWithPenalty applies the OpenAI logit_bias map AND the OpenAI
@@ -464,7 +475,7 @@ func sampleLogitsWithPenaltyDistributionWS(logits []float32, temp, topP float64,
 	if w.nonFinite {
 		return model.SpecProbabilityRow{}, ErrNonFiniteLogits
 	}
-	if temp <= 0 {
+	if samplerUsesArgmax(temp, topK, len(logits)) {
 		w.resize(len(logits))
 		clear(w.probs)
 		w.probs[token] = 1
@@ -493,6 +504,10 @@ func sampleLogitsWithPenaltyCoreWS(logits []float32, temp, topP float64, topK in
 			continue
 		}
 		penalty := frequencyPenalty*float64(c) + presencePenalty
+		if b := bias[tok]; b != 0 {
+			eff[tok] = float32(float64(logits[tok]) + (clampLogitBias(b) - penalty))
+			continue
+		}
 		eff[tok] -= float32(penalty)
 	}
 	return sampleLogitsMinPCoreWS(eff, temp, topP, topK, minP, rng, coin, hasCoin, w)

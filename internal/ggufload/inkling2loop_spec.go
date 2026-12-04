@@ -151,9 +151,7 @@ func inkling2BackendSupportsSpecKV(be compute.Backend, dtype Inkling2KVDType) bo
 	}
 }
 
-// inkling2SpecAutoDisabledForKV reports whether default-on speculative decode must
-// auto-disable because the session uses a non-fp32 global KV dtype that the backend's
-// verify ops do not support and the operator did not explicitly request FAK_INKLING2_SPEC.
+// inkling2SpecAutoDisabledForKV checks default-on speculation against the backend's KV verify support.
 func inkling2SpecAutoDisabledForKV(be compute.Backend, lookup func(string) (string, bool)) bool {
 	if be == nil || inkling2SpecExplicit(lookup) {
 		return false
@@ -167,12 +165,21 @@ func inkling2SpecAutoDisabledForKV(be compute.Backend, lookup func(string) (stri
 	if effDType == Inkling2KVF32 && inkling2ResidentHalfKV(be) {
 		effDType = Inkling2KVF16
 	}
-	return !inkling2BackendSupportsSpecKV(be, effDType)
+	local, err := inkling2LocalSWAKVDType(be, lookup)
+	return !inkling2BackendSupportsSpecKV(be, effDType) || (err == nil && inkling2SpecLocalKVError(be, local) != nil)
+}
+
+func inkling2SpecLocalKVError(be compute.Backend, dtype Inkling2KVDType) error {
+	if dtype == Inkling2KVF32 || inkling2BackendSupportsSpecKV(be, dtype) {
+		return nil
+	}
+	return fmt.Errorf("inkling2 spec: FAK_INKLING2_LOCAL_SWA_KV=%s has no speculative decode on backend %s; set FAK_INKLING2_SPEC=0",
+		dtype, be.Name())
 }
 
 func inkling2SpecWarnKVDisable() {
 	inkling2SpecKVDisableOnce.Do(func() {
-		log.Printf("inkling2 spec: auto-disabling default speculative decode because FAK_INKLING2_KV=f16 uses half-precision global KV caches; set FAK_INKLING2_SPEC=0 to silence")
+		log.Printf("inkling2 spec: default speculative decode disabled because the backend cannot verify the selected KV storage dtype; set FAK_INKLING2_SPEC=0 to silence")
 	})
 }
 
@@ -186,7 +193,7 @@ func (s *inkling2Resident) verifyGraphEligible() bool {
 		return false
 	}
 	dtype := s.kvDType()
-	if dtype == Inkling2KVF16 {
+	if dtype == Inkling2KVF16 || s.localKVDtype == Inkling2KVF16 {
 		return false
 	}
 	return inkling2GraphEligible(s.be, s.hostRouting, dtype, os.LookupEnv)
@@ -194,6 +201,11 @@ func (s *inkling2Resident) verifyGraphEligible() bool {
 
 // enableSpec allocates the verify chunk state for up to depth drafted tokens.
 func (s *inkling2Resident) enableSpec(depth int) error {
+	if s.be != nil {
+		if err := inkling2SpecLocalKVError(s.be, s.localKVDtype); err != nil {
+			return err
+		}
+	}
 	if (s.kvHalf || s.kvFP8) && s.kvAutoHalf && s.pos == 0 && !inkling2BackendSupportsSpecKV(s.be, s.kvDType()) {
 		if err := s.downgradeAutoHalfToFP32(); err != nil {
 			return err
@@ -695,6 +707,13 @@ func OpenInkling2ServeSpec(m *Inkling2LoopModel, be compute.Backend, lookup func
 	if inkling2SpecAutoDisabledForKV(be, lookup) {
 		inkling2SpecWarnKVDisable()
 		return &Inkling2ServeSpec{label: "spec=off", m: m, be: be}, nil
+	}
+	local, err := inkling2LocalSWAKVDType(be, lookup)
+	if err != nil {
+		return nil, err
+	}
+	if err := inkling2SpecLocalKVError(be, local); err != nil {
+		return nil, err
 	}
 	if kvRaw, set := inkling2Lookup(lookup, "FAK_INKLING2_KV"); set && strings.TrimSpace(kvRaw) != "" {
 		dtype, err := Inkling2KVDTypeFrom(lookup)

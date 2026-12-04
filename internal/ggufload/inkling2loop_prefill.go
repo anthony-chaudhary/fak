@@ -38,8 +38,8 @@ func inkling2PrefillControlBatch() bool { return os.Getenv("FAK_INKLING2_PREFILL
 type ink2Prefill struct {
 	s          *inkling2Resident
 	pd         compute.Inkling2PrefillDevice
-	half       compute.Inkling2PrefillHalfKV // set when s stores f16 global caches
-	fp8        compute.Inkling2FP8KVDevice   // set when s stores fp8 global caches
+	half       compute.Inkling2PrefillHalfKV
+	fp8        compute.Inkling2FP8KVDevice
 	nvfp4      compute.Inkling2NVFP4KVDevice // set when s stores nvfp4 global caches
 	asym       compute.Inkling2AsymKVDevice  // set when s stores fp8k_nvfp4v global caches
 	T, pos0    int
@@ -257,11 +257,10 @@ func (s *inkling2Resident) prefill(ctx context.Context, prompt []int) (int, erro
 	if inkling2PrefillArenaUseFP8(s.be, s.prefillFP8) {
 		p.fp8Arena, _ = s.be.(compute.Inkling2PrefillFP8ArenaDevice)
 	}
-	if s.kvHalf {
-		// inkling2ResidentKVDType has already checked these ops exist on this backend
+	if s.kvHalf || s.localKVDtype == Inkling2KVF16 {
 		p.half, _ = s.be.(compute.Inkling2PrefillHalfKV)
 	}
-	if s.kvFP8 {
+	if s.kvFP8 || s.localKVDtype == Inkling2KVFP8 {
 		p.fp8 = s.fp8Dev
 	}
 	if s.kvNVFP4 {

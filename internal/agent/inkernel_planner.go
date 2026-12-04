@@ -75,8 +75,9 @@ type InKernelPlanner struct {
 	// calling splitReasoning directly, so the name an operator selects is the
 	// segmentation actually applied. Unset resolves to splitReasoning, byte-for-byte
 	// the historical behavior.
-	reasoningParserOnce sync.Once
-	reasoningParser     ReasoningParser
+	reasoningParserOnce    sync.Once
+	reasoningParser        ReasoningParser
+	reasoningParserQwenTag bool
 	// reasoningParserErr is the resolution verdict for an unknown selector; non-nil
 	// refuses every request with a typed *UnknownReasoningParserError.
 	reasoningParserErr error
@@ -1101,7 +1102,11 @@ func (p *InKernelPlanner) completeResolvedNative(ctx context.Context, messages [
 			} else if p.m.Cfg.IsInkling2Loop() {
 				reasoning, content = SplitInkling2Output(sb.String())
 			} else {
-				reasoning, content = splitNativeBudgetReasoningWith(p.reasoningParserFor(), sb.String(), thinking != nil && startInSpan)
+				raw := sb.String()
+				reasoning, content = splitNativeBudgetReasoningWith(p.reasoningParserFor(), raw, thinking != nil && startInSpan)
+				if startInSpan && thinking == nil && !sp.RawPrompt && p.reasoningParserQwenTag && content == raw {
+					reasoning, content = strings.TrimSpace(raw), ""
+				}
 				for strings.Contains(content, thinkClose) {
 					idx := strings.Index(content, thinkClose)
 					residual := strings.TrimSpace(content[:idx])

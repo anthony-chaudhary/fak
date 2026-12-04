@@ -32,22 +32,20 @@ func TestStopIDsUnionsChatMLSpecialsAndConfigEOS(t *testing.T) {
 	}
 
 	stops := StopIDs(tok, model.Config{EOSTokenID: 7, EOSTokenIDs: []int{9, 0, -1}})
-	for _, id := range []int{100, 101, 7, 9} {
+	for _, id := range []int{100, 101, 7, 9, 0} {
 		if !stops[id] {
 			t.Fatalf("StopIDs missing id %d: %v", id, stops)
 		}
 	}
-	// Ids <= 0 are "unset", not token 0: a config that omits the field must never halt
-	// decode at the first token.
-	if stops[0] || stops[-1] {
-		t.Fatalf("StopIDs admitted a non-positive id: %v", stops)
+	if stops[-1] {
+		t.Fatalf("StopIDs admitted a negative id: %v", stops)
 	}
 	// A special token that is not a ChatML terminator is not a stop.
 	if stops[102] {
 		t.Fatalf("StopIDs treated a non-terminator special as a stop: %v", stops)
 	}
-	if len(stops) != 4 {
-		t.Fatalf("StopIDs = %v, want exactly the two specials plus the two config eos ids", stops)
+	if len(stops) != 5 {
+		t.Fatalf("StopIDs = %v, want exactly the two specials plus the three config eos ids", stops)
 	}
 
 	// With no eos declared in the config at all, the tokenizer's specials stand alone.

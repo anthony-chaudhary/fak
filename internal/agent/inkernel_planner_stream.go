@@ -431,6 +431,7 @@ func (p *InKernelPlanner) resolveReasoningParser() {
 			p.reasoningParserErr = &UnknownReasoningParserError{Name: name, Valid: ValidReasoningParsers()}
 		}
 		p.reasoningParser = SelectReasoningParser(name)
+		p.reasoningParserQwenTag = name == "" || strings.EqualFold(name, ReasoningParserQwen3)
 	})
 }
 

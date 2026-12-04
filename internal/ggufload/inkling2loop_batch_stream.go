@@ -360,8 +360,13 @@ func Inkling2ResolveServeContext(m *Inkling2LoopModel, be compute.Backend, reque
 	return ResolveInkling2ServeEnvelopeFor(m, be, requested, lookup).MaxCtx
 }
 
-// Close frees the cached state; a later Generate builds it again.
+// Close frees the device state and removes this cohort's spill files.
 func (bt *Inkling2LoopCohorts) Close() {
+	defer bt.store.closeDisk()
+	bt.closeDeviceState()
+}
+
+func (bt *Inkling2LoopCohorts) closeDeviceState() {
 	if bt.b != nil || bt.s != nil {
 		bt.device().Reset()
 	}
@@ -692,7 +697,7 @@ func (bt *Inkling2LoopCohorts) runCohortRound(reqs []Inkling2LoopBatchRequest, h
 	clean := false
 	defer func() {
 		if !clean {
-			bt.Close()
+			bt.closeDeviceState()
 		}
 	}()
 	longest := 0

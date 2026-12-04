@@ -510,10 +510,11 @@ type pdChatMessage struct {
 }
 
 type pdChatRequest struct {
-	Model     string          `json:"model"`
-	Messages  []pdChatMessage `json:"messages"`
-	Stream    bool            `json:"stream"`
-	MaxTokens int             `json:"max_tokens"`
+	Model               string          `json:"model"`
+	Messages            []pdChatMessage `json:"messages"`
+	Stream              bool            `json:"stream"`
+	MaxTokens           int             `json:"max_tokens"`
+	MaxCompletionTokens int             `json:"max_completion_tokens"`
 }
 
 type pdChatChoice struct {
@@ -658,6 +659,31 @@ type servePDChatHandler struct {
 	reqNo uint64
 }
 
+type pdChatTokenProjection struct {
+	limit     int
+	completed int
+	sawEOS    bool
+}
+
+func (p *pdChatTokenProjection) accept(token int, cluster *modelengine.NativePDCluster) bool {
+	if p.sawEOS || (p.limit > 0 && p.completed >= p.limit) {
+		return false
+	}
+	if cluster.IsEOS(token) {
+		p.sawEOS = true
+		return false
+	}
+	p.completed++
+	return true
+}
+
+func (p pdChatTokenProjection) finishReason() string {
+	if p.limit > 0 && p.completed >= p.limit {
+		return "length"
+	}
+	return "stop"
+}
+
 func (h *servePDChatHandler) nextID() string {
 	h.mu.Lock()
 	h.reqNo++
@@ -678,6 +704,14 @@ func (h *servePDChatHandler) handleChat(w http.ResponseWriter, r *http.Request) 
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, pdChatMaxBodyBytes))
 	if err := dec.Decode(&req); err != nil {
 		fail(http.StatusBadRequest, pdChatCodeInvalidRequest, "request body is not valid chat-completions JSON")
+		return
+	}
+	limit := req.MaxTokens
+	if req.MaxCompletionTokens != 0 {
+		limit = req.MaxCompletionTokens
+	}
+	if limit < 0 {
+		fail(http.StatusBadRequest, pdChatCodeInvalidRequest, "completion token limit must be non-negative")
 		return
 	}
 	content := ""
@@ -715,9 +749,9 @@ func (h *servePDChatHandler) handleChat(w http.ResponseWriter, r *http.Request) 
 	// max_tokens rides the wire as the imported lane's retirement budget, so a
 	// long answer stops burning decode steps at the caller's cap instead of
 	// post-truncating a longer generation.
-	shipReq := modelengine.PDShipRequest{KVFrame: frame, Logits: logits, Prompt: ids, GenBudget: req.MaxTokens}
+	shipReq := modelengine.PDShipRequest{KVFrame: frame, Logits: logits, Prompt: ids, GenBudget: limit}
 	if req.Stream {
-		h.handleChatStream(w, r, &req, ids, shipReq)
+		h.handleChatStream(w, r, shipReq)
 		return
 	}
 	res, err := h.ship.Ship(r.Context(), shipReq)
@@ -726,13 +760,13 @@ func (h *servePDChatHandler) handleChat(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	n := len(res.Tokens)
-	finish := "stop"
-	if req.MaxTokens > 0 && n > req.MaxTokens {
-		n = req.MaxTokens
-		finish = "length"
+	projection := pdChatTokenProjection{limit: limit}
+	for _, token := range res.Tokens {
+		if !projection.accept(token, h.cluster) {
+			break
+		}
 	}
-	text, err := h.decode(res.Tokens[:n])
+	text, err := h.decode(res.Tokens[:projection.completed])
 	if err != nil {
 		fail(http.StatusInternalServerError, pdChatCodeInternal, "generated tokens could not be detokenized")
 		return
@@ -742,7 +776,7 @@ func (h *servePDChatHandler) handleChat(w http.ResponseWriter, r *http.Request) 
 		Object:  "chat.completion",
 		Created: time.Now().Unix(),
 		Model:   h.modelLabel,
-		Choices: []pdChatChoice{{Index: 0, Message: pdChatMessage{Role: "assistant", Content: text}, FinishReason: finish}},
+		Choices: []pdChatChoice{{Index: 0, Message: pdChatMessage{Role: "assistant", Content: text}, FinishReason: projection.finishReason()}},
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(reply)
@@ -754,7 +788,7 @@ func (h *servePDChatHandler) handleChat(w http.ResponseWriter, r *http.Request) 
 // prefill or handoff failure BEFORE the first event still answers with the
 // typed JSON error; a failure mid-stream emits an SSE error event and closes
 // without [DONE], because the status line is already committed.
-func (h *servePDChatHandler) handleChatStream(w http.ResponseWriter, r *http.Request, req *pdChatRequest, ids []int, shipReq modelengine.PDShipRequest) {
+func (h *servePDChatHandler) handleChatStream(w http.ResponseWriter, r *http.Request, shipReq modelengine.PDShipRequest) {
 	if h.newStreamDecoder == nil {
 		writePDChatError(w, http.StatusInternalServerError, pdChatCodeInternal, "no incremental decoder configured")
 		return
@@ -767,16 +801,10 @@ func (h *servePDChatHandler) handleChatStream(w http.ResponseWriter, r *http.Req
 	id := h.nextID()
 	created := time.Now().Unix()
 	incr := h.newStreamDecoder()
-	limit := req.MaxTokens // 0 = no request-level cap
-
-	emitted := 0
+	projection := pdChatTokenProjection{limit: shipReq.GenBudget}
 	firstDelta := true
-	sink := func(tok int) error {
-		delta, derr := incr.Push(tok)
-		if derr != nil {
-			return derr
-		}
-		if delta == "" || (limit > 0 && emitted >= limit) {
+	emit := func(delta string) error {
+		if delta == "" {
 			return nil
 		}
 		chunk := pdChatStreamChunk{
@@ -790,53 +818,64 @@ func (h *servePDChatHandler) handleChatStream(w http.ResponseWriter, r *http.Req
 			chunk.Choices[0].Delta.Role = "assistant"
 			firstDelta = false
 		}
-		emitted++
 		return sse.chunk(chunk)
 	}
-
-	res, err := h.ship.ShipStream(r.Context(), shipReq, sink)
-	if err != nil {
-		if errors.Is(err, modelengine.ErrPDStreamConsumerStopped) {
-			return // the response writer failed or the client left; nothing more can be said
+	var decodeErr error
+	sink := func(tok int) error {
+		if !projection.accept(tok, h.cluster) {
+			return nil
 		}
-		if sse.started {
-			_ = sse.chunk(pdChatStreamChunk{
-				ID:      id,
-				Object:  "chat.completion.chunk",
-				Created: created,
-				Model:   h.modelLabel,
-				Error:   &pdChatStreamErrorBody{Message: "the decode role refused or dropped the handoff", Code: pdChatCodeHandoffFailed},
-			})
+		delta, err := incr.Push(tok)
+		if err != nil {
+			decodeErr = err
+			return err
+		}
+		return emit(delta)
+	}
+	fail := func(status int, code, message string) {
+		if !sse.started {
+			writePDChatError(w, status, code, message)
 			return
 		}
-		writePDChatError(w, http.StatusBadGateway, pdChatCodeHandoffFailed, "the decode role refused or dropped the handoff")
-		return
-	}
-
-	// Flush any UTF-8 tail belonging to an already-counted token.
-	if tail, ferr := incr.Finalize(); ferr == nil && tail != "" {
 		_ = sse.chunk(pdChatStreamChunk{
 			ID:      id,
 			Object:  "chat.completion.chunk",
 			Created: created,
 			Model:   h.modelLabel,
-			Choices: []pdChatStreamChoice{{Index: 0, Delta: pdChatStreamDelta{Content: tail}}},
+			Error:   &pdChatStreamErrorBody{Message: message, Code: code},
 		})
 	}
 
-	completed := len(res.Tokens)
-	finish := "stop"
-	if limit > 0 && completed > limit {
-		completed = limit
-		finish = "length"
+	_, err = h.ship.ShipStream(r.Context(), shipReq, sink)
+	if decodeErr != nil {
+		fail(http.StatusInternalServerError, pdChatCodeInternal, "generated tokens could not be detokenized")
+		return
 	}
+	if err != nil {
+		if errors.Is(err, modelengine.ErrPDStreamConsumerStopped) {
+			return // the response writer failed or the client left; nothing more can be said
+		}
+		fail(http.StatusBadGateway, pdChatCodeHandoffFailed, "the decode role refused or dropped the handoff")
+		return
+	}
+
+	tail, err := incr.Finalize()
+	if err != nil {
+		fail(http.StatusInternalServerError, pdChatCodeInternal, "generated tokens could not be detokenized")
+		return
+	}
+	if err := emit(tail); err != nil {
+		return
+	}
+
+	finish := projection.finishReason()
 	_ = sse.chunk(pdChatStreamChunk{
 		ID:      id,
 		Object:  "chat.completion.chunk",
 		Created: created,
 		Model:   h.modelLabel,
 		Choices: []pdChatStreamChoice{{Index: 0, FinishReason: &finish}},
-		Usage:   &pdChatStreamUsage{PromptTokens: len(ids), CompletionTokens: completed, TotalTokens: len(ids) + completed},
+		Usage:   &pdChatStreamUsage{PromptTokens: len(shipReq.Prompt), CompletionTokens: projection.completed, TotalTokens: len(shipReq.Prompt) + projection.completed},
 	})
 	_ = sse.done()
 }

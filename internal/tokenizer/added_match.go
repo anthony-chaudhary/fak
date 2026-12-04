@@ -1,0 +1,75 @@
+package tokenizer
+
+import (
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+type addedMatch struct {
+	start int
+	end   int
+	next  int
+	id    int
+}
+
+func (t *Tokenizer) nextAddedMatch(text string, bound, search, end int) (addedMatch, bool) {
+	for search < end {
+		at, chosen := t.findAddedLiteral(text[search:end])
+		at += search
+		if at == end {
+			break
+		}
+		next := at + len(chosen.content)
+		search = next
+		if chosen.singleWord && addedMatchTouchesWord(text, at, next) {
+			continue
+		}
+		// HF may resume ordinary text inside whitespace covered by an earlier rstrip.
+		start, stop := max(at, bound), next
+		if chosen.lstrip {
+			for start > bound {
+				r, size := utf8.DecodeLastRuneInString(text[bound:start])
+				if !unicode.IsSpace(r) {
+					break
+				}
+				start -= size
+			}
+		}
+		if chosen.rstrip {
+			stop += consumeRun(text[stop:end], unicode.IsSpace)
+		}
+		if chosen.lstrip && start >= stop {
+			continue
+		}
+		return addedMatch{start: start, end: stop, next: next, id: chosen.id}, true
+	}
+	return addedMatch{}, false
+}
+
+func (t *Tokenizer) findAddedLiteral(text string) (int, specialToken) {
+	for _, tok := range t.addedByContent {
+		if strings.HasPrefix(text, tok.content) {
+			return 0, tok
+		}
+	}
+	at := len(text)
+	var chosen specialToken
+	for _, tok := range t.addedByContent {
+		if i := strings.Index(text, tok.content); i >= 0 && i < at {
+			at, chosen = i, tok
+		}
+	}
+	return at, chosen
+}
+
+func addedMatchTouchesWord(text string, start, end int) bool {
+	left, _ := utf8.DecodeLastRuneInString(text[:start])
+	right, _ := utf8.DecodeRuneInString(text[end:])
+	return addedWordRune(left) || addedWordRune(right)
+}
+
+func addedWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsMark(r) || unicode.IsDigit(r) ||
+		unicode.Is(unicode.Pc, r) || unicode.Is(unicode.Other_Alphabetic, r) || unicode.Is(unicode.Join_Control, r)
+}

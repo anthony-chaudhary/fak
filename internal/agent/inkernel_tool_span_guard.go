@@ -40,9 +40,8 @@ type toolSpanGuard struct {
 	// bytes seen so far already fix the final split; StreamReasoningRemainder covers
 	// the rest.
 	reasoning StreamSink
-	// reasoningAtClose holds a seeded span until its closer. Complete counts the seed's
-	// open tag only under a thinking budget, which the stream knows only when it is
-	// explicit, so without one an unclosed seeded span may still split as content.
+	// reasoningAtClose holds a seeded span until its closer when a model-emitted
+	// opener may still determine the split. The final turn supplies any rest.
 	reasoningAtClose bool
 	reasoningStarted bool
 	reasoningDone    bool

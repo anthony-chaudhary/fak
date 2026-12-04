@@ -11,9 +11,8 @@ import (
 // was taken, Reset dropped it, or more tokens ran since it than its horizon.
 var ErrInkling2NoCheckpoint = errors.New("inkling2_loop: no checkpoint to restore")
 
-// ErrInkling2CheckpointUnavailable is Checkpoint running out of device memory for
-// its side buffers; the session is intact and simply holds no checkpoint.
-var ErrInkling2CheckpointUnavailable = errors.New("inkling2_loop: no device memory for a checkpoint")
+// ErrInkling2CheckpointUnavailable means the session is intact but cannot save a checkpoint.
+var ErrInkling2CheckpointUnavailable = errors.New("inkling2_loop: checkpoint unavailable")
 
 func (s *inkling2HostSession) Pos() int { return s.h.Pos() }
 

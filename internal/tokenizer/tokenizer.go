@@ -49,6 +49,8 @@ type Tokenizer struct {
 	// alphabet, so encode replaces spaces with ▁ (no byte-level remap) and decode maps ▁
 	// back to a space. false (default) keeps the GPT-2 ByteLevel path.
 	metaspace    bool
+	hfByteLevel  hfByteLevelMode
+	prefixSpace  bool
 	ignoreMerges bool // prefer complete encoded vocabulary pieces before BPE
 	byteIDsOnce  sync.Once
 	byteIDs      *[256]int
@@ -162,9 +164,11 @@ func (m *jsonMerges) UnmarshalJSON(b []byte) error {
 
 // preTokConfig captures only the pre_tokenizer shape we dispatch on.
 type preTokConfig struct {
-	Type          string         `json:"type"`
-	Pattern       preTokPattern  `json:"pattern"`
-	Pretokenizers []preTokConfig `json:"pretokenizers"`
+	Type           string         `json:"type"`
+	Pattern        preTokPattern  `json:"pattern"`
+	Pretokenizers  []preTokConfig `json:"pretokenizers"`
+	AddPrefixSpace *bool          `json:"add_prefix_space"`
+	UseRegex       *bool          `json:"use_regex"`
 }
 
 // preTokPattern is a Split stage's pattern, which HF serializes as {"Regex": "..."}.
@@ -189,14 +193,20 @@ func (c preTokConfig) hasSplit() bool {
 }
 
 type addedTokenJSON struct {
-	ID      int    `json:"id"`
-	Content string `json:"content"`
-	Special bool   `json:"special"`
+	ID         int    `json:"id"`
+	Content    string `json:"content"`
+	Special    bool   `json:"special"`
+	SingleWord bool   `json:"single_word"`
+	LStrip     bool   `json:"lstrip"`
+	RStrip     bool   `json:"rstrip"`
 }
 
 type specialToken struct {
-	content string
-	id      int
+	content    string
+	id         int
+	singleWord bool
+	lstrip     bool
+	rstrip     bool
 }
 
 type tokenPair struct {
@@ -262,7 +272,7 @@ func ParseJSON(b []byte) (*Tokenizer, error) {
 	}
 
 	idToToken := make([]string, maxID+1)
-	tokenToID := make(map[string]int, len(doc.Model.Vocab)+len(doc.AddedTokens))
+	tokenToID := make(map[string]int, len(doc.Model.Vocab))
 	for tok, id := range doc.Model.Vocab {
 		if idToToken[id] != "" {
 			return nil, fmt.Errorf("tokenizer: duplicate id %d", id)
@@ -281,8 +291,9 @@ func ParseJSON(b []byte) (*Tokenizer, error) {
 			return nil, fmt.Errorf("tokenizer: added token id %d has content %q, vocab has %q", tok.ID, tok.Content, existing)
 		}
 		idToToken[tok.ID] = tok.Content
-		tokenToID[tok.Content] = tok.ID
-		addedByContent = append(addedByContent, specialToken{content: tok.Content, id: tok.ID})
+		addedByContent = append(addedByContent, specialToken{
+			content: tok.Content, id: tok.ID, singleWord: tok.SingleWord, lstrip: tok.LStrip, rstrip: tok.RStrip,
+		})
 		if tok.Special {
 			special[tok.ID] = tok.Content
 			specialByContent = append(specialByContent, specialToken{content: tok.Content, id: tok.ID})
@@ -310,6 +321,7 @@ func ParseJSON(b []byte) (*Tokenizer, error) {
 	// avoided the drift, so the same model tokenized differently by load path.
 	preKind := jsonPreTokKind(doc.PreTokenizer)
 	split, metaspace := resolvePreTokenizer(preKind)
+	byteLevel, prefixSpace := doc.PreTokenizer.hfByteLevelOptions()
 
 	return &Tokenizer{
 		idToToken:        idToToken,
@@ -321,6 +333,8 @@ func ParseJSON(b []byte) (*Tokenizer, error) {
 		preTokKind:       preKind,
 		split:            split,
 		metaspace:        metaspace,
+		hfByteLevel:      byteLevel,
+		prefixSpace:      prefixSpace,
 		ignoreMerges:     doc.Model.IgnoreMerges,
 	}, nil
 }
@@ -337,6 +351,9 @@ func (t *Tokenizer) Identity() string {
 		t.spmIdentity(h)
 		writeIdentityPart(h, fmt.Sprint(int(t.preTokKind)))
 		writeIdentityPart(h, fmt.Sprint(t.metaspace))
+		if t.hfByteLevel != legacyByteLevel {
+			writeIdentityPart(h, fmt.Sprintf("hf-byte-level:%d/%t", t.hfByteLevel, t.prefixSpace))
+		}
 		if t.ignoreMerges {
 			// Keep legacy false-mode digests stable while binding the new semantics.
 			writeIdentityPart(h, "ignore-merges:true")
@@ -381,6 +398,9 @@ func (t *Tokenizer) Identity() string {
 		for _, token := range t.addedByContent {
 			writeIdentityPart(h, fmt.Sprintf("added:%d", token.id))
 			writeIdentityPart(h, token.content)
+			if token.singleWord || token.lstrip || token.rstrip {
+				writeIdentityPart(h, fmt.Sprintf("match:%t/%t/%t", token.singleWord, token.lstrip, token.rstrip))
+			}
 		}
 		specialIDs := make([]int, 0, len(t.special))
 		for id := range t.special {
@@ -418,31 +438,31 @@ func (t *Tokenizer) encode(text string, memo *encodeRunMemo) ([]int, error) {
 		return nil, ErrEncodeUnsupported
 	}
 	var ids []int
-	for len(text) > 0 {
-		if sp, ok := t.matchAdded(text); ok {
-			ids = append(ids, sp.id)
-			text = text[len(sp.content):]
-			continue
+	end := len(text)
+	for run, search := 0, 0; run < end || search < end; {
+		match, found := t.nextAddedMatch(text, run, search, end)
+		chunk := text[run:end]
+		if found {
+			chunk = text[run:match.start]
 		}
-		nextAdded := len(text)
-		for _, sp := range t.addedByContent {
-			if i := strings.Index(text, sp.content); i >= 0 && i < nextAdded {
-				nextAdded = i
+		if chunk != "" {
+			if cached, ok := memo.lookup(chunk); ok {
+				ids = append(ids, cached...)
+			} else {
+				chunkStart := len(ids)
+				var err error
+				ids, err = t.appendOrdinary(ids, chunk, nil)
+				if err != nil {
+					return nil, err
+				}
+				memo.remember(chunk, ids[chunkStart:])
 			}
 		}
-		chunk := text[:nextAdded]
-		text = text[nextAdded:]
-		if cached, ok := memo.lookup(chunk); ok {
-			ids = append(ids, cached...)
-			continue
+		if !found {
+			break
 		}
-		chunkStart := len(ids)
-		var err error
-		ids, err = t.appendOrdinary(ids, chunk, nil)
-		if err != nil {
-			return nil, err
-		}
-		memo.remember(chunk, ids[chunkStart:])
+		ids = append(ids, match.id)
+		run, search = match.end, match.next
 	}
 	return ids, nil
 }
@@ -495,47 +515,25 @@ func (t *Tokenizer) EncodeSegments(segs []Segment) ([]int, error) {
 	run := 0
 	for _, r := range trusted {
 		for pos := r.start; pos < r.end; {
-			at, sp, ok := t.nextAddedMatch(text[pos:r.end])
-			if !ok {
+			match, found := t.nextAddedMatch(text, max(run, r.start), pos, r.end)
+			if !found {
 				break
 			}
-			if ids, err = t.appendOrdinary(ids, text[run:pos+at], added); err != nil {
+			if ids, err = t.appendOrdinary(ids, text[run:match.start], added); err != nil {
 				return nil, err
 			}
-			ids = append(ids, sp.id)
-			pos += at + len(sp.content)
-			run = pos
+			ids = append(ids, match.id)
+			run, pos = match.end, match.next
 		}
 	}
 	return t.appendOrdinary(ids, text[run:], added)
-}
-
-func (t *Tokenizer) nextAddedMatch(s string) (int, specialToken, bool) {
-	at := -1
-	for _, sp := range t.addedByContent {
-		if i := strings.Index(s, sp.content); i >= 0 && (at < 0 || i < at) {
-			at = i
-		}
-	}
-	if at < 0 {
-		return 0, specialToken{}, false
-	}
-	sp, _ := t.matchAdded(s[at:])
-	return at, sp, true
 }
 
 func (t *Tokenizer) appendOrdinary(ids []int, chunk string, added map[int]bool) ([]int, error) {
 	if chunk == "" {
 		return ids, nil
 	}
-	split := t.split
-	if split == nil {
-		split = preTokenizeByteLevel
-	}
-	pieces := []string{chunk}
-	if !t.metaspace {
-		pieces = split(chunk)
-	}
+	pieces := t.ordinaryPieces(chunk)
 	for _, piece := range pieces {
 		var encoded string
 		if t.metaspace {
@@ -698,15 +696,6 @@ func makeByteLevelEncode() map[byte]rune {
 		out[b] = r
 	}
 	return out
-}
-
-func (t *Tokenizer) matchAdded(text string) (specialToken, bool) {
-	for _, sp := range t.addedByContent {
-		if strings.HasPrefix(text, sp.content) {
-			return sp, true
-		}
-	}
-	return specialToken{}, false
 }
 
 func byteLevelEncode(s string) string {

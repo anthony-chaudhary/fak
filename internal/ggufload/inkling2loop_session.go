@@ -405,10 +405,8 @@ func (r *inkling2ResidentSession) negZeroFill(n int) (ink2Ref, []compute.Tensor,
 }
 
 // checkpointRowWords is the 32-bit storage width of one cache row copied by a
-// scalar checkpoint. Global rows return zero because they never wrap and stay in
-// place. kvHalfSlot, kvFP8Slot, and kvNVFP4Slot are global-only, so every copied
-// local row is FP32; copyDev's exact x + -0 operation must never be used for packed
-// half, fp8, or nvfp4 words.
+// scalar checkpoint. Global rows stay in place. Checkpoint refuses any span
+// requiring packed local rows because copyDev performs FP32 arithmetic.
 func (s *inkling2Resident) checkpointRowWords(slot int) int {
 	if !s.localAt(slot) {
 		return 0
@@ -521,6 +519,9 @@ func (r *inkling2ResidentSession) Checkpoint(horizon int) error {
 		lo, hi := inkling2SavedSpan(s.pos, s.hp.SlidingWindow, s.caps[slot], ck.horizon)
 		if hi == lo {
 			continue
+		}
+		if s.localKVDtype != Inkling2KVF32 {
+			return fmt.Errorf("%w: cannot save overwritten %s local KV rows", ErrInkling2CheckpointUnavailable, s.localKVDtype)
 		}
 		if ck.hi == ck.lo {
 			ck.lo, ck.hi = lo, hi
@@ -809,8 +810,8 @@ func (r *inkling2ResidentSession) SnapshotState(boundary model.Inkling2SnapshotB
 	if err := boundary.Validate(s.pos); err != nil {
 		return nil, err
 	}
-	if s.kvHalf || s.kvFP8 || s.kvNVFP4 {
-		return nil, fmt.Errorf("inkling2 resident: quantized global KV (%s) cannot be snapshotted to host F32", s.kvDType())
+	if err := s.checkHostSnapshotDType(); err != nil {
+		return nil, err
 	}
 	hf := s.histFloats()
 	kvDim := s.hp.KVHeads * s.hp.HeadDim
@@ -983,6 +984,14 @@ func (r *inkling2ResidentSession) RestoreVisitStateSnapshot(snap *model.Inkling2
 	return nil
 }
 
+func (s *inkling2Resident) checkHostSnapshotDType() error {
+	if global := s.kvDType(); global != Inkling2KVF32 || s.localKVDtype != Inkling2KVF32 {
+		return fmt.Errorf("%w: host FP32 snapshot cannot represent global %s and local %s KV",
+			model.ErrInkling2SnapshotUnavailable, global, s.localKVDtype)
+	}
+	return nil
+}
+
 func (r *inkling2ResidentSession) RestoreState(snap *model.Inkling2StateSnapshot) error {
 	s := r.s
 	if err := s.rewindable(); err != nil {
@@ -991,8 +1000,8 @@ func (r *inkling2ResidentSession) RestoreState(snap *model.Inkling2StateSnapshot
 	if err := snap.Validate(); err != nil {
 		return err
 	}
-	if s.kvHalf || s.kvFP8 || s.kvNVFP4 {
-		return fmt.Errorf("inkling2 resident: quantized global KV (%s) cannot restore host F32 snapshot", s.kvDType())
+	if err := s.checkHostSnapshotDType(); err != nil {
+		return err
 	}
 	if snap.Pos > s.ctx {
 		return fmt.Errorf("inkling2 resident: snapshot pos=%d exceeds ctx=%d", snap.Pos, s.ctx)

@@ -1015,6 +1015,7 @@ func (ln *decodeLane) decodeOne(ctx context.Context) (next int, advance bool) {
 			return 0, false
 		}
 	}
+	measurementLogits := effectiveLogits
 	forced := false
 	// Once a structured response leaves reasoning, its JSON bytes (which may spell
 	// think tags inside strings) are no longer reasoning and never feed the budget.
@@ -1051,6 +1052,9 @@ func (ln *decodeLane) decodeOne(ctx context.Context) (next int, advance bool) {
 			ln.err, ln.done = ErrNonFiniteLogits, true
 			return 0, false
 		}
+		if ln.measurement != nil && ln.measurement.topLogprobsK > 0 {
+			measurementLogits = ln.sampling.effectiveLogits(effectiveLogits, ln.logitBias, ln.freqPenalty, ln.presPenalty)
+		}
 		if ln.compact.ready {
 			if next < 0 || next >= ln.compact.packet.Count {
 				ln.err, ln.done = fmt.Errorf("native sampler: compact index %d outside candidate row", next), true
@@ -1074,7 +1078,7 @@ func (ln *decodeLane) decodeOne(ctx context.Context) (next int, advance bool) {
 		ln.stopped, ln.done = true, true
 		return 0, false
 	}
-	if err := ln.measurement.record(effectiveLogits, next); err != nil {
+	if err := ln.measurement.record(measurementLogits, next); err != nil {
 		ln.err, ln.done = err, true
 		return 0, false
 	}
@@ -1107,7 +1111,8 @@ func (ln *decodeLane) decodeOne(ctx context.Context) (next int, advance bool) {
 		ln.err, ln.done = err, true
 		return 0, false
 	}
-	if emitStopped || ln.cycleBreaker.Observe(next) {
+	detectCycle := ln.structured == nil && (ln.measurement == nil || ln.measurement.inferenceDisabled)
+	if emitStopped || (detectCycle && ln.cycleBreaker.Observe(next)) {
 		ln.stopped, ln.done = true, true
 		return 0, false
 	}

@@ -72,3 +72,23 @@ func tensorOffsetFixture(t *testing.T, alignment uint32, offset func(data uint64
 	binary.LittleEndian.PutUint64(b.Bytes()[offsetPos:], offset(data))
 	return b.Bytes(), data
 }
+
+// fak-test:runtime fast est=10ms lane=default
+func TestHotPathGenerationGGUFExplicitEOS(t *testing.T) {
+	f := denseStreamedTestWeightSource(t, 4096).File
+	cfg, err := f.Config()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.IsEOS(0) || len(cfg.EOSTokenIDs) != 0 {
+		t.Fatalf("unset EOS = %d / %v", cfg.EOSTokenID, cfg.EOSTokenIDs)
+	}
+	f.Metadata["tokenizer.ggml.eos_token_id"] = Value{Type: TypeUint32, Value: uint32(0)}
+	cfg, err = f.Config()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.IsEOS(0) || len(cfg.EOSTokenIDs) != 1 || cfg.EOSTokenIDs[0] != 0 {
+		t.Fatalf("explicit EOS zero = %d / %v", cfg.EOSTokenID, cfg.EOSTokenIDs)
+	}
+}

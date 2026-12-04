@@ -278,9 +278,8 @@ func (r *PDPeerRouter) Ship(ctx context.Context, req PDShipRequest) (PDShipResul
 	return r.run(ctx, req, false, nil)
 }
 
-// ShipStream is Ship with incremental token delivery to sink. A sink error
-// aborts the handoff with ErrPDStreamConsumerStopped and spends NO retry: the
-// caller's request is already over.
+// ShipStream delivers tokens to sink and retries only before the first delivery.
+// A sink error aborts the handoff with ErrPDStreamConsumerStopped.
 func (r *PDPeerRouter) ShipStream(ctx context.Context, req PDShipRequest, sink PDTokenSink) (PDShipResult, error) {
 	if sink == nil {
 		return PDShipResult{}, errors.New("modelengine: P/D peer router requires a token sink for streaming handoffs")
@@ -295,6 +294,14 @@ func (r *PDPeerRouter) run(ctx context.Context, req PDShipRequest, stream bool, 
 	}
 	counts := r.scrapeLaneCounts(ctx)
 	order := selectPeerOrder(counts)
+	delivered := false
+	if stream {
+		deliver := sink
+		sink = func(token int) error {
+			delivered = true
+			return deliver(token)
+		}
+	}
 
 	attempts := make([]PDHandoffAttempt, 0, 2)
 	receipt := PDRouteReceipt{
@@ -331,6 +338,9 @@ func (r *PDPeerRouter) run(ctx context.Context, req PDShipRequest, stream bool, 
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrPDStreamConsumerStopped) {
 			r.recordReceipt(receipt, false)
 			return PDShipResult{}, err
+		}
+		if delivered {
+			break
 		}
 	}
 	r.recordReceipt(receipt, true)

@@ -60,7 +60,7 @@ type ink2Pipe struct {
 // it; any session state it cannot cover leaves the plain step in place.
 func (s *inkling2Resident) enablePipe(ctx int) {
 	emb, ok := s.w.TokEmbd.(inkling2DeviceEmbedding)
-	if !ok || ctx == 0 || s.hostRouting || s.err != nil || inkling2SpecDepth() > 0 {
+	if !ok || ctx == 0 || s.hostRouting || s.err != nil || s.localKVDtype != Inkling2KVF32 || inkling2SpecDepth() > 0 {
 		return
 	}
 	dev, ok := s.dev.(ink2Pipeliner)

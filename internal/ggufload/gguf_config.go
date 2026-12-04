@@ -248,6 +248,9 @@ func (f *File) Config() (model.Config, error) {
 		MaxPositionEmbeddings: intValueOrZero(f, p+"context_length"),
 		HiddenAct:             "silu",
 	}
+	if eos == 0 {
+		cfg.EOSTokenIDs = []int{0}
+	}
 	if v, ok := f.Bool("tokenizer.ggml.add_bos_token"); ok {
 		cfg.AddBOSToken = &v
 	}

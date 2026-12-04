@@ -832,8 +832,8 @@ func qwenToolCallArgs(args string) string {
 
 // StopIDs collects the generation stop tokens for a ChatML-family model: the
 // <|im_end|> / <|endoftext|> special tokens the tokenizer declares, plus any EOS id
-// (singular or list) the model config declares. Ids <= 0 are treated as "unset" and
-// never become a stop, so a config that omits the field cannot halt decode at token 0.
+// (singular or list) the model config declares. Zero is a stop only when explicitly
+// listed, so an unset legacy scalar does not halt decode at token 0.
 //
 // Exported because a stop set is a property of the MODEL, not of a caller: this
 // in-kernel planner and the cmd/fakchat REPL decode the same checkpoints, and each
@@ -855,7 +855,7 @@ func StopIDs(tok *tokenizer.Tokenizer, cfg model.Config) map[int]bool {
 		stops[cfg.EOSTokenID] = true
 	}
 	for _, e := range cfg.EOSTokenIDs {
-		if e > 0 {
+		if e >= 0 {
 			stops[e] = true
 		}
 	}

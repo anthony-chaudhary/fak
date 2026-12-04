@@ -59,7 +59,7 @@ func FromGGMLSPM(tokens []string, scores []float32, types []int32, opts SPMOptio
 		case spmNormal:
 		case spmUnknown, spmControl, spmUserDefined:
 			t.special[id] = piece
-			t.addedByContent = append(t.addedByContent, specialToken{piece, id})
+			t.addedByContent = append(t.addedByContent, specialToken{content: piece, id: id})
 		case spmUnused:
 		case spmByte:
 			b, ok := byteFallback(piece)
