@@ -4,8 +4,8 @@ Zero-dependency pure-Rust UI/UX for the `fak` native agent.
 
 ## Capabilities
 
-- **Swarm-default Super-Agent:** Opens in Swarm mode (`fak.ultracode.swarm.v1` compatible) and scales fan-out adaptively (1 `scout` for Q&A, 2 for audits/checks, 3 for builds).
-- **Minimal light-theme Web UI:** Single status/report card at top, `Ask anything...` + `Send` below, relaxing indeterminate-to-determinate loader, `Stop` / `Esc` cancel, and `More` (`New` reset, agents, messages) collapsed by default.
+- **Swarm-always-on & Goal-by-default Super-Agent:** Always runs in Swarm mode (`fak.ultracode.swarm.v1` compatible) with every human interaction framed, pinned, and persisted as a Goal (`goals.json`, `fak.agent.goals.v1`), scaling fan-out adaptively (1 `scout` for Q&A, 2 for audits/checks, 3 for builds).
+- **Minimal light-theme Web UI:** Pinned Goal header + single status/report card at top, `Set a goal...` + `Set Goal` below, relaxing indeterminate-to-determinate loader, `Stop` / `Esc` cancel, and `More` (`New` reset, goals, agents, messages) collapsed by default.
 - **OpenAI-compatible router & eval:** `--backend router` (with `reasoning_content` fallback + URL pre-fetch) and `--eval` UX contract suite.
 
 ## Usage

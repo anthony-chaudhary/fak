@@ -13,14 +13,14 @@ use std::process;
 use std::sync::Arc;
 
 const USAGE: &str = "\
-fak-agent-ui v1 (pure Rust, Swarm-default Super-Agent)
+fak-agent-ui v1 (pure Rust, Swarm-always-on & Goal-by-default Super-Agent)
 
 Usage:
-  fak-agent-ui [flags]
+  fak-agent-ui [flags] [goal text]
 
 Modes:
-  (default)                   Interactive Swarm-mode TUI
-  --goal <text>               Delegate one goal to the Super-Agent Swarm and print 3-thing rollup
+  (default)                   Interactive Goal-by-default Swarm TUI
+  <goal text> / --goal <text> Pin & execute a Goal on the always-on Swarm and print 3-thing rollup
   --demo                      Run deterministic offline Swarm demo and print 3-thing rollup
   --web                       Launch local Web UI (Swarm Command Center)
   --eval                      Run Swarm + UX contract eval suite
@@ -64,6 +64,7 @@ fn run(args: &[String]) -> Result<(), String> {
     let mut model: Option<String> = None;
     let mut addr = "127.0.0.1:7788".to_string();
 
+    let mut positional_goal: Vec<String> = Vec::new();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -110,9 +111,13 @@ fn run(args: &[String]) -> Result<(), String> {
                 i += 1;
                 addr = args.get(i).ok_or("--addr requires a value")?.clone();
             }
-            other => return Err(format!("unknown flag {:?}", other)),
+            other if other.starts_with('-') => return Err(format!("unknown flag {:?}", other)),
+            other => positional_goal.push(other.to_string()),
         }
         i += 1;
+    }
+    if goal.is_none() && !positional_goal.is_empty() {
+        goal = Some(positional_goal.join(" "));
     }
 
     if selfcheck {
@@ -196,8 +201,11 @@ fn run(args: &[String]) -> Result<(), String> {
         if as_json {
             let out = JsonValue::obj(vec![
                 ("mode", JsonValue::Str("swarm".into())),
+                ("swarm_always_on", JsonValue::Bool(agent.is_swarm_always_on())),
+                ("interaction_mode", JsonValue::Str(agent.interaction_mode().into())),
                 ("backend", JsonValue::Str(agent.backend_label())),
                 ("rollup", rollup.to_json_value()),
+                ("goals", agent.goals_snapshot().to_json_value()),
                 ("swarm", snap.to_json_value()),
             ]);
             print!("{}", out.to_pretty_string());
@@ -216,8 +224,11 @@ fn run(args: &[String]) -> Result<(), String> {
         if as_json {
             let out = JsonValue::obj(vec![
                 ("mode", JsonValue::Str("swarm".into())),
+                ("swarm_always_on", JsonValue::Bool(agent.is_swarm_always_on())),
+                ("interaction_mode", JsonValue::Str(agent.interaction_mode().into())),
                 ("backend", JsonValue::Str(agent.backend_label())),
                 ("rollup", rollup.to_json_value()),
+                ("goals", agent.goals_snapshot().to_json_value()),
                 ("swarm", snap.to_json_value()),
             ]);
             print!("{}", out.to_pretty_string());
@@ -245,14 +256,23 @@ fn run_selfcheck() -> Result<(), String> {
     let agent = SuperAgent::new(dir.clone(), "fak-pro", Backend::LocalSim, 120)?;
     let rollup = agent.submit_goal("Implement selfcheck swarm delegation and 3-thing rollup")?;
     let snap = agent.snapshot();
-    if rollup.mode != "swarm" || snap.members.len() < 2 || rollup.findings.len() > 3 {
+    let reloaded_goals = fak_agent_ui::goals::GoalLedger::load_or_init(&dir)?;
+    if rollup.mode != "swarm"
+        || !rollup.swarm_always_on
+        || rollup.interaction_mode != "goal"
+        || reloaded_goals.goals.len() != 1
+        || snap.members.len() < 2
+        || rollup.findings.len() > 3
+    {
         let _ = fs::remove_dir_all(&dir);
         return Err("selfcheck invariants failed".to_string());
     }
     let _ = fs::remove_dir_all(&dir);
     println!(
-        "SELFCHECK PASS mode={} workers={} findings={} schema={}",
+        "SELFCHECK PASS mode={} swarm_always_on={} interaction_mode={} workers={} findings={} schema={}",
         rollup.mode,
+        rollup.swarm_always_on,
+        rollup.interaction_mode,
         snap.members.len() - 1,
         rollup.findings.len(),
         snap.schema

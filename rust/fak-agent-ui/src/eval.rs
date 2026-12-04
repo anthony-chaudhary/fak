@@ -58,8 +58,10 @@ pub fn run_eval(backend: Backend, model: &str) -> Result<EvalReport, String> {
     let start = Instant::now();
     let agent = SuperAgent::new(dir.clone(), model, backend, 120)?;
     let backend_label = agent.backend_label();
-    let rollup = agent.submit_goal("Audit KV prefix cache reuse and recommend one optimization")?;
+    let goal_text = "Audit KV prefix cache reuse and recommend one optimization";
+    let rollup = agent.submit_goal(goal_text)?;
     let snap = agent.snapshot();
+    let goals = agent.goals_snapshot();
     let tui_out = render_frame(&snap, &rollup, false, false);
 
     let mut checks = Vec::new();
@@ -69,6 +71,24 @@ pub fn run_eval(backend: Backend, model: &str) -> Result<EvalReport, String> {
         name: "swarm_default",
         passed: workers_ok,
         detail: format!("mode={} members={}", rollup.mode, snap.members.len()),
+    });
+
+    let goal_default_ok = rollup.swarm_always_on
+        && rollup.interaction_mode == "goal"
+        && rollup.goal == goal_text
+        && rollup.goal_status == "achieved"
+        && goals.goals.len() == 1
+        && goals.goals[0].objective == goal_text;
+    checks.push(EvalCheck {
+        name: "goal_default_and_swarm_always_on",
+        passed: goal_default_ok,
+        detail: format!(
+            "swarm_always_on={} interaction_mode={} goal_status={} goals={}",
+            rollup.swarm_always_on,
+            rollup.interaction_mode,
+            rollup.goal_status,
+            goals.goals.len()
+        ),
     });
 
     let no_router_err = !rollup.findings.iter().any(|f| f.contains("router error:"));

@@ -112,7 +112,9 @@ fn web_ui_serves_clean_html_dispatches_and_resets() {
     assert!(html_resp.contains("stopRun"));
     assert!(html_resp.contains("Escape"));
     assert!(html_resp.contains("/api/cancel"));
-    assert!(html_resp.contains(">Send<"));
+    assert!(html_resp.contains(">Set Goal<"));
+    assert!(html_resp.contains("Set a goal..."));
+    assert!(html_resp.contains("goalPin"));
     assert!(html_resp.contains(">More<"));
     assert!(html_resp.contains(">New<"));
     assert!(html_resp.contains("connPill"));
@@ -126,6 +128,9 @@ fn web_ui_serves_clean_html_dispatches_and_resets() {
     state_stream.read_to_string(&mut state_resp).unwrap();
     let (_, state_body) = state_resp.split_once("\r\n\r\n").unwrap();
     let state_parsed = JsonValue::parse(state_body).unwrap();
+    assert_eq!(state_parsed.get("swarm_always_on").and_then(|v| v.as_bool()), Some(true));
+    assert_eq!(state_parsed.get("interaction_mode").and_then(|v| v.as_str()), Some("goal"));
+    assert!(state_parsed.get("goals").and_then(|g| g.get("goals")).and_then(|a| a.as_array()).is_some());
     assert_eq!(
         state_parsed
             .get("progress")
@@ -159,6 +164,20 @@ fn web_ui_serves_clean_html_dispatches_and_resets() {
         .and_then(|v| v.as_str())
         .unwrap()
         .starts_with("Done"));
+    assert_eq!(
+        parsed
+            .get("rollup")
+            .and_then(|r| r.get("goal_status"))
+            .and_then(|v| v.as_str()),
+        Some("achieved")
+    );
+    assert_eq!(
+        parsed
+            .get("rollup")
+            .and_then(|r| r.get("goal"))
+            .and_then(|v| v.as_str()),
+        Some("Verify HTTP swarm dispatch")
+    );
 
     let mut reset_stream = TcpStream::connect(addr).unwrap();
     reset_stream
@@ -269,5 +288,28 @@ fn router_backend_dispatches_workers_and_synthesizes_rollup() {
 fn eval_suite_passes_offline() {
     let report = run_eval(Backend::LocalSim, "fak-pro").unwrap();
     assert!(report.all_passed());
-    assert_eq!(report.total, 4);
+    assert_eq!(report.total, 5);
+}
+
+#[test]
+fn goal_ledger_persists_across_restarts_and_swarm_is_always_on() {
+    let dir = temp_swarm_dir("goals-persist");
+    {
+        let agent = SuperAgent::new(dir.clone(), "fak-pro", Backend::LocalSim, 120).unwrap();
+        assert!(agent.is_swarm_always_on());
+        assert_eq!(agent.interaction_mode(), "goal");
+        let rollup = agent.submit_goal("Audit goal persistence across restarts").unwrap();
+        assert!(rollup.swarm_always_on);
+        assert_eq!(rollup.interaction_mode, "goal");
+        assert_eq!(rollup.goal, "Audit goal persistence across restarts");
+        assert_eq!(rollup.goal_status, "achieved");
+    }
+
+    let reloaded = SuperAgent::new(dir.clone(), "fak-pro", Backend::LocalSim, 120).unwrap();
+    assert!(reloaded.is_swarm_always_on());
+    let ledger = reloaded.goals_snapshot();
+    assert_eq!(ledger.goals.len(), 1);
+    assert_eq!(ledger.goals[0].objective, "Audit goal persistence across restarts");
+    assert_eq!(ledger.goals[0].status, fak_agent_ui::goals::GoalStatus::Achieved);
+    let _ = fs::remove_dir_all(&dir);
 }

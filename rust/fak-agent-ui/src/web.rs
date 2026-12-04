@@ -69,6 +69,16 @@ const INDEX_HTML: &str = r#"<!doctype html>
   .done, .ready { color: var(--green); } .running { color: var(--yellow); } .stopped { color: var(--red); } .idle, .paused { color: var(--muted); }
   .meta { font-size: 11px; color: var(--muted); margin-bottom: 4px; }
   .board { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--muted); max-height: 200px; overflow-y: auto; line-height: 1.5; }
+  .goal-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+  .goal-pin-wrap { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+  .goal-tag { font-size: 10px; font-weight: 700; letter-spacing: 0.06em; color: var(--muted); flex-shrink: 0; }
+  .goal-pin { font-size: 13px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .goal-badge { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg); color: var(--muted); flex-shrink: 0; }
+  .goal-badge.achieved { color: var(--green); }
+  .goal-badge.active { color: var(--yellow); }
+  .goal-badge.needs_attention { color: var(--red); }
+  .goal-list { display: grid; gap: 6px; margin-bottom: 12px; }
+  .goal-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
   .hidden { display: none; }
 </style>
 </head>
@@ -83,27 +93,33 @@ const INDEX_HTML: &str = r#"<!doctype html>
         <button type="submit">Add</button>
       </form>
     </div>
-    <span id="connPill" class="conn-pill">On</span>
+    <span id="connPill" class="conn-pill">Swarm · On</span>
   </div>
   <div id="reportCard" class="card">
+    <div id="goalHeader" class="goal-head hidden">
+      <div class="goal-pin-wrap"><span class="goal-tag">GOAL</span><span id="goalPin" class="goal-pin"></span></div>
+      <span id="goalBadge" class="goal-badge">Ready</span>
+    </div>
     <div id="verdict" class="status-line">Ready</div>
     <div id="loaderTrack" class="loader-track hidden"><div id="loaderBar" class="loader-bar indeterminate"></div></div>
     <ul id="findings" class="findings hidden"></ul>
     <div id="nextWrap" class="next-line hidden"><span id="nextMove"></span></div>
   </div>
   <form class="composer" onsubmit="submitGoal(event)">
-    <input id="goalInput" type="text" placeholder="Ask anything..." autofocus />
-    <button id="sendBtn" type="submit">Send</button>
+    <input id="goalInput" type="text" placeholder="Set a goal..." autofocus />
+    <button id="sendBtn" type="submit">Set Goal</button>
   </form>
   <div class="more-bar">
     <button id="moreBtn" class="link-btn" onclick="toggleMore()">More</button>
   </div>
   <div id="morePane" class="card hidden" style="margin-top:8px;">
     <div class="more-head">
-      <span id="backendInfo">Swarm</span>
+      <span id="backendInfo">Swarm always on</span>
       <button class="ghost" onclick="resetSwarm()">New</button>
     </div>
-    <div class="label" style="margin-top:0;">Agents</div>
+    <div class="label" style="margin-top:0;">Goals</div>
+    <div id="goalHistory" class="goal-list"></div>
+    <div class="label">Agents</div>
     <div id="roster" class="roster"></div>
     <div class="label">Messages</div>
     <div id="board" class="board"></div>
@@ -226,6 +242,13 @@ async function submitGoal(e) {
   findingsEl.innerHTML = '';
   findingsEl.classList.add('hidden');
   document.getElementById('nextWrap').classList.add('hidden');
+  const goalHeader = document.getElementById('goalHeader');
+  const goalPinEl = document.getElementById('goalPin');
+  const goalBadgeEl = document.getElementById('goalBadge');
+  goalPinEl.textContent = goal;
+  goalBadgeEl.textContent = 'Active';
+  goalBadgeEl.className = 'goal-badge active';
+  goalHeader.classList.remove('hidden');
   renderProgress({ active: true, phase: 'starting', done_workers: 0, total_workers: 3, elapsed_ms: 0 });
   const poller = setInterval(async () => {
     try {
@@ -270,7 +293,7 @@ async function submitGoal(e) {
     document.getElementById('loaderTrack').classList.add('hidden');
     input.disabled = false;
     btn.type = 'submit';
-    btn.textContent = 'Send';
+    btn.textContent = 'Set Goal';
     btn.title = '';
     btn.classList.remove('stop-btn');
     btn.onclick = null;
@@ -289,14 +312,52 @@ async function killWorker(name) {
   });
   refresh();
 }
+function humanGoalStatus(status) {
+  if (status === 'achieved') return 'Achieved';
+  if (status === 'active') return 'Active';
+  if (status === 'needs_attention') return 'Needs attention';
+  if (status === 'stopped') return 'Stopped';
+  return 'Ready';
+}
 function render(data) {
   const r = data.rollup;
   const s = data.swarm;
-  const isLocal = !data.backend || data.backend === 'local';
+  const isLocal = !data.backend || data.backend === 'local' || data.backend === 'local-sim';
   const connPill = document.getElementById('connPill');
-  connPill.textContent = isLocal ? 'Local' : 'On';
+  connPill.textContent = isLocal ? 'Swarm · Local' : 'Swarm · On';
   connPill.classList.toggle('local', isLocal);
-  document.getElementById('backendInfo').textContent = 'Swarm · ' + (data.backend || 'local');
+  document.getElementById('backendInfo').textContent = 'Swarm always on · ' + (data.backend || 'local');
+  const goalHeader = document.getElementById('goalHeader');
+  const goalPinEl = document.getElementById('goalPin');
+  const goalBadgeEl = document.getElementById('goalBadge');
+  const activeGoalText = r.goal || '';
+  if (activeGoalText) {
+    goalPinEl.textContent = activeGoalText;
+    goalBadgeEl.textContent = humanGoalStatus(r.goal_status);
+    goalBadgeEl.className = 'goal-badge ' + (r.goal_status || 'ready');
+    goalHeader.classList.remove('hidden');
+  } else {
+    goalHeader.classList.add('hidden');
+  }
+  const goalHistory = document.getElementById('goalHistory');
+  goalHistory.innerHTML = '';
+  const goalList = (data.goals && Array.isArray(data.goals.goals)) ? data.goals.goals : [];
+  if (goalList.length === 0) {
+    goalHistory.innerHTML = '<div class="meta">No goals yet</div>';
+  } else {
+    goalList.slice().reverse().forEach(g => {
+      const row = document.createElement('div');
+      row.className = 'goal-row';
+      const obj = document.createElement('span');
+      obj.textContent = g.objective;
+      const badge = document.createElement('span');
+      badge.className = 'goal-badge ' + (g.status || 'ready');
+      badge.textContent = humanGoalStatus(g.status);
+      row.appendChild(obj);
+      row.appendChild(badge);
+      goalHistory.appendChild(row);
+    });
+  }
   const verdictEl = document.getElementById('verdict');
   verdictEl.textContent = r.verdict;
   const isWarn = r.stalled_workers > 0 || r.verdict.startsWith("Couldn't") || r.verdict.startsWith('Needs attention');
@@ -480,11 +541,15 @@ fn handle_connection(mut stream: TcpStream, agent: &SuperAgent) -> std::io::Resu
 fn state_payload(agent: &SuperAgent) -> JsonValue {
     let snap = agent.snapshot();
     let rollup = agent.rollup();
+    let goals = agent.goals_snapshot();
     JsonValue::obj(vec![
         ("mode", JsonValue::Str("swarm".to_string())),
+        ("swarm_always_on", JsonValue::Bool(agent.is_swarm_always_on())),
+        ("interaction_mode", JsonValue::Str(agent.interaction_mode().to_string())),
         ("backend", JsonValue::Str(agent.backend_label())),
         ("progress", agent.progress().to_json_value()),
         ("rollup", rollup.to_json_value()),
+        ("goals", goals.to_json_value()),
         ("swarm", snap.to_json_value()),
     ])
 }

@@ -42,15 +42,21 @@ pub fn render_frame(state: &SwarmState, rollup: &RollupReport, show_board: bool,
 
     let mut out = String::new();
     let title = if state.title.is_empty() {
-        "new swarm".to_string()
+        "ready for a goal".to_string()
     } else {
         state.title.clone()
     };
 
     out.push_str(&format!(
-        "{bold}{cyan}fak{reset} {dim}|{reset} {bold}Swarm{reset} {dim}|{reset} {title}\n"
+        "{bold}{cyan}fak{reset} {dim}|{reset} {bold}Swarm (always on){reset} {dim}|{reset} Goal: {title}\n"
     ));
     out.push_str(&format!("{dim}{}{reset}\n", "=".repeat(78)));
+    if !rollup.goal.is_empty() {
+        out.push_str(&format!(
+            "{bold}PINNED GOAL{reset} [{}]: {}\n",
+            rollup.goal_status, rollup.goal
+        ));
+    }
 
     let verdict_color = if rollup.stalled_workers > 0 {
         red
@@ -115,7 +121,7 @@ pub fn render_frame(state: &SwarmState, rollup: &RollupReport, show_board: bool,
 
     out.push_str(&format!("{dim}{}{reset}\n", "=".repeat(78)));
     out.push_str(&format!(
-        "{dim}Commands: <goal text> | :new | :board | :inspect <w> | :kill <w> | :quit{reset}\n"
+        "{dim}Commands: <goal text> | :goals | :new | :board | :inspect <w> | :kill <w> | :quit{reset}\n"
     ));
     out
 }
@@ -129,7 +135,7 @@ pub fn run_interactive(agent: &Arc<SuperAgent>, ansi: bool) -> Result<(), String
         let snap = agent.snapshot();
         let rollup = agent.rollup();
         print!("{}", render_frame(&snap, &rollup, show_board, ansi));
-        print!("fak> ");
+        print!("goal> ");
         stdout.flush().map_err(|e| e.to_string())?;
 
         let mut line = String::new();
@@ -148,6 +154,17 @@ pub fn run_interactive(agent: &Arc<SuperAgent>, ansi: bool) -> Result<(), String
             match agent.reset_swarm() {
                 Ok(_) => println!("started new swarm"),
                 Err(e) => println!("error: {}", e),
+            }
+            continue;
+        }
+        if cmd == ":goals" {
+            let ledger = agent.goals_snapshot();
+            if ledger.goals.is_empty() {
+                println!("no goals recorded yet");
+            } else {
+                for g in &ledger.goals {
+                    println!("  [{}] {}: {}", g.status.as_str(), g.id, g.objective);
+                }
             }
             continue;
         }

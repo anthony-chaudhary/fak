@@ -1,3 +1,4 @@
+use crate::goals::{GoalLedger, GoalStatus};
 use crate::json::JsonValue;
 use crate::rollup::{synthesize_rollup, RollupReport};
 use crate::router::{self, RouterConfig};
@@ -70,6 +71,7 @@ impl Drop for ProgressResetGuard {
 
 pub struct SuperAgent {
     state: Arc<Mutex<SwarmState>>,
+    goals: Arc<Mutex<GoalLedger>>,
     last_rollup: Mutex<Option<RollupReport>>,
     progress: Arc<Mutex<ProgressState>>,
     cancelled: Arc<AtomicBool>,
@@ -96,8 +98,10 @@ impl SuperAgent {
     ) -> Result<Self, String> {
         let now = now_unix_secs();
         let state = SwarmState::load_or_init(&swarm_dir, default_model, now)?;
+        let goals = GoalLedger::load_or_init(&swarm_dir)?;
         Ok(Self {
             state: Arc::new(Mutex::new(state)),
+            goals: Arc::new(Mutex::new(goals)),
             last_rollup: Mutex::new(None),
             progress: Arc::new(Mutex::new(ProgressState {
                 info: RunProgress::idle(),
@@ -108,6 +112,18 @@ impl SuperAgent {
             backend,
             stall_threshold_secs,
         })
+    }
+
+    pub fn is_swarm_always_on(&self) -> bool {
+        true
+    }
+
+    pub fn interaction_mode(&self) -> &'static str {
+        "goal"
+    }
+
+    pub fn goals_snapshot(&self) -> GoalLedger {
+        self.goals.lock().expect("goals lock").clone()
     }
 
     pub fn progress(&self) -> RunProgress {
@@ -151,6 +167,17 @@ impl SuperAgent {
         let fresh = SwarmState::new(&guard.id, &guard.default_model, now);
         *guard = fresh.clone();
         guard.save_to_dir(&self.swarm_dir)?;
+        {
+            let mut goals_guard = self.goals.lock().expect("goals lock");
+            if !goals_guard.goals.is_empty() {
+                let history_dir = self.swarm_dir.join("history");
+                let _ = fs::create_dir_all(&history_dir);
+                let archive_path = history_dir.join(format!("goals-{}.json", now));
+                let _ = fs::write(&archive_path, goals_guard.to_json_value().to_pretty_string());
+            }
+            *goals_guard = GoalLedger::new();
+            goals_guard.save_to_dir(&self.swarm_dir)?;
+        }
         *self.last_rollup.lock().expect("rollup lock") = None;
         Ok(fresh)
     }
@@ -158,6 +185,20 @@ impl SuperAgent {
     pub fn cancel_run(&self) -> Result<RollupReport, String> {
         self.cancelled.store(true, Ordering::SeqCst);
         let now = now_unix_secs();
+        let active_goal_obj = {
+            let mut goals_guard = self.goals.lock().expect("goals lock");
+            let obj = goals_guard
+                .latest_goal()
+                .map(|g| g.objective.clone())
+                .unwrap_or_default();
+            if goals_guard
+                .complete_active(GoalStatus::Stopped, "Stopped by operator", None, now)
+                .is_some()
+            {
+                let _ = goals_guard.save_to_dir(&self.swarm_dir);
+            }
+            obj
+        };
         let report = {
             let mut guard = self.state.lock().expect("swarm lock");
             let mut changed = false;
@@ -171,8 +212,17 @@ impl SuperAgent {
                 let _ = guard.save_to_dir(&self.swarm_dir);
             }
             let base = synthesize_rollup(&guard, now, self.stall_threshold_secs);
+            let goal_text = if active_goal_obj.is_empty() {
+                base.goal
+            } else {
+                active_goal_obj
+            };
             RollupReport {
                 mode: "swarm".to_string(),
+                swarm_always_on: true,
+                interaction_mode: "goal".to_string(),
+                goal: goal_text,
+                goal_status: "stopped".to_string(),
                 verdict: "Stopped".to_string(),
                 findings: Vec::new(),
                 next_move: String::new(),
@@ -229,6 +279,20 @@ impl SuperAgent {
             format!("{}\n\nFetched URL context:\n{}", trimmed, url_context)
         };
         let specs = plan_workers(&effective_goal, trimmed, &self.snapshot());
+        let witness_hint = format!(
+            "swarm({})",
+            specs
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        {
+            let now = now_unix_secs();
+            let mut goals_guard = self.goals.lock().expect("goals lock");
+            goals_guard.pin_goal(trimmed, &witness_hint, specs.len(), now)?;
+            goals_guard.save_to_dir(&self.swarm_dir)?;
+        }
         {
             let mut guard = self.state.lock().expect("swarm lock");
             let now = now_unix_secs();
@@ -290,7 +354,7 @@ impl SuperAgent {
             synthesize_rollup(&guard, now_unix_secs(), self.stall_threshold_secs)
         };
 
-        let final_rollup = if worker_count > 1 {
+        let mut final_rollup = if worker_count > 1 {
             if let Backend::RouterHttp(cfg) = &self.backend {
                 if let Ok(mut g) = self.progress.lock() {
                     g.info.phase = "summarizing".to_string();
@@ -303,6 +367,20 @@ impl SuperAgent {
         } else {
             base_rollup
         };
+        final_rollup.swarm_always_on = true;
+        final_rollup.interaction_mode = "goal".to_string();
+        final_rollup.goal = trimmed.to_string();
+        {
+            let now = now_unix_secs();
+            let status = if final_rollup.goal_status == "needs_attention" {
+                GoalStatus::NeedsAttention
+            } else {
+                GoalStatus::Achieved
+            };
+            let mut goals_guard = self.goals.lock().expect("goals lock");
+            goals_guard.complete_active(status, &final_rollup.verdict, None, now);
+            goals_guard.save_to_dir(&self.swarm_dir)?;
+        }
         *self.last_rollup.lock().expect("rollup lock") = Some(final_rollup.clone());
         Ok(final_rollup)
     }
@@ -359,26 +437,26 @@ fn plan_workers(brief_goal: &str, short_goal: &str, state: &SwarmState) -> Vec<W
 
     let mut specs = vec![WorkerSpec {
         name: format!("scout{}", suffix),
-        role_prompt: "You are a Swarm Scout worker. Reply concisely in 1-2 sentences.",
+        role_prompt: "You are a Swarm Scout worker on an always-on Goal Swarm. Help achieve the pinned Goal. Reply concisely in 1-2 sentences.",
         workspace: WorkspaceMode::Inherit,
-        brief: format!("Answer or map scope for: {}", brief_goal),
+        brief: format!("Map scope & facts for Goal: {}", brief_goal),
         sim_receipt: format!("mapped scope & contracts for {:?}", truncate_goal(short_goal, 48)),
     }];
     if needs_build {
         specs.push(WorkerSpec {
             name: format!("builder{}", suffix),
-            role_prompt: "You are a Swarm Builder worker. Reply in 1-2 crisp sentences with the concrete implementation plan or diff.",
+            role_prompt: "You are a Swarm Builder worker on an always-on Goal Swarm. Deliver the concrete implementation to achieve the pinned Goal in 1-2 crisp sentences.",
             workspace: WorkspaceMode::Share,
-            brief: format!("Implement bounded slice for: {}", brief_goal),
+            brief: format!("Implement bounded slice for Goal: {}", brief_goal),
             sim_receipt: format!("built isolated slice in share workspace for {:?}", truncate_goal(short_goal, 48)),
         });
     }
     if needs_verify {
         specs.push(WorkerSpec {
             name: format!("verifier{}", suffix),
-            role_prompt: "You are a Swarm Verifier worker. Reply in 1-2 crisp sentences with the exact witness command and pass criteria.",
+            role_prompt: "You are a Swarm Verifier worker on an always-on Goal Swarm. Verify the pinned Goal with an exact witness command and pass criteria in 1-2 crisp sentences.",
             workspace: WorkspaceMode::Inherit,
-            brief: format!("Verify witness & regressions for: {}", brief_goal),
+            brief: format!("Verify witness & regressions for Goal: {}", brief_goal),
             sim_receipt: format!("witnessed build + checks green for {:?}", truncate_goal(short_goal, 48)),
         });
     }
@@ -453,7 +531,7 @@ fn synthesize_rollup_via_router(
     for (name, receipt) in results {
         prompt.push_str(&format!("- {}: {}\n", name, receipt));
     }
-    let sys = "You are the Swarm Super-Agent. Synthesize worker receipts into exact lines:\nVERDICT: <one short phrase>\n0 to 3 short FINDING: <bullet> lines (only if genuinely helpful; never pad or repeat)\noptional NEXT: <one concrete next move> (omit if nothing actionable)";
+    let sys = "You are the always-on Swarm Super-Agent coordinating a pinned Goal. Synthesize worker receipts toward that Goal into exact lines:\nVERDICT: <one short phrase>\n0 to 3 short FINDING: <bullet> lines (only if genuinely helpful; never pad or repeat)\noptional NEXT: <one concrete next move> (omit if nothing actionable)";
     let res = router::chat_completion(cfg, sys, &prompt, 512).ok()?;
     let mut verdict = None;
     let mut findings = Vec::new();

@@ -1,4 +1,5 @@
 pub mod eval;
+pub mod goals;
 pub mod json;
 pub mod rollup;
 pub mod router;

@@ -4,6 +4,10 @@ use crate::swarm::{MemberState, PostKind, SwarmState, SWARM_COORDINATOR_NAME};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RollupReport {
     pub mode: String,
+    pub swarm_always_on: bool,
+    pub interaction_mode: String,
+    pub goal: String,
+    pub goal_status: String,
     pub verdict: String,
     pub findings: Vec<String>,
     pub next_move: String,
@@ -18,6 +22,10 @@ impl RollupReport {
     pub fn to_json_value(&self) -> JsonValue {
         JsonValue::obj(vec![
             ("mode", JsonValue::Str(self.mode.clone())),
+            ("swarm_always_on", JsonValue::Bool(self.swarm_always_on)),
+            ("interaction_mode", JsonValue::Str(self.interaction_mode.clone())),
+            ("goal", JsonValue::Str(self.goal.clone())),
+            ("goal_status", JsonValue::Str(self.goal_status.clone())),
             ("verdict", JsonValue::Str(self.verdict.clone())),
             (
                 "findings",
@@ -128,8 +136,22 @@ pub fn synthesize_rollup(state: &SwarmState, now_secs: u64, stall_threshold_secs
         String::new()
     };
 
+    let goal_status = if workers.is_empty() {
+        "ready".to_string()
+    } else if all_errors || stalled_workers > 0 {
+        "needs_attention".to_string()
+    } else if active_workers > 0 {
+        "active".to_string()
+    } else {
+        "achieved".to_string()
+    };
+
     RollupReport {
         mode: "swarm".to_string(),
+        swarm_always_on: true,
+        interaction_mode: "goal".to_string(),
+        goal: state.title.clone(),
+        goal_status,
         verdict,
         findings,
         next_move,
@@ -188,6 +210,9 @@ mod tests {
             .unwrap();
         let report = synthesize_rollup(&s, 1_200, 60);
         assert_eq!(report.mode, "swarm");
+        assert!(report.swarm_always_on);
+        assert_eq!(report.interaction_mode, "goal");
+        assert_eq!(report.goal_status, "needs_attention");
         assert!(report.verdict.starts_with("Needs attention"));
         assert!(report.findings.len() <= 3);
         assert!(report.findings[0].contains("builder stalled"));
