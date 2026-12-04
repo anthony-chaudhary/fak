@@ -686,6 +686,26 @@ func (c *AdmissionController) addResvCAS(deltaSeqs, deltaTokens int) {
 	}
 }
 
+func (c *AdmissionController) tryAddTokensCAS(deltaTokens, tokenBudget int) (int, bool) {
+	if deltaTokens <= 0 || deltaTokens >= (1<<31) {
+		return 0, false
+	}
+	for {
+		cur := c.resvState.Load()
+		seqs, toks := unpackResvState(cur)
+		if tokenBudget > 0 && toks+deltaTokens > tokenBudget {
+			return toks, false
+		}
+		if toks+deltaTokens >= (1 << 31) {
+			return toks, false
+		}
+		next := packResvState(seqs, toks+deltaTokens)
+		if c.resvState.CompareAndSwap(cur, next) {
+			return toks + deltaTokens, true
+		}
+	}
+}
+
 func (c *AdmissionController) releaseReserveCAS(deltaSeqs, deltaTokens int) {
 	for {
 		cur := c.resvState.Load()
@@ -797,6 +817,51 @@ func (c *AdmissionController) getRunningByExactOrBase(traceID string) (string, S
 		}
 	}
 	return "", SeqRequest{}, false
+}
+
+func (c *AdmissionController) updateRunningByExactOrBase(traceID string, fn func(req *SeqRequest) error) (bool, error) {
+	lane := &c.lanes[laneIndex(traceID)]
+	lane.mu.Lock()
+	defer lane.mu.Unlock()
+	for i := 0; i < admissionLaneRingCap; i++ {
+		if lane.slots[i].occupied && lane.slots[i].traceID == traceID {
+			req := lane.slots[i].req
+			err := fn(&req)
+			if err == nil {
+				lane.slots[i].req = req
+			}
+			return true, err
+		}
+	}
+	if lane.overflow != nil {
+		if req, ok := lane.overflow[traceID]; ok {
+			err := fn(&req)
+			if err == nil {
+				lane.overflow[traceID] = req
+			}
+			return true, err
+		}
+	}
+	for i := 0; i < admissionLaneRingCap; i++ {
+		if lane.slots[i].occupied && baseTraceID(lane.slots[i].traceID) == traceID {
+			req := lane.slots[i].req
+			err := fn(&req)
+			if err == nil {
+				lane.slots[i].req = req
+			}
+			return true, err
+		}
+	}
+	for tid, req := range lane.overflow {
+		if baseTraceID(tid) == traceID {
+			err := fn(&req)
+			if err == nil {
+				lane.overflow[tid] = req
+			}
+			return true, err
+		}
+	}
+	return false, nil
 }
 
 func (c *AdmissionController) deleteRunning(traceID string) (SeqRequest, bool) {

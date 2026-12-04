@@ -37,6 +37,7 @@ func (c *AdmissionController) Offer(req SeqRequest) AdmissionVerdict {
 	if req.SessionID == "" {
 		req.SessionID = baseTraceID(req.TraceID)
 	}
+	releasedSpeculative := false
 	if cfg := c.fastCfg.Load(); cfg != nil && cfg.eligible && !req.Trust.Deny && req.DecodeTTL <= 0 && req.Tokens >= 0 &&
 		(cfg.maxNumSeqs <= 0 || 1 <= cfg.maxNumSeqs) &&
 		(cfg.tokenBudget <= 0 || req.Tokens <= cfg.tokenBudget) &&
@@ -53,11 +54,15 @@ func (c *AdmissionController) Offer(req SeqRequest) AdmissionVerdict {
 				return VerdictAdmitted
 			}
 			c.releaseReserveCAS(1, req.Tokens)
+			releasedSpeculative = true
 		}
 	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if releasedSpeculative && len(c.waiting) > 0 {
+		c.scheduleLocked()
+	}
 	now := c.nowLocked()
 	if req.CreatedAt.IsZero() {
 		req.CreatedAt = now
@@ -84,11 +89,14 @@ func (c *AdmissionController) Offer(req SeqRequest) AdmissionVerdict {
 	// Fast path under mu: nobody is waiting and there is headroom now — admit immediately.
 	if len(c.waiting) == 0 && c.batchBudgetStatusLocked(req).status < batchBudgetExhausted {
 		if err := c.admitLocked(req); err != nil {
-			c.recordReservationShedLocked(req, err)
-			return VerdictShed
+			if err.Budget == "fleet_tokens" {
+				c.recordReservationShedLocked(req, err)
+				return VerdictShed
+			}
+		} else {
+			c.recordDecisionLocked(req, VerdictAdmitted, "", "")
+			return VerdictAdmitted
 		}
-		c.recordDecisionLocked(req, VerdictAdmitted, "", "")
-		return VerdictAdmitted
 	}
 	// The request must wait. Shed it if the waiting queue is already at its bound — the
 	// backpressure surface that replaces unbounded queueing. Also enforce the queued-token
@@ -132,6 +140,7 @@ func (c *AdmissionController) Acquire(ctx context.Context, req SeqRequest) (*Adm
 	req.TraceID = c.admissionTraceID(req.TraceID)
 	waitStart := time.Now()
 
+	releasedSpeculative := false
 	if cfg := c.fastCfg.Load(); cfg != nil && cfg.eligible && !req.Trust.Deny && req.DecodeTTL <= 0 && req.Tokens >= 0 &&
 		(cfg.maxNumSeqs <= 0 || 1 <= cfg.maxNumSeqs) &&
 		(cfg.tokenBudget <= 0 || req.Tokens <= cfg.tokenBudget) &&
@@ -148,10 +157,14 @@ func (c *AdmissionController) Acquire(ctx context.Context, req SeqRequest) (*Adm
 				return &AdmissionLease{ctl: c, traceID: req.TraceID}, nil
 			}
 			c.releaseReserveCAS(1, req.Tokens)
+			releasedSpeculative = true
 		}
 	}
 
 	c.mu.Lock()
+	if releasedSpeculative && len(c.waiting) > 0 {
+		c.scheduleLocked()
+	}
 	if err := ctx.Err(); err != nil {
 		c.mu.Unlock()
 		return nil, err
@@ -175,14 +188,17 @@ func (c *AdmissionController) Acquire(ctx context.Context, req SeqRequest) (*Adm
 	}
 	if len(c.waiting) == 0 && c.batchBudgetStatusLocked(req).status < batchBudgetExhausted {
 		if err := c.admitLocked(req); err != nil {
-			c.recordReservationShedLocked(req, err)
+			if err.Budget == "fleet_tokens" {
+				c.recordReservationShedLocked(req, err)
+				c.mu.Unlock()
+				return nil, err
+			}
+		} else {
+			c.recordDecisionLocked(req, VerdictAdmitted, "", "")
 			c.mu.Unlock()
-			return nil, err
+			enginestep.Default.ObservePhase(enginestep.PhaseAdmissionWait, time.Since(waitStart))
+			return &AdmissionLease{ctl: c, traceID: req.TraceID}, nil
 		}
-		c.recordDecisionLocked(req, VerdictAdmitted, "", "")
-		c.mu.Unlock()
-		enginestep.Default.ObservePhase(enginestep.PhaseAdmissionWait, time.Since(waitStart))
-		return &AdmissionLease{ctl: c, traceID: req.TraceID}, nil
 	}
 	if c.policy.MaxWaiting > 0 && len(c.waiting) >= c.policy.MaxWaiting {
 		c.shedTotal.Add(1)
@@ -261,62 +277,76 @@ func (c *AdmissionController) Grow(traceID string, additionalTokens int) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	resolvedID, req, ok := c.getRunningByExactOrBase(traceID)
-	if !ok {
+	needSchedule := false
+	found, err := c.updateRunningByExactOrBase(traceID, func(req *SeqRequest) error {
+		if additionalTokens < 0 {
+			tokens := -additionalTokens
+			if tokens > req.Tokens {
+				tokens = req.Tokens
+			}
+			req.Tokens -= tokens
+			c.releaseReserveCAS(0, tokens)
+			if c.pool != nil {
+				c.pool.Return(tokens)
+			}
+			needSchedule = true
+			return nil
+		}
+
+		if c.pool != nil {
+			_, curTokens := c.runningCounts()
+			if c.policy.TokenBudget > 0 && curTokens+additionalTokens > c.policy.TokenBudget {
+				c.shedTotal.Add(1)
+				return &AdmissionError{
+					Verdict: VerdictShed,
+					Budget:  "tokens",
+					Reason:  fmt.Sprintf("scheduler token budget exhausted (%d in use + %d requested > %d)", curTokens, additionalTokens, c.policy.TokenBudget),
+				}
+			}
+			rem := c.pool.Remaining()
+			if rem >= 0 && rem < additionalTokens {
+				c.shedTotal.Add(1)
+				return &AdmissionError{
+					Verdict: VerdictShed,
+					Budget:  "fleet_tokens",
+					Reason:  fmt.Sprintf("session pool budget exhausted (%d remaining < %d requested)", rem, additionalTokens),
+				}
+			}
+			granted, ok := c.pool.Draw(additionalTokens)
+			if !ok {
+				c.pool.Return(granted)
+				c.shedTotal.Add(1)
+				return &AdmissionError{
+					Verdict: VerdictShed,
+					Budget:  "fleet_tokens",
+					Reason:  fmt.Sprintf("session pool budget exhausted (%d remaining < %d requested)", rem, additionalTokens),
+				}
+			}
+			req.Tokens += additionalTokens
+			c.addResvCAS(0, additionalTokens)
+			return nil
+		}
+
+		if curTokens, ok := c.tryAddTokensCAS(additionalTokens, c.policy.TokenBudget); !ok {
+			c.shedTotal.Add(1)
+			return &AdmissionError{
+				Verdict: VerdictShed,
+				Budget:  "tokens",
+				Reason:  fmt.Sprintf("scheduler token budget exhausted (%d in use + %d requested > %d)", curTokens, additionalTokens, c.policy.TokenBudget),
+			}
+		}
+		req.Tokens += additionalTokens
+		return nil
+	})
+	if !found {
 		return fmt.Errorf("trace %q not running", traceID)
 	}
-	traceID = resolvedID
-
-	if additionalTokens < 0 {
-		tokens := -additionalTokens
-		if tokens > req.Tokens {
-			tokens = req.Tokens
-		}
-		req.Tokens -= tokens
-		c.putRunning(req)
-		c.releaseReserveCAS(0, tokens)
-		if c.pool != nil {
-			c.pool.Return(tokens)
-		}
+	if err != nil {
+		return err
+	}
+	if needSchedule {
 		c.scheduleLocked()
-		return nil
 	}
-
-	_, curTokens := c.runningCounts()
-	if c.policy.TokenBudget > 0 && curTokens+additionalTokens > c.policy.TokenBudget {
-		c.shedTotal.Add(1)
-		return &AdmissionError{
-			Verdict: VerdictShed,
-			Budget:  "tokens",
-			Reason:  fmt.Sprintf("scheduler token budget exhausted (%d in use + %d requested > %d)", curTokens, additionalTokens, c.policy.TokenBudget),
-		}
-	}
-
-	if c.pool != nil {
-		rem := c.pool.Remaining()
-		if rem >= 0 && rem < additionalTokens {
-			c.shedTotal.Add(1)
-			return &AdmissionError{
-				Verdict: VerdictShed,
-				Budget:  "fleet_tokens",
-				Reason:  fmt.Sprintf("session pool budget exhausted (%d remaining < %d requested)", rem, additionalTokens),
-			}
-		}
-		granted, ok := c.pool.Draw(additionalTokens)
-		if !ok {
-			c.pool.Return(granted)
-			c.shedTotal.Add(1)
-			return &AdmissionError{
-				Verdict: VerdictShed,
-				Budget:  "fleet_tokens",
-				Reason:  fmt.Sprintf("session pool budget exhausted (%d remaining < %d requested)", rem, additionalTokens),
-			}
-		}
-	}
-
-	req.Tokens += additionalTokens
-	c.putRunning(req)
-	c.addResvCAS(0, additionalTokens)
 	return nil
 }
 
@@ -329,20 +359,20 @@ func (c *AdmissionController) Settle(traceID string, actualTokens int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	resolvedID, req, ok := c.getRunningByExactOrBase(traceID)
-	if !ok {
-		return
-	}
-	traceID = resolvedID
-
-	if actualTokens < req.Tokens {
-		diff := req.Tokens - actualTokens
-		req.Tokens = actualTokens
-		c.putRunning(req)
-		c.releaseReserveCAS(0, diff)
-		if c.pool != nil {
-			c.pool.Return(diff)
+	needSchedule := false
+	_, _ = c.updateRunningByExactOrBase(traceID, func(req *SeqRequest) error {
+		if actualTokens < req.Tokens {
+			diff := req.Tokens - actualTokens
+			req.Tokens = actualTokens
+			c.releaseReserveCAS(0, diff)
+			if c.pool != nil {
+				c.pool.Return(diff)
+			}
+			needSchedule = true
 		}
+		return nil
+	})
+	if needSchedule {
 		c.scheduleLocked()
 	}
 }

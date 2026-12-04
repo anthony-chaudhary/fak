@@ -17,8 +17,19 @@ func (c *AdmissionController) admitLocked(req SeqRequest) *AdmissionError {
 			}
 		}
 	}
-	c.putRunning(req)
-	c.addResvCAS(1, req.Tokens)
+	if cfg := c.fastCfg.Load(); cfg != nil && cfg.eligible && req.Tokens >= 0 {
+		if !c.tryReserveCAS(req.Tokens, cfg.maxNumSeqs, cfg.tokenBudget) {
+			return &AdmissionError{
+				Verdict: VerdictShed,
+				Budget:  "seqs",
+				Reason:  "concurrent reservation exhausted capacity",
+			}
+		}
+		c.putRunning(req)
+	} else {
+		c.putRunning(req)
+		c.addResvCAS(1, req.Tokens)
+	}
 	c.admittedTotal.Add(1)
 	c.chargeTenantTokensLocked(req)
 	return nil
