@@ -139,6 +139,26 @@ run_claimcheck() {
     go test ./internal/claimcheck/...
 }
 
+run_comment_check() {
+    if [ "$HAS_FAK_RUN" -eq 1 ]; then
+        local out rc
+        if out=$(fak-run fak-dev comment-check --staged --root "$WORKTREE_ROOT" 2>&1); then
+            [ -n "$out" ] && echo "$out"
+            return 0
+        else
+            rc=$?
+            if echo "$out" | grep -q 'unknown command "comment-check"'; then
+                go run ./cmd/fak-dev comment-check --staged --root "$WORKTREE_ROOT"
+                return $?
+            fi
+            [ -n "$out" ] && echo "$out" >&2
+            return "$rc"
+        fi
+    else
+        go run ./cmd/fak-dev comment-check --staged --root "$WORKTREE_ROOT"
+    fi
+}
+
 run_secret_leak() {
     "$PYTHON_BIN" "$companion/tools/scrub_public_copy.py" --audit-staged --root "$WORKTREE_ROOT"
 }
@@ -207,6 +227,14 @@ if [ -n "$staged_files" ]; then
             "Running shift-left architest structural gate..." \
             $'❌ COMMIT BLOCKED: architest structural gate failed!\n   Fix tier/import/chat-client violation and re-run: go test ./internal/architest/ -run '\''^(TestEveryPackageDeclaresTier|TestNoUpwardImports|TestRootImportsNothingInternal|TestSingleOpenAIChatClient)$'\''' \
             run_architest
+    fi
+
+    staged_go_any=$(echo "$staged_files" | grep -E '\.go$' || true)
+    if [ -n "$staged_go_any" ] && [ -d "$WORKTREE_ROOT/cmd/fak-dev" ]; then
+        launch_check "comment_check" \
+            "Running shift-left comment-check gate..." \
+            $'❌ COMMIT BLOCKED: Staged Go files exceed near-zero prose comment limit!\n   Remove excess/multi-line prose comments and re-run: go run ./cmd/fak-dev comment-check --staged' \
+            run_comment_check
     fi
 
     staged_claims=$(echo "$staged_files" | grep -E '^(CLAIMS\.md|docs/claims/)' || true)
