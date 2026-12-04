@@ -180,7 +180,11 @@ func (bt *Inkling2LoopCohorts) PrefixStats() Inkling2PrefixStoreStats {
 }
 
 func inkling2HasPrefix(prompt, tokens []int) bool {
-	if len(tokens) > len(prompt) {
+	n := len(tokens)
+	if n > len(prompt) {
+		return false
+	}
+	if n > 0 && prompt[n-1] != tokens[n-1] {
 		return false
 	}
 	for i, t := range tokens {
@@ -226,9 +230,12 @@ func (st *inkling2PrefixStore) lookup(prompt []int) *ink2PrefixEntry {
 // the prompt's end at most, when that point is long enough to checkpoint and no
 // entry already ends there; 0 otherwise.
 func (st *inkling2PrefixStore) branch(prompt []int, from int, peers [][]int, self int) int {
-	k := 0
+	k := max(0, from)
 	common := func(other []int) {
 		n := min(len(other), len(prompt)-1)
+		if n <= k || other[k] != prompt[k] {
+			return
+		}
 		j := 0
 		for j < n && other[j] == prompt[j] {
 			j++
