@@ -52,6 +52,9 @@ type TreeVerifyResult struct {
 // residual distribution norm(max(0, p - q)) is used, preserving the exact target
 // marginal distribution.
 func VerifyTreeLossless(tree DraftTree, eval TargetTreeEval, greedy bool, rng *rand.Rand) (TreeVerifyResult, error) {
+	if rng == nil {
+		greedy = true
+	}
 	n := len(tree.Nodes)
 	if n == 0 {
 		if len(eval.RootProbs) == 0 {
