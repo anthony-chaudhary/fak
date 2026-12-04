@@ -35,13 +35,14 @@ var (
 type Precision string
 
 const (
-	PrecisionFP32  Precision = "fp32"
-	PrecisionFP16  Precision = "fp16"
-	PrecisionBF16  Precision = "bf16"
-	PrecisionFP8   Precision = "fp8"
-	PrecisionQ8_0  Precision = "q8_0"
-	PrecisionQ4_0  Precision = "q4_0"
-	PrecisionNVFP4 Precision = "nvfp4"
+	PrecisionFP32    Precision = "fp32"
+	PrecisionFP16    Precision = "fp16"
+	PrecisionBF16    Precision = "bf16"
+	PrecisionFP8     Precision = "fp8"
+	PrecisionQ8_0    Precision = "q8_0"
+	PrecisionQ4_0    Precision = "q4_0"
+	PrecisionNVFP4   Precision = "nvfp4"
+	PrecisionWHTInt4 Precision = "wht_int4"
 )
 
 // ParsePrecision parses a case-insensitive KV precision selector.
@@ -61,15 +62,17 @@ func ParsePrecision(s string) (Precision, error) {
 		return PrecisionQ4_0, nil
 	case "nvfp4", "fp4", "e2m1":
 		return PrecisionNVFP4, nil
+	case "wht_int4", "wht4":
+		return PrecisionWHTInt4, nil
 	default:
-		return "", fmt.Errorf("%w: %q (want fp32, fp16, bf16, fp8, q8_0, q4_0, or nvfp4)", ErrInvalidPrecision, s)
+		return "", fmt.Errorf("%w: %q (want fp32, fp16, bf16, fp8, q8_0, q4_0, nvfp4, or wht_int4)", ErrInvalidPrecision, s)
 	}
 }
 
 // Valid reports whether p is a recognized Precision constant.
 func (p Precision) Valid() bool {
 	switch p {
-	case PrecisionFP32, PrecisionFP16, PrecisionBF16, PrecisionFP8, PrecisionQ8_0, PrecisionQ4_0, PrecisionNVFP4:
+	case PrecisionFP32, PrecisionFP16, PrecisionBF16, PrecisionFP8, PrecisionQ8_0, PrecisionQ4_0, PrecisionNVFP4, PrecisionWHTInt4:
 		return true
 	default:
 		return false
@@ -129,6 +132,9 @@ func (d LayoutDesc) Validate() error {
 	if d.Precision == PrecisionNVFP4 && d.HeadDim%NVFP4BlockSize != 0 {
 		return fmt.Errorf("%w: nvfp4 requires head_dim (%d) divisible by %d", ErrInvalidLayout, d.HeadDim, NVFP4BlockSize)
 	}
+	if d.Precision == PrecisionWHTInt4 && !IsSupportedWHTInt4HeadDim(d.HeadDim) {
+		return fmt.Errorf("%w: wht_int4 requires head_dim in {64, 128, 192, 256, 320, 512}, got %d", ErrInvalidLayout, d.HeadDim)
+	}
 	return nil
 }
 
@@ -155,6 +161,8 @@ func VectorBytes(dim int, p Precision) int64 {
 	case PrecisionNVFP4:
 		blocks := int64((dim + NVFP4BlockSize - 1) / NVFP4BlockSize)
 		return int64((dim+1)/2) + blocks
+	case PrecisionWHTInt4:
+		return int64((dim+1)/2) + 4
 	default:
 		return int64(dim) * 4
 	}
@@ -201,6 +209,8 @@ func (d LayoutDesc) PerTokenLayerBytes() int64 {
 		return 2 * perVec
 	case PrecisionNVFP4:
 		return 2 * (d.NVFP4CodeBytes(1) + d.NVFP4ScaleBytes(1))
+	case PrecisionWHTInt4:
+		return 2 * int64(d.KVHeads) * VectorBytes(d.HeadDim, PrecisionWHTInt4)
 	default:
 		return 2 * VectorBytes(d.KVHeads*d.HeadDim, d.Precision)
 	}
