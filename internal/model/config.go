@@ -373,6 +373,15 @@ type Config struct {
 	IndexTopKBlocks  int `json:"index_topk_blocks,omitempty"`
 	IndexLocalBlocks int `json:"index_local_blocks,omitempty"`
 
+	// MiniMax-M4 MSA2 metadata: shared-KV MQA (H_kv=1, rotary-free values),
+	// 4x compressed multi-head indexer, and 2-layer indexer lookahead.
+	UseMSA2              bool `json:"use_msa2,omitempty"`
+	SharedKV             bool `json:"shared_kv,omitempty"`
+	RotaryFreeValue      bool `json:"rotary_free_value,omitempty"`
+	IndexInitBlocks      int  `json:"index_init_blocks,omitempty"`
+	IndexCompressFactor  int  `json:"index_compress_factor,omitempty"`
+	IndexLookaheadLayers int  `json:"index_lookahead_layers,omitempty"`
+
 	// MiniMax-M3 SwiGLU-OAI gated expert activation. The OAI gate clamps the gate to
 	// SwigluLimit and the up branch to ±SwigluLimit, then out = (up+1)*(gate*sigmoid(
 	// gate*SwigluAlpha)). Zero SwigluLimit means "no clamp"; SwigluAlpha falls back to
@@ -1176,6 +1185,61 @@ func (c Config) isMiniMaxSparseAttn() bool {
 // attention path is unchanged.
 func (c Config) isMSALayer(l int) bool {
 	return c.isMiniMax() && c.layerType(l) == "minimax_m3_sparse"
+}
+
+func (c Config) isMiniMaxM4() bool {
+	if !c.isMiniMax() {
+		return false
+	}
+	if c.archFamilyHas("m4") || c.UseMSA2 {
+		return true
+	}
+	for _, t := range c.LayerTypes {
+		if t == "minimax_m4_msa2" {
+			return true
+		}
+	}
+	return false
+}
+
+func (c Config) isMSA2Layer(l int) bool {
+	if !c.isMiniMaxM4() {
+		return false
+	}
+	lt := c.layerType(l)
+	return lt == "minimax_m4_msa2" || lt == ""
+}
+
+func (c Config) msa2ValueDim() int {
+	if c.RotaryFreeValue || c.isMiniMaxM4() {
+		if v := c.HeadDim - c.rotaryDim(); v > 0 {
+			return v
+		}
+	}
+	if c.VHeadDim > 0 {
+		return c.VHeadDim
+	}
+	return c.HeadDim
+}
+
+func (c Config) msa2CompressFactor() int {
+	if c.IndexCompressFactor > 0 {
+		return c.IndexCompressFactor
+	}
+	if c.isMiniMaxM4() {
+		return 4
+	}
+	return 1
+}
+
+func (c Config) msa2LookaheadLayers() int {
+	if c.IndexLookaheadLayers > 0 {
+		return c.IndexLookaheadLayers
+	}
+	if c.isMiniMaxM4() {
+		return 2
+	}
+	return 0
 }
 
 // IsKimiK31 reports a Kimi K3.1 architecture: model_type "kimi_k31" or the

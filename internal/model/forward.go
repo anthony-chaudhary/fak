@@ -511,6 +511,10 @@ func (m *Model) forwardHiddenRows(x [][]float32) *Activations {
 	seq := len(x)
 	act := &Activations{Seq: seq, Hidden: [][]float32{flatten(x)}}
 	var glmDsaSharedTopK [][]int
+	var m4PostAttn [][][]float32
+	if cfg.isMiniMaxM4() {
+		m4PostAttn = make([][][]float32, cfg.NumLayers)
+	}
 	gemma4 := cfg.isGemma4()
 	var gemma4RopeFreqs []float64
 	if gemma4 {
@@ -524,6 +528,8 @@ func (m *Model) forwardHiddenRows(x [][]float32) *Activations {
 			m.layerGemma4(l, x, gemma4RopeFreqs)
 		case cfg.usesMLAMoELayout():
 			m.layerGLMDsa(l, x, newRopeForLayer(cfg, l, seq), &glmDsaSharedTopK)
+		case cfg.isMiniMaxM4():
+			m4PostAttn[l] = m.layerMiniMaxM4(l, x, m4PostAttn, newRopeForLayer(cfg, l, seq))
 		case cfg.isMiniMaxSparseAttn():
 			m.layerMiniMax(l, x, newRopeForLayer(cfg, l, seq))
 		default:

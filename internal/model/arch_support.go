@@ -137,6 +137,8 @@ const (
 	ForwardGLM5Next ForwardPathKind = "glm5-next"
 	// ForwardMiniMax is the MiniMax-M3 lightning-indexer sparse-attention path.
 	ForwardMiniMax ForwardPathKind = "minimax-msa"
+	// ForwardMiniMaxM4 is the MiniMax-M4 MSA2 shared-KV + compressed lookahead indexer path.
+	ForwardMiniMaxM4 ForwardPathKind = "minimax-m4-msa2"
 	// ForwardQwen35GDN is the qwen35-family gated full-attention + Gated-DeltaNet
 	// linear-attention hybrid (qwen35.go). It rides forward.go's default m.layer,
 	// which dispatches per layer on layer_types (isLinearAttnLayer); it is reached
@@ -204,6 +206,8 @@ func ClassifyForwardPath(cfg Config, man map[string]tensorMeta) (ForwardPathKind
 		return ForwardGemma4, nil
 	case cfg.usesMLAMoELayout():
 		return ForwardGLMDsaMLA, nil
+	case cfg.isMiniMaxM4():
+		return ForwardMiniMaxM4, nil
 	case cfg.isMiniMaxSparseAttn():
 		return ForwardMiniMax, nil
 	case cfg.IsQwen35Hybrid():

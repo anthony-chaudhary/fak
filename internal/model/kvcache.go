@@ -18,6 +18,7 @@ type KVCache struct {
 	linear  *linearAttnCache
 	glm     *glmDsaKVCache
 	msa     *minimaxKVCache // MiniMax-M3 lightning-indexer key cache (sparse layers only)
+	msa2    *msa2KVCache    // MiniMax-M4 MSA2 shared-KV + compressed indexer key cache
 
 	// prec is the realized storage tier of the two ATTENDED rows (post-RoPE K, V).
 	// Its zero value is KVPrecisionFP32, which keeps K/V as the f32 [][]float32 above
@@ -88,6 +89,7 @@ func newKVCacheWithLinearInitializer(cfg Config, prec KVPrecision, initLinear fu
 		linear: initLinear(cfg),
 		glm:    newGLMDsaKVCache(cfg),
 		msa:    newMinimaxKVCache(cfg),
+		msa2:   newMSA2KVCache(cfg),
 	}
 	if c.quantized() {
 		c.kQ8 = make([]kvPackedRow, cfg.NumLayers)
@@ -202,6 +204,9 @@ func (c *KVCache) evictSupported(from, n int) int {
 	if c.cfg.usesMLAMoELayout() {
 		return c.evictGLMDsa(from, end)
 	}
+	if c.cfg.isMiniMaxM4() {
+		return c.evictMSA2(from, end)
+	}
 	w := c.kvStride()
 	hd, nKV := c.cfg.HeadDim, c.cfg.NumKVHeads
 	for l := 0; l < c.cfg.NumLayers; l++ {
@@ -248,6 +253,17 @@ func (c *KVCache) evictGLMDsa(from, end int) int {
 	return c.compactPositions(from, end, func(i int) {
 		if c.glm != nil {
 			c.glm.rerotateSurvivor(c.cfg, i)
+		}
+	})
+}
+
+func (c *KVCache) evictMSA2(from, end int) int {
+	if c.msa2 != nil {
+		c.msa2.evict(c.cfg, from, end)
+	}
+	return c.compactPositions(from, end, func(i int) {
+		if c.msa2 != nil {
+			c.msa2.rerotateSurvivor(c.cfg, i)
 		}
 	})
 }
@@ -318,6 +334,9 @@ func (c *KVCache) CloneWithReserve(extraPositions int) *KVCache {
 	if c.msa != nil {
 		n.msa = c.msa.cloneWithReserve(c.cfg, extraPositions)
 	}
+	if c.msa2 != nil {
+		n.msa2 = c.msa2.cloneWithReserve(c.cfg, extraPositions)
+	}
 	for l := range c.K {
 		reserve := extraFloats
 		if !c.reserveTokenKVLayer(l) {
@@ -360,6 +379,9 @@ func (c *KVCache) Reserve(extraPositions int) {
 	}
 	if c.msa != nil {
 		c.msa.reserve(c.cfg, extraPositions)
+	}
+	if c.msa2 != nil {
+		c.msa2.reserve(c.cfg, extraPositions)
 	}
 }
 

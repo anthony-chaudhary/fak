@@ -86,6 +86,10 @@ func (s *Session) prefillOwnedContext(ctx context.Context, ids []int) []float32 
 		s.requireGLMDsaSession()
 		return s.glmDsaHead(s.tokenLoopHidden(s.tokenHiddenGLMDsa, ids))
 	}
+	if s.M.Cfg.isMiniMaxM4() {
+		s.requireMiniMaxM4Session()
+		return s.head(s.tokenLoopHidden(s.tokenHiddenMiniMaxM4, ids))
+	}
 	if s.M.Cfg.isMiniMaxSparseAttn() {
 		// MiniMax-M3 MSA: the incremental cache path runs the lightning-indexer block
 		// selection per position over the cached K/V (minimax_m3_session.go), so cached

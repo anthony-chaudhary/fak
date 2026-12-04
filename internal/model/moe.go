@@ -89,6 +89,14 @@ func (m *Model) ffnForLayer(layer int) ffnKind {
 		}
 		return glmMoeFFN{}
 	}
+	if m.Cfg.isMiniMaxM4() {
+		if m.hasWeight(routerName(layer)) {
+			return glmMoeFFN{}
+		}
+		if m.hasWeight(layerName(layer, "mlp.gate_proj.weight")) {
+			return minimaxM4DenseFFN{}
+		}
+	}
 	if m.Cfg.isMiniMaxSparseAttn() {
 		if m.hasWeight(routerName(layer)) {
 			return minimaxMoeFFN{}

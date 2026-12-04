@@ -1208,6 +1208,13 @@ func (s *Session) prefillNoLogitsOwnedContext(ctx context.Context, ids []int) {
 		}
 		return
 	}
+	if s.M.Cfg.isMiniMaxM4() {
+		s.requireMiniMaxM4Session()
+		for _, id := range ids {
+			s.tokenHiddenMiniMaxM4(id, s.Cache.Len())
+		}
+		return
+	}
 	if s.M.Cfg.isMiniMaxSparseAttn() {
 		s.requireMiniMaxSession()
 		for _, id := range ids {
@@ -1436,6 +1443,10 @@ func (s *Session) stepOwnedOutput(id int, greedy bool, output func(int, int) ([]
 	if s.M.Cfg.usesMLAMoELayout() {
 		s.requireGLMDsaSession()
 		return s.glmDsaHead(s.tokenHiddenGLMDsa(id, s.Cache.Len())), 0
+	}
+	if s.M.Cfg.isMiniMaxM4() {
+		s.requireMiniMaxM4Session()
+		return s.head(s.tokenHiddenMiniMaxM4(id, s.Cache.Len())), 0
 	}
 	if s.M.Cfg.isMiniMaxSparseAttn() {
 		s.requireMiniMaxSession()
