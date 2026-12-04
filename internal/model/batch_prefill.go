@@ -355,11 +355,11 @@ func (bs *BatchSession) prefillEachPackedQ(prompts [][]int, offsets []int, P int
 	pb.base = baseB
 	caches := growCaches(pb.caches, B)
 	pb.caches = caches
-	cosN := grow2D(pb.cos, N, hd/2)
-	pb.cos = cosN
-	sinN := grow2D(pb.sin, N, hd/2)
-	pb.sin = sinN
 	inv := cachedInvFreq(cfg, 0)
+	cosN := grow2D(pb.cos, N, len(inv))
+	pb.cos = cosN
+	sinN := grow2D(pb.sin, N, len(inv))
+	pb.sin = sinN
 	for b, s := range bs.Seqs {
 		baseB[b] = s.Cache.Len()
 		caches[b] = s.Cache

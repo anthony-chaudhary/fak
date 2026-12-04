@@ -83,6 +83,7 @@ type ropeInvKey struct {
 	scaling                       string
 	factorBits, lowBits, highBits uint64
 	origCtx                       int
+	correctionThetaBits           uint64
 	betaFastBits, betaSlowBits    uint64
 	truncate                      bool
 	truncateSet                   bool
@@ -92,14 +93,20 @@ type ropeInvKey struct {
 var ropeInvCache sync.Map // map[ropeInvKey][]float64
 
 func cachedInvFreq(cfg Config, layer int) []float64 {
-	rp := cfg.effectiveRopeParameters()
+	var rp RopeScaling
 	factor := cfg.RopeFactor
-	if factor == 0 {
-		factor = rp.Factor
-	}
 	origCtx := cfg.RopeOrigContext
-	if origCtx == 0 {
+	var correctionThetaBits uint64
+	switch cfg.RopeScaling {
+	case "yarn":
+		rp = cfg.yarnInvFrequencyParameters()
+		factor = rp.Factor
 		origCtx = rp.OriginalMaxPositionEmbeddings
+		correctionThetaBits = math.Float64bits(rp.RopeTheta)
+	case "linear":
+		if factor == 0 {
+			factor = cfg.effectiveRopeParameters().Factor
+		}
 	}
 	truncate := false
 	truncateSet := false
@@ -108,21 +115,22 @@ func cachedInvFreq(cfg Config, layer int) []float64 {
 		truncateSet = true
 	}
 	key := ropeInvKey{
-		headDim:            cfg.HeadDim,
-		rotaryDim:          cfg.rotaryDim(),
-		denom:              cfg.invFreqDenom(),
-		thetaBits:          math.Float64bits(cfg.ropeThetaForLayer(layer)),
-		layer:              layer,
-		scaling:            cfg.RopeScaling,
-		factorBits:         math.Float64bits(factor),
-		lowBits:            math.Float64bits(cfg.RopeLowFreqFactor),
-		highBits:           math.Float64bits(cfg.RopeHighFreqFactor),
-		origCtx:            origCtx,
-		betaFastBits:       math.Float64bits(rp.BetaFast),
-		betaSlowBits:       math.Float64bits(rp.BetaSlow),
-		truncate:           truncate,
-		truncateSet:        truncateSet,
-		longropeFactorHash: ropeFactorHash(cfg),
+		headDim:             cfg.HeadDim,
+		rotaryDim:           cfg.rotaryDim(),
+		denom:               cfg.invFreqDenom(),
+		thetaBits:           math.Float64bits(cfg.ropeThetaForLayer(layer)),
+		layer:               layer,
+		scaling:             cfg.RopeScaling,
+		factorBits:          math.Float64bits(factor),
+		lowBits:             math.Float64bits(cfg.RopeLowFreqFactor),
+		highBits:            math.Float64bits(cfg.RopeHighFreqFactor),
+		origCtx:             origCtx,
+		correctionThetaBits: correctionThetaBits,
+		betaFastBits:        math.Float64bits(rp.BetaFast),
+		betaSlowBits:        math.Float64bits(rp.BetaSlow),
+		truncate:            truncate,
+		truncateSet:         truncateSet,
+		longropeFactorHash:  ropeFactorHash(cfg),
 	}
 	if inv, ok := ropeInvCache.Load(key); ok {
 		return inv.([]float64)
@@ -178,6 +186,11 @@ func ropeRowFromInv(inv []float64, p int) (cos, sin []float32) {
 func ropeRowFromInvScaled(inv []float64, p int, scale float64) (cos, sin []float32) {
 	cos = make([]float32, len(inv))
 	sin = make([]float32, len(inv))
+	ropeRowIntoScaled(cos, sin, inv, p, scale)
+	return
+}
+
+func ropeRowIntoScaled(cos, sin []float32, inv []float64, p int, scale float64) {
 	ropeRowInto(cos, sin, inv, p)
 	if scale != 0 && scale != 1 {
 		s := float32(scale)
@@ -186,7 +199,6 @@ func ropeRowFromInvScaled(inv []float64, p int, scale float64) (cos, sin []float
 			sin[i] *= s
 		}
 	}
-	return
 }
 
 func ropeRowInto(cos, sin []float32, inv []float64, p int) {

@@ -98,41 +98,51 @@ type searchToken struct {
 	logit float64
 }
 
-func topSearchTokens(logits []float32, vocab, count int) ([]searchToken, float64, float64, error) {
-	if len(logits) != vocab {
-		return nil, 0, 0, fmt.Errorf("%w: logits shape", ErrSearchUnsupported)
+func insertSearchToken(top []searchToken, token searchToken) []searchToken {
+	at := len(top)
+	for at > 0 && (token.logit > top[at-1].logit || (token.logit == top[at-1].logit && token.id < top[at-1].id)) {
+		at--
 	}
-	top := make([]searchToken, 0, min(count, vocab))
+	if at >= cap(top) {
+		return top
+	}
+	if len(top) < cap(top) {
+		top = append(top, searchToken{})
+	}
+	copy(top[at+1:], top[at:len(top)-1])
+	top[at] = token
+	return top
+}
+
+func topSearchTokens(logits []float32, vocab, width int, eos map[int]bool) ([]searchToken, []searchToken, float64, float64, error) {
+	if len(logits) != vocab {
+		return nil, nil, 0, 0, fmt.Errorf("%w: logits shape", ErrSearchUnsupported)
+	}
+	top := make([]searchToken, 0, min(2*width, vocab))
+	live := make([]searchToken, 0, min(width, vocab))
 	maximum := math.Inf(-1)
 	for id, v := range logits {
 		x := float64(v)
 		if math.IsNaN(x) || math.IsInf(x, 0) {
-			return nil, 0, 0, fmt.Errorf("%w: nonfinite logits", ErrSearchUnsupported)
+			return nil, nil, 0, 0, fmt.Errorf("%w: nonfinite logits", ErrSearchUnsupported)
 		}
 		if x > maximum {
 			maximum = x
 		}
-		at := len(top)
-		for at > 0 && (x > top[at-1].logit || (x == top[at-1].logit && id < top[at-1].id)) {
-			at--
+		token := searchToken{id: id, logit: x}
+		top = insertSearchToken(top, token)
+		if !eos[id] {
+			live = insertSearchToken(live, token)
 		}
-		if at >= count {
-			continue
-		}
-		if len(top) < count {
-			top = append(top, searchToken{})
-		}
-		copy(top[at+1:], top[at:len(top)-1])
-		top[at] = searchToken{id: id, logit: x}
 	}
 	sum := 0.0
 	for _, v := range logits {
 		sum += math.Exp(float64(v) - maximum)
 	}
 	if sum <= 0 || math.IsNaN(sum) || math.IsInf(sum, 0) {
-		return nil, 0, 0, fmt.Errorf("%w: softmax denominator", ErrSearchUnsupported)
+		return nil, nil, 0, 0, fmt.Errorf("%w: softmax denominator", ErrSearchUnsupported)
 	}
-	return top, maximum, math.Log(sum), nil
+	return top, live, maximum, math.Log(sum), nil
 }
 
 func rankSearchSequences(rows []SearchSequence, width int) []SearchSequence {
@@ -187,26 +197,31 @@ func Search(ctx context.Context, prompt []int, cfg SearchConfig, next NextLogits
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			top, m, logsum, err := topSearchTokens(logits, cfg.VocabSize, 2*cfg.Width)
+			top, nextLive, m, logsum, err := topSearchTokens(logits, cfg.VocabSize, cfg.Width, eos)
 			if err != nil {
 				return nil, err
 			}
-			for _, token := range top {
+			makeChild := func(token searchToken) SearchSequence {
 				lp := (token.logit - m) - logsum
 				generated := parent.GeneratedTokens + 1
 				cumulative := parent.CumulativeLogprob + lp
-				child := SearchSequence{GeneratedTokens: generated, CumulativeLogprob: cumulative, Score: SearchScore(generated, cumulative, cfg.LengthPenalty)}
+				return SearchSequence{GeneratedTokens: generated, CumulativeLogprob: cumulative, Score: SearchScore(generated, cumulative, cfg.LengthPenalty)}
+			}
+			for _, token := range top {
 				if eos[token.id] {
+					child := makeChild(token)
 					child.TokenIDs = append([]int(nil), parent.TokenIDs...)
 					child.FinishReason = "stop"
 					completed = append(completed, child)
-				} else {
-					child.TokenIDs = make([]int, len(parent.TokenIDs)+1)
-					copy(child.TokenIDs, parent.TokenIDs)
-					child.TokenIDs[len(parent.TokenIDs)] = token.id
-					child.FinishReason = "length"
-					candidates = append(candidates, child)
 				}
+			}
+			for _, token := range nextLive {
+				child := makeChild(token)
+				child.TokenIDs = make([]int, len(parent.TokenIDs)+1)
+				copy(child.TokenIDs, parent.TokenIDs)
+				child.TokenIDs[len(parent.TokenIDs)] = token.id
+				child.FinishReason = "length"
+				candidates = append(candidates, child)
 			}
 		}
 		// A completed score never changes. Keeping only its best Width rows is

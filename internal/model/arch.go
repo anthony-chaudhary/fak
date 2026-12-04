@@ -76,19 +76,8 @@ func applyRopeScaling(cfg Config, inv []float64) {
 		// — zero value when neither shape is present — instead of returning early is what
 		// stops a yarn config from silently rotating with a BARE inv_freq (#4874); the
 		// explicit all-params-zero guard below still fails safe for a misconfigured yarn.
-		rp := cfg.effectiveRopeParameters()
-		factor := rp.Factor
-		if factor == 0 {
-			factor = cfg.RopeFactor
-		}
-		origCtx := rp.OriginalMaxPositionEmbeddings
-		if origCtx == 0 {
-			origCtx = cfg.RopeOrigContext
-		}
-		base := rp.RopeTheta
-		if base == 0 {
-			base = cfg.RopeTheta
-		}
+		rp := cfg.yarnInvFrequencyParameters()
+		factor, origCtx, base := rp.Factor, rp.OriginalMaxPositionEmbeddings, rp.RopeTheta
 		if factor == 0 || origCtx == 0 || base == 0 {
 			return
 		}
@@ -143,6 +132,20 @@ func (c Config) effectiveRopeParameters() RopeScaling {
 		return *c.LongRope
 	}
 	return RopeScaling{}
+}
+
+func (c Config) yarnInvFrequencyParameters() RopeScaling {
+	params := c.effectiveRopeParameters()
+	if params.Factor == 0 {
+		params.Factor = c.RopeFactor
+	}
+	if params.OriginalMaxPositionEmbeddings == 0 {
+		params.OriginalMaxPositionEmbeddings = c.RopeOrigContext
+	}
+	if params.RopeTheta == 0 {
+		params.RopeTheta = c.RopeTheta
+	}
+	return params
 }
 
 func yarnCorrectionRange(lowRot, highRot float64, dim int, base, maxPos float64, truncate bool) (float64, float64) {

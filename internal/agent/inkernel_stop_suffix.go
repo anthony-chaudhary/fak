@@ -2,6 +2,18 @@ package agent
 
 import "strings"
 
+func firstStopIndex(text string, stops []string) int {
+	first := len(text)
+	for _, stop := range stops {
+		if stop != "" {
+			if i := strings.Index(text, stop); i >= 0 && i < first {
+				first = i
+			}
+		}
+	}
+	return first
+}
+
 type stopSuffixGuard struct {
 	emit    StreamSink
 	stops   []string
@@ -25,9 +37,9 @@ func (g *stopSuffixGuard) feed(piece string) error {
 	}
 	buf := g.held + piece
 	g.held = ""
-	if trimmed, hit := checkStop(buf, g.stops); hit {
+	if cut := firstStopIndex(buf, g.stops); cut < len(buf) {
 		g.stopped = true
-		return g.emitText(trimmed)
+		return g.emitText(buf[:cut])
 	}
 	keep := 0
 	for _, stop := range g.stops {

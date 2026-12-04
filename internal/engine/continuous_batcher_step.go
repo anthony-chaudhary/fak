@@ -355,7 +355,7 @@ func (cb *ContinuousBatcher) runDecodeArmLocked(snap *stepSnapshot) (*BatchStepR
 		default:
 		}
 
-		if !slotDecodableLocked(slot) {
+		if cb.cfg.Model.Cfg.IsEOS(tok) || !slotDecodableLocked(slot) {
 			slot.State = SlotStateFinished
 			slot.CompletedAt = time.Now()
 			close(slot.doneCh)

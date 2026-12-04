@@ -186,6 +186,7 @@ func (p *inkling2RunPlanner) Complete(ctx context.Context, messages []Message, t
 	maxTokens = clampedMax
 	temp, topP, _ := inkling2ResolveSampleParams(sp)
 	topK := inkling2Param(sp.TopK, 0)
+	minP := inkling2Param(sp.MinP, 0)
 	freq, pres := inkling2Param(sp.FrequencyPenalty, 0), inkling2Param(sp.PresencePenalty, 0)
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -251,7 +252,7 @@ func (p *inkling2RunPlanner) Complete(ctx context.Context, messages []Message, t
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		id := sampleLogitsWithPenaltyWS(logits, temp, topP, topK, bias, freq, pres, counts, rng, &ws)
+		id := sampleLogitsWithPenaltyCoreWS(logits, temp, topP, topK, minP, bias, freq, pres, counts, rng, 0, false, &ws)
 		if ws.nonFinite {
 			return nil, ErrNonFiniteLogits
 		}

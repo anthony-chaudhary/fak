@@ -254,6 +254,14 @@ func (f *File) Config() (model.Config, error) {
 	if ropeDim > 0 && ropeDim < headDim {
 		cfg.PartialRotaryFactor = float64(ropeDim) / float64(headDim)
 	}
+	if scaling, _ := f.String(p + "rope.scaling.type"); scaling == "linear" {
+		factor, ok := f.Float64(p + "rope.scaling.factor")
+		if !ok || factor <= 0 || math.IsNaN(factor) || math.IsInf(factor, 0) {
+			return model.Config{}, fmt.Errorf("gguf: %srope.scaling.factor must be finite and positive for linear scaling", p)
+		}
+		cfg.RopeScaling = scaling
+		cfg.RopeFactor = factor
+	}
 	if canonArch := canonicalGGUFArch(arch); canonArch == "qwen35" || canonArch == "qwen35moe" || archIsQwen4Exp(canonArch) {
 		// llama.cpp's Qwen converter appends the MTP decoder block after the target stack,
 		// includes it in block_count, and records the split in nextn_predict_layers. fak's

@@ -50,6 +50,8 @@ type Tokenizer struct {
 	// back to a space. false (default) keeps the GPT-2 ByteLevel path.
 	metaspace    bool
 	ignoreMerges bool // prefer complete encoded vocabulary pieces before BPE
+	byteIDsOnce  sync.Once
+	byteIDs      *[256]int
 	identityOnce sync.Once
 	identity     string
 }
@@ -86,6 +88,26 @@ func byteFallback(piece string) (byte, bool) {
 		return 0, false
 	}
 	return byte(hi*16 + lo), true
+}
+
+func (t *Tokenizer) metaspaceByteID(b byte) (int, bool) {
+	t.byteIDsOnce.Do(func() {
+		t.byteIDs = new([256]int)
+		added := make(map[int]bool, len(t.addedByContent))
+		for _, tok := range t.addedByContent {
+			added[tok.id] = true
+		}
+		for id, piece := range t.idToToken {
+			if _, special := t.special[id]; special || added[id] {
+				continue
+			}
+			if value, ok := byteFallback(piece); ok && t.byteIDs[value] == 0 {
+				t.byteIDs[value] = id + 1
+			}
+		}
+	})
+	id := t.byteIDs[b] - 1
+	return id, id >= 0
 }
 
 type tokenizerJSON struct {
@@ -395,10 +417,6 @@ func (t *Tokenizer) encode(text string, memo *encodeRunMemo) ([]int, error) {
 	if t.mergeRank == nil {
 		return nil, ErrEncodeUnsupported
 	}
-	split := t.split
-	if split == nil {
-		split = preTokenizeByteLevel
-	}
 	var ids []int
 	for len(text) > 0 {
 		if sp, ok := t.matchAdded(text); ok {
@@ -419,36 +437,10 @@ func (t *Tokenizer) encode(text string, memo *encodeRunMemo) ([]int, error) {
 			continue
 		}
 		chunkStart := len(ids)
-		// Metaspace (Gemma 4) BPEs the whole chunk on the ▁-marked literal text; the
-		// GPT-2 ByteLevel path splits into regex pieces and remaps bytes to its alphabet.
-		pieces := []string{chunk}
-		if !t.metaspace {
-			pieces = split(chunk)
-		}
-		for _, piece := range pieces {
-			var encoded string
-			if t.metaspace {
-				encoded = metaspaceEncode(piece)
-			} else {
-				encoded = byteLevelEncode(piece)
-			}
-			if t.ignoreMerges {
-				if id, ok := t.tokenToID[encoded]; ok {
-					ids = append(ids, id)
-					continue
-				}
-			}
-			syms, err := t.bpe(encoded)
-			if err != nil {
-				return nil, err
-			}
-			for _, sym := range syms {
-				id, ok := t.tokenToID[sym]
-				if !ok {
-					return nil, fmt.Errorf("tokenizer: token %q not in vocab", sym)
-				}
-				ids = append(ids, id)
-			}
+		var err error
+		ids, err = t.appendOrdinary(ids, chunk, nil)
+		if err != nil {
+			return nil, err
 		}
 		memo.remember(chunk, ids[chunkStart:])
 	}
@@ -564,7 +556,17 @@ func (t *Tokenizer) appendOrdinary(ids []int, chunk string, added map[int]bool) 
 		for _, sym := range syms {
 			id, ok := t.tokenToID[sym]
 			if !ok {
-				return nil, fmt.Errorf("tokenizer: token %q not in vocab", sym)
+				if !t.metaspace {
+					return nil, fmt.Errorf("tokenizer: token %q not in vocab", sym)
+				}
+				for i := 0; i < len(sym); i++ {
+					bid, found := t.metaspaceByteID(sym[i])
+					if !found || added[bid] {
+						return nil, fmt.Errorf("tokenizer: no byte fallback for %q", sym)
+					}
+					ids = append(ids, bid)
+				}
+				continue
 			}
 			if !added[id] {
 				ids = append(ids, id)

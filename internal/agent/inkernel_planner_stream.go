@@ -104,6 +104,7 @@ func (p *InKernelPlanner) CompleteStream(ctx context.Context, sink StreamSink, m
 	defer cancel()
 	var sinkErr error
 	if nativeStructuredRequested(sp) {
+		guard := newStopSuffixGuard(sink, sp.Stop)
 		pending := ""
 		comp, err := p.Complete(streamCtx, messages, tools, append(opts, WithDecodeTokenObserver(func(tokenPiece, rawText string) {
 			if sinkErr != nil || tokenPiece == "" {
@@ -113,12 +114,14 @@ func (p *InKernelPlanner) CompleteStream(ctx context.Context, sink StreamSink, m
 			if piece, pending = nativeStructuredRunePrefix(pending + tokenPiece); piece == "" {
 				return
 			}
-			if sinkErr = sink(piece); sinkErr != nil {
+			if sinkErr = guard.feed(piece); sinkErr != nil {
 				cancel()
 			}
 		}))...)
-		if sinkErr == nil && err == nil && pending != "" {
-			sinkErr = sink(pending)
+		if sinkErr == nil && err == nil {
+			if sinkErr = guard.feed(pending); sinkErr == nil {
+				sinkErr = guard.flush()
+			}
 		}
 		if sinkErr != nil {
 			return comp, sinkErr
@@ -325,36 +328,18 @@ func partialOpenerSuffix(s string) int {
 	return best
 }
 
-// incrementalStopScanner is the decode loop's per-turn delta accrual state for the
-// string-suffix Stop probe. Instead of materializing the whole accumulated text every
-// token (the old per-token sb.String() was O(N) per token => O(N^2) per completion;
-// issue #922 witnessed ~19x ns/token growth from 1024 to 8192 tokens), it accrues the
-// exact bytes appended to the accumulator into a bounded tail window of the longest
-// stop length and fingerprints only that window per token — O(maxStop) per token,
-// O(N) total string work per completion. Fires identically to checkStop: non-empty
-// stops only, suffix match, longest match wins, and only once len(stop) bytes have
-// actually been appended (no false fire on a short window). maxStop <= 0 (no stop
-// strings at all) degenerates to a no-op so the default no-stop decode path pays zero
-// probe cost; the caller-level checkStop (hoisted empty-set early-out) stays the
-// authoritative trim, re-derived once per completion on the rare fire path.
+// incrementalStopScanner retains enough bytes to find a stop split across tokens.
 type incrementalStopScanner struct {
-	// tail is the last min(total, maxStop) bytes of the accumulator — the window the
-	// per-token probe fingerprints (len(tail) <= maxStop, the invariant tests pin).
-	tail []byte
-	// hist holds up to maxStop bytes immediately PRECEDING tail. It exists for the fire
-	// path: a trim removes bytes from the END of the accumulator, so the window must
-	// move BACK by len(matched) to remain the true suffix. Trimming "\n\n" from "\n\n\n"
-	// leaves "\n" whose window is one byte OLDER than the pre-trim window; without hist
-	// that byte is unrecoverable and the next "\n" would miss the "\n\n" fire. hist is
-	// never part of the visible window, so the bounded-tail invariant still holds.
+	tail  []byte
 	hist  []byte
 	stops []string
 	total int
+	trim  int
 }
 
 // newIncrementalStopScanner builds a scanner over the non-empty stop strings.
 // maxStop is the length of the longest non-empty stop string (the caller derives it
-// from the same request); it bounds the retained tail window and the per-token scan.
+// from the same request); it bounds the retained tail window and the scan of the suffix and new piece.
 func newIncrementalStopScanner(maxStop int, stop []string) *incrementalStopScanner {
 	s := &incrementalStopScanner{}
 	if maxStop <= 0 {
@@ -404,59 +389,22 @@ func (s *incrementalStopScanner) pushTail(b []byte) {
 	s.tail = append(s.tail[:0], buf[n-need:]...)
 }
 
-// appendPiece accrues the exact bytes appended to the decode accumulator this token
-// into the bounded tail window and re-fingerprints it (bytes.HasSuffix over at most
-// maxStop bytes). Callers pass everything that was written to the accumulator — the
-// token piece plus any budget-forced reasoning close — so the window sees precisely
-// what checkStop would see over the whole buffer. The retained tail never exceeds
-// maxStop, yet every fire the whole-buffer probe would report is still reported:
-// a stop match lives entirely inside the last maxStop bytes once enough of them exist.
-//
-// On a fire the scanner trims the LONGEST matching stop from its own logical tail,
-// mirroring checkStop's maximal trim of the accumulator. The caller never calls reset()
-// on the ordinary fire path, so a scanner that kept the matched bytes would fire again
-// on the next piece although checkStop (over the now-trimmed accumulator) would not.
-// Refilling the window from hist keeps it an exact suffix of the caller's trimmed
-// accumulator, so every future fire agrees and no retained byte is lost.
 func (s *incrementalStopScanner) appendPiece(piece string) bool {
+	s.trim = 0
 	if len(s.stops) == 0 {
 		return false
 	}
-	s.total += len(piece)
-	s.pushTail([]byte(piece))
-	best := ""
-	for _, str := range s.stops {
-		if len(str) <= len(s.tail) && len(str) > len(best) && bytes.HasSuffix(s.tail, []byte(str)) {
-			best = str
-		}
-	}
-	if best == "" {
-		return false
-	}
-	// Trim the matched stop from the tail, then refill from hist so the window is again
-	// the last maxStop bytes of the trimmed accumulator.
-	drop := len(best)
-	if drop >= len(s.tail) {
-		drop -= len(s.tail)
-		s.tail = s.tail[:0]
-		if drop >= len(s.hist) {
-			s.hist = s.hist[:0]
-		} else {
-			s.hist = s.hist[:len(s.hist)-drop]
-		}
+	window := string(s.tail) + piece
+	cut := firstStopIndex(window, s.stops)
+	s.trim = len(window) - cut
+	s.total += len(piece) - s.trim
+	if cut < len(s.tail) {
+		s.tail = s.tail[:cut]
+		s.pushTail(nil)
 	} else {
-		s.tail = s.tail[:len(s.tail)-drop]
+		s.pushTail([]byte(piece[:len(piece)-s.trim]))
 	}
-	need := cap(s.tail) - len(s.tail)
-	if need > len(s.hist) {
-		need = len(s.hist)
-	}
-	if need > 0 {
-		refill := s.hist[len(s.hist)-need:]
-		s.tail = append(s.tail, refill...)
-		s.hist = s.hist[:len(s.hist)-need]
-	}
-	return true
+	return s.trim > 0
 }
 
 // reset re-initializes the scanner for a start-over retry turn, mirroring the
@@ -465,6 +413,7 @@ func (s *incrementalStopScanner) reset() {
 	s.tail = s.tail[:0]
 	s.hist = s.hist[:0]
 	s.total = 0
+	s.trim = 0
 }
 
 // reasoningParserEnv is the operator selector for the in-kernel reasoning parser:

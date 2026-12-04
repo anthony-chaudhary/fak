@@ -81,8 +81,8 @@ func (s *NativeScheduler) promoteWaitingLocked(maxRun int) (queueWaits []time.Du
 			budget -= cost
 		}
 		s.lanes = append(s.lanes, ln)
-		if s.kvLoadBookkeeper != nil && ln.kvLoadReqID != "" {
-			_ = s.kvLoadBookkeeper.PromoteLoad(ln.kvLoadReqID)
+		if ln.kvLoadOwner != nil {
+			_ = ln.kvLoadOwner.PromoteLoad(ln.kvLoadReqID)
 		}
 		if pad > 0 {
 			ln.specAdmissionPad = pad
@@ -1162,6 +1162,7 @@ type schedLane struct {
 	kvReuseHits        int
 	kvPinned           bool
 	kvPinUntil         time.Time
+	kvLoadOwner        *KVLoadBookkeeper
 	kvLoadReqID        string
 	transferExecSlot   bool
 	transferSlot       bool

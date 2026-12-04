@@ -269,14 +269,15 @@ func (bs *BatchSession) stepBatchF32(ids []int) [][]float32 {
 	// per-user. (Captured before any append; pos is recorded at the end, matching tokenHidden.)
 	posB := growInts(db.pos, B)
 	db.pos = posB
-	cosB := grow2D(db.cos, B, hd/2)
-	db.cos = cosB
-	sinB := grow2D(db.sin, B, hd/2)
-	db.sin = sinB
 	inv := cachedInvFreq(cfg, 0)
+	ropeScale := cfg.ropeAttentionFactor()
+	cosB := grow2D(db.cos, B, len(inv))
+	db.cos = cosB
+	sinB := grow2D(db.sin, B, len(inv))
+	db.sin = sinB
 	for b := 0; b < B; b++ {
 		posB[b] = bs.Seqs[b].Cache.Len()
-		ropeRowInto(cosB[b], sinB[b], inv, posB[b])
+		ropeRowIntoScaled(cosB[b], sinB[b], inv, posB[b], ropeScale)
 	}
 
 	// embedding lookup: X is [B, H], one working hidden row per user.
@@ -377,8 +378,7 @@ func ropeAppendBatchKV(l, B, nH, nKV, hd, w int, Q, K, V []float32, caches []*KV
 		c := caches[b]
 		c.Kraw[l] = append(c.Kraw[l], kb...) // pre-RoPE, for lossless eviction
 		ropeRowQKInto(qb, kb, cosB[b], sinB[b], hd, nH, nKV)
-		c.K[l] = append(c.K[l], kb...)
-		c.V[l] = append(c.V[l], vb...)
+		c.appendKV(l, kb, vb)
 	}
 }
 
@@ -413,11 +413,11 @@ func (bs *BatchSession) stepBatchQ(ids []int) [][]float32 {
 
 	posB := growInts(db.pos, B)
 	db.pos = posB
-	cosB := grow2D(db.cos, B, hd/2)
-	db.cos = cosB
-	sinB := grow2D(db.sin, B, hd/2)
-	db.sin = sinB
 	inv := cachedInvFreq(cfg, 0)
+	cosB := grow2D(db.cos, B, len(inv))
+	db.cos = cosB
+	sinB := grow2D(db.sin, B, len(inv))
+	db.sin = sinB
 	for b := 0; b < B; b++ {
 		posB[b] = bs.Seqs[b].Cache.Len()
 		ropeRowInto(cosB[b], sinB[b], inv, posB[b])

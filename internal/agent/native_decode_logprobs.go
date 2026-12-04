@@ -64,18 +64,24 @@ func nativeTopLogprobs(logits []float32, token, k int) (NativeTokenLogprob, []Na
 	maxLogit := math.Inf(-1)
 	for _, raw := range logits {
 		v := float64(raw)
-		if math.IsNaN(v) || math.IsInf(v, 0) {
+		if math.IsNaN(v) || math.IsInf(v, 1) {
 			return NativeTokenLogprob{}, nil, fmt.Errorf("non-finite model logit")
 		}
 		if v > maxLogit {
 			maxLogit = v
 		}
 	}
+	if math.IsInf(maxLogit, -1) {
+		return NativeTokenLogprob{}, nil, fmt.Errorf("no selectable model logit")
+	}
 	// top holds candidate ids ordered by (logit desc, id asc); insertion keeps
 	// the scan O(V*k) with k <= 20 and no full-vocab sort or allocation.
 	top := make([]int, 0, k)
 	var expSum float64
 	for id, raw := range logits {
+		if math.IsInf(float64(raw), -1) {
+			continue
+		}
 		expSum += math.Exp(float64(raw) - maxLogit)
 		if k == 0 {
 			continue
@@ -93,9 +99,9 @@ func nativeTopLogprobs(logits []float32, token, k int) (NativeTokenLogprob, []Na
 		copy(top[pos+1:], top[pos:len(top)-1])
 		top[pos] = id
 	}
-	logZ := maxLogit + math.Log(expSum)
+	logSum := math.Log(expSum)
 	lp := func(id int) (float64, error) {
-		v := float64(logits[id]) - logZ
+		v := (float64(logits[id]) - maxLogit) - logSum
 		if math.IsNaN(v) || math.IsInf(v, 0) {
 			return 0, fmt.Errorf("non-finite token log probability")
 		}

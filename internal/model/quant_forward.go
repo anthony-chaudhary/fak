@@ -338,10 +338,11 @@ func (s *Session) tokenHiddenQ(id, pos int) (out []float32) {
 		s.qDecode = &qDecodeBuf{}
 	}
 	db := s.qDecode
-	cos := grow(db.cos, hd/2)
-	sin := grow(db.sin, hd/2)
+	inv := cachedInvFreq(cfg, 0)
+	cos := grow(db.cos, len(inv))
+	sin := grow(db.sin, len(inv))
 	db.cos, db.sin = cos, sin
-	ropeRowInto(cos, sin, cachedInvFreq(cfg, 0), pos)
+	ropeRowInto(cos, sin, inv, pos)
 
 	var x []float32
 	if m.Q2KEmbedding != nil {

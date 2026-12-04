@@ -790,19 +790,6 @@ func (p *InKernelPlanner) completeResolvedNative(ctx context.Context, messages [
 			thinking.spanByToken = structured.reasoningArmed()
 			ctx = context.WithValue(ctx, nativeThinkingConstraintContextKey{}, thinking)
 		}
-		// emit runs per generated token: decode the piece, accumulate the text, and apply the
-		// per-request string-suffix Stop (orthogonal to the token-ID stops). Returning true
-		// ends the turn with the token counted and its text trimmed (the stop string is not
-		// echoed back, matching the HTTP wires). Factoring decode into this closure keeps the
-		// unbudgeted reuse/decode core (generateReused) tokenizer-free, so the candidate-#13
-		// reuse and #14 eviction are witnessable on a synthetic model with no tokenizer fixture.
-		//
-		// Delta accrual: tokens append into the accumulator once; the stop probe scans only a
-		// bounded tail window (the longest stop length) per token instead of re-materializing
-		// the whole buffer per token ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â O(N) total string work per completion instead of
-		// O(N^2) (issue #922). The fire path's whole-buffer checkStop stays the authoritative
-		// longest-match trim and runs once per completion; with no stop strings the scanner
-		// is a no-op and checkStop's hoisted empty-set early-out ends the probe at O(1).
 		var sb strings.Builder
 		maxStop := 0
 		for _, s := range sp.Stop {
@@ -827,21 +814,18 @@ func (p *InKernelPlanner) completeResolvedNative(ctx context.Context, messages [
 				if sp.DecodeTokenObserver != nil && visible {
 					sp.DecodeTokenObserver(piece, "")
 				}
-				if !sp.NativeInferenceReceipt && structured == nil && cycle.push(next) {
-					return true
-				}
 				if !visible {
 					// Stop strings apply to the response, never to hidden reasoning.
 					return false
 				}
-				contentStart := max(structuredContentStart, 0)
 				if scanner.appendPiece(piece) {
-					if trimmed, hit := checkStop(sb.String()[contentStart:], sp.Stop); hit {
-						kept := sb.String()[:contentStart] + trimmed
-						sb.Reset()
-						sb.WriteString(kept)
-						return true
-					}
+					kept := sb.String()[:sb.Len()-scanner.trim]
+					sb.Reset()
+					sb.WriteString(kept)
+					return true
+				}
+				if !sp.NativeInferenceReceipt && structured == nil && cycle.push(next) {
+					return true
 				}
 			} else if !sp.NativeInferenceReceipt && structured == nil && cycle.push(next) {
 				return true

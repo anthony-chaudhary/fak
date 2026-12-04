@@ -1,9 +1,6 @@
 package agent
 
-import (
-	"errors"
-	"strings"
-)
+import "errors"
 
 // dflash2StopPreview is private, owned, and side-effect-free. Its scanner can
 // replace the live scanner only after the corresponding token prefix commits.
@@ -53,19 +50,8 @@ func previewDFlash2Stop(tokens []int, stops map[int]bool, scanner *incrementalSt
 		}
 		out.tokens = append(out.tokens, token)
 		out.pieces = append(out.pieces, piece)
-		// Record the exact longest suffix before appendPiece trims its own
-		// bounded history. This never materializes the whole transcript.
-		tail := string(out.scanner.tail) + piece
-		for _, stop := range out.scanner.stops {
-			if stop != "" && len(stop) > out.trim && strings.HasSuffix(tail, stop) {
-				out.trim = len(stop)
-			}
-		}
-		hit := out.scanner.appendPiece(piece)
-		if hit != (out.trim != 0) {
-			return dflash2StopPreview{}, errors.New("dflash2: inconsistent stop preview")
-		}
-		if hit {
+		if out.scanner.appendPiece(piece) {
+			out.trim = out.scanner.trim
 			out.stopped = true
 			break
 		}

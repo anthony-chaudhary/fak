@@ -17,10 +17,6 @@ import (
 // model so it measures exactly the emit-closure per-token string work; it is a
 // moment-in-time receipt input, not a hardware capability claim.
 
-// benchEmitScaling replicates the production emit-closure body (strings.Builder
-// accumulation + scanner.appendPiece gating + on-fire checkStop trim + reset) with a
-// constant-cost fake piece and no tokenizer/model, so the per-token string work —
-// the mechanism under repair — is isolated.
 func benchEmitScaling(b *testing.B, n int, stop []string) {
 	piece := "abcd"
 	maxStop := 0
@@ -39,11 +35,10 @@ func benchEmitScaling(b *testing.B, n int, stop []string) {
 		for t := 0; t < n; t++ {
 			sb.WriteString(piece)
 			if scanner.appendPiece(piece) {
-				if trimmed, hit := checkStop(sb.String(), stop); hit {
-					sb.Reset()
-					sb.WriteString(trimmed)
-					sink += len(trimmed)
-				}
+				trimmed := sb.String()[:sb.Len()-scanner.trim]
+				sb.Reset()
+				sb.WriteString(trimmed)
+				sink += len(trimmed)
 			}
 		}
 		sink += sb.Len()
@@ -62,12 +57,18 @@ func BenchmarkInKernelEmitScaling(b *testing.B) {
 	b.Run("stop_8192", func(b *testing.B) { benchEmitScaling(b, 8192, []string{"\n\nUser:", "STOPTOKEN"}) })
 }
 
-// TestIncrementalStopScannerParityWithCheckStop is the core equality witness: the
-// incremental scanner must fire EXACTLY when the old whole-buffer probe
-// (checkStop over the full accumulator, production's pre-repair semantics) fires,
-// for arbitrary piece splits, overlapping/long/duplicate/empty stop sets, and
-// windows overflowing pieces.
-func TestIncrementalStopScannerParityWithCheckStop(t *testing.T) {
+func checkFirstStopForTest(text string, stops []string) (string, bool) {
+	for n := range len(text) {
+		for _, stop := range stops {
+			if stop != "" && strings.HasPrefix(text[n:], stop) {
+				return text[:n], true
+			}
+		}
+	}
+	return text, false
+}
+
+func TestIncrementalStopScannerParityWithFirstStop(t *testing.T) {
 	stopSets := [][]string{
 		nil,
 		{"b"},
@@ -92,8 +93,8 @@ func TestIncrementalStopScannerParityWithCheckStop(t *testing.T) {
 			// Impl: the production closure shape (accumulator + scanner gating).
 			var implAcc strings.Builder
 			scanner := newIncrementalStopScanner(maxStop, stops)
-			// Oracle: the pre-repair production semantics — probe the whole
-			// accumulated buffer every piece via checkStop and trim on hit.
+			// Oracle: the whole-buffer reference — probe the whole
+			// accumulated buffer every piece via checkFirstStopForTest and trim on hit.
 			var oracleAcc strings.Builder
 			pieces := 1 + rng.Intn(64)
 			for p := 0; p < pieces; p++ {
@@ -110,15 +111,18 @@ func TestIncrementalStopScannerParityWithCheckStop(t *testing.T) {
 				}
 				implAcc.WriteString(piece)
 				if scanner.appendPiece(piece) {
-					trimmed, hit := checkStop(implAcc.String(), stops)
+					trimmed, hit := checkFirstStopForTest(implAcc.String(), stops)
+					if remove := implAcc.Len() - len(trimmed); remove != scanner.trim {
+						t.Fatalf("scan trim=%d, want %d", scanner.trim, remove)
+					}
 					if !hit {
-						t.Fatalf("scaner fired but checkStop did not (stops=%q piece=%q acc=%q)", stops, piece, implAcc.String())
+						t.Fatalf("scaner fired but checkFirstStopForTest did not (stops=%q piece=%q acc=%q)", stops, piece, implAcc.String())
 					}
 					implAcc.Reset()
 					implAcc.WriteString(trimmed)
 				}
 				oracleAcc.WriteString(piece)
-				if trimmed, hit := checkStop(oracleAcc.String(), stops); hit {
+				if trimmed, hit := checkFirstStopForTest(oracleAcc.String(), stops); hit {
 					oracleAcc.Reset()
 					oracleAcc.WriteString(trimmed)
 				}
@@ -137,7 +141,7 @@ func TestIncrementalStopScannerParityWithCheckStop(t *testing.T) {
 
 // TestIncrementalStopScannerHitParityCount passes over every stop set one piece at a
 // time with BOTH probes evaluated per piece (the scanner's own fire and the oracle
-// whole-buffer checkStop) and requires per-piece fire equality. This is the strict
+// whole-buffer checkFirstStopForTest) and requires per-piece fire equality. This is the strict
 // per-token form of the parity the closure needs: the scanner may never fire when
 // the whole-buffer probe would not, and never miss a fire it would report.
 func TestIncrementalStopScannerHitParityCount(t *testing.T) {
@@ -175,14 +179,14 @@ func TestIncrementalStopScannerHitParityCount(t *testing.T) {
 				}
 			}
 			acc.WriteString(piece)
-			_, oracleHit := checkStop(acc.String(), stops)
+			_, oracleHit := checkFirstStopForTest(acc.String(), stops)
 			implFire := scanner.appendPiece(piece)
 			if implFire != oracleHit {
 				t.Fatalf("per-piece fire divergence at step %d (stops=%q piece=%q acc=%q): scanner=%v oracle=%v",
 					step, stops, piece, acc.String(), implFire, oracleHit)
 			}
 			if oracleHit {
-				trimmed, _ := checkStop(acc.String(), stops)
+				trimmed, _ := checkFirstStopForTest(acc.String(), stops)
 				acc.Reset()
 				acc.WriteString(trimmed)
 			}
@@ -224,7 +228,7 @@ func TestIncrementalStopScannerBoundedWindow(t *testing.T) {
 	if !fired {
 		t.Fatalf("boundary-spanning stop must fire on the completing piece")
 	}
-	if out, hit := checkStop("he"+"llo ST"+"OP", []string{"STOP"}); !hit || out != "hello " {
+	if out, hit := checkFirstStopForTest("he"+"llo ST"+"OP", []string{"STOP"}); !hit || out != "hello " {
 		t.Fatalf("trim after boundary-spanning stop: got %q hit=%v", out, hit)
 	}
 
@@ -271,7 +275,7 @@ func TestIncrementalStopScannerBoundedWindow(t *testing.T) {
 }
 
 // TestEmitClosureStopTrimDeltaAccrual witnesses the emit-closure composition: the
-// scanner gates the (rare) whole-buffer checkStop, the stop is trimmed and never
+// scanner gates the (rare) whole-buffer checkFirstStopForTest, the stop is trimmed and never
 // echoed, and with no stop set the closure never fires.
 func TestEmitClosureStopTrimDeltaAccrual(t *testing.T) {
 	// emu mirrors the production Complete emit closure minus the tokenizer:
@@ -295,7 +299,7 @@ func TestEmitClosureStopTrimDeltaAccrual(t *testing.T) {
 				appended += "\n\n  \n\n"
 			}
 			if scanner.appendPiece(appended) {
-				if trimmed, hit := checkStop(sb.String(), stop); hit {
+				if trimmed, hit := checkFirstStopForTest(sb.String(), stop); hit {
 					sb.Reset()
 					sb.WriteString(trimmed)
 					return true, sb.String(), i
@@ -329,10 +333,10 @@ func TestEmitClosureStopTrimDeltaAccrual(t *testing.T) {
 		t.Fatalf("User scene: fired=%v at=%d text=%q", fired, at, text)
 	}
 
-	// (d) longest match wins at the tail: ["X","Xabcd"] => full Xabcd trimmed.
-	fired, text, _ = emu(t, []string{"pre Xabc", "d"}, nil, []string{"X", "Xabcd"})
-	if !fired || text != "pre " {
-		t.Fatalf("longest-match scene: fired=%v text=%q", fired, text)
+	// (d) the first piece containing a complete stop is the terminal piece.
+	fired, text, at = emu(t, []string{"pre Xabc", "d"}, nil, []string{"X", "Xabcd"})
+	if !fired || at != 0 || text != "pre " {
+		t.Fatalf("first-complete-match scene: fired=%v text=%q", fired, text)
 	}
 
 	// (e) budget-forced reasoning close participates: a stop ending in the close
@@ -374,7 +378,7 @@ func TestEmitClosureNoStopZeroCopyShape(t *testing.T) {
 	for _, p := range pieces {
 		sb.WriteString(p)
 		if scanner.appendPiece(p) {
-			if trimmed, hit := checkStop(sb.String(), stop); hit {
+			if trimmed, hit := checkFirstStopForTest(sb.String(), stop); hit {
 				sb.Reset()
 				sb.WriteString(trimmed)
 			}

@@ -28,6 +28,12 @@ func TestContinuousBatcherCancellationWakesBeforeReclamation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if _, err := cb.Submit(&SubagentRequest{SessionID: "occupier", TargetTokens: 1}); err != nil {
+				t.Fatal(err)
+			}
+			if err := cb.YieldSlot("occupier"); err != nil {
+				t.Fatal(err)
+			}
 			loopCtx, stopLoop := context.WithCancel(context.Background())
 			// Hold the real scheduler's start, rather than guess when a goroutine
 			// parked. Admit/Cancel, the wake channel, and run/pump are production
@@ -50,7 +56,7 @@ func TestContinuousBatcherCancellationWakesBeforeReclamation(t *testing.T) {
 			defer cancel()
 			req, err := e.Admit(ctx, &abi.ToolCall{
 				Tool: "test", Args: abi.Ref{Kind: abi.RefInline,
-					Inline: []byte(`{"session_id":"queued","target_tokens":2}`)},
+					Inline: []byte(`{"session_id":"queued","target_tokens":1}`)},
 			})
 			if err != nil {
 				t.Fatal(err)

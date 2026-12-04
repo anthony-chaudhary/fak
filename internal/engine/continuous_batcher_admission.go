@@ -86,13 +86,8 @@ func (cb *ContinuousBatcher) submitWithOptions(req *SubagentRequest, reserved ma
 		if _, exists := reserved[sessionID]; exists {
 			return "", ErrSessionAlreadyExists
 		}
-		if slot, exists := cb.sessionMap[sessionID]; exists && slot.State != SlotStateFinished {
+		if cb.hasPendingSessionLocked(sessionID) {
 			return "", ErrSessionAlreadyExists
-		}
-		for _, q := range cb.waitingQueue {
-			if q.SessionID == sessionID {
-				return "", ErrSessionAlreadyExists
-			}
 		}
 	}
 
@@ -106,13 +101,13 @@ func (cb *ContinuousBatcher) submitWithOptions(req *SubagentRequest, reserved ma
 	}
 
 	reqBytes := cb.RequiredKVCacheBytes(req)
+	if cb.cfg.MaxKVCacheBytes > 0 && reqBytes > cb.cfg.MaxKVCacheBytes {
+		return "", ErrBatcherKVOverBudget
+	}
 	kvFitsImmediate := cb.cfg.MaxKVCacheBytes <= 0 || cb.currentKVCacheBytesLocked()+reqBytes <= cb.cfg.MaxKVCacheBytes
 	canAdmit := emptyIdx != -1 && len(cb.waitingQueue) == 0 && kvFitsImmediate
 
 	if !canAdmit && maxWaiting >= 0 {
-		if cb.cfg.MaxKVCacheBytes > 0 && reqBytes > cb.cfg.MaxKVCacheBytes {
-			return "", ErrBatcherKVOverBudget
-		}
 		if maxWaiting == 0 {
 			if !kvFitsImmediate {
 				return "", ErrBatcherKVOverBudget
@@ -134,17 +129,7 @@ func (cb *ContinuousBatcher) submitWithOptions(req *SubagentRequest, reserved ma
 			if _, exists := reserved[sessionID]; exists {
 				continue
 			}
-			if slot, exists := cb.sessionMap[sessionID]; exists && slot.State != SlotStateFinished {
-				continue
-			}
-			dupQueue := false
-			for _, q := range cb.waitingQueue {
-				if q.SessionID == sessionID {
-					dupQueue = true
-					break
-				}
-			}
-			if !dupQueue {
+			if !cb.hasPendingSessionLocked(sessionID) {
 				break
 			}
 		}
@@ -172,6 +157,24 @@ func (cb *ContinuousBatcher) submitWithOptions(req *SubagentRequest, reserved ma
 	}
 
 	return sessionID, nil
+}
+
+func (cb *ContinuousBatcher) hasPendingSession(sessionID string) bool {
+	cb.mu.Lock()
+	defer cb.mu.Unlock()
+	return cb.hasPendingSessionLocked(sessionID)
+}
+
+func (cb *ContinuousBatcher) hasPendingSessionLocked(sessionID string) bool {
+	if slot := cb.sessionMap[sessionID]; slot != nil && slot.State != SlotStateFinished {
+		return true
+	}
+	for _, req := range cb.waitingQueue {
+		if req.SessionID == sessionID {
+			return true
+		}
+	}
+	return false
 }
 
 func (cb *ContinuousBatcher) initSlot(index int, req *SubagentRequest) *Slot {
@@ -236,8 +239,7 @@ func (cb *ContinuousBatcher) initSlot(index int, req *SubagentRequest) *Slot {
 	// other's prompt forward instead of interleaving. Gating on the remainder keeps short
 	// prompts on the single-step eager admit, where deferring would only add a step.
 	remainder := len(req.PromptTokens) - reused
-	willChunk := cb.cfg.PrefillBudget > 0 && remainder > cb.cfg.PrefillBudget
-	if willChunk || (cb.cfg.PrefillBudget > 0 && req.ChunkedPrefill) {
+	if cb.cfg.PrefillBudget > 0 && remainder > 0 && (remainder > cb.cfg.PrefillBudget || req.ChunkedPrefill) {
 		// Budgeted chunked prefill: defer activation. The slot consumes its prompt
 		// copy in budget-sized chunks across PREFILL steps, then transitions to
 		// SlotStateActiveDecode. Upstream mini-sglang prefill.py:65-151 treats an

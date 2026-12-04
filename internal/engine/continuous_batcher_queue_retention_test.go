@@ -14,7 +14,7 @@ func TestContinuousBatcherQueueRetirementClearsBackingSlots(t *testing.T) {
 			cfg := DefaultContinuousBatcherConfig()
 			cfg.MaxSlots = 1
 			cfg.KVBytesPerToken = 1
-			cfg.MaxKVCacheBytes = 1
+			cfg.MaxKVCacheBytes = 2
 			if promote {
 				cfg.MaxKVCacheBytes = 0
 			}
@@ -23,6 +23,11 @@ func TestContinuousBatcherQueueRetirementClearsBackingSlots(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = cb.Close() })
+			if !promote {
+				if _, err := cb.Submit(&SubagentRequest{SessionID: "active", TargetTokens: 1}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			requests := []*SubagentRequest{
 				{SessionID: "first", PromptTokens: []int{1}, TargetTokens: 1},
 				{SessionID: "second", PromptTokens: []int{2}, TargetTokens: 1},

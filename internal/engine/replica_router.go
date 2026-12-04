@@ -363,7 +363,7 @@ func (r *MultiReplicaRouter) Admit(req *SubagentRequest) (*ReplicaRouteReceipt, 
 	sessionID := req.SessionID
 	if sessionID != "" {
 		if idx, exists := r.sessionToReplica[sessionID]; exists && idx >= 0 && idx < len(r.replicas) {
-			if slot, ok := r.replicas[idx].batcher.GetSlot(sessionID); ok && slot.State != SlotStateFinished {
+			if r.replicas[idx].batcher.hasPendingSession(sessionID) {
 				return nil, ErrSessionAlreadyExists
 			}
 		}
@@ -785,11 +785,8 @@ func (r *MultiReplicaRouter) Cancel(sessionID string) error {
 	return r.replicas[idx].batcher.Cancel(sessionID)
 }
 
-func (r *MultiReplicaRouter) acknowledgeCompleted(sessionID string, seq uint64) {
-	r.mu.Lock()
-	idx, ok := r.sessionToReplica[sessionID]
-	r.mu.Unlock()
-	if !ok || idx < 0 || idx >= len(r.replicas) {
+func (r *MultiReplicaRouter) acknowledgeCompleted(idx int, sessionID string, seq uint64) {
+	if idx < 0 || idx >= len(r.replicas) {
 		return
 	}
 	cb := r.replicas[idx].batcher
@@ -993,6 +990,7 @@ type SingleNodeServingEngine struct {
 	stepInterval time.Duration
 	maxSteps     int
 
+	admitMu  sync.Mutex
 	mu       sync.Mutex
 	requests map[string]*singleNodeEngineRequest
 
@@ -1089,6 +1087,14 @@ func (e *SingleNodeServingEngine) Admit(ctx context.Context, c *abi.ToolCall) (a
 		KVBytesPerToken: args.KVBytesPerToken,
 		Metadata:        meta,
 	}
+	e.admitMu.Lock()
+	defer e.admitMu.Unlock()
+	e.mu.Lock()
+	_, reserved := e.requests[req.SessionID]
+	e.mu.Unlock()
+	if reserved {
+		return nil, ErrSessionAlreadyExists
+	}
 	receipt, err := e.router.Admit(req)
 	if err != nil {
 		return nil, err
@@ -1115,8 +1121,8 @@ func (e *SingleNodeServingEngine) Admit(ctx context.Context, c *abi.ToolCall) (a
 	if e.ctx.Err() != nil {
 		e.mu.Unlock()
 		_ = e.router.Cancel(receipt.SessionID)
-		br.stopCancelWake()
-		rcancel()
+		e.router.acknowledgeCompleted(receipt.ReplicaIndex, br.sessionID, br.submissionSeq)
+		br.finish(nil, ErrReplicaRouterClosed)
 		return nil, ErrReplicaRouterClosed
 	}
 	e.requests[receipt.SessionID] = sr
@@ -1242,7 +1248,7 @@ func (e *SingleNodeServingEngine) finishRequest(sr *singleNodeEngineRequest, res
 
 func (e *SingleNodeServingEngine) cancelRequest(sr *singleNodeEngineRequest) {
 	_ = e.router.Cancel(sr.sessionID)
-	sr.finish(nil, context.Canceled)
+	sr.finish(nil, sr.ctx.Err())
 	e.removeRequest(sr)
 }
 
@@ -1270,7 +1276,7 @@ func (e *SingleNodeServingEngine) removeRequest(sr *singleNodeEngineRequest) {
 		delete(e.requests, sr.sessionID)
 	}
 	e.mu.Unlock()
-	e.router.acknowledgeCompleted(sr.sessionID, sr.submissionSeq)
+	e.router.acknowledgeCompleted(sr.route.ReplicaIndex, sr.sessionID, sr.submissionSeq)
 }
 
 func (e *SingleNodeServingEngine) outstanding() int {

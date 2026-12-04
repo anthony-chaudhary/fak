@@ -513,7 +513,7 @@ func pumpSlotTokens(
 	}
 
 	slot, ok := getSlot(r.sessionID)
-	if !ok {
+	if !ok || slot.SubmissionSeq != r.submissionSeq {
 		return
 	}
 
@@ -553,7 +553,7 @@ func (e *BatchingEngine) finishRequest(r *batcherRequest, res *abi.Result) {
 
 func (e *BatchingEngine) cancelRequest(r *batcherRequest) {
 	_ = e.cb.Cancel(r.sessionID)
-	r.finish(nil, context.Canceled)
+	r.finish(nil, r.ctx.Err())
 	e.removeRequest(r)
 }
 

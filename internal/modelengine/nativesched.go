@@ -1046,7 +1046,7 @@ func (s *NativeScheduler) ValidateBatchSequences(seqNos []int64) error {
 	return nil
 }
 
-func (s *NativeScheduler) admitPrepared(ctx context.Context, c *abi.ToolCall, hint dispatchtick.WaveHint, prep schedPrepare) (abi.EngineRequest, error) {
+func (s *NativeScheduler) admitPrepared(ctx context.Context, c *abi.ToolCall, hint dispatchtick.WaveHint, prep schedPrepare) (request abi.EngineRequest, admissionErr error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -1115,11 +1115,16 @@ func (s *NativeScheduler) admitPrepared(ctx context.Context, c *abi.ToolCall, hi
 		transferSlot:     transferSlot,
 	}
 
+	defer func() {
+		if admissionErr != nil {
+			s.releaseLaneBookkeeping(ln)
+			cancel()
+		}
+	}()
+
 	s.mu.Lock()
 	if err := s.queueBoundsRejectLocked(len(prompt)); err != nil {
 		s.mu.Unlock()
-		s.releaseLaneBookkeeping(ln)
-		cancel()
 		return nil, err
 	}
 	if s.qwenPrefillTokens >= nativeQwenPrefillMinChunkTokens &&
@@ -1139,7 +1144,6 @@ func (s *NativeScheduler) admitPrepared(ctx context.Context, c *abi.ToolCall, hi
 		allocation := s.canMaterializeLaneLocked(ln)
 		if allocation == nativeAllocationNever {
 			s.mu.Unlock()
-			cancel()
 			return nil, ErrNativePromptExceedsKVCapacity
 		}
 		deferredAhead := len(s.preempted) > 0
@@ -1152,12 +1156,10 @@ func (s *NativeScheduler) admitPrepared(ctx context.Context, c *abi.ToolCall, hi
 		if deferMaterialization {
 			if s.closed {
 				s.mu.Unlock()
-				cancel()
 				return nil, errSchedClosed
 			}
 			if err := ctx.Err(); err != nil {
 				s.mu.Unlock()
-				cancel()
 				return nil, err
 			}
 			s.seqNo++
@@ -1242,7 +1244,6 @@ func (s *NativeScheduler) admitPrepared(ctx context.Context, c *abi.ToolCall, hi
 				})
 				s.signal()
 			}
-			cancel()
 			return nil, initializationErr
 		}
 		s.started.Do(func() {
@@ -1257,26 +1258,20 @@ func (s *NativeScheduler) admitPrepared(ctx context.Context, c *abi.ToolCall, hi
 	s.mu.Unlock()
 
 	if err := s.initializeLaneExecution(ln); err != nil {
-		s.releaseLaneBookkeeping(ln)
-		cancel()
 		return nil, err
 	}
 
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
-		s.releaseLaneBookkeeping(ln)
 		// A shutdown that began during synchronous prefill has already retired the
 		// run loop; publishing this lane would orphan its request and KV-bearing
 		// session. Reject it and release the freshly created session exactly once.
-		cancel()
 		s.closeLaneSession(ln.sess)
 		return nil, errSchedClosed
 	}
 	if err := ctx.Err(); err != nil {
 		s.mu.Unlock()
-		s.releaseLaneBookkeeping(ln)
-		cancel()
 		s.closeLaneSession(ln.sess)
 		return nil, err
 	}
@@ -1303,9 +1298,10 @@ func (s *NativeScheduler) enqueueNewWaitingLocked(ln *schedLane) {
 		ln.queueEnteredAt = s.now()
 		ln.queueWaitPending = true
 	}
-	if s.kvLoadBookkeeper != nil && ln.kvLoadReqID == "" {
+	if bookkeeper := s.kvLoadBookkeeper; bookkeeper != nil && ln.kvLoadOwner == nil {
 		reqID := fmt.Sprintf("lane-%d", ln.seqNo)
-		if err := s.kvLoadBookkeeper.StartLoad(reqID, max(1, nativePromptBlocks(len(ln.prompt), nativeKVDefaultBlockTokens))); err == nil {
+		if err := bookkeeper.StartLoad(reqID, max(1, nativePromptBlocks(len(ln.prompt), nativeKVDefaultBlockTokens))); err == nil {
+			ln.kvLoadOwner = bookkeeper
 			ln.kvLoadReqID = reqID
 		}
 	}
@@ -1871,7 +1867,13 @@ func (s *NativeScheduler) SetTransferAdmission(executionSlots, transferSlots int
 		return err
 	}
 	s.mu.Lock()
-	s.transferAdmission = ta
+	if current := s.transferAdmission; current != nil {
+		current.mu.Lock()
+		current.execCap, current.transferCap = executionSlots, transferSlots
+		current.mu.Unlock()
+	} else {
+		s.transferAdmission = ta
+	}
 	s.mu.Unlock()
 	return nil
 }
@@ -1890,20 +1892,19 @@ func (s *NativeScheduler) releaseLaneBookkeeping(ln *schedLane) {
 	if ln == nil {
 		return
 	}
-	if s.kvLoadBookkeeper != nil && ln.kvLoadReqID != "" {
-		_ = s.kvLoadBookkeeper.FinishLoad(ln.kvLoadReqID)
-		_ = s.kvLoadBookkeeper.ReleaseLoad(ln.kvLoadReqID)
+	if bookkeeper := ln.kvLoadOwner; bookkeeper != nil {
+		_ = bookkeeper.FinishLoad(ln.kvLoadReqID)
+		_ = bookkeeper.ReleaseLoad(ln.kvLoadReqID)
+		ln.kvLoadOwner = nil
 		ln.kvLoadReqID = ""
 	}
-	if s.transferAdmission != nil {
-		if ln.transferSlot {
-			s.transferAdmission.ReleaseTransfer()
-			ln.transferSlot = false
-		}
-		if ln.transferExecSlot {
-			s.transferAdmission.ReleaseExecution()
-			ln.transferExecSlot = false
-		}
+	if ln.transferSlot {
+		s.transferAdmission.ReleaseTransfer()
+		ln.transferSlot = false
+	}
+	if ln.transferExecSlot {
+		s.transferAdmission.ReleaseExecution()
+		ln.transferExecSlot = false
 	}
 }
 

@@ -475,5 +475,6 @@ func (c *KVCache) Truncate(targetLen int) {
 			c.Kraw[l] = c.Kraw[l][:targetLen*w]
 		}
 	}
+	c.lineage.evict(targetLen, len(c.pos), len(c.pos))
 	c.pos = c.pos[:targetLen]
 }
