@@ -180,6 +180,7 @@ type ink2ExpertLRU struct {
 	expertIdx      []int // expert id -> VRAM slot [0..expertLimit-1], or -1 if uncached
 	slotOwner      []int // VRAM slot -> expert id
 	missSeen       []int
+	freeSlots      []int
 
 	hits    atomic.Int64
 	misses  atomic.Int64
@@ -190,7 +191,7 @@ func newInk2ExpertLRU(numExperts, expertLimit int) *ink2ExpertLRU {
 	return newInk2ExpertLRUWithAdmit(numExperts, expertLimit, 1)
 }
 
-func newInk2ExpertLRUWithAdmit(numExperts, expertLimit, admitThreshold int) *ink2ExpertLRU {
+func newInk2ExpertLRUBase(numExperts, expertLimit, admitThreshold int) *ink2ExpertLRU {
 	if expertLimit > numExperts {
 		expertLimit = numExperts
 	}
@@ -213,10 +214,29 @@ func newInk2ExpertLRUWithAdmit(numExperts, expertLimit, admitThreshold int) *ink
 	for i := range l.expertIdx {
 		l.expertIdx[i] = -1
 	}
-	for s := 0; s < expertLimit; s++ {
+	for s := range l.slotOwner {
+		l.slotOwner[s] = -1
+	}
+	return l
+}
+
+func newInk2ExpertLRUWithAdmit(numExperts, expertLimit, admitThreshold int) *ink2ExpertLRU {
+	l := newInk2ExpertLRUBase(numExperts, expertLimit, admitThreshold)
+	for s := 0; s < l.expertLimit; s++ {
 		l.expertIdx[s] = s
 		l.slotOwner[s] = s
 		l.nodes[s] = l.order.PushFront(s)
+	}
+	return l
+}
+
+func newInk2ExpertLRULazy(numExperts, expertLimit, admitThreshold int) *ink2ExpertLRU {
+	l := newInk2ExpertLRUBase(numExperts, expertLimit, admitThreshold)
+	if l.expertLimit > 0 {
+		l.freeSlots = make([]int, l.expertLimit)
+		for s := 0; s < l.expertLimit; s++ {
+			l.freeSlots[s] = l.expertLimit - 1 - s
+		}
 	}
 	return l
 }
@@ -250,24 +270,34 @@ func (l *ink2ExpertLRU) access(ids []int32) []ink2SlotRefill {
 			continue
 		}
 		l.missSeen[eid] = 0
+		refills = append(refills, l.admit(eid))
+	}
+	return refills
+}
+
+func (l *ink2ExpertLRU) admit(eid int) ink2SlotRefill {
+	var slot int
+	victim := -1
+	if n := len(l.freeSlots); n > 0 {
+		slot = l.freeSlots[n-1]
+		l.freeSlots = l.freeSlots[:n-1]
+	} else {
 		back := l.order.Back()
-		victim := back.Value.(int)
-		slot := l.expertIdx[victim]
+		victim = back.Value.(int)
+		slot = l.expertIdx[victim]
 		l.order.Remove(back)
 		l.nodes[victim] = nil
 		l.expertIdx[victim] = -1
-
-		l.expertIdx[eid] = slot
-		l.slotOwner[slot] = eid
-		l.nodes[eid] = l.order.PushFront(eid)
-		l.refills.Add(1)
-		refills = append(refills, ink2SlotRefill{
-			expertID: eid,
-			slot:     slot,
-			evicted:  victim,
-		})
 	}
-	return refills
+	l.expertIdx[eid] = slot
+	l.slotOwner[slot] = eid
+	l.nodes[eid] = l.order.PushFront(eid)
+	l.refills.Add(1)
+	return ink2SlotRefill{
+		expertID: eid,
+		slot:     slot,
+		evicted:  victim,
+	}
 }
 
 func (l *ink2ExpertLRU) stats() (hits, misses, refills int64) {
@@ -317,7 +347,9 @@ func (p *ink2LayerLRUPool) apply(ids []int32) error {
 			if err := p.ptrDev.Ink2CopyExpertAsync(dst, src, st.expertBytes); err != nil {
 				return err
 			}
-			st.hostPtrs[r.evicted] = st.mappedPtr(r.evicted)
+			if r.evicted >= 0 {
+				st.hostPtrs[r.evicted] = st.mappedPtr(r.evicted)
+			}
 			st.hostPtrs[r.expertID] = dst
 		}
 	}
