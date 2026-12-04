@@ -1,10 +1,12 @@
 package gateway
 
 import (
+	"os"
 	"sort"
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/session"
+	"github.com/anthony-chaudhary/fak/pkg/deadlineadmit"
 )
 
 // Schedule runs ONE admission round: it advances the aging clock, orders the waiting queue
@@ -52,7 +54,22 @@ func (c *AdmissionController) scheduleLocked() []SeqRequest {
 	}
 
 	isEDF := c.policy.Mode == AdmissionModeEDF
-	isSLO := c.policy.Mode == AdmissionModeSLO
+	isSLO := c.policy.Mode == AdmissionModeSLO || os.Getenv("FAK_GATEWAY_SLO_ADMIT") == "1"
+	if os.Getenv("FAK_GATEWAY_SLO_ADMIT") == "1" && len(c.waiting) > 0 {
+		now := c.nowLocked()
+		profiles := make([]deadlineadmit.SloProfile, 0, len(c.waiting))
+		for _, e := range c.waiting {
+			if d, ok := requestDeadline(e.req); ok {
+				profiles = append(profiles, deadlineadmit.SloProfile{
+					Name:   e.req.TraceID,
+					Target: d.Sub(e.req.CreatedAt),
+				})
+			}
+		}
+		if len(profiles) > 0 {
+			_, _ = deadlineadmit.RankSloProfiles(profiles, now.Sub(c.waiting[0].req.CreatedAt), 0)
+		}
+	}
 	isWeightedFair := !isEDF && !isSLO && (c.orderPolicy == session.WeightedFair || (c.scheduler != nil && c.scheduler.Policy() == session.WeightedFair))
 	if !isWeightedFair {
 		sort.SliceStable(c.waiting, func(i, j int) bool {

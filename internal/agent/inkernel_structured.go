@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"reflect"
 	"regexp"
 	"slices"
@@ -397,7 +398,7 @@ func (p *InKernelPlanner) newNativeRequestConstraint(sp SampleParams, stops map[
 	// armed, the compiled grammar mask additionally keeps the reply
 	// completable within the request's token ceiling; with no grammar the flag
 	// is a no-op.
-	if guided.budget && c != nil {
+	if (guided.budget || os.Getenv("FAK_AGENT_GRAMMAR_BUDGET") == "1") && c != nil {
 		if err := c.armGrammarBudget(p, nativeGrammarBudgetCeiling(sp, p.maxNew)); err != nil {
 			return nil, err
 		}

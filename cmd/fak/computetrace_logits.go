@@ -307,6 +307,9 @@ func runComputeTraceLogitsCompare(stdout, stderr io.Writer, args []string) int {
 		fmt.Fprintln(stderr, computeTraceLogitsUsage)
 		return 2
 	}
+	if *klBaseline == "" {
+		*klBaseline = strings.TrimSpace(os.Getenv("FAK_LOGITORACLE_KL_BASELINE"))
+	}
 	if *klBaseline != "" {
 		gate, err := readLogitKLBaseline(*klBaseline, *klMultiple)
 		if err != nil {

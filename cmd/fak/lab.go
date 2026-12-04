@@ -268,7 +268,7 @@ func labReport(stdout, stderr io.Writer, argv []string) int {
 	}
 
 	var probedGPU *fleet.GPUStats
-	if *gpuProbe {
+	if *gpuProbe || os.Getenv("FAK_LAB_GPU_PROBE") == "1" {
 		stats, perr := fleet.ProbeGPUUtilization(context.Background())
 		if perr != nil {
 			// Fail-soft: a box that cannot probe its GPUs still self-reports its

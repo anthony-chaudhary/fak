@@ -12,6 +12,7 @@ package agent
 import (
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -267,4 +268,11 @@ func IdleUnloadRefused(backends []string, modelType string, worldSize int) error
 		}
 	}
 	return nil
+}
+
+func NewIdleEngineManagerFromEnv(now time.Time, open, shut func() error) *IdleEngineManager {
+	if os.Getenv("FAK_AGENT_IDLE_PARK") != "1" {
+		return nil
+	}
+	return NewIdleEngineManager(now, open, shut)
 }

@@ -2,6 +2,7 @@ package cachemeta
 
 import (
 	"encoding/binary"
+	"os"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
 )
@@ -173,5 +174,36 @@ func KVTransferVerdict(e Entry) LookupVerdict {
 		return Hit(e)
 	default:
 		return Miss(ReasonAbsent)
+	}
+}
+
+func NewTransferChannelFromEnv() TransferChannel {
+	switch os.Getenv("FAK_CACHEMETA_TRANSFER_CHANNEL") {
+	case "1", string(TransferModePaired):
+		return NewMemoryTransferChannel(TransferModePaired)
+	case string(TransferModeOneSided):
+		return NewMemoryTransferChannel(TransferModeOneSided)
+	default:
+		return nil
+	}
+}
+
+func ExecuteKVTransferChannel(ch TransferChannel, dir KVTransferDirection, reqs []TransferSpanRequest) ([]TransferSpanResult, error) {
+	if ch == nil {
+		return nil, ErrUnknownTransferMode
+	}
+	switch ch.Mode() {
+	case TransferModePaired:
+		if dir == KVOffload || dir == KVMigrate {
+			return ch.BatchedSend(reqs)
+		}
+		return ch.BatchedRecv(reqs)
+	case TransferModeOneSided:
+		if dir == KVOffload || dir == KVMigrate {
+			return ch.BatchedWrite(reqs)
+		}
+		return ch.BatchedRead(reqs)
+	default:
+		return nil, ErrUnknownTransferMode
 	}
 }

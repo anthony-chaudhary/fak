@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 )
@@ -117,6 +118,12 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 	if wk := GetEmbeddingEncoderWorker(); wk != nil {
 		s.handleEncoderEmbeddings(w, r, req, wk)
 		return
+	}
+	if os.Getenv("FAK_GATEWAY_ENCODER_EMBEDDING") == "1" {
+		if wk, err := newDefaultEncoderWorker(req.Model, embedDim(req.Dimensions)); err == nil {
+			s.handleEncoderEmbeddings(w, r, req, wk)
+			return
+		}
 	}
 	if s.causalEmbeddings != nil {
 		s.handleCausalEmbeddings(w, r, req)

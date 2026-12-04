@@ -73,6 +73,9 @@ func runPerf(stdout, stderr io.Writer, argv []string) int {
 			compare = true
 		}
 	})
+	if os.Getenv("FAK_PERF_TOKEN_COMPARE") == "1" {
+		compare = true
+	}
 	if compare && (strings.TrimSpace(*compareLeft) == "" || strings.TrimSpace(*compareRight) == "" || *compareLeft == *compareRight || fs.NArg() != 0) {
 		fmt.Fprintln(stderr, "fak perf: comparison requires two distinct nonempty request IDs and no positional arguments")
 		return 2

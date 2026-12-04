@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"os"
 
 	"github.com/anthony-chaudhary/fak/internal/model/ffn"
 )
@@ -561,7 +562,7 @@ func (m *Model) ForwardTP(ids []int, tp TPConfig) (*Activations, error) {
 	// serves under the shared-attention kernel contract, refuse GQA/RoPE shapes the
 	// contract does not admit here, instead of letting integer-division head banding
 	// proceed on a shape the kernel cannot serve.
-	if tp.SharedAttentionGeometry {
+	if tp.SharedAttentionGeometry || os.Getenv("FAK_MODEL_SHARED_ATTN_GEOM") == "1" {
 		if err := m.sharedAttentionGeometry(seq).Validate(); err != nil {
 			return nil, err
 		}

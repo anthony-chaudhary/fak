@@ -525,6 +525,34 @@ func foldDiagnostics(s *Summary, f *summaryFold, recs []Record) *FoldDiagnostics
 		hasAny = true
 	}
 
+	if perfledgerGateEnabled("FAK_PERFLEDGER_PERCENTILE_REPORT") {
+		var ttftVals, e2eVals []float64
+		for _, r := range recs {
+			if r.TTFTMS > 0 {
+				ttftVals = append(ttftVals, r.TTFTMS)
+			}
+			if r.E2EMS > 0 {
+				e2eVals = append(e2eVals, r.E2EMS)
+			}
+		}
+		var rows []PercentileRow
+		if row, err := ComputePercentileRow("ttft", "ms", ttftVals); err == nil {
+			rows = append(rows, row)
+		}
+		if row, err := ComputePercentileRow("e2e", "ms", e2eVals); err == nil {
+			rows = append(rows, row)
+		}
+		if len(rows) > 0 {
+			if d.StatusSummary == nil {
+				d.StatusSummary = map[string]any{}
+			}
+			d.StatusSummary["percentile_report"] = &PercentileReport{
+				Rows: rows,
+			}
+			hasAny = true
+		}
+	}
+
 	if !hasAny {
 		return nil
 	}

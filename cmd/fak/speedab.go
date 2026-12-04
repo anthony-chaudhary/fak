@@ -27,6 +27,9 @@ func runSpeedAB(stdout, stderr io.Writer, argv []string) int {
 	if fs.Parse(argv) != nil {
 		return 2
 	}
+	if *recipe == "" {
+		*recipe = strings.TrimSpace(os.Getenv("FAK_SPEEDAB_RECIPE"))
+	}
 	if *recipe != "" {
 		plan, err := compileSpeedABRecipe(*recipe, speedABRecipeContext{
 			Model:    *model,
@@ -50,7 +53,7 @@ func runSpeedAB(stdout, stderr io.Writer, argv []string) int {
 		fmt.Fprintln(stderr, "speed-ab:", err)
 		return 1
 	}
-	if *ramp {
+	if *ramp || os.Getenv("FAK_SPEEDAB_RAMP") == "1" {
 		in, err := parseAdaptiveScaleInput(b)
 		if err != nil {
 			fmt.Fprintln(stderr, "speed-ab:", err)

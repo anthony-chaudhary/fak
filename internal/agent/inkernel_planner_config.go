@@ -737,6 +737,7 @@ type inKernelPlannerExtras struct {
 	radixSessionID         string
 	sessions               map[string]uint64
 	enableFingerprintIndex bool
+	idleEngine             *IdleEngineManager
 	fingerprintChunkSize   int
 	fpIndex                *radixkv.FingerprintIndex
 }
@@ -805,7 +806,8 @@ func (p *InKernelPlanner) getOrCreateExtras() *inKernelPlannerExtras {
 		}
 	}
 	fresh := &inKernelPlannerExtras{
-		sessions: map[string]uint64{},
+		sessions:   map[string]uint64{},
+		idleEngine: NewIdleEngineManagerFromEnv(time.Now(), func() error { return nil }, func() error { return nil }),
 	}
 	actual, loaded := plannerExtras.LoadOrStore(key, fresh)
 	if !loaded {
@@ -828,16 +830,22 @@ func (p *InKernelPlanner) Close() {
 		return
 	}
 	var runner *NextTurnPrimeRunner
+	var idleMgr *IdleEngineManager
 	var sids []string
 	if ext := p.getExtras(); ext != nil {
 		ext.mu.Lock()
 		runner = ext.nextTurnPrime
 		ext.nextTurnPrime = nil
+		idleMgr = ext.idleEngine
+		ext.idleEngine = nil
 		for sid := range ext.sessions {
 			sids = append(sids, sid)
 		}
 		clear(ext.sessions)
 		ext.mu.Unlock()
+	}
+	if idleMgr != nil {
+		idleMgr.Stop()
 	}
 	if runner != nil {
 		runner.Close()

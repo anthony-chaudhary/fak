@@ -49,6 +49,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"strings"
 	"sync"
 
 	"github.com/anthony-chaudhary/fak/internal/model"
@@ -483,5 +484,46 @@ func (s *Server) handleEncoderEmbeddings(w http.ResponseWriter, r *http.Request,
 		Data:   data,
 		Model:  wk.ModelName,
 		Usage:  EmbeddingUsage{PromptTokens: admitted.tokens, TotalTokens: admitted.tokens},
+	})
+}
+
+func newDefaultEncoderWorker(modelName string, dim int) (*EmbeddingEncoderWorker, error) {
+	if strings.TrimSpace(modelName) == "" {
+		modelName = embedHashModelLabel
+	}
+	if dim <= 0 {
+		dim = embedDefaultDim
+	}
+	return NewEmbeddingEncoderWorker(EmbeddingEncoderConfig{
+		ModelName: modelName,
+		Pooling:   "mean",
+		HiddenDim: dim,
+		Formats:   []string{"float", "base64"},
+		VocabSize: 1 << 20,
+		Encode: func(_ context.Context, rows [][]int, out []float64) (EmbeddingFinish, bool) {
+			for i, row := range rows {
+				base := i * dim
+				clear(out[base : base+dim])
+				for _, tok := range row {
+					idx := tok % dim
+					if idx < 0 {
+						idx += dim
+					}
+					out[base+idx] += 1.0
+				}
+				var norm float64
+				for j := 0; j < dim; j++ {
+					v := out[base+j]
+					norm += v * v
+				}
+				if norm > 0 {
+					inv := 1.0 / math.Sqrt(norm)
+					for j := 0; j < dim; j++ {
+						out[base+j] *= inv
+					}
+				}
+			}
+			return EmbeddingFinishLength, false
+		},
 	})
 }

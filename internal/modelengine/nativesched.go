@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -1067,7 +1068,7 @@ func (s *NativeScheduler) admitPrepared(ctx context.Context, c *abi.ToolCall, hi
 	ta := s.transferAdmission
 	s.mu.Unlock()
 
-	if strings.TrimSpace(c.Meta["swa_bounded_replay"]) == "1" {
+	if strings.TrimSpace(c.Meta["swa_bounded_replay"]) == "1" || os.Getenv("FAK_MODELENGINE_SWA_REPLAY") == "1" {
 		if err := SwaBoundedReplayGate(SwaBoundedReplayConfig{
 			PromptLogprobs:   strings.TrimSpace(c.Meta["prompt_logprobs"]) == "1",
 			PrefillCudaGraph: strings.TrimSpace(c.Meta["prefill_cuda_graph"]) == "1",

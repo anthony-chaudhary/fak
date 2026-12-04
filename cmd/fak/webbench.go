@@ -388,6 +388,9 @@ func cmdWebbenchServing(argv []string) {
 			capacityEnabled = true
 		}
 	})
+	if os.Getenv("FAK_WEBBENCH_CAPACITY") == "1" {
+		capacityEnabled = true
+	}
 
 	if capacityEnabled && (*ttftP99BudgetMS < 0 || *itlP99BudgetMS < 0 || int64(*ttftP99BudgetMS) > int64((1<<63-1)/time.Millisecond) || int64(*itlP99BudgetMS) > int64((1<<63-1)/time.Millisecond)) {
 		must(webbench.ErrCapacityInvalid)

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -74,11 +75,31 @@ func resolveTenantAdmission(sf *serveFlags) (rate gateway.RateBucketPolicy, infl
 	if *sf.tenantTokenWindow <= 0 {
 		return rate, inflight, tokens, errors.New("--tenant-token-window must be a positive duration")
 	}
+	rateRPS := *sf.tenantRateRPS
+	if rateRPS == 0 {
+		if raw := strings.TrimSpace(os.Getenv("FAK_GATEWAY_RATE_RPS")); raw != "" {
+			v, err := strconv.Atoi(raw)
+			if err != nil || v < 0 {
+				return rate, inflight, tokens, errors.New("FAK_GATEWAY_RATE_RPS accepts 0 (off) or positive values")
+			}
+			rateRPS = v
+		}
+	}
+	maxInflight := *sf.tenantMaxInflight
+	if maxInflight == 0 {
+		if raw := strings.TrimSpace(os.Getenv("FAK_GATEWAY_INFLIGHT_LIMIT")); raw != "" {
+			v, err := strconv.Atoi(raw)
+			if err != nil || v < 0 {
+				return rate, inflight, tokens, errors.New("FAK_GATEWAY_INFLIGHT_LIMIT accepts 0 (off) or a positive value")
+			}
+			maxInflight = v
+		}
+	}
 	rate = gateway.RateBucketPolicy{
-		RequestsPerSecond: int64(*sf.tenantRateRPS),
+		RequestsPerSecond: int64(rateRPS),
 		RequestBurst:      int64(*sf.tenantRateBurst),
 	}
-	inflight = gateway.InflightPolicy{PerPrincipal: *sf.tenantMaxInflight}
+	inflight = gateway.InflightPolicy{PerPrincipal: maxInflight}
 	tokens = gateway.TokenRatePolicy{
 		Caps:   ratelimit.TokenCaps{MaxTotalTokens: int64(*sf.tenantTokenWindowTokens)},
 		Window: *sf.tenantTokenWindow,

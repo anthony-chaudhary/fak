@@ -74,6 +74,7 @@ func TestWiredPerfledgerDefaultOnAndGated(t *testing.T) {
 		"FAK_PERFLEDGER_EARLY_STOP",
 		"FAK_PERFLEDGER_CONFIDENCE_ELLIPSE",
 		"FAK_PERFLEDGER_STATUS_SUMMARY",
+		"FAK_PERFLEDGER_PERCENTILE_REPORT",
 	}
 	for _, g := range gates {
 		t.Setenv(g, "1")
@@ -92,7 +93,7 @@ func TestWiredPerfledgerDefaultOnAndGated(t *testing.T) {
 		d.PhaseCoverage == nil || d.Submission == nil || d.MemoryEstimate == nil ||
 		d.ModeledQueueDepth == 0 || d.SweepSeed == 0 || len(d.LogspaceGrid) == 0 ||
 		d.Converged == nil || d.EarlyStop == nil || d.ConfidenceEllipse == nil ||
-		len(d.StatusSummary) == 0 {
+		len(d.StatusSummary) == 0 || d.StatusSummary["percentile_report"] == nil {
 		t.Fatalf("missing gated diagnostic fields: %+v", d)
 	}
 

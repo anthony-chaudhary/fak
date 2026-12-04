@@ -1210,7 +1210,7 @@ func (p *InKernelPlanner) persistWarmPrefixDisk(ctx context.Context, spec WarmPr
 	key := warmDiskKey(spec, identity, execution)
 	var staged bool
 	var writeGate *warmDiskWriteAdmission
-	if cfg.ConversationState {
+	if cfg.ConversationState || os.Getenv("FAK_AGENT_CONVERSATION_STATE") == "1" {
 		// Opt-in conversation-state staging: hand the owned encoded copy to the
 		// I/O queue; the record becomes reusable only after the writer has
 		// written and synced every file. The stager's own byte permit governs
