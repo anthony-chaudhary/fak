@@ -1,6 +1,7 @@
 package model
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/anthony-chaudhary/fak/internal/compute"
@@ -96,5 +97,115 @@ func TestMoEExpertBinderPlanPrefillWavesResidentFirst(t *testing.T) {
 	}
 	if totalPairs != 8 {
 		t.Fatalf("totalPairs = %d, want 8", totalPairs)
+	}
+}
+
+func TestMoEExpertBinderPingPongPrefillWaves(t *testing.T) {
+	binder := newTestMoEWaveBinder(t, 12, 4)
+
+	if _, err := binder.PrepareExpertPtrs(0, []int32{6, 7}); err != nil {
+		t.Fatalf("seed PrepareExpertPtrs: %v", err)
+	}
+
+	hostIDs := []int32{8, 6, 9, 7, 10, 4, 11, 5, 6}
+	waves, err := binder.PlanPingPongPrefillWaves(0, hostIDs)
+	if err != nil {
+		t.Fatalf("PlanPingPongPrefillWaves: %v", err)
+	}
+	if len(waves) != 4 {
+		t.Fatalf("waves = %d, want 4 (8 unique / 2 half-pool slots)", len(waves))
+	}
+	totalPairs := 0
+	for wIdx, w := range waves {
+		if len(w.Experts) > 2 {
+			t.Fatalf("wave %d experts=%d exceeds half-pool width=2", wIdx, len(w.Experts))
+		}
+		if len(w.Pairs) != len(w.IDs) {
+			t.Fatalf("wave %d pairs=%d != ids=%d", wIdx, len(w.Pairs), len(w.IDs))
+		}
+		totalPairs += len(w.Pairs)
+	}
+	if totalPairs != len(hostIDs) {
+		t.Fatalf("totalPairs = %d, want %d", totalPairs, len(hostIDs))
+	}
+
+	slotIDs, pinned, refills, err := binder.PreparePrefillWavePinned(0, waves[0], compute.ExpertStreamCompute)
+	if err != nil {
+		t.Fatalf("PreparePrefillWavePinned[0]: %v", err)
+	}
+	if refills != 0 {
+		t.Fatalf("wave 0 refills = %d, want 0 (resident-first affinity)", refills)
+	}
+	if len(pinned) != len(waves[0].Experts) {
+		t.Fatalf("wave 0 pinned = %d, want %d", len(pinned), len(waves[0].Experts))
+	}
+
+	for wIdx := 0; wIdx < len(waves); wIdx++ {
+		if len(slotIDs) != len(waves[wIdx].IDs) {
+			t.Fatalf("wave %d slotIDs len = %d, want %d", wIdx, len(slotIDs), len(waves[wIdx].IDs))
+		}
+		pinnedSet := make(map[int]struct{}, len(pinned))
+		for _, s := range pinned {
+			pinnedSet[s] = struct{}{}
+			rc, err := binder.LayerSlotPinRefCount(0, s)
+			if err != nil {
+				t.Fatalf("LayerSlotPinRefCount(0, %d): %v", s, err)
+			}
+			if rc != 1 {
+				t.Fatalf("wave %d slot %d pin refcount = %d, want 1", wIdx, s, rc)
+			}
+		}
+		for i, s := range slotIDs {
+			if s < 0 || s >= 4 {
+				t.Fatalf("wave %d slotIDs[%d] = %d out of [0,4)", wIdx, i, s)
+			}
+			if _, ok := pinnedSet[int(s)]; !ok {
+				t.Fatalf("wave %d slotIDs[%d] = %d not in pinned set %v", wIdx, i, s, pinned)
+			}
+		}
+
+		if wIdx+1 < len(waves) {
+			nextSlots, nextRefills, err := binder.PreparePrefillWave(0, waves[wIdx+1], compute.ExpertStreamPrefetch)
+			if err != nil {
+				if errors.Is(err, compute.ErrSlotPinnedInFlight) {
+					t.Fatalf("wave %d prefetch hit ErrSlotPinnedInFlight: %v", wIdx+1, err)
+				}
+				t.Fatalf("PreparePrefillWave[%d] prefetch: %v", wIdx+1, err)
+			}
+			if nextRefills != len(waves[wIdx+1].Experts) {
+				t.Fatalf("wave %d prefetch refills = %d, want %d", wIdx+1, nextRefills, len(waves[wIdx+1].Experts))
+			}
+			for i, s := range nextSlots {
+				if s < 0 || s >= 4 {
+					t.Fatalf("wave %d prefetch slotIDs[%d] = %d out of [0,4)", wIdx+1, i, s)
+				}
+				if _, conflict := pinnedSet[int(s)]; conflict {
+					t.Fatalf("wave %d prefetch slot %d overlaps pinned wave %d slots %v", wIdx+1, s, wIdx, pinned)
+				}
+			}
+		}
+
+		if err := binder.ReleasePrefillWavePins(0, pinned); err != nil {
+			t.Fatalf("ReleasePrefillWavePins[%d]: %v", wIdx, err)
+		}
+		for _, s := range pinned {
+			rc, err := binder.LayerSlotPinRefCount(0, s)
+			if err != nil {
+				t.Fatalf("LayerSlotPinRefCount(0, %d) after release: %v", s, err)
+			}
+			if rc != 0 {
+				t.Fatalf("wave %d slot %d pin refcount after release = %d, want 0", wIdx, s, rc)
+			}
+		}
+
+		if wIdx+1 < len(waves) {
+			slotIDs, pinned, refills, err = binder.PreparePrefillWavePinned(0, waves[wIdx+1], compute.ExpertStreamCompute)
+			if err != nil {
+				t.Fatalf("PreparePrefillWavePinned[%d]: %v", wIdx+1, err)
+			}
+			if refills != 0 {
+				t.Fatalf("wave %d compute refills after prefetch = %d, want 0", wIdx+1, refills)
+			}
+		}
 	}
 }
