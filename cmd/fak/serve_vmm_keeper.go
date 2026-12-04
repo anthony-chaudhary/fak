@@ -99,8 +99,8 @@ func runServeWeightKeeper(stdout, stderr io.Writer, argv []string) int {
 		_ = os.Remove(*sockPath)
 	}()
 
-	fmt.Fprintf(stdout, "weight-keeper ready: sock=%s slab_bytes=%d tensors=%d manifest_bytes=%d load_ms=%.1f\n",
-		*sockPath, slabBytes, len(manifest.DeviceEntries), len(manifestBytes), time.Since(t0).Seconds()*1000)
+	fmt.Fprintf(stdout, "weight-keeper ready: sock=%s slab_bytes=%d tensors=%d host_experts=%d full_layers=%d/%d lru=%v manifest_bytes=%d load_ms=%.1f\n",
+		*sockPath, slabBytes, len(manifest.DeviceEntries), len(manifest.HostExperts), manifest.FullLayers, manifest.HP.Layers, manifest.LRUEnabled, len(manifestBytes), time.Since(t0).Seconds()*1000)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -151,6 +151,15 @@ func loadInkling2FromWeightKeeper(sockPath, ggufPath string, be compute.Backend)
 		return nil, nil, err
 	}
 	return m, manifest, nil
+}
+
+func prewarmInkling2StandbyHostExperts(ggufPath string, be compute.Backend, stderr io.Writer) {
+	if ggufPath == "" || be == nil || be.Name() != "cuda" {
+		return
+	}
+	if err := ggufload.PrewarmInkling2StandbyHostExperts(ggufPath, be); err != nil {
+		fmt.Fprintf(stderr, "fak serve: warm-standby host-expert prewarm skipped (%v)\n", err)
+	}
 }
 
 func waitForWarmStandbyTrigger(standbySock string, stderr io.Writer) (net.Conn, time.Time, error) {

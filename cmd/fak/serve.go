@@ -897,6 +897,7 @@ func cmdServe(argv []string) {
 		}
 		gatewayPrebuilt = true
 		rt.standbyWaitAndLoad = func() error {
+			prewarmInkling2StandbyHostExperts(*sf.ggufPath, rt.chatBackend, os.Stderr)
 			conn, tRestore, err := waitForWarmStandbyTrigger(standbySock, os.Stderr)
 			if err != nil {
 				return fmt.Errorf("warm-standby: %w", err)

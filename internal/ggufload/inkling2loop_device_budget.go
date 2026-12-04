@@ -281,13 +281,16 @@ func Inkling2DevicePlacementOf(m *Inkling2LoopModel) (Inkling2DevicePlacement, b
 	if m == nil {
 		return Inkling2DevicePlacement{}, false
 	}
-	s, ok := m.closer.(*inkling2DeviceSet)
-	if !ok {
+	switch s := m.closer.(type) {
+	case *inkling2DeviceSet:
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.placement, true
+	case *inkling2VMMSlabCloser:
+		return s.placement, true
+	default:
 		return Inkling2DevicePlacement{}, false
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.placement, true
 }
 
 // inkling2ExpertsAllResident reports whether every non-nil expert stack is a
