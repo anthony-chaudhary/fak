@@ -128,6 +128,16 @@ func NewRunner(engine Engine, hooks Hooks) *Runner {
 	}
 }
 
+func (r *Runner) Engine() Engine {
+	return r.engine
+}
+
+func (r *Runner) State() ControlState {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.state
+}
+
 // ExecuteTurn runs one turn through cyber admission, scheduling, decoding, and cybernetics control.
 func (r *Runner) ExecuteTurn(ctx context.Context, req TurnRequest) (TurnReceipt, error) {
 	receipt, _, err := r.executeTurn(ctx, req, nil)

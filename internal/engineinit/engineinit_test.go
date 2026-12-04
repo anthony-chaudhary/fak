@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/anthony-chaudhary/fak/internal/windowgate"
 	"github.com/anthony-chaudhary/fak/pkg/enginekit"
 )
 
@@ -111,5 +114,104 @@ func TestSelfcheckCleanRoomOffline(t *testing.T) {
 	}
 	if report.FloorEnforcedCode != enginekit.CodePolicyViolation {
 		t.Fatalf("FloorEnforcedCode = %q, want %q", report.FloorEnforcedCode, enginekit.CodePolicyViolation)
+	}
+}
+
+func TestGeneratedPromptAndServeHandlerOffline(t *testing.T) {
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatalf("abs repoRoot: %v", err)
+	}
+	work := filepath.Join(t.TempDir(), "serve-engine")
+	if _, err := Init(Options{
+		Dir:    work,
+		Module: "example.test/serve-engine",
+		Preset: "cybernetic-autotune-lab",
+	}); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	modPath := filepath.Join(work, "go.mod")
+	modBytes, err := os.ReadFile(modPath)
+	if err != nil {
+		t.Fatalf("read go.mod: %v", err)
+	}
+	modWithReplace := string(modBytes) + "\nreplace github.com/anthony-chaudhary/fak => " + filepath.ToSlash(repoRoot) + "\n"
+	if err := os.WriteFile(modPath, []byte(modWithReplace), 0o644); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+
+	serveTest := `package main
+
+import (
+	"bytes"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	runtime "example.test/serve-engine/generated"
+)
+
+func TestGeneratedHTTPHandler(t *testing.T) {
+	h, err := runtime.NewHTTPHandler()
+	if err != nil {
+		t.Fatalf("NewHTTPHandler: %v", err)
+	}
+	recHealth := httptest.NewRecorder()
+	h.ServeHTTP(recHealth, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if recHealth.Code != http.StatusOK {
+		t.Fatalf("healthz = %d", recHealth.Code)
+	}
+	recChat := httptest.NewRecorder()
+	h.ServeHTTP(recChat, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewBufferString(` + "`" + `{"messages":[{"role":"user","content":"ping"}]}` + "`" + `)))
+	if recChat.Code != http.StatusOK {
+		t.Fatalf("chat = %d, body = %s", recChat.Code, recChat.Body.String())
+	}
+}
+`
+	if err := os.WriteFile(filepath.Join(work, "cmd", "engine", "serve_test.go"), []byte(serveTest), 0o644); err != nil {
+		t.Fatalf("write serve_test.go: %v", err)
+	}
+
+	ctx := context.Background()
+	goBin, err := resolveOfflineGo(ctx, work, repoRoot)
+	if err != nil {
+		t.Fatalf("resolveOfflineGo: %v", err)
+	}
+	env := offlineGoEnv(os.Environ())
+
+	testCmd := exec.CommandContext(ctx, goBin, "test", "-mod=mod", "./cmd/engine")
+	testCmd.Dir = work
+	testCmd.Env = env
+	windowgate.ConfigureBackgroundCommand(testCmd)
+	if out, err := testCmd.CombinedOutput(); err != nil {
+		t.Fatalf("offline go test ./cmd/engine: %v\n%s", err, out)
+	}
+
+	binName := "engine-bin"
+	if runtime.GOOS == "windows" {
+		binName += ".exe"
+	}
+	binPath := filepath.Join(work, binName)
+	buildCmd := exec.CommandContext(ctx, goBin, "build", "-mod=mod", "-o", binPath, "./cmd/engine")
+	buildCmd.Dir = work
+	buildCmd.Env = env
+	windowgate.ConfigureBackgroundCommand(buildCmd)
+	if out, err := buildCmd.CombinedOutput(); err != nil {
+		t.Fatalf("offline go build: %v\n%s", err, out)
+	}
+
+	promptCmd := exec.CommandContext(ctx, binPath, "--prompt", "hello offline", "--json")
+	promptCmd.Dir = work
+	windowgate.ConfigureBackgroundCommand(promptCmd)
+	promptOut, err := promptCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("run --prompt --json: %v\n%s", err, promptOut)
+	}
+	var receipt enginekit.TurnReceipt
+	if err := json.Unmarshal(promptOut, &receipt); err != nil {
+		t.Fatalf("unmarshal TurnReceipt: %v\n%s", err, promptOut)
+	}
+	if !receipt.Cyber.Allowed || !receipt.Schedule.Admitted || receipt.Decode.Tokens <= 0 {
+		t.Fatalf("unexpected TurnReceipt: %+v", receipt)
 	}
 }

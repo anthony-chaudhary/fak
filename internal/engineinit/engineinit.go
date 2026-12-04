@@ -286,38 +286,95 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
+	"github.com/anthony-chaudhary/fak/pkg/enginekit"
 	runtime "%s/generated"
 )
 
 func main() {
 	selfcheck := flag.Bool("selfcheck", false, "run one deterministic offline turn and emit semantic events")
-	jsonOut := flag.Bool("json", false, "emit SelfcheckReport JSON instead of NDJSON events")
+	serve := flag.Bool("serve", false, "start an OpenAI-compatible HTTP server")
+	addr := flag.String("addr", "127.0.0.1:8080", "HTTP listen address for --serve")
+	prompt := flag.String("prompt", "", "execute one turn with the given prompt")
+	tenant := flag.String("tenant", "", "tenant ID for --prompt")
+	session := flag.String("session", "cli-session", "session ID for --prompt")
+	maxTokens := flag.Int("max-tokens", 64, "max tokens for --prompt")
+	jsonOut := flag.Bool("json", false, "emit JSON output")
 	flag.Parse()
 
-	if !*selfcheck {
-		fmt.Fprintln(os.Stderr, "use --selfcheck [--json]")
-		os.Exit(2)
-	}
-	if *jsonOut {
-		report, err := runtime.Selfcheck(context.Background(), io.Discard)
+	switch {
+	case *selfcheck:
+		if *jsonOut {
+			report, err := runtime.Selfcheck(context.Background(), io.Discard)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			if err := json.NewEncoder(os.Stdout).Encode(report); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			return
+		}
+		if _, err := runtime.Selfcheck(context.Background(), os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	case *prompt != "":
+		receipt, err := runtime.ExecuteTurn(context.Background(), enginekit.TurnRequest{
+			SessionID: *session,
+			TenantID:  *tenant,
+			Prompt:    *prompt,
+			MaxTokens: *maxTokens,
+		})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		if err := json.NewEncoder(os.Stdout).Encode(report); err != nil {
+		if *jsonOut {
+			if err := json.NewEncoder(os.Stdout).Encode(receipt); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			return
+		}
+		fmt.Fprintln(os.Stdout, receipt.Decode.Text)
+	case *serve:
+		handler, err := runtime.NewHTTPHandler()
+		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		return
-	}
-	if _, err := runtime.Selfcheck(context.Background(), os.Stdout); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		srv := &http.Server{
+			Addr:              *addr,
+			Handler:           handler,
+			ReadHeaderTimeout: 10 * time.Second,
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		go func() {
+			<-ctx.Done()
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = srv.Shutdown(shutdownCtx)
+		}()
+		fmt.Fprintf(os.Stderr, "listening on http://%%s\n", *addr)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	default:
+		fmt.Fprintln(os.Stderr, "use --selfcheck [--json], --prompt <text> [--json], or --serve [--addr 127.0.0.1:8080]")
+		os.Exit(2)
 	}
 }
 `, generatedMarker, ContractVersion, version, module)
@@ -331,6 +388,7 @@ package generated
 import (
 	"context"
 	"io"
+	"net/http"
 
 	"github.com/anthony-chaudhary/fak/pkg/enginekit"
 	"%s/engine"
@@ -343,6 +401,24 @@ func NewRunner() (*enginekit.Runner, error) {
 		return nil, err
 	}
 	return enginekit.NewRunner(eng, engine.NewHooks()), nil
+}
+
+// NewHTTPHandler constructs an OpenAI-compatible HTTP handler for the engine.
+func NewHTTPHandler() (http.Handler, error) {
+	r, err := NewRunner()
+	if err != nil {
+		return nil, err
+	}
+	return enginekit.NewHTTPHandler(r), nil
+}
+
+// ExecuteTurn runs a single turn against the engine.
+func ExecuteTurn(ctx context.Context, req enginekit.TurnRequest) (enginekit.TurnReceipt, error) {
+	r, err := NewRunner()
+	if err != nil {
+		return enginekit.TurnReceipt{}, err
+	}
+	return r.ExecuteTurn(ctx, req)
 }
 
 // Selfcheck executes an offline deterministic turn and emits NDJSON semantic events.

@@ -12,6 +12,8 @@ fak engine init --dir ./my-engine --module example.com/my-engine
 cd ./my-engine
 go build -o engine-bin ./cmd/engine
 go run ./cmd/engine --selfcheck
+go run ./cmd/engine --prompt "hello" --json
+go run ./cmd/engine --serve --addr 127.0.0.1:8080
 ```
 
 ## Core thesis: the composable middle ground
@@ -119,6 +121,7 @@ Use `enginekit.New(id, version)` and chain `WithHardware`, `WithModel`, `WithUse
 - `ExecuteTurn(ctx, TurnRequest)` runs admission, scheduling, decoding, and cybernetics control, returning a `TurnReceipt`. If `AdmitCyber` denies the request, execution fails closed.
 - `ControlTick` outputs are always clamped through `ClampAction(action, guardrails)` so a hook cannot exceed `ControlGuardrails`.
 - `Selfcheck(ctx, io.Writer)` runs an offline verification turn and emits NDJSON semantic events: `engine.locked`, `cyber.admitted`, `scheduler.admitted`, `decode.step`, `cybernetics.tick`, and `engine.receipt`.
+- `NewHTTPHandler(r)` exposes an OpenAI-compatible serving surface (`GET /healthz`, `GET /v1/models`, `GET /v1/engine/spec`, `POST /v1/chat/completions`) that enforces `AdmitCyber` fail-closed (`403 Forbidden`), maps scheduler rejections to `429 Too Many Requests`, and attaches `X-Fak-Engine-ID`, `X-Fak-Spec-Digest`, `X-Fak-Cyber-Decision`, and `X-Fak-Receipt-Digest` headers.
 
 ## Epistemic integrity and witness boundaries
 
