@@ -222,6 +222,9 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	// event + [DONE]; see chatStreamWriter.fail.
 	var stream *chatStreamWriter
 	if req.Stream && req.Seed == nil {
+		if s.liveIntegrity != nil && s.liveIntegrity.Mode() != LiveIntegrityOff {
+			SetLiveIntegrityHeaders(w, s.liveIntegrity.Flags(reqTrace))
+		}
 		stream = newChatStreamWriter(w, reqModel, req.DeclaredStreamUsage())
 		if err := stream.open(); err != nil {
 			// The client is already gone; do not spend a decode on a socket nobody reads.
@@ -272,6 +275,9 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		applyNativeBatchReceiptHeaders(w, comp.InKernelBatch)
 	}
 	if req.Stream && stream == nil {
+		if s.liveIntegrity != nil && s.liveIntegrity.Mode() != LiveIntegrityOff {
+			SetLiveIntegrityHeaders(w, s.liveIntegrity.Flags(reqTrace))
+		}
 		stream = newChatStreamWriter(w, reqModel, req.DeclaredStreamUsage())
 		if err := stream.open(); err != nil {
 			s.logf("gateway: client vanished before the streamed response landed: %v", err)
@@ -312,9 +318,6 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	stampLoopDepthReceipt(&resp, loopDepth)
 	resp.ServiceTier = serviceTier.echo(comp.ServiceTier)
 	if stream != nil {
-		if s.liveIntegrity != nil && s.liveIntegrity.Mode() != LiveIntegrityOff {
-			SetLiveIntegrityHeaders(w, s.liveIntegrity.Flags(reqTrace))
-		}
 		stream.liveIntegrity = s.liveIntegrity
 		stream.sessionID = reqTrace
 		timePhase(sessionTurn.turnCost, turncost.PhaseStream, func() {

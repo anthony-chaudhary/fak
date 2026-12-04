@@ -1165,6 +1165,9 @@ func (s *Server) streamAnthropicPending(w http.ResponseWriter, r *http.Request, 
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-cache")
 	h.Set("Connection", "keep-alive")
+	if s.liveIntegrity != nil && s.liveIntegrity.Mode() != LiveIntegrityOff {
+		SetLiveIntegrityHeaders(w, s.liveIntegrity.Flags(reqTrace))
+	}
 	w.WriteHeader(http.StatusOK)
 	checkedSend := anthropicSSECheckedSender(w, flusher)
 	send := func(event string, data any) {
@@ -1231,6 +1234,7 @@ func (s *Server) streamAnthropicPending(w http.ResponseWriter, r *http.Request, 
 				CacheCreationInputTokens: res.turn.Usage.CacheCreationInputTokens,
 			}, res.turn.Stop, time.Since(began), compacted, contextEvent, principalFromContext(r.Context()))
 			streamAnthropicBlocks(send, res.turn.Blocks, res.turn.Stop, res.turn.Usage)
+			s.observeLiveIntegrityMessages(nil, reqTrace, res.turn.Stop, res.turn.Blocks)
 			return
 		case <-ticker.C:
 			if err := checkedSend("ping", map[string]any{"type": "ping"}); err != nil {

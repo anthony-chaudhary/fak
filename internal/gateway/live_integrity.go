@@ -5,7 +5,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/agent"
@@ -125,7 +124,7 @@ type LiveIntegrityTap struct {
 
 	mu       sync.RWMutex
 	sessions map[string]*liveIntegritySession
-	dropped  atomic.Int64
+	metrics  liveIntegrityMetrics
 }
 
 // NewLiveIntegrityTap constructs a LiveIntegrityTap for the given mode.
@@ -165,7 +164,7 @@ func (t *LiveIntegrityTap) Dropped() int64 {
 	if t == nil {
 		return 0
 	}
-	return t.dropped.Load()
+	return t.metrics.droppedTurns.Load()
 }
 
 // Observe enqueues a turn-end observation without blocking. If the tap is nil,
@@ -182,7 +181,7 @@ func (t *LiveIntegrityTap) Observe(obs LiveIntegrityObservation) {
 		return
 	case t.ch <- obs:
 	default:
-		t.dropped.Add(1)
+		t.metrics.recordDropped()
 	}
 }
 
@@ -260,6 +259,8 @@ func (t *LiveIntegrityTap) process(obs LiveIntegrityObservation) {
 	}
 
 	signals := detectLiveIntegritySignals(obs, sess.turns, turnIdx)
+	t.metrics.recordObserved()
+	t.metrics.recordSignals(signals)
 	for _, sig := range signals {
 		sess.flags[sig.Kind] = struct{}{}
 	}
