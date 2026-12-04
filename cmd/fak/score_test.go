@@ -23,6 +23,7 @@ func TestScoreRoutesCoverTheMetaVerbs(t *testing.T) {
 		"concept-usage",
 		"debt-lanes",
 		"default-value",
+		"doc-appeal",
 		"dogfood",
 		"dojo-rsi",
 		"epistemic",

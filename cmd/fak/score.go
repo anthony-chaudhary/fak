@@ -37,6 +37,7 @@ var scoreRoutes = map[string]func(argv []string){
 	"debt-lanes":          cmdDebtLanesScorecard,
 	"debt-orchestrator":   cmdDebtOrchestratorScorecard,
 	"default-value":       cmdDefaultValueScorecard,
+	"doc-appeal":          cmdDocAppealScore,
 	"dogfood":             cmdDogfoodScore,
 	"dojo-rsi":            cmdDojoRSI,
 	"epistemic":           cmdEpistemicScorecard,

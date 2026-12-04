@@ -61,6 +61,7 @@ var tier = map[string]int{
 	"observer":        1, // in-kernel observer worker pool for zero-cost step-by-step agent output interpretation (#11408).
 	"director":        3, // autonomous multi-agent roll-up digest for zero-self-report supervisor steering (#11411).
 	"stopgate":        1, // unified lifecycle stop gates across fak guard and fak agent (#11253); stdlib-only, off the hot path.
+	"docappeal":       1,
 	"abi":             0,
 	"launchguard":     1, // per-attempt launch guard and state directory management; stdlib-only, off the hot path.
 	"storagepressure": 3, // storage headroom and reclaim reporting; mechanism leaf, off the hot path.
