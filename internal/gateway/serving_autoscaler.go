@@ -175,6 +175,7 @@ type PoolObjective struct {
 	// the SLA high-water band, so a shrink that would instantly re-breach and
 	// flap back is held instead. 0 disables the veto.
 	ScaleDownSensitivity float64
+	ZeroToOneImmediate   bool
 }
 
 // ServingAutoscalerConfig configures the split-pool scale controller.
@@ -440,9 +441,12 @@ func (a *ServingAutoscaler) reconcileRole(ctx context.Context, now time.Time, ro
 		a.resetPending(role)
 		return d, nil
 	}
-	if ok, gate := a.readyToAct(role, now, dir); !ok {
-		d.Reason = appendReason(reason, gate)
-		return d, nil
+	bypassGate := current == 0 && target > 0 && obj.ZeroToOneImmediate && reason == "zero_to_one_wake"
+	if !bypassGate {
+		if ok, gate := a.readyToAct(role, now, dir); !ok {
+			d.Reason = appendReason(reason, gate)
+			return d, nil
+		}
 	}
 
 	var err error
@@ -591,6 +595,9 @@ func (o PoolObjective) normalized() PoolObjective {
 }
 
 func (o PoolObjective) target(current int, sig PoolSignals) (int, string) {
+	if current == 0 && o.ZeroToOneImmediate && sig.QueueDepth > 0 && o.MaxReplicas >= 1 {
+		return 1, "zero_to_one_wake"
+	}
 	if current < o.MinReplicas {
 		return o.MinReplicas, "min_replicas"
 	}
