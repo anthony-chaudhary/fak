@@ -13,6 +13,7 @@ import (
 
 type fakeVMMSlabBackend struct {
 	*inkling2LRUTestBackend
+	name         string
 	granularity  int64
 	slabBuf      []byte
 	vramDummy    byte
@@ -23,6 +24,13 @@ type fakeVMMSlabBackend struct {
 	copyCalls    int
 	copiedBytes  int64
 	expertCopies int
+}
+
+func (b *fakeVMMSlabBackend) Name() string {
+	if b.name != "" {
+		return b.name
+	}
+	return b.Backend.Name()
 }
 
 func newFakeVMMSlabBackend(freeVRAM, totalVRAM int64) *fakeVMMSlabBackend {
@@ -474,5 +482,149 @@ func TestInkling2StandbyPrewarmHostExpertsAdopted(t *testing.T) {
 	}
 	if be.releaseCalls != 1 {
 		t.Fatalf("releaseCalls = %d, want 1", be.releaseCalls)
+	}
+}
+
+// fak-test:runtime fast est=5ms
+func TestInkling2SlabDemandPagedAttachAndPrewarmBypass(t *testing.T) {
+	t.Setenv(inkling2ExpertLRUEnv, "1")
+	t.Setenv(inkling2ExpertLRUAdmitEnv, "1")
+	t.Setenv(inkling2ExpertLRUDemandHostEnv, "")
+
+	dir := t.TempDir()
+	shardPath := filepath.Join(dir, "model-00001-of-00001.gguf")
+	const (
+		experts     = 6
+		rows        = 1
+		cols        = 256
+		expertBytes = 110
+		stackBytes  = experts * expertBytes
+	)
+	shardData := make([]byte, stackBytes*4)
+	for i := range shardData {
+		shardData[i] = byte(i%251 + 1)
+	}
+	if err := os.WriteFile(shardPath, shardData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sz, mt, sum, err := inkling2GGUFIdentity(shardPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	be := newFakeVMMSlabBackend(16<<20, 16<<20)
+	be.name = "cuda"
+	if err := PrewarmInkling2StandbyHostExperts(shardPath, be); err != nil {
+		t.Fatalf("PrewarmInkling2StandbyHostExperts: %v", err)
+	}
+	if be.mappedUploads != 0 {
+		t.Fatalf("expected PrewarmInkling2StandbyHostExperts bypass with 0 mapped uploads, got %d", be.mappedUploads)
+	}
+	if takeStandbyPrewarmedHostExperts(shardPath, 1, 2) != nil {
+		t.Fatal("expected standbyPrewarm to remain nil when demand-paged mode is active")
+	}
+
+	manifest := &Inkling2SlabManifest{
+		Version:            Inkling2SlabLayoutVersion,
+		GGUFPath:           shardPath,
+		GGUFSize:           sz,
+		GGUFMtimeUnixNano:  mt,
+		GGUFIdentitySHA256: sum,
+		Arch:               "inkling2_loop",
+		HP: model.Inkling2LoopHParams{
+			Layers:      3,
+			Experts:     experts,
+			ExpertsUsed: 2,
+		},
+		SlabBytes:         4096,
+		FullLayers:        1,
+		LRUEnabled:        true,
+		LRUAdmitThreshold: 1,
+		LRUReserveBytes:   16<<20 - int64(2*2*2*expertBytes),
+		Placement: Inkling2DevicePlacement{
+			ResidentLayers:   3,
+			MappedHostStacks: 4,
+		},
+		DeviceEntries: []Inkling2SlabDeviceEntry{
+			{
+				IsExpert: true, Role: "gate_up", Layer: 0, Typ: TensorQ3_K,
+				Dtype: compute.Q3_K, Layout: compute.RowMajor,
+				Rows: rows, Cols: cols, PadK: cols, Experts: experts,
+				Offset: 0, Bytes: stackBytes,
+			},
+			{
+				IsExpert: true, Role: "down", Layer: 0, Typ: TensorQ3_K,
+				Dtype: compute.Q3_K, Layout: compute.RowMajor,
+				Rows: rows, Cols: cols, PadK: cols, Experts: experts,
+				Offset: align256(stackBytes), Bytes: stackBytes,
+			},
+		},
+		HostExperts: []Inkling2SlabHostExperts{
+			{Role: "gate_up", Layer: 1, Typ: TensorQ3_K, Rows: rows, Cols: cols, Experts: experts, ShardPath: shardPath, FileOffset: 0, ByteLen: stackBytes},
+			{Role: "down", Layer: 1, Typ: TensorQ3_K, Rows: rows, Cols: cols, Experts: experts, ShardPath: shardPath, FileOffset: stackBytes, ByteLen: stackBytes},
+			{Role: "gate_up", Layer: 2, Typ: TensorQ3_K, Rows: rows, Cols: cols, Experts: experts, ShardPath: shardPath, FileOffset: stackBytes * 2, ByteLen: stackBytes},
+			{Role: "down", Layer: 2, Typ: TensorQ3_K, Rows: rows, Cols: cols, Experts: experts, ShardPath: shardPath, FileOffset: stackBytes * 3, ByteLen: stackBytes},
+		},
+	}
+
+	attached, err := AttachInkling2LoopDeviceFromVMMSlab(be, 42, shardPath, manifest)
+	if err != nil {
+		t.Fatalf("AttachInkling2LoopDeviceFromVMMSlab: %v", err)
+	}
+	if be.mappedUploads != 0 {
+		t.Fatalf("expected 0 UploadMappedHostWeight calls on demand-paged VMM attach, got %d", be.mappedUploads)
+	}
+	if be.expertCopies != 0 {
+		t.Fatalf("expected 0 eager H2D copies on demand-paged VMM attach, got %d", be.expertCopies)
+	}
+
+	l1gu, ok := attached.Weights.Layers[1].GateUp.(*inkling2DeviceExperts)
+	if !ok || l1gu.pool == nil || l1gu.pool.gateUp == nil {
+		t.Fatalf("expected layer 1 GateUp demand-paged LRU pool")
+	}
+	st := l1gu.pool.gateUp
+	if !st.demandHost || len(st.hostRaw) != stackBytes {
+		t.Fatalf("expected demandHost=true with hostRaw len=%d, got demandHost=%v len=%d", stackBytes, st.demandHost, len(st.hostRaw))
+	}
+	if st.vramStack.Buf() == nil {
+		t.Fatalf("expected vramStack set on demand-paged VMM pool")
+	}
+	if l1gu.stack.Dtype != compute.Q3_K || len(l1gu.stack.Shape) != 2 || l1gu.stack.Shape[0] != experts*rows {
+		t.Fatalf("unexpected stack metadata: dtype=%v shape=%v", l1gu.stack.Dtype, l1gu.stack.Shape)
+	}
+	for e, p := range st.hostPtrs {
+		if p != nil {
+			t.Fatalf("expert %d hostPtr=%v, want nil at attach time", e, p)
+		}
+	}
+
+	if err := l1gu.pool.apply([]int32{0, 1}); err != nil {
+		t.Fatalf("pool.apply on lazy demand-paged VMM pool: %v", err)
+	}
+	if be.expertCopies == 0 {
+		t.Fatalf("expected H2D expert copies after apply")
+	}
+	if st.hostPtrs[0] == nil || st.hostPtrs[1] == nil {
+		t.Fatalf("expected experts 0,1 promoted into VRAM after apply")
+	}
+
+	if err := l1gu.pool.applyWave([]int32{2, 3}); err != nil {
+		t.Fatalf("pool.applyWave on lazy demand-paged VMM pool: %v", err)
+	}
+	if st.hostPtrs[2] == nil || st.hostPtrs[3] == nil {
+		t.Fatalf("expected experts 2,3 promoted into VRAM after applyWave")
+	}
+	if st.hostPtrs[0] != nil || st.hostPtrs[1] != nil {
+		t.Fatalf("expected evicted experts 0,1 cleared to nil, got %v, %v", st.hostPtrs[0], st.hostPtrs[1])
+	}
+
+	if err := attached.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if be.releaseCalls != 1 {
+		t.Fatalf("releaseCalls = %d, want 1", be.releaseCalls)
+	}
+	if be.ptrTableFrees != 4 {
+		t.Fatalf("ptrTableFrees = %d, want 4", be.ptrTableFrees)
 	}
 }

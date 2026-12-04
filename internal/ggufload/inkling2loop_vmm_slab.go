@@ -623,29 +623,9 @@ func openInkling2LoopModelToVMMSlab(m *Inkling2LoopModel, mappedShards []inkling
 	if err != nil {
 		return nil, -1, nil, 0, nil, err
 	}
-	for _, it := range items {
-		var p inkling2PreparedSlabPayload
-		if it.exps != nil {
-			p, err = prepareInkling2SlabPayload(it.exps.typ, it.exps.raw, it.exps.experts*it.exps.rows, it.exps.cols)
-		} else {
-			p, err = prepareInkling2SlabPayload(it.mat.typ, it.mat.raw, it.mat.rows, it.mat.cols)
-		}
-		if err != nil {
-			_ = vmm.ReleaseVMMSlab(base, alignedBytes)
-			return nil, -1, nil, 0, nil, err
-		}
-		if len(p.mainBytes) > 0 {
-			if err = vmm.CopyToVMMSlab(unsafe.Add(base, it.entry.Offset), p.mainBytes); err != nil {
-				_ = vmm.ReleaseVMMSlab(base, alignedBytes)
-				return nil, -1, nil, 0, nil, err
-			}
-		}
-		if len(p.scaleBytes) > 0 {
-			if err = vmm.CopyToVMMSlab(unsafe.Add(base, it.entry.ScaleOffset), p.scaleBytes); err != nil {
-				_ = vmm.ReleaseVMMSlab(base, alignedBytes)
-				return nil, -1, nil, 0, nil, err
-			}
-		}
+	if err = uploadInkling2VMMSlabParallel(vmm, base, items, mappedShards); err != nil {
+		_ = vmm.ReleaseVMMSlab(base, alignedBytes)
+		return nil, -1, nil, 0, nil, err
 	}
 
 	arena, vecDescs := packHostVecs(w)
@@ -772,7 +752,7 @@ func AttachInkling2LoopDeviceFromVMMSlab(be compute.Backend, importFD int, ggufP
 		Arch:    manifest.Arch,
 		path:    manifest.GGUFPath,
 		Weights: w,
-		closer:  mmapClosers,
+		closer:  &mmapClosers,
 	}
 	if err := bindInkling2SlabEntries(m, be, vmm, base, manifest.SlabBytes, manifest.DeviceEntries, manifest.Placement); err != nil {
 		_ = m.Close()
@@ -842,7 +822,7 @@ func attachInkling2SlabHostExperts(
 ) error {
 	uploader, okMap := be.(compute.MappedHostWeightUploader)
 	ptrDev, okPtr := be.(compute.Inkling2ExpertPtrDevice)
-	if !okMap || !okPtr {
+	if !okPtr || (!okMap && !inkling2LRUDemandHostEnabled(os.LookupEnv)) {
 		return fmt.Errorf("inkling2 vmm slab: hybrid host experts require MappedHostWeightUploader and Inkling2ExpertPtrDevice")
 	}
 	vc, _ := m.closer.(*inkling2VMMSlabCloser)
@@ -960,6 +940,10 @@ func attachInkling2SlabHostExperts(
 	if admitThreshold < 1 {
 		admitThreshold = 1
 	}
+	demandHost := inkling2LRUDemandHostActive(os.LookupEnv, admitThreshold, slotsPerLayer, manifest.HP.ExpertsUsed)
+	if !demandHost && !okMap {
+		return fmt.Errorf("inkling2 vmm slab: hybrid host experts require MappedHostWeightUploader and Inkling2ExpertPtrDevice")
+	}
 
 	var totalMappedBytes, totalVRAMSlotsBytes int64
 	for _, layerIdx := range layerOrder {
@@ -980,14 +964,28 @@ func attachInkling2SlabHostExperts(
 				return err
 			}
 			expertBytes := nbytes / q.experts
-			mappedRoot, ok, err := uploader.UploadMappedHostWeight(source, source.Dtype, int64(nbytes))
-			if err != nil {
-				return err
+			useDemand := demandHost && len(q.raw) == nbytes && len(q.raw) > 0
+			var mappedRoot compute.Tensor
+			var mappedBase unsafe.Pointer
+			var hostRaw []byte
+			if useDemand {
+				hostRaw = q.raw
+				mappedBase = unsafe.Pointer(&hostRaw[0])
+			} else {
+				if !okMap {
+					return fmt.Errorf("inkling2 vmm slab: mapped-host backend required for layer %d format %v", layerIdx, q.typ)
+				}
+				var mapped bool
+				mappedRoot, mapped, err = uploader.UploadMappedHostWeight(source, source.Dtype, int64(nbytes))
+				if err != nil {
+					return err
+				}
+				if !mapped {
+					return fmt.Errorf("inkling2 vmm slab: mapped-host allocation declined layer %d (%d bytes)", layerIdx, nbytes)
+				}
+				vc.tensors = append(vc.tensors, mappedRoot)
+				mappedBase = ptrDev.Ink2TensorBasePtr(mappedRoot)
 			}
-			if !ok {
-				return fmt.Errorf("inkling2 vmm slab: mapped-host allocation declined layer %d (%d bytes)", layerIdx, nbytes)
-			}
-			vc.tensors = append(vc.tensors, mappedRoot)
 			totalMappedBytes += int64(nbytes)
 
 			slotShape := []int{slotsPerLayer * q.rows, padK}
@@ -1008,17 +1006,19 @@ func attachInkling2SlabHostExperts(
 			}
 			vc.cleanup = append(vc.cleanup, func() { ptrDev.Ink2PtrTableFree(devPtrs) })
 
-			mappedBase := ptrDev.Ink2TensorBasePtr(mappedRoot)
 			vramBase := ptrDev.Ink2TensorBasePtr(vramPool)
 			st := &ink2ExpertBufStack{
 				devPtrs:     devPtrs,
 				hostPtrs:    make([]unsafe.Pointer, q.experts),
 				mappedBase:  mappedBase,
+				hostRaw:     hostRaw,
+				demandHost:  useDemand,
 				vramBase:    vramBase,
+				vramStack:   vramPool,
 				expertBytes: expertBytes,
 			}
 			for e := 0; e < q.experts; e++ {
-				st.hostPtrs[e] = st.mappedPtr(e)
+				st.hostPtrs[e] = st.uncachedPtr(e)
 			}
 			if err := ptrDev.Ink2PtrTableWrite(devPtrs, st.hostPtrs); err != nil {
 				return err
@@ -1028,9 +1028,14 @@ func attachInkling2SlabHostExperts(
 			} else {
 				pool.down = st
 			}
+			stackTensor := mappedRoot
+			if useDemand {
+				stackTensor = vramPool
+				stackTensor.Shape = []int{q.experts * q.rows, padK}
+			}
 			exps := &inkling2DeviceExperts{
 				be:      be,
-				stack:   mappedRoot,
+				stack:   stackTensor,
 				devPtrs: devPtrs,
 				pool:    pool,
 				rows:    q.rows,
@@ -1186,6 +1191,9 @@ func takeStandbyPrewarmedHostExperts(ggufPath string, fullLayers, lruLayers int)
 
 func PrewarmInkling2StandbyHostExperts(ggufPath string, be compute.Backend) error {
 	if ggufPath == "" || be == nil || be.Name() != "cuda" || !inkling2ExpertLRUEnabled(os.LookupEnv) {
+		return nil
+	}
+	if inkling2LRUDemandHostEnabled(os.LookupEnv) && inkling2ExpertLRUAdmitThreshold(os.LookupEnv) == 1 {
 		return nil
 	}
 	uploader, okMap := be.(compute.MappedHostWeightUploader)

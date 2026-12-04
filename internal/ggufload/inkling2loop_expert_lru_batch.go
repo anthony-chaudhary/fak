@@ -94,22 +94,7 @@ func (l *ink2ExpertLRU) accessBatchWithAdmit(ids []int32, forceAdmit bool) ([]in
 			continue
 		}
 		l.missSeen[eid] = 0
-		back := l.order.Back()
-		victim := back.Value.(int)
-		slot := l.expertIdx[victim]
-		l.order.Remove(back)
-		l.nodes[victim] = nil
-		l.expertIdx[victim] = -1
-
-		l.expertIdx[eid] = slot
-		l.slotOwner[slot] = eid
-		l.nodes[eid] = l.order.PushFront(eid)
-		l.refills.Add(1)
-		refills = append(refills, ink2SlotRefill{
-			expertID: eid,
-			slot:     slot,
-			evicted:  victim,
-		})
+		refills = append(refills, l.admit(eid))
 	}
 	return refills, nil
 }
@@ -144,7 +129,9 @@ func (p *ink2LayerLRUPool) applyRefills(refills []ink2SlotRefill) error {
 			if err := p.ptrDev.Ink2CopyExpertAsync(dst, src, st.expertBytes); err != nil {
 				return err
 			}
-			st.hostPtrs[r.evicted] = st.mappedPtr(r.evicted)
+			if r.evicted >= 0 {
+				st.hostPtrs[r.evicted] = st.uncachedPtr(r.evicted)
+			}
 			st.hostPtrs[r.expertID] = dst
 		}
 	}
@@ -208,9 +195,15 @@ func planLayerPrefetchDelta(layer int, lru *ink2ExpertLRU, ids []int32) (*ink2Pr
 		return plan, nil
 	}
 
-	// Walk LRU order from least-recently-used to most-recently-used, skipping any
-	// expert that is also needed by this batch.
 	missIdx := 0
+	for i := len(lru.freeSlots) - 1; i >= 0 && missIdx < len(plan.MissingIDs); i-- {
+		plan.Refills = append(plan.Refills, ink2SlotRefill{
+			expertID: int(plan.MissingIDs[missIdx]),
+			slot:     lru.freeSlots[i],
+			evicted:  -1,
+		})
+		missIdx++
+	}
 	for e := lru.order.Back(); e != nil && missIdx < len(plan.MissingIDs); e = e.Prev() {
 		victim := e.Value.(int)
 		if _, isPinned := pinned[victim]; isPinned {

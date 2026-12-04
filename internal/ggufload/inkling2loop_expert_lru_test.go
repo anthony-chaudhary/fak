@@ -196,10 +196,14 @@ func TestInkling2ExpertLRUFullLayersAuto(t *testing.T) {
 // Inkling2ExpertPtrDevice, and DeviceMemoryInfo for testing bindExpertLRUPool.
 type inkling2LRUTestBackend struct {
 	compute.Backend
-	freeVRAM  int64
-	totalVRAM int64
-	dummyBase byte
-	ptrTables [][]unsafe.Pointer
+	freeVRAM      int64
+	totalVRAM     int64
+	dummyBase     byte
+	ptrTables     [][]unsafe.Pointer
+	mappedUploads int
+	copyCalls     int
+	freeCalls     int
+	ptrTableFrees int
 }
 
 func (b *inkling2LRUTestBackend) Caps() compute.Caps {
@@ -216,9 +220,12 @@ func (b *inkling2LRUTestBackend) Upload(t compute.Tensor, _ compute.Dtype) compu
 	return t
 }
 
-func (b *inkling2LRUTestBackend) Free(t compute.Tensor) {}
+func (b *inkling2LRUTestBackend) Free(t compute.Tensor) {
+	b.freeCalls++
+}
 
 func (b *inkling2LRUTestBackend) UploadMappedHostWeight(t compute.Tensor, _ compute.Dtype, _ int64) (compute.Tensor, bool, error) {
+	b.mappedUploads++
 	return t, true, nil
 }
 
@@ -228,13 +235,16 @@ func (b *inkling2LRUTestBackend) Ink2PtrTableAlloc(nExperts int) (unsafe.Pointer
 	return unsafe.Pointer(&tbl[0]), nil
 }
 
-func (b *inkling2LRUTestBackend) Ink2PtrTableFree(unsafe.Pointer) {}
+func (b *inkling2LRUTestBackend) Ink2PtrTableFree(unsafe.Pointer) {
+	b.ptrTableFrees++
+}
 
 func (b *inkling2LRUTestBackend) Ink2PtrTableWrite(_ unsafe.Pointer, _ []unsafe.Pointer) error {
 	return nil
 }
 
 func (b *inkling2LRUTestBackend) Ink2CopyExpertAsync(_, _ unsafe.Pointer, _ int) error {
+	b.copyCalls++
 	return nil
 }
 
@@ -399,4 +409,119 @@ func TestInkling2ExpertLRUBindAutoMode(t *testing.T) {
 			t.Fatalf("expected (false, nil) when %s=0, got (%v, %v)", inkling2ExpertLRUEnv, used, err)
 		}
 	})
+}
+
+// fak-test:runtime fast est=2ms
+func TestInkling2ExpertLRUDemandHostGating(t *testing.T) {
+	cases := []struct {
+		name        string
+		env         map[string]string
+		admit       int
+		slots       int
+		expertsUsed int
+		want        bool
+	}{
+		{name: "default_on_admit1_enough_slots", env: map[string]string{}, admit: 1, slots: 4, expertsUsed: 2, want: true},
+		{name: "opt_out_zero", env: map[string]string{inkling2ExpertLRUDemandHostEnv: "0"}, admit: 1, slots: 4, expertsUsed: 2, want: false},
+		{name: "opt_out_false", env: map[string]string{inkling2ExpertLRUDemandHostEnv: "false"}, admit: 1, slots: 4, expertsUsed: 2, want: false},
+		{name: "opt_out_off", env: map[string]string{inkling2ExpertLRUDemandHostEnv: "OFF"}, admit: 1, slots: 4, expertsUsed: 2, want: false},
+		{name: "admit_gt_1_disables", env: map[string]string{}, admit: 2, slots: 4, expertsUsed: 2, want: false},
+		{name: "slots_lt_experts_used_disables", env: map[string]string{}, admit: 1, slots: 1, expertsUsed: 2, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := inkling2LRUDemandHostActive(testEnvLookup(tc.env), tc.admit, tc.slots, tc.expertsUsed)
+			if got != tc.want {
+				t.Fatalf("inkling2LRUDemandHostActive = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// fak-test:runtime fast est=5ms
+func TestInkling2ExpertLRUDemandHostBindAndLazyApplyWave(t *testing.T) {
+	origProbe := inkling2HostMemoryProbe
+	t.Cleanup(func() { inkling2HostMemoryProbe = origProbe })
+	inkling2HostMemoryProbe = func() (int64, int64, bool) {
+		return 64 << 30, 48 << 30, true
+	}
+
+	t.Setenv(inkling2ExpertLRUEnv, "1")
+	t.Setenv(inkling2ExpertLRUFullEnv, "1")
+	t.Setenv(inkling2ExpertLRUAdmitEnv, "1")
+	t.Setenv(inkling2ExpertLRUDemandHostEnv, "")
+
+	be := &inkling2LRUTestBackend{Backend: compute.Default(), totalVRAM: 1 << 20, freeVRAM: 1 << 20}
+	s := &inkling2DeviceSet{be: be, placement: Inkling2DevicePlacement{ColdLayers: 3}}
+	m := newInkling2LRUTestModel(4, 8)
+	origGateUpRaw := m.Weights.Layers[1].GateUp.(*inkling2QuantExperts).raw
+
+	used, err := s.bindExpertLRUPool(m, 517<<10)
+	if err != nil {
+		t.Fatalf("bindExpertLRUPool failed: %v", err)
+	}
+	if !used {
+		t.Fatal("expected bindExpertLRUPool to activate")
+	}
+	if be.mappedUploads != 0 {
+		t.Fatalf("expected 0 UploadMappedHostWeight calls in demand-paged mode, got %d", be.mappedUploads)
+	}
+	if be.copyCalls != 0 {
+		t.Fatalf("expected 0 eager H2D copies in demand-paged mode, got %d", be.copyCalls)
+	}
+
+	l1gu, ok := m.Weights.Layers[1].GateUp.(*inkling2DeviceExperts)
+	if !ok || l1gu.pool == nil || l1gu.pool.gateUp == nil {
+		t.Fatalf("expected layer 1 GateUp device experts with LRU pool")
+	}
+	st := l1gu.pool.gateUp
+	if !st.demandHost {
+		t.Fatalf("expected demandHost=true, slotsPerLayer=%d", l1gu.pool.lru.expertLimit)
+	}
+	if len(st.hostRaw) != len(origGateUpRaw) || &st.hostRaw[0] != &origGateUpRaw[0] {
+		t.Fatalf("expected st.hostRaw to alias mmap raw slice directly")
+	}
+	if st.mappedBase != unsafe.Pointer(&origGateUpRaw[0]) {
+		t.Fatalf("expected mappedBase to point to &q.raw[0]")
+	}
+	if l1gu.stack.Dtype != compute.Q3_K || len(l1gu.stack.Shape) != 2 || l1gu.stack.Shape[0] != 8 {
+		t.Fatalf("unexpected stack metadata: dtype=%v shape=%v", l1gu.stack.Dtype, l1gu.stack.Shape)
+	}
+	for e, p := range st.hostPtrs {
+		if p != nil {
+			t.Fatalf("expert %d hostPtr=%v, want nil before first access", e, p)
+		}
+	}
+
+	if err := l1gu.pool.apply([]int32{0, 1}); err != nil {
+		t.Fatalf("apply on lazy LRU failed: %v", err)
+	}
+	if st.hostPtrs[0] == nil || st.hostPtrs[1] == nil {
+		t.Fatalf("experts 0,1 must be promoted to VRAM after apply")
+	}
+
+	slots := l1gu.pool.lru.expertLimit
+	waveIDs := make([]int32, slots)
+	for i := 0; i < slots; i++ {
+		waveIDs[i] = int32(2 + i)
+	}
+	if err := l1gu.pool.applyWave(waveIDs); err != nil {
+		t.Fatalf("applyWave on lazy LRU failed: %v", err)
+	}
+	for _, id := range waveIDs {
+		if st.hostPtrs[id] == nil {
+			t.Fatalf("expert %d must be resident in VRAM after applyWave", id)
+		}
+	}
+	if st.hostPtrs[0] != nil || st.hostPtrs[1] != nil {
+		t.Fatalf("evicted experts 0,1 must have nil hostPtrs in demand-paged mode, got %v, %v", st.hostPtrs[0], st.hostPtrs[1])
+	}
+
+	s.Close()
+	if be.ptrTableFrees != len(s.lruPools)*2 && be.ptrTableFrees == 0 {
+		t.Fatalf("expected ptr tables freed on Close, got %d", be.ptrTableFrees)
+	}
+	if be.freeCalls == 0 {
+		t.Fatalf("expected VRAM slot tensors freed on Close")
+	}
 }
