@@ -23,6 +23,7 @@ type LocatorRecord struct {
 	Endpoints  []string  `json:"endpoints"`
 	ExpiresAt  time.Time `json:"expires_at"`
 	Revoked    bool      `json:"revoked"`
+	Alg        string    `json:"alg,omitempty"`
 	Signature  string    `json:"signature"`
 }
 
@@ -33,16 +34,18 @@ type locatorPayload struct {
 	Endpoints  []string  `json:"endpoints"`
 	ExpiresAt  time.Time `json:"expires_at"`
 	Revoked    bool      `json:"revoked"`
+	Alg        string    `json:"alg,omitempty"`
 }
 
 func (r LocatorRecord) payload() ([]byte, error) {
-	return json.Marshal(locatorPayload{r.LogicalID, r.Generation, r.Epoch, r.Endpoints, r.ExpiresAt.UTC(), r.Revoked})
+	return json.Marshal(locatorPayload{r.LogicalID, r.Generation, r.Epoch, r.Endpoints, r.ExpiresAt.UTC(), r.Revoked, r.Alg})
 }
 
 func SignLocator(r *LocatorRecord, key ed25519.PrivateKey) error {
 	if err := validateLocator(*r); err != nil {
 		return err
 	}
+	r.Alg = "ed25519"
 	payload, err := r.payload()
 	if err != nil {
 		return err
@@ -52,6 +55,9 @@ func SignLocator(r *LocatorRecord, key ed25519.PrivateKey) error {
 }
 
 func VerifyLocator(r LocatorRecord, key ed25519.PublicKey) error {
+	if r.Alg != "" && r.Alg != "ed25519" {
+		return fmt.Errorf("unsupported locator alg %q", r.Alg)
+	}
 	if err := validateLocator(r); err != nil {
 		return err
 	}

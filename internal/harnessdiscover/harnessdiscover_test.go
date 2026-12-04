@@ -148,3 +148,32 @@ func writeRegistry(t *testing.T, root string, reg Registry) {
 		t.Fatal(err)
 	}
 }
+
+func TestDiscoverManagedSourceAlgAgility(t *testing.T) {
+	root := t.TempDir()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := writeSelection(t, filepath.Join(root, "company.json"), "company", "floor")
+	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, raw))
+	signers := map[string]string{"acme": base64.StdEncoding.EncodeToString(pub)}
+
+	writeRegistry(t, root, Registry{
+		Schema:         Schema,
+		TrustedSigners: signers,
+		Sources:        []Source{{ID: "company", Scope: "company", Owner: "security", Root: ".", Path: "company.json", Trust: "managed", Signer: "acme", Signature: sig, Alg: "ed25519", RefreshPolicy: "session"}},
+	})
+	if _, err := Discover(Options{RegistryPath: filepath.Join(root, "registry.json")}); err != nil {
+		t.Fatalf("ed25519 alg failed: %v", err)
+	}
+
+	writeRegistry(t, root, Registry{
+		Schema:         Schema,
+		TrustedSigners: signers,
+		Sources:        []Source{{ID: "company", Scope: "company", Owner: "security", Root: ".", Path: "company.json", Trust: "managed", Signer: "acme", Signature: sig, Alg: "ml-dsa-65", RefreshPolicy: "session"}},
+	})
+	if _, err := Discover(Options{RegistryPath: filepath.Join(root, "registry.json")}); err == nil || !strings.Contains(err.Error(), "unsupported alg") {
+		t.Fatalf("expected unsupported alg error, got %v", err)
+	}
+}

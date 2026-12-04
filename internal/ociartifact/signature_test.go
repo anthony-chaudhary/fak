@@ -1,8 +1,14 @@
 package ociartifact
 
 import (
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
 	"os"
 	"path/filepath"
 	"strings"
@@ -175,5 +181,99 @@ func TestSignedBundleLifecycle(t *testing.T) {
 	}
 	if err := VerifyArtifact(dirBundle, pubPEM); err != nil {
 		t.Fatalf("VerifyArtifact on dir: %v", err)
+	}
+}
+
+func TestSignatureRecordAlgAgility(t *testing.T) {
+	dir := t.TempDir()
+	manifestData := []byte(`{"schemaVersion":2}`)
+
+	edPriv, edPub, err := GenerateEd25519KeyPair()
+	if err != nil {
+		t.Fatalf("GenerateEd25519KeyPair: %v", err)
+	}
+	edDir := filepath.Join(dir, "ed")
+	if err := os.MkdirAll(edDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(edDir, "manifest.json"), manifestData, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := SignArtifact(edDir, edPriv); err != nil {
+		t.Fatalf("SignArtifact ed25519: %v", err)
+	}
+	sigBytes, err := os.ReadFile(filepath.Join(edDir, "signature.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec SignatureRecord
+	if err := json.Unmarshal(sigBytes, &rec); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Alg != "ed25519" {
+		t.Fatalf("ed25519 Alg = %q, want ed25519", rec.Alg)
+	}
+	if err := VerifyArtifact(edDir, edPub); err != nil {
+		t.Fatalf("VerifyArtifact ed25519: %v", err)
+	}
+
+	legacyRec := rec
+	legacyRec.Alg = ""
+	legacyBytes, _ := json.MarshalIndent(legacyRec, "", "  ")
+	if err := os.WriteFile(filepath.Join(edDir, "signature.json"), legacyBytes, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyArtifact(edDir, edPub); err != nil {
+		t.Fatalf("VerifyArtifact legacy empty alg: %v", err)
+	}
+
+	badRec := rec
+	badRec.Alg = "ml-dsa-65"
+	badBytes, _ := json.MarshalIndent(badRec, "", "  ")
+	if err := os.WriteFile(filepath.Join(edDir, "signature.json"), badBytes, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyArtifact(edDir, edPub); Code(err) != ErrBundleSignatureInvalid {
+		t.Fatalf("expected BUNDLE_SIGNATURE_INVALID for unsupported alg, got %v", err)
+	}
+
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecPrivBytes, err := x509.MarshalPKCS8PrivateKey(ecKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecPubBytes, err := x509.MarshalPKIXPublicKey(&ecKey.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecPrivPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: ecPrivBytes}))
+	ecPubPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: ecPubBytes}))
+
+	ecDir := filepath.Join(dir, "ec")
+	if err := os.MkdirAll(ecDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ecDir, "manifest.json"), manifestData, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := SignArtifact(ecDir, ecPrivPEM); err != nil {
+		t.Fatalf("SignArtifact ecdsa: %v", err)
+	}
+	ecSigBytes, err := os.ReadFile(filepath.Join(ecDir, "signature.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ecRec SignatureRecord
+	if err := json.Unmarshal(ecSigBytes, &ecRec); err != nil {
+		t.Fatal(err)
+	}
+	if ecRec.Alg != "ecdsa" {
+		t.Fatalf("ecdsa Alg = %q, want ecdsa", ecRec.Alg)
+	}
+	if err := VerifyArtifact(ecDir, ecPubPEM); err != nil {
+		t.Fatalf("VerifyArtifact ecdsa: %v", err)
 	}
 }

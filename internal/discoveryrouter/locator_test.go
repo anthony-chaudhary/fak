@@ -3,6 +3,7 @@ package discoveryrouter
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -122,7 +123,7 @@ func TestLocatorPublicArtifactContainsOnlyDiscoveryMetadata(t *testing.T) {
 	if err := json.Unmarshal(encoded, &fields); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"endpoints", "epoch", "expires_at", "generation", "logical_id", "revoked", "signature"}
+	want := []string{"alg", "endpoints", "epoch", "expires_at", "generation", "logical_id", "revoked", "signature"}
 	got := make([]string, 0, len(fields))
 	for field := range fields {
 		got = append(got, field)
@@ -130,5 +131,32 @@ func TestLocatorPublicArtifactContainsOnlyDiscoveryMetadata(t *testing.T) {
 	sort.Strings(got)
 	if !slices.Equal(got, want) {
 		t.Fatalf("public locator fields=%v, want only %v", got, want)
+	}
+}
+
+func TestLocatorAlgAgility(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(nil)
+	r := signedRecord(t, priv, 1, "https://relay.example/session")
+	if r.Alg != "ed25519" {
+		t.Fatalf("Alg = %q, want ed25519", r.Alg)
+	}
+	if err := VerifyLocator(r, pub); err != nil {
+		t.Fatalf("VerifyLocator: %v", err)
+	}
+
+	legacy := LocatorRecord{LogicalID: "logical-7", Generation: 1, Epoch: 1, Endpoints: []string{"https://relay.example/session"}, ExpiresAt: time.Unix(2000, 0)}
+	payload, err := legacy.payload()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy.Signature = base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, payload))
+	if err := VerifyLocator(legacy, pub); err != nil {
+		t.Fatalf("legacy empty-alg VerifyLocator: %v", err)
+	}
+
+	bad := r
+	bad.Alg = "ml-dsa-65"
+	if err := VerifyLocator(bad, pub); err == nil {
+		t.Fatal("expected unsupported alg to fail closed")
 	}
 }

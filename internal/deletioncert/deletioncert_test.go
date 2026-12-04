@@ -2,6 +2,7 @@ package deletioncert
 
 import (
 	"crypto/ed25519"
+	"encoding/hex"
 	"testing"
 )
 
@@ -241,5 +242,31 @@ func TestExternalAnchorClearsSelfAttested(t *testing.T) {
 func TestMintRejectsBadKey(t *testing.T) {
 	if _, err := Mint(ed25519.PrivateKey{1, 2, 3}, baseCert()); err == nil {
 		t.Errorf("Mint should reject an undersized key")
+	}
+}
+
+func TestMintStampsAlgAndVerifyAgility(t *testing.T) {
+	c, priv := mintBase(t)
+	if c.Alg != "ed25519" {
+		t.Fatalf("Alg = %q, want ed25519", c.Alg)
+	}
+
+	legacy := c
+	legacy.Alg = ""
+	legacy.Signature = ""
+	pre, err := canonicalBytes(legacy)
+	if err != nil {
+		t.Fatalf("canonicalBytes: %v", err)
+	}
+	legacy.Signature = hex.EncodeToString(ed25519.Sign(priv, pre))
+	if r := Verify(legacy, goodJournal()); !r.Valid {
+		t.Fatalf("legacy empty-alg cert should verify: %+v", r)
+	}
+
+	unsupported := c
+	unsupported.Alg = "ml-dsa-65"
+	r := Verify(unsupported, goodJournal())
+	if r.Valid || r.SignatureOK {
+		t.Fatalf("unsupported alg should fail closed: %+v", r)
 	}
 }

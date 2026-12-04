@@ -673,3 +673,40 @@ func TestEnrollOrgRejectsMalformedAuditEndpoint(t *testing.T) {
 		t.Fatal("expected malformed audit URL refusal")
 	}
 }
+
+func TestEnrollOrgStampsAlgAndRejectsUnsupported(t *testing.T) {
+	path := enrollPath(t)
+	pub, _ := testKey(t, 0xa2)
+	got, err := EnrollOrg(path, enrollReq(pub))
+	if err != nil {
+		t.Fatalf("EnrollOrg: %v", err)
+	}
+	if got.Alg != "ed25519" {
+		t.Fatalf("Alg = %q, want ed25519", got.Alg)
+	}
+
+	legacyPath := enrollPath(t)
+	legacy := got
+	legacy.Alg = ""
+	legacy.Sum = enrollmentSum(legacy)
+	if err := writeOrgEnrollment(legacyPath, legacy); err != nil {
+		t.Fatalf("write legacy: %v", err)
+	}
+	loaded, enrolled, err := LoadOrgEnrollment(legacyPath)
+	if err != nil || !enrolled || loaded.Alg != "" {
+		t.Fatalf("legacy load failed: enrolled=%v err=%v alg=%q", enrolled, err, loaded.Alg)
+	}
+
+	badPath := enrollPath(t)
+	bad := got
+	bad.Alg = "ml-dsa-65"
+	bad.Sum = enrollmentSum(bad)
+	if err := writeOrgEnrollment(badPath, bad); err != nil {
+		t.Fatalf("write bad: %v", err)
+	}
+	if _, _, err := LoadOrgEnrollment(badPath); err == nil {
+		t.Fatal("expected unsupported alg to fail closed")
+	} else if reasonOf(t, err) != abi.ReasonTrustViolation {
+		t.Fatalf("reason = %s, want TRUST_VIOLATION", abi.ReasonName(reasonOf(t, err)))
+	}
+}

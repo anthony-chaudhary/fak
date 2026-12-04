@@ -30,6 +30,7 @@ type Artifact struct {
 	Payload   Payload `json:"payload"`
 	PublicKey string  `json:"public_key"`
 	Signature string  `json:"signature"`
+	Alg       string  `json:"alg,omitempty"`
 }
 type Channel struct {
 	Schema     string   `json:"schema"`

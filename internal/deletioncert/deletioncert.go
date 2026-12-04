@@ -123,6 +123,7 @@ type Certificate struct {
 
 	PublicKey string `json:"public_key"` // hex ed25519 public key — the trust root for Signature
 	Signature string `json:"signature"`  // hex ed25519 signature over canonicalBytes
+	Alg       string `json:"alg,omitempty"`
 }
 
 // Mint binds the supplied facts into a signed Certificate. It does not run an
@@ -149,6 +150,7 @@ func Mint(priv ed25519.PrivateKey, c Certificate) (Certificate, error) {
 		c.Subject = c.Anchor.ResultDigest
 	}
 	c.PublicKey = hex.EncodeToString(priv.Public().(ed25519.PublicKey))
+	c.Alg = "ed25519"
 	c.Signature = "" // excluded from the pre-image
 	pre, err := canonicalBytes(c)
 	if err != nil {
@@ -191,6 +193,11 @@ type Result struct {
 func Verify(c Certificate, jv JournalVerifier) Result {
 	var r Result
 	r.SelfAttested = c.ExternalAnchor.Kind == ""
+
+	if c.Alg != "" && c.Alg != "ed25519" {
+		r.Reason = fmt.Sprintf("unsupported alg %q", c.Alg)
+		return r
+	}
 
 	// 1. Signature over the canonical pre-image — detects any edited field.
 	pub, err := hex.DecodeString(c.PublicKey)

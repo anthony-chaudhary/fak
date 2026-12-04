@@ -54,6 +54,7 @@ type SignatureRecord struct {
 	Payload   string `json:"payload"`
 	Signature string `json:"signature"`
 	KeyID     string `json:"key_id,omitempty"`
+	Alg       string `json:"alg,omitempty"`
 }
 
 // GenerateEd25519KeyPair generates a new Ed25519 private/public key pair encoded as PKCS#8 / PKIX PEM strings.
@@ -248,6 +249,19 @@ func VerifyArtifactCosign(bundlePath, publicKeyPEMOrHex string) error {
 	if sigRec.MediaType != "" && sigRec.MediaType != SignatureMediaType {
 		return fail(ErrBundleSignatureInvalid, "verify", "mediaType", fmt.Sprintf("unexpected signature media type: %s", sigRec.MediaType))
 	}
+	if sigRec.Alg != "" && sigRec.Alg != "ed25519" && sigRec.Alg != "ecdsa" {
+		return fail(ErrBundleSignatureInvalid, "verify", "alg", fmt.Sprintf("unsupported signature alg: %s", sigRec.Alg))
+	}
+	switch sigRec.Alg {
+	case "ed25519":
+		if _, ok := pubKey.(ed25519.PublicKey); !ok {
+			return fail(ErrBundleSignatureInvalid, "verify", "alg", "signature alg ed25519 does not match public key type")
+		}
+	case "ecdsa":
+		if _, ok := pubKey.(*ecdsa.PublicKey); !ok {
+			return fail(ErrBundleSignatureInvalid, "verify", "alg", "signature alg ecdsa does not match public key type")
+		}
+	}
 
 	payloadBytes, err := base64.StdEncoding.DecodeString(sigRec.Payload)
 	if err != nil {
@@ -303,10 +317,19 @@ func createSignatureRecord(privKey any, manifestBytes []byte) (*SignatureRecord,
 		return nil, fail(ErrBundleSignatureInvalid, "sign", "crypto", err.Error())
 	}
 
+	alg := ""
+	switch privKey.(type) {
+	case ed25519.PrivateKey:
+		alg = "ed25519"
+	case *ecdsa.PrivateKey:
+		alg = "ecdsa"
+	}
+
 	return &SignatureRecord{
 		MediaType: SignatureMediaType,
 		Payload:   base64.StdEncoding.EncodeToString(payloadBytes),
 		Signature: base64.StdEncoding.EncodeToString(sigBytes),
+		Alg:       alg,
 	}, nil
 }
 

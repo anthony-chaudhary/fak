@@ -102,6 +102,7 @@ type OrgEnrollment struct {
 	User       string   `json:"user,omitempty"`
 	Groups     []string `json:"groups,omitempty"`
 	EnrolledAt int64    `json:"enrolled_at"`
+	Alg        string   `json:"alg,omitempty"`
 	Sum        string   `json:"sum"`
 }
 
@@ -149,6 +150,9 @@ func enrollmentIdentity(e OrgEnrollment) string {
 	write(strconv.Itoa(len(e.Groups)))
 	for _, g := range sortedCopy(e.Groups) {
 		write(g)
+	}
+	if e.Alg != "" {
+		write(e.Alg)
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
@@ -232,6 +236,10 @@ func LoadOrgEnrollment(path string) (OrgEnrollment, bool, error) {
 	if e.Sum == "" || e.Sum != enrollmentSum(e) {
 		return OrgEnrollment{}, false, fail(abi.ReasonTrustViolation, "enrollment_tampered",
 			errors.New("enrollment checksum does not match its contents"))
+	}
+	if e.Alg != "" && e.Alg != "ed25519" {
+		return OrgEnrollment{}, false, fail(abi.ReasonTrustViolation, "enrollment_alg",
+			fmt.Errorf("unsupported enrollment alg %q", e.Alg))
 	}
 	// A record that passes its checksum can still be unusable — a store written by
 	// a buggy future version, say. Refuse it here rather than at verify time,
@@ -419,6 +427,7 @@ func enrollmentFromRequest(req OrgEnrollRequest) (OrgEnrollment, error) {
 		User:       strings.TrimSpace(req.User),
 		Groups:     groups,
 		EnrolledAt: now.Unix(),
+		Alg:        "ed25519",
 	}, nil
 }
 

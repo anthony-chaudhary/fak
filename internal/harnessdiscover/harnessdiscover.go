@@ -40,6 +40,7 @@ type Source struct {
 	Trust         string   `json:"trust"`
 	Signer        string   `json:"signer,omitempty"`
 	Signature     string   `json:"signature,omitempty"`
+	Alg           string   `json:"alg,omitempty"`
 	RefreshPolicy string   `json:"refresh_policy"`
 	Principals    []string `json:"principals,omitempty"`
 }
@@ -194,6 +195,9 @@ func discover(reg Registry, registryDir string, sources []Source, principal stri
 }
 
 func verifyManaged(keys map[string]string, src Source, raw []byte) error {
+	if src.Alg != "" && src.Alg != "ed25519" {
+		return fmt.Errorf("managed source %q has unsupported alg %q", src.ID, src.Alg)
+	}
 	if src.Signer == "" || src.Signature == "" {
 		return fmt.Errorf("managed source %q must declare signer and signature", src.ID)
 	}
