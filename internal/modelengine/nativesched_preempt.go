@@ -495,7 +495,9 @@ func (s *NativeScheduler) restorePreemptedLaneLocked(ln *schedLane) error {
 			if err != nil {
 				return err
 			}
-			cache = seq.ToKVCache(s.m.Cfg)
+			var reads model.PagedReadWindow
+			cache, reads = seq.ToKVCacheWithPageReads(s.m.Cfg)
+			ln.restoreReads.add(reads)
 			seq.Free()
 		}
 		candidate := s.sessionFromCache(cache, ln.q4k)

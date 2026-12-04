@@ -1190,6 +1190,7 @@ type schedLane struct {
 	hostKV                  []byte
 	preemptedResidentTokens int
 	preemptReplay           nativePreemptReplayObservation
+	restoreReads            nativeRestoreReads
 	gpuDirectKV             *model.Qwen38GPUDirectDescriptor
 	savedLogits             []float32
 	materializing           bool
@@ -1281,6 +1282,7 @@ func (ln *schedLane) finish(res *abi.Result, err error) {
 	}()
 	if err == nil {
 		ln.preemptReplay.addResultMetadata(res)
+		ln.restoreReads.writeResult(res)
 	}
 	retired = true
 }

@@ -340,13 +340,24 @@ func (s *PagedKV) Fork() *PagedKV {
 // equivalent of a paged-attention gather kernel. The result is identical to the run a
 // contiguous KVCache would hold, which is what makes the paged layout a drop-in.
 func (s *PagedKV) gather(layer, isV int) []float32 {
+	return s.gatherPageRows(layer, isV, nil)
+}
+
+func (s *PagedKV) gatherPageRows(layer, plane int, observed *pagedReadCollector) []float32 {
 	p := s.pool
+	if observed != nil {
+		clear(observed.planePrefixValues)
+	}
 	out := make([]float32, s.nTokens*p.stride)
-	for pos := 0; pos < s.nTokens; pos++ {
-		blk := p.blocks[s.table[pos/p.blockTokens]]
-		off := pos % p.blockTokens
-		src := p.slot(layer, isV, off)
-		copy(out[pos*p.stride:(pos+1)*p.stride], blk[src:src+p.stride])
+	for pos := 0; pos < s.nTokens; pos += p.blockTokens {
+		id := s.table[pos/p.blockTokens]
+		blk := p.blocks[id]
+		values := min(p.blockTokens, s.nTokens-pos) * p.stride
+		src := p.slot(layer, plane, 0)
+		copied := copy(out[pos*p.stride:pos*p.stride+values], blk[src:src+values])
+		if observed != nil && copied > 0 {
+			observed.record(id, copied)
+		}
 	}
 	return out
 }

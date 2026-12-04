@@ -78,13 +78,17 @@ func KVCacheToPaged(pool *PagedKVPool, c *KVCache) (*PagedKV, error) {
 // (it cannot later Evict — the same contract the pool itself has), but decode, which reads only
 // K/V/pos, is unaffected.
 func (s *PagedKV) ToKVCache(cfg Config) *KVCache {
+	return s.copyKVRows(cfg, nil)
+}
+
+func (s *PagedKV) copyKVRows(cfg Config, observed *pagedReadCollector) *KVCache {
 	c := NewKVCache(cfg)
 	nL := s.pool.nLayers
 	for l := 0; l < nL && l < len(c.K); l++ {
-		c.K[l] = s.GatherK(l)
-		c.V[l] = s.GatherV(l)
+		c.K[l] = s.gatherPageRows(l, 0, observed)
+		c.V[l] = s.gatherPageRows(l, 1, observed)
 		if s.pool.SupportsRaw() {
-			c.Kraw[l] = s.GatherKraw(l)
+			c.Kraw[l] = s.gatherPageRows(l, planeKraw, observed)
 		}
 	}
 	c.pos = make([]int, s.nTokens)
