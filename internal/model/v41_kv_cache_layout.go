@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 )
 
 const (
@@ -98,4 +99,19 @@ func v41TwoPoolExtent(p V41TwoPool, name string) error {
 		return fmt.Errorf("%w: %s pool storage holds %d B, want %d B for %d rows x %d B", ErrV41TwoPoolLayout, name, p.Bytes, want, p.Rows, p.RowBytes)
 	}
 	return nil
+}
+
+func v41VerifyTwoPairFromEnv(cfg Config) error {
+	if os.Getenv("FAK_MODEL_V41_TWO_POOL_CHECK") != "1" {
+		return nil
+	}
+	ropeW := 64
+	if cfg.DeepSeekV41 != nil && cfg.DeepSeekV41.Attention.QKRopeHeadDim > 0 {
+		ropeW = cfg.DeepSeekV41.Attention.QKRopeHeadDim
+	}
+	return CheckV41TwoPoolPair(
+		V41TwoPool{Rows: 1, RowBytes: V41TwoPoolNopeRowBytes, ElementBytes: 1, Bytes: V41TwoPoolNopeRowBytes},
+		&V41TwoPool{Rows: 1, RowBytes: ropeW, ElementBytes: 1, Bytes: ropeW},
+		ropeW,
+	)
 }

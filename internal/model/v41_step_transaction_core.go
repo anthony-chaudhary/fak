@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 	"fmt"
+	"os"
 )
 
 func v41StepEntryAdmits(st *v41ForwardState, entry *v41StepRoundEntry, m *Model, id int) bool {
@@ -94,6 +95,9 @@ func (m *Model) v41StepInitialStreams(st *v41ForwardState, x []float32, full boo
 		scratch.mhcCarry = newV41MHCCarry(1)
 		scratch.mhcCarry.device = st.mhcDevice
 		scratch.mhcCarry.resident = resident
+		if os.Getenv("FAK_MODEL_PRE_MIX_OVERLAP") == "1" {
+			scratch.mhcCarry.EnablePreMixOverlap()
+		}
 	case full:
 		streams, err = v41FullInitialStreamsOnObserved(st.mhcDevice, x, scratch.v41StepMHCObserver())
 		if err != nil {
@@ -102,6 +106,9 @@ func (m *Model) v41StepInitialStreams(st *v41ForwardState, x []float32, full boo
 		copy(x, streams[0])
 		scratch.mhcCarry = newV41MHCCarry(1)
 		scratch.mhcCarry.device = st.mhcDevice
+		if os.Getenv("FAK_MODEL_PRE_MIX_OVERLAP") == "1" {
+			scratch.mhcCarry.EnablePreMixOverlap()
+		}
 	default:
 		H := m.Cfg.HiddenSize
 		streams = [][]float32{x, make([]float32, H), make([]float32, H), make([]float32, H)}

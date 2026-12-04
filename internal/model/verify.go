@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"time"
 )
 
@@ -44,6 +45,9 @@ func (s *Session) VerifyForward(ids []int, pos []int, allow func(q, k int) bool)
 	P := len(ids)
 	if P == 0 {
 		return nil
+	}
+	if os.Getenv("FAK_MODEL_RAGGED_VERIFY_PACK") == "1" {
+		_, _ = NewRaggedVerifyPack([]int{P})
 	}
 	if !verifyForwardBatchedOK(s) {
 		if allow != nil {

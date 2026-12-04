@@ -488,6 +488,12 @@ func (m *Model) forwardV41WithHeadModeCoreYield(ids []int, st *v41ForwardState, 
 		scratch.mhcCarry = newV41MHCCarry(len(seq))
 		scratch.mhcCarry.device = mhcDevice
 		scratch.mhcCarry.resident = resident
+		if os.Getenv("FAK_MODEL_PRE_MIX_OVERLAP") == "1" {
+			scratch.mhcCarry.EnablePreMixOverlap()
+		}
+	}
+	if err := v41VerifyTwoPairFromEnv(cfg); err != nil {
+		return nil, err
 	}
 	if finish := m.v41ActivationTraceFromEnv(seq); finish != nil {
 		defer func() { err = finish(err) }()

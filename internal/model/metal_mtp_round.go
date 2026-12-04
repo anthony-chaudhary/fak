@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"time"
 )
 
@@ -101,6 +102,17 @@ func (c *MetalMTPCoordinator) stepRoundImpl(ctx context.Context, committed []int
 	if c.draftDepthCtrl != nil {
 		if limit := c.draftDepthCtrl.Limit(); limit > 0 && limit < activeDepth {
 			activeDepth = limit
+		}
+	}
+	if c.sdSchedule != nil {
+		activeDepth = c.sdSchedule.EffectiveK(1, activeDepth, activeDepth)
+	}
+	if os.Getenv("FAK_MODEL_SPECULATION_BACKOFF") == "1" && !c.specBackoff.Speculate() {
+		activeDepth = 0
+	}
+	if c.draftModules != nil && activeDepth > 0 {
+		if _, ok := c.draftModules.Lookup("mtp", activeDepth); !ok {
+			_ = c.draftModules.Compile("mtp", activeDepth, "resident")
 		}
 	}
 
@@ -415,6 +427,16 @@ func (c *MetalMTPCoordinator) stepRoundImpl(ctx context.Context, committed []int
 			obs = c.stepCostFn(len(drafts), numAccepted, obs)
 		}
 		_, _, _ = c.governor.ObserveStep(obs)
+	}
+	if c.draftDepthCtrl != nil {
+		_, _ = c.draftDepthCtrl.Observe(AdaptiveDraftSample{Proposed: len(drafts), Accepted: numAccepted})
+	}
+	if os.Getenv("FAK_MODEL_SPECULATION_BACKOFF") == "1" {
+		speedup := 0.0
+		if len(drafts) > 0 {
+			speedup = float64(numAccepted+1) / float64(len(drafts))
+		}
+		c.specBackoff.Observe(speedup)
 	}
 
 	path := targetVerificationDecodePath

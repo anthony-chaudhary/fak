@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 	"fmt"
+	"os"
 	"sync"
 	"time"
 
@@ -182,6 +183,9 @@ type MetalMTPCoordinator struct {
 	// Adaptive depth governance
 	governor       *Qwen38MTPAdaptiveDepthGovernor
 	draftDepthCtrl *AdaptiveDraftDepthController
+	draftModules   *AdaptiveDraftModuleRegistry
+	sdSchedule     *DynamicSDSchedule
+	specBackoff    SpeculationBackoff
 	stepCostFn     StepCostFn
 	targetLatency  time.Duration
 
@@ -238,8 +242,17 @@ func NewMetalMTPCoordinator(target *Session, cfgs ...MetalMTPConfig) (*MetalMTPC
 	c := &MetalMTPCoordinator{
 		target:         target,
 		cfg:            cfg,
+		draftModules:   NewAdaptiveDraftModuleRegistry(),
 		draftState:     &MTPDraftTracker{DraftDepth: cfg.DraftDepth},
 		windowOutcomes: make([]bool, 0, cfg.WindowSize),
+	}
+	if os.Getenv("FAK_MODEL_ADAPTIVE_DRAFT_DEPTH") == "1" {
+		c.draftDepthCtrl = &AdaptiveDraftDepthController{MaxDepth: cfg.DraftDepth}
+	}
+	if os.Getenv("FAK_MODEL_DYNAMIC_SD_SCHEDULE") == "1" && cfg.DraftDepth > 0 {
+		if sched, err := NewDynamicSDSchedule([]SDSchedulePoint{{BatchSize: 1, K: cfg.DraftDepth}}, 64, cfg.DraftDepth); err == nil {
+			c.sdSchedule = &sched
+		}
 	}
 
 	if cfg.Adaptive || cfg.AdaptiveConfig != nil {

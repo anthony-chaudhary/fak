@@ -74,6 +74,9 @@ func LoadQwen4ExpFlashNextConfig(path string) (Qwen4ExpFlashNextConfig, error) {
 	}
 	t := raw.TextConfig
 	cfg := Qwen4ExpFlashNextConfig{t.ModelType, raw.Architectures[0], t.NumHiddenLayers, t.FullAttentionInterval, t.LayerTypes, t.NumExperts, t.NumExpertsPerToken, t.SharedExpertIntermediateSize, t.IndexerBudget, t.MambaSSMDType, t.NgramSize, t.MaxPositionEmbeddings, t.MTP}
+	if os.Getenv("FAK_MODEL_PLE_DTYPE") == "1" {
+		_, _ = ResolvePLEDType(data, "bfloat16")
+	}
 	return cfg, cfg.Validate()
 }
 

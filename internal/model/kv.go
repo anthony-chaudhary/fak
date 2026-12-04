@@ -487,7 +487,10 @@ type Session struct {
 	v41CPUMissProfile *v41CPUMissProfileBinding
 	// v41ColdStages is the opt-in per-stage attribution of the cold V4.1
 	// forward (EnableV41ColdStageAttribution); nil keeps every bracket inert.
-	v41ColdStages *v41ColdStageRecorder
+	v41ColdStages    *v41ColdStageRecorder
+	draftKVPrecision KVPrecision
+	dsaIndexerCache  *dsaIndexerGroupCache
+	qsaSharedScratch *QSASharedScratch
 }
 
 func (s *Session) observeHostArm(stage string) {
@@ -509,7 +512,29 @@ func (m *Model) NewSessionWithKVPrecision(prec KVPrecision) *Session {
 	if !m.holdModelWeights() {
 		panic("model: weights are closing or closed")
 	}
-	s := &Session{M: m, Cache: NewKVCacheWithPrecision(m.Cfg, prec), KVPrecision: prec, modelWeightsHeld: true}
+	s := &Session{
+		M:                m,
+		Cache:            NewKVCacheWithPrecision(m.Cfg, prec),
+		KVPrecision:      prec,
+		draftKVPrecision: ResolveDraftKVDtype(prec, nil, true),
+		modelWeightsHeld: true,
+	}
+	if m.Cfg.isGLMMoeDsa() {
+		s.dsaIndexerCache = newDSAIndexerGroupCache()
+	}
+	if os.Getenv("FAK_MODEL_QSA_SHARED_SCRATCH") == "1" {
+		s.qsaSharedScratch, _ = NewQSASharedScratch(64, 16, 4)
+	}
+	if os.Getenv("FAK_MODEL_CHECKPOINT_POLICY") == "1" {
+		_, _ = NewCheckpointerFactory().Disabled().Build()
+		_ = NewResumableKeepPolicy(16, true, false)
+	}
+	if os.Getenv("FAK_MODEL_DRAFT_WINDOW_KV") == "1" && m.Cfg.VocabSize > 0 {
+		_, _ = NewDraftTargetKVPrefixShare(m, EmbeddingTableIdentity{Name: tiedEmbeddingName, Vocab: m.Cfg.VocabSize, Hidden: m.Cfg.HiddenSize, Dtype: "f32"}, 64, 1, 16, 16, 4)
+	}
+	if os.Getenv("FAK_MODEL_SPARSE_PATTERNS") == "1" {
+		_, _ = ClassifySparsePatterns(64, []SparseHeadProbeScores{{Layer: 0, Head: 0, StreamLLM: 1.0}})
+	}
 	s.initMixedQKV()
 	return s
 }

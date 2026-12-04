@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 )
 
 // speculative_contract.go — seam-first capability contract isolating speculative
@@ -383,7 +384,12 @@ func (p *NgramDraftProposer) Propose(ctx context.Context, committed []int, maxDr
 		return NewTreeProposal(tree, metadata)
 	}
 
-	tokens := d.Draft(committed)
+	var tokens []int
+	if os.Getenv("FAK_MODEL_HYBRID_NGRAM") == "1" {
+		tokens = d.HybridDraft(committed, nil)
+	} else {
+		tokens = d.Draft(committed)
+	}
 	return NewLinearProposal(tokens, metadata), nil
 }
 

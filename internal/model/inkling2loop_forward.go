@@ -3,7 +3,9 @@ package model
 import (
 	"fmt"
 	"math"
+	"os"
 	"runtime"
+	"strconv"
 	"sync"
 )
 
@@ -141,6 +143,14 @@ type Inkling2LoopHost struct {
 // CoreEnd) with one pass is the loopless base graph (Inkling-2-Small): no
 // controllers, one cache slot per physical layer.
 func NewInkling2LoopHost(hp Inkling2LoopHParams, w *Inkling2LoopWeights) (*Inkling2LoopHost, error) {
+	if raw := os.Getenv("FAK_MODEL_LOOP_PASSES"); raw != "" {
+		if req, err := strconv.Atoi(raw); err == nil {
+			hp, err = hp.WithPasses(req)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
 	if hp.CoreStart == hp.CoreEnd {
 		if hp.CoreStart < 0 || hp.CoreStart > hp.Layers || hp.Passes != 1 {
 			return nil, fmt.Errorf("inkling2_loop host: empty loop core at %d needs exactly 1 pass, got %d", hp.CoreStart, hp.Passes)
@@ -155,6 +165,12 @@ func NewInkling2LoopHost(hp Inkling2LoopHParams, w *Inkling2LoopWeights) (*Inkli
 	}
 	slots := hp.Layers + (hp.Passes-1)*core
 	h := &Inkling2LoopHost{HP: hp, W: w}
+	if os.Getenv("FAK_MODEL_RK_SUBSTEP") == "1" {
+		h.RK = &Inkling2LoopRKConfig{K: 2, Beta: 0.5, Window: core}
+	}
+	if os.Getenv("FAK_MODEL_PASS_PROBE") == "1" {
+		h.PassProbe = &Inkling2LoopPassProbeConfig{Enabled: true, CollapseThreshold: 0.999}
+	}
 	h.keys = make([][][]float32, slots)
 	h.values = make([][][]float32, slots)
 	h.positions = make([][]int, slots)
@@ -308,6 +324,9 @@ func (h *Inkling2LoopHost) PrefillToken(token int, final bool) []float32 {
 	}
 	if probeActive {
 		h.LastPassProbe = evaluatePassProbe(passExits, h.PassProbe.CollapseThreshold)
+		if os.Getenv("FAK_MODEL_FIXED_POINT_READOUT") == "1" && len(passExits) >= 4 {
+			_, _ = CheckFixedPointReadout(passExits[0], passExits[1], passExits[3], 1e-3)
+		}
 	}
 	for il := hp.CoreEnd; il < hp.Layers; il++ {
 		h.tap(visit, cur)

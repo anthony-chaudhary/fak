@@ -6,6 +6,7 @@ import (
 	"io"
 	"math"
 	"net"
+	"os"
 	"sync"
 )
 
@@ -587,7 +588,14 @@ type distCommCollective struct{ g *DistComm }
 
 // NewDistCommCollective wraps a rank's DistComm handle as a model Collective for the sharded EP
 // decode path (SetExpertParallelCollective). The caller owns g's lifecycle (Close on serve exit).
-func NewDistCommCollective(g *DistComm) Collective { return distCommCollective{g: g} }
+func NewDistCommCollective(g *DistComm) Collective {
+	if os.Getenv("FAK_MODEL_DIST_TRANSPORT") == "1" && g != nil {
+		if t := NewDistTransport(g); t != nil {
+			_ = t.Close()
+		}
+	}
+	return distCommCollective{g: g}
+}
 
 func (d distCommCollective) AllReduceSum(parts [][]float32) ([]float32, error) {
 	if len(parts) != 1 {

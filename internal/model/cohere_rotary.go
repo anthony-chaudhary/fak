@@ -67,6 +67,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"os"
 )
 
 // newHFCheckpointModel builds a Model from a checkpoint that arrived in HUGGINGFACE
@@ -77,6 +78,14 @@ import (
 func newHFCheckpointModel(cfg Config, man map[string]tensorMeta, raw []byte) (*Model, error) {
 	if err := relayoutCohereRotaryTensors(cfg, man, raw); err != nil {
 		return nil, err
+	}
+	if cfg.IsQwen35Hybrid() {
+		_ = Qwen35TrunkShiftNormNames(man)
+	}
+	if os.Getenv("FAK_MODEL_GLM53_STATE_CONTRACT") == "1" {
+		if err := ValidateGlm53StateTensorContract(Glm53ArchStateDescriptor{}, nil); err != nil {
+			return nil, err
+		}
 	}
 	return newModel(cfg, man, raw)
 }

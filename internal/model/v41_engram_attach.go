@@ -23,6 +23,7 @@ package model
 import (
 	"fmt"
 	"io"
+	"os"
 )
 
 // V41EngramAttachSpec is the Engram geometry a loader binds to a loaded model.
@@ -114,6 +115,16 @@ func (m *Model) AttachV41Engram(spec V41EngramAttachSpec, layout V41EngramLayout
 	d41.EngramPadTokenID = spec.PadTokenID
 	d41.EngramCompressedVocabSize = spec.CompressedVocabSize
 
+	if os.Getenv("FAK_MODEL_ENGRAM_HOST_PLACEMENT") == "1" && budgetBytes > 0 && len(layout.Rows) > 0 && spec.HeadDim > 0 {
+		if _, err := SelectV41EngramHostTablePlacement(V41EngramHostTableRequest{
+			TableBytes: int64(layout.Rows[0]) * int64(spec.HeadDim),
+			HostBudget: budgetBytes,
+			Ranks:      1,
+			Layout:     "shared",
+		}); err != nil {
+			return fmt.Errorf("%w: %v", ErrV41NativeUnsupported, err)
+		}
+	}
 	if err := m.wireV41EngramWithPolicy(layout, srcs, budgetBytes, spec.CachePolicy, spec.ReadWorkers); err != nil {
 		return fmt.Errorf("%w: %v", ErrV41NativeUnsupported, err)
 	}

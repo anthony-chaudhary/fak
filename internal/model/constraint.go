@@ -208,6 +208,19 @@ func (m *GuidedByteMask) MaskLogits(history []int, logits []float32) {
 	if m == nil || m.TokenBytes == nil {
 		return
 	}
+	if marker := os.Getenv("FAK_MODEL_REASONING_MARKER"); marker != "" {
+		if len(history) == 0 {
+			return
+		}
+		tokStrs := make([]string, len(history))
+		for i, id := range history {
+			tokStrs[i] = string(m.TokenBytes(id))
+		}
+		active := guideddecode.MaskActiveByToken(tokStrs, marker, guideddecode.InactiveUntilMarker)
+		if len(active) == 0 || !active[len(active)-1] {
+			return
+		}
+	}
 	prefix := m.decodePrefix(history)
 	allowed := guideddecode.AllowedNextBytes(prefix, m.Schema)
 	if allowed == nil {

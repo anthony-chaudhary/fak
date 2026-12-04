@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"reflect"
 	"sync"
 )
@@ -501,6 +502,32 @@ func (b *BatchBitmaskFSM) StepRow(row, tokenID int) error {
 func (b *BatchBitmaskFSM) StepBatch(tokens []int) error {
 	if b == nil || len(tokens) != len(b.rows) {
 		return fmt.Errorf("%w: StepBatch len mismatch", ErrBatchFSMRefusal)
+	}
+	if os.Getenv("FAK_MODEL_EOS_BATCH") == "1" {
+		eos := -1
+		for _, r := range b.rows {
+			if r.mask != nil && r.mask.eos >= 0 {
+				eos = r.mask.eos
+				break
+			}
+		}
+		if eos >= 0 {
+			allowed := make([][]int, len(b.rows))
+			for i, tok := range tokens {
+				if b.rows[i].finished {
+					allowed[i] = []int{eos}
+				} else {
+					allowed[i] = []int{eos, tok}
+				}
+			}
+			if step, err := NewBatchedGrammarStep(eos, allowed...); err == nil {
+				for i, tok := range tokens {
+					if err := step.Step(i, tok, []int{eos}); err != nil {
+						return fmt.Errorf("%w: %v", ErrBatchFSMRefusal, err)
+					}
+				}
+			}
+		}
 	}
 	snap := b.Snapshot()
 	for row, tok := range tokens {
