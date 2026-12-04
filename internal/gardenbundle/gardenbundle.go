@@ -193,6 +193,15 @@ var Members = []Member{
 		Kind:  "envelope",
 		Exec:  "command",
 	},
+	{
+		Key:          "reap_census",
+		Label:        "codebase reap census",
+		Argv:         []string{"fak", "reap-census", "--json"},
+		Gates:        false,
+		Kind:         "envelope",
+		Exec:         "command",
+		ActOnVerdict: true,
+	},
 }
 
 // DeepMember is the opt-in deep member (added by --deep). Non-gating advisory.

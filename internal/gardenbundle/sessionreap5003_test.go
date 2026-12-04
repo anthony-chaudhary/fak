@@ -179,7 +179,7 @@ func TestErroredAuditDoesNotReap5003(t *testing.T) {
 // verdict (growthgate, whose remediation DELETES files) must still fold to "ok".
 func TestOtherMembersUnchangedByVerdictOptIn5003(t *testing.T) {
 	for _, m := range Members {
-		if m.Key == "stale_leases" || m.Kind != "envelope" {
+		if m.Key == "stale_leases" || m.Key == "reap_census" || m.Kind != "envelope" {
 			continue
 		}
 		if m.ActOnVerdict {

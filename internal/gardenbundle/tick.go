@@ -54,6 +54,7 @@ const (
 	// is a no-op. Deletes stay default-off (ledger-only) until the soak opt-in
 	// flips them on, so a surfaced verdict inherits surfacing + dry-run untouched.
 	ActGrowthReap ActKind = "growth-reap"
+	ActReapEmit   ActKind = "reap_emit"
 )
 
 // memberActs binds each member key to the remediation the tick takes when that
@@ -65,6 +66,7 @@ var memberActs = map[string]ActKind{
 	"stale_leases":      ActReap,
 	"release_staleness": ActAdvisory,
 	"growthgate":        ActGrowthReap,
+	"reap_census":       ActReapEmit,
 }
 
 // ActDecision is one member's tick decision: which remediation applies, whether
@@ -178,6 +180,8 @@ func verb(a ActKind) string {
 		return "surface recovery worklist"
 	case ActGrowthReap:
 		return "collect oversized disposable log(s)"
+	case ActReapEmit:
+		return "emit advisory reap-census ticket"
 	case ActAdvisory:
 		return "defer to the release path"
 	default:
