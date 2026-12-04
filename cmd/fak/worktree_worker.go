@@ -80,6 +80,7 @@ fak worktree <subcommand>
                    removal only when SHA is on trunk and exactly matches its bytes.
                    Prints a typed {ok, code, removed|preserved, ...} receipt.
       reap --all-cold [--apply] [--age-floor-min N] [--even-if-unlanded]
+           [--archive-stale-dirty D]
                    Bulk cold sweep: enumerate every worker worktree and reap only the
                    COLD ones — lane lease dead, past the age floor, AND working tree
                    clean. One still holding uncommitted work is KEPT and reported as
@@ -87,6 +88,9 @@ fak worktree <subcommand>
                    DRY-RUN by default — reports the would-reap set and deletes nothing;
                    pass --apply (or FAK_WORKTREE_COLD_COLLECT=apply) to actually collect.
                    --even-if-unlanded also collects the held ones, DESTROYING that work.
+                   --archive-stale-dirty <dur> (default 0=off, e.g. 168h) archives
+                   dead-lease dirty worktrees older than <dur> into a verified zip under
+                   worktree-archive/<date>/stale-dirty/ before removing them.
       gc [--max-age D] [--dry-run|--apply]
                    Owner-stamped leak GC. Selects only old, clean worktrees whose
                    owner PID is dead AND stamped lease is released. DRY-RUN by default;

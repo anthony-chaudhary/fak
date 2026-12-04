@@ -4,8 +4,14 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
+)
+
+const (
+	opportunisticBirthReapLimit  = 2
+	opportunisticBirthReapBudget = 5 * time.Second
 )
 
 // PrepareOptions configures optional checkout behavior for PrepareWithOptions and
@@ -143,4 +149,95 @@ func applySparseCheckout(wt, root, base string, git GitRunner, opts PrepareOptio
 		return false
 	}
 	return true
+}
+
+func opportunisticBirthReap(ctx context.Context, root, target string, git GitRunner) int {
+	return opportunisticBirthReapWithConfig(ctx, root, target, git, AdvisoryCapacitySetpoint, opportunisticBirthReapLimit, opportunisticBirthReapBudget, time.Now(), hasLiveWorkerOwner)
+}
+
+func opportunisticBirthReapWithConfig(ctx context.Context, root, target string, git GitRunner, setpoint, maxReap int, budget time.Duration, now time.Time, leaseLive LeaseLiveFn) int {
+	if maxReap <= 0 || budget <= 0 || strings.TrimSpace(root) == "" {
+		return 0
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return 0
+	}
+	reapCtx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+
+	boundedGit := git
+	if boundedGit == nil {
+		boundedGit = BoundedGitRunner(reapCtx)
+	} else {
+		orig := boundedGit
+		boundedGit = func(dir string, args []string) (int, string) {
+			if reapCtx.Err() != nil {
+				return ReapTimeoutExitCode, ""
+			}
+			return orig(dir, args)
+		}
+	}
+
+	census := CapacityCensusFor(root, boundedGit)
+	if !census.Known || len(census.Paths) <= setpoint || reapCtx.Err() != nil {
+		return 0
+	}
+
+	items := ColdReapListWithOptions(root, boundedGit, now, DefaultColdAgeFloor, leaseLive, ColdReapOptions{
+		Concurrency: 4,
+		OwnerRoot:   root,
+	})
+	if reapCtx.Err() != nil {
+		return 0
+	}
+
+	candidates := make([]ColdWorktree, 0, len(items))
+	for _, item := range items {
+		if reapCtx.Err() != nil {
+			break
+		}
+		if target != "" && samePath(item.Path, target) {
+			continue
+		}
+		if !item.Eligible && !item.LeaseLive && WorktreeAge(item.Path, now) >= DeadOwnerReapGrace && isEmptyIndexInitializingWorktree(item.Path, boundedGit) {
+			item.Eligible = true
+			item.Reason = "cold: empty-index initializing worktree"
+		}
+		if item.Eligible {
+			candidates = append(candidates, item)
+		}
+	}
+	if len(candidates) == 0 || reapCtx.Err() != nil {
+		return 0
+	}
+
+	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].AgeSec != candidates[j].AgeSec {
+			return candidates[i].AgeSec > candidates[j].AgeSec
+		}
+		return candidates[i].Path < candidates[j].Path
+	})
+
+	reaped := 0
+	for _, cand := range candidates {
+		if reaped >= maxReap || reapCtx.Err() != nil {
+			break
+		}
+		var removed bool
+		_ = withPrepareTargetLock(cand.Path, 0, func() {
+			if reapCtx.Err() != nil {
+				return
+			}
+			if res := ForceReap(root, cand.Path, boundedGit); res.Removed {
+				removed = true
+			}
+		})
+		if removed {
+			reaped++
+		}
+	}
+	return reaped
 }

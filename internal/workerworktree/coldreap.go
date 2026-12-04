@@ -1,6 +1,7 @@
 package workerworktree
 
 import (
+	"archive/zip"
 	"fmt"
 	"io/fs"
 	"os"
@@ -496,4 +497,62 @@ func ColdReapListWithOptions(root string, git GitRunner, now time.Time, ageFloor
 		}
 	}
 	return out
+}
+
+func ArchiveStaleDirtyDir(now time.Time) string {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	base := os.Getenv("LOCALAPPDATA")
+	if base == "" {
+		base = os.TempDir()
+	}
+	return filepath.Join(base, "Fleet", "watchdog", "worktree-archive", now.Format("2006-01-02"), "stale-dirty")
+}
+
+func ArchiveStaleDirtyWorktree(wtPath, archiveDir string, now time.Time) (string, error) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	clean := filepath.Clean(wtPath)
+	name := filepath.Base(clean)
+	if name == "" || name == "." || name == string(filepath.Separator) {
+		return "", fmt.Errorf("invalid worktree path for archive: %q", wtPath)
+	}
+	if strings.TrimSpace(archiveDir) == "" {
+		archiveDir = ArchiveStaleDirtyDir(now)
+	}
+	if err := os.MkdirAll(archiveDir, 0o700); err != nil {
+		return "", err
+	}
+	dst := filepath.Join(archiveDir, name+".zip")
+	if err := zipDirectory(clean, dst); err != nil {
+		return "", err
+	}
+	if err := verifyArchiveZip(dst); err != nil {
+		return "", err
+	}
+	return filepath.ToSlash(dst), nil
+}
+
+func verifyArchiveZip(path string) error {
+	st, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if st.Size() == 0 {
+		return fmt.Errorf("archive zip is empty: %s", path)
+	}
+	r, err := zip.OpenReader(path)
+	if err != nil {
+		return fmt.Errorf("archive zip unreadable: %w", err)
+	}
+	n := len(r.File)
+	if closeErr := r.Close(); closeErr != nil {
+		return closeErr
+	}
+	if n == 0 {
+		return fmt.Errorf("archive zip contains no entries: %s", path)
+	}
+	return nil
 }

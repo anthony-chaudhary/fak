@@ -35,6 +35,7 @@ func worktreeWorkerReap(argv []string) {
 	apply := flags.Bool("apply", false, "with --all-cold, actually delete the cold worktrees (default: dry-run report only). Env "+worktreeColdApplyEnv+"=apply is equivalent")
 	ageFloorMin := flags.Int("age-floor-min", int(workerworktree.DefaultColdAgeFloor/time.Minute), "with --all-cold, the age grace floor in minutes — a dead-lease worktree younger than this is kept")
 	evenIfUnlanded := flags.Bool("even-if-unlanded", false, "with --all-cold, ALSO reap worktrees kept only because they still hold uncommitted work. DESTROYS that work — for reclaiming disk once the diffs are known to be abandoned")
+	archiveStaleDirty := flags.Duration("archive-stale-dirty", 0, "with --all-cold, archive dead-lease dirty worktrees older than this duration into a verified zip under worktree-archive/<date>/stale-dirty/ before reaping (0 disables)")
 	root := flags.String("root", "", "repo root (default: discover from cwd)")
 	flags.Parse(argv)
 
@@ -44,7 +45,7 @@ func worktreeWorkerReap(argv []string) {
 		// This command's typed decision ledger is already the before/apply receipt.
 		// The generic lifecycle wrapper would run a second serial git-status census
 		// across every worktree before this bounded classifier can start.
-		worktreeWorkerReapAllCold(repoRoot, effectiveApply, time.Duration(*ageFloorMin)*time.Minute, *evenIfUnlanded)
+		worktreeWorkerReapAllColdWithArchive(repoRoot, effectiveApply, time.Duration(*ageFloorMin)*time.Minute, *evenIfUnlanded, *archiveStaleDirty, "")
 		return
 	}
 	if strings.TrimSpace(*worktree) == "" {
@@ -201,9 +202,10 @@ type worktreeColdReapItem struct {
 	workerworktree.ColdWorktree
 	// BytesKnown and Bytes are retained for existing JSON consumers. They mirror
 	// the provenance-honest reclaim fields on ColdWorktree.
-	BytesKnown bool  `json:"bytes_known"`
-	Bytes      int64 `json:"bytes"`
-	Removed    bool  `json:"removed,omitempty"`
+	BytesKnown  bool   `json:"bytes_known"`
+	Bytes       int64  `json:"bytes"`
+	Removed     bool   `json:"removed,omitempty"`
+	ArchivePath string `json:"archive_path,omitempty"`
 }
 
 // worktreeColdReapFailure records a worktree that was reapable in the planning
@@ -237,6 +239,7 @@ type worktreeColdReapOut struct {
 	HeldByWork             int                                    `json:"held_by_work"`
 	HeldByWorkBytes        int64                                  `json:"held_by_work_bytes"`
 	HeldByWorkBytesUnknown int                                    `json:"held_by_work_bytes_unknown"`
+	ArchivedStaleDirty     int                                    `json:"archived_stale_dirty,omitempty"`
 	UnregisteredResidue    []workerworktree.ResidueItem           `json:"unregistered_residue,omitempty"`
 	LockedInitializing     []worktreeprune.LockedInitializingItem `json:"locked_initializing,omitempty"`
 	HuskDirs               *worktree.HuskPruneReport              `json:"husk_dirs,omitempty"`
@@ -248,22 +251,38 @@ type worktreeColdReapOut struct {
 // Reap each cold one with the SAME per-id workerworktree.Reap the single mode uses.
 // The default is a DRY-RUN that ledgers the would-reap set and deletes nothing.
 func worktreeWorkerReapAllCold(repoRoot string, apply bool, ageFloor time.Duration, evenIfUnlanded bool) {
-	worktreeWorkerReapAllColdTo(repoRoot, apply, ageFloor, evenIfUnlanded, os.Stdout, os.Stderr)
+	worktreeWorkerReapAllColdWithArchiveTo(repoRoot, apply, ageFloor, evenIfUnlanded, 0, "", os.Stdout, os.Stderr)
+}
+
+func worktreeWorkerReapAllColdWithArchive(repoRoot string, apply bool, ageFloor time.Duration, evenIfUnlanded bool, archiveStaleDirty time.Duration, archiveDir string) {
+	worktreeWorkerReapAllColdWithArchiveTo(repoRoot, apply, ageFloor, evenIfUnlanded, archiveStaleDirty, archiveDir, os.Stdout, os.Stderr)
 }
 
 func worktreeWorkerReapAllColdTo(repoRoot string, apply bool, ageFloor time.Duration, evenIfUnlanded bool, stdout, stderr io.Writer) {
+	worktreeWorkerReapAllColdWithArchiveTo(repoRoot, apply, ageFloor, evenIfUnlanded, 0, "", stdout, stderr)
+}
+
+func worktreeWorkerReapAllColdWithArchiveTo(repoRoot string, apply bool, ageFloor time.Duration, evenIfUnlanded bool, archiveStaleDirty time.Duration, archiveDir string, stdout, stderr io.Writer) {
 	if !apply && strings.EqualFold(strings.TrimSpace(os.Getenv(worktreeColdApplyEnv)), "apply") {
 		apply = true
 	}
 	now := time.Now()
 	progress := json.NewEncoder(stderr)
 	progress.SetEscapeHTML(false)
-	out := worktreeColdReapReportWithOptions(repoRoot, apply, ageFloor, now, evenIfUnlanded, workerworktree.ColdReapOptions{
-		Concurrency: worktreeColdStatusConcurrency,
-		Progress: func(event workerworktree.ColdReapProgress) {
-			_ = progress.Encode(event)
+	out := worktreeColdReapReportWithArchiveOptionsAndProbes(
+		repoRoot, apply, ageFloor, archiveStaleDirty, archiveDir, now, evenIfUnlanded,
+		workerworktree.ColdReapOptions{
+			Concurrency: worktreeColdStatusConcurrency,
+			Progress: func(event workerworktree.ColdReapProgress) {
+				_ = progress.Encode(event)
+			},
 		},
-	})
+		worktreeColdProcessSnapshot,
+		worktreeColdProcessLive,
+		func(root, path string) workerworktree.Result {
+			return workerworktree.ForceReap(root, path, nil)
+		},
+	)
 	residueOpts := workerworktree.ResidueOptions{Repo: repoRoot, Now: now, AgeFloor: ageFloor}
 	residue, residueErr := workerworktree.CollectUnregisteredResidue(repoRoot, residueOpts)
 	if residueErr == nil && apply {
@@ -392,6 +411,24 @@ func worktreeColdReapReportWithOptionsAndProbes(
 	processLive func(path string) (bool, error),
 	reap func(root, path string) workerworktree.Result,
 ) worktreeColdReapOut {
+	return worktreeColdReapReportWithArchiveOptionsAndProbes(
+		repoRoot, apply, ageFloor, 0, "", now, evenIfUnlanded, coldOpts, processSnapshot, processLive, reap,
+	)
+}
+
+func worktreeColdReapReportWithArchiveOptionsAndProbes(
+	repoRoot string,
+	apply bool,
+	ageFloor time.Duration,
+	archiveStaleDirty time.Duration,
+	archiveDir string,
+	now time.Time,
+	evenIfUnlanded bool,
+	coldOpts workerworktree.ColdReapOptions,
+	processSnapshot func(paths []string) (map[string]bool, error),
+	processLive func(path string) (bool, error),
+	reap func(root, path string) workerworktree.Result,
+) worktreeColdReapOut {
 	if ageFloor <= 0 {
 		ageFloor = workerworktree.DefaultColdAgeFloor
 	}
@@ -421,10 +458,13 @@ func worktreeColdReapReportWithOptionsAndProbes(
 		coldOpts.OwnerRoot = repoRoot
 	}
 	plan := workerworktree.ColdReapListWithOptions(repoRoot, nil, now, ageFloor, oracle, coldOpts)
-	return worktreeColdReapReportFromPlan(
+	return worktreeColdReapReportFromPlanWithArchive(
 		repoRoot,
 		apply,
 		ageFloor,
+		archiveStaleDirty,
+		archiveDir,
+		now,
 		evenIfUnlanded,
 		plan,
 		processSnapshot,
@@ -447,6 +487,24 @@ func worktreeColdReapReportFromPlan(
 	processLive func(path string) (bool, error),
 	reap func(root, path string) workerworktree.Result,
 ) worktreeColdReapOut {
+	return worktreeColdReapReportFromPlanWithArchive(
+		repoRoot, apply, ageFloor, 0, "", time.Now(), evenIfUnlanded, plan, processSnapshot, processLive, reap,
+	)
+}
+
+func worktreeColdReapReportFromPlanWithArchive(
+	repoRoot string,
+	apply bool,
+	ageFloor time.Duration,
+	archiveStaleDirty time.Duration,
+	archiveDir string,
+	now time.Time,
+	evenIfUnlanded bool,
+	plan []workerworktree.ColdWorktree,
+	processSnapshot func(paths []string) (map[string]bool, error),
+	processLive func(path string) (bool, error),
+	reap func(root, path string) workerworktree.Result,
+) worktreeColdReapOut {
 	out := worktreeColdReapOut{
 		Mode:        "dry-run",
 		AgeFloorMin: int(ageFloor / time.Minute),
@@ -456,17 +514,21 @@ func worktreeColdReapReportFromPlan(
 	if apply {
 		out.Mode = "apply"
 	}
-	processesByPath, processSnapshotErr := batchColdProcessRefs(plan, evenIfUnlanded, processSnapshot)
+	if now.IsZero() {
+		now = time.Now()
+	}
+	processesByPath, processSnapshotErr := batchColdProcessRefsWithArchive(plan, evenIfUnlanded, archiveStaleDirty, now, processSnapshot)
 	for _, c := range plan {
 		item := worktreeColdReapItem{
 			ColdWorktree: c,
 			BytesKnown:   c.ReclaimBytesKnown,
 			Bytes:        c.ReclaimBytes,
 		}
+		staleDirtyEligible := archiveStaleDirty > 0 && !c.LeaseLive && c.HeldByWork && workerworktree.WorktreeAge(c.Path, now) >= archiveStaleDirty
 		// The override promotes ONLY the unlanded-work keeps. A live lease or a
 		// worktree under the age floor stays kept either way: those protect an
 		// in-flight land, which no disk-reclamation flag should be able to override.
-		shouldReap := c.Eligible || (evenIfUnlanded && c.HeldByWork)
+		shouldReap := c.Eligible || (evenIfUnlanded && c.HeldByWork) || staleDirtyEligible
 		if c.HeldByWork {
 			out.HeldByWork++
 			if item.BytesKnown {
@@ -508,9 +570,9 @@ func worktreeColdReapReportFromPlan(
 				out.EligibleBytesUnknown++
 			}
 			if apply {
-				applyOracle := worktreeLiveLeaseOracle(repoRoot, time.Now())
+				applyNow := time.Now()
+				applyOracle := worktreeLiveLeaseOracle(repoRoot, applyNow)
 				leaseLive := applyOracle(c.Path)
-				unlanded := workerworktree.UnlandedCount(c.Path, nil)
 				applyProcessLive, applyProcessErr := processLive(c.Path)
 				currentInfo, modErr := os.Stat(c.Path)
 
@@ -518,12 +580,14 @@ func worktreeColdReapReportFromPlan(
 				switch {
 				case leaseLive:
 					failureReason = "lease_live"
-				case unlanded != 0:
+				case !staleDirtyEligible && workerworktree.UnlandedCount(c.Path, nil) != 0:
 					failureReason = "unlanded_work"
-				case !workerworktree.TipIsAnchored(nil, repoRoot, c.Path):
+				case !staleDirtyEligible && !workerworktree.TipIsAnchored(nil, repoRoot, c.Path):
 					// The tip became unreachable between plan and apply; refuse the
 					// reap rather than orphan a unique commit (#13522).
 					failureReason = "unlanded_tip"
+				case staleDirtyEligible && workerworktree.WorktreeAge(c.Path, now) < archiveStaleDirty:
+					failureReason = "too_young"
 				case applyProcessErr != nil:
 					failureReason = "process_probe_error"
 				case applyProcessLive:
@@ -539,6 +603,16 @@ func worktreeColdReapReportFromPlan(
 					continue
 				}
 
+				if staleDirtyEligible {
+					archPath, archErr := workerworktree.ArchiveStaleDirtyWorktree(c.Path, archiveDir, now)
+					if archErr != nil {
+						out.Failures = append(out.Failures, worktreeColdReapFailure{Path: c.Path, Reason: "archive_failed: " + archErr.Error()})
+						out.Worktrees = append(out.Worktrees, item)
+						continue
+					}
+					item.ArchivePath = archPath
+				}
+
 				res := reap(repoRoot, c.Path)
 				_, statErr := os.Stat(c.Path)
 				switch {
@@ -549,6 +623,9 @@ func worktreeColdReapReportFromPlan(
 				default:
 					item.Removed = true
 					out.Reaped++
+					if staleDirtyEligible {
+						out.ArchivedStaleDirty++
+					}
 					if item.BytesKnown {
 						out.ReapedBytes += item.Bytes
 						out.ReapedBytesKnown++
@@ -566,9 +643,14 @@ func worktreeColdReapReportFromPlan(
 const worktreeColdStatusConcurrency = 8
 
 func batchColdProcessRefs(plan []workerworktree.ColdWorktree, evenIfUnlanded bool, snapshot func([]string) (map[string]bool, error)) (map[string]bool, error) {
+	return batchColdProcessRefsWithArchive(plan, evenIfUnlanded, 0, time.Time{}, snapshot)
+}
+
+func batchColdProcessRefsWithArchive(plan []workerworktree.ColdWorktree, evenIfUnlanded bool, archiveStaleDirty time.Duration, now time.Time, snapshot func([]string) (map[string]bool, error)) (map[string]bool, error) {
 	paths := make([]string, 0, len(plan))
 	for _, c := range plan {
-		if c.Eligible || (evenIfUnlanded && c.HeldByWork) {
+		staleDirtyEligible := archiveStaleDirty > 0 && !c.LeaseLive && c.HeldByWork && workerworktree.WorktreeAge(c.Path, now) >= archiveStaleDirty
+		if c.Eligible || (evenIfUnlanded && c.HeldByWork) || staleDirtyEligible {
 			paths = append(paths, c.Path)
 		}
 	}

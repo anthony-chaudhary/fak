@@ -609,11 +609,12 @@ func prepareOwnedLocked(ctx context.Context, root, lane, key, baseSHA, wtRoot st
 func prepareOwnedLockedWithOptions(ctx context.Context, root, lane, key, baseSHA, wtRoot string, git GitRunner, backend IsolationBackend, owner OwnerStamp, verifyReady bool, opts PrepareOptions) Result {
 	opts = resolvePrepareOptions(root, opts)
 	sweepDeadWorktrees(root, wtRoot, git)
+	target := Path(lane, key, wtRoot)
+	opportunisticBirthReap(ctx, root, target, git)
 	if backend == nil {
 		backend = defaultIsolationBackend
 	}
 	owner = normalizeOwnerStamp(owner)
-	target := Path(lane, key, wtRoot)
 	wait := prepareLockWait()
 	if ctx != nil {
 		if deadline, ok := ctx.Deadline(); ok {
