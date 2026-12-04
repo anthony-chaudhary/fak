@@ -161,6 +161,10 @@ var inkling2FlagRegistry = map[string]inkling2FlagEntry{
 		status:    inkling2FlagArchDefault,
 		rationale: "Uses grouped MoE dispatch for prefill/batch when threshold is met; =0 forces sorted path.",
 	},
+	"FAK_INKLING2_PREFILL_LRU_STAGE": {
+		status:    inkling2FlagOptInGated,
+		rationale: "Opt-in (=1) bulk-DMA wave staging of LRU/mapped-host MoE experts during prefill pending G4 ABBA.",
+	},
 	"FAK_INKLING2_RAM_BUDGET_BYTES": {
 		status:    inkling2FlagAutoDefault,
 		rationale: "Overrides host RAM tier budget; auto-probed from available memory when unset (0 disables).",

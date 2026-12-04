@@ -290,6 +290,7 @@ type ink2ExpertBufStack struct {
 	hostPtrs    []unsafe.Pointer
 	mappedBase  unsafe.Pointer
 	vramBase    unsafe.Pointer
+	vramStack   compute.Tensor
 	expertBytes int
 }
 
@@ -529,6 +530,7 @@ func (s *inkling2DeviceSet) bindExpertLRUPool(m *Inkling2LoopModel, budget int64
 				hostPtrs:    make([]unsafe.Pointer, q.experts),
 				mappedBase:  mappedBase,
 				vramBase:    vramBase,
+				vramStack:   vramPool,
 				expertBytes: expertBytes,
 			}
 			for e := 0; e < q.experts; e++ {

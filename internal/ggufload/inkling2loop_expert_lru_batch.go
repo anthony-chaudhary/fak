@@ -57,6 +57,10 @@ func filterValidUniqueExpertIDs(ids []int32, numExperts int) []int32 {
 // It enforces expertLimit >= len(unique) and touches all cached experts before
 // evicting any victims so active experts in the batch are never evicted.
 func (l *ink2ExpertLRU) accessBatch(ids []int32) ([]ink2SlotRefill, error) {
+	return l.accessBatchWithAdmit(ids, false)
+}
+
+func (l *ink2ExpertLRU) accessBatchWithAdmit(ids []int32, forceAdmit bool) ([]ink2SlotRefill, error) {
 	if l == nil || l.expertLimit <= 0 {
 		return nil, fmt.Errorf("inkling2: LRU pool is uninitialized or has 0 slots")
 	}
@@ -86,7 +90,7 @@ func (l *ink2ExpertLRU) accessBatch(ids []int32) ([]ink2SlotRefill, error) {
 	for _, eid := range misses {
 		l.misses.Add(1)
 		l.missSeen[eid]++
-		if l.missSeen[eid] < l.admitThreshold {
+		if !forceAdmit && l.missSeen[eid] < l.admitThreshold {
 			continue
 		}
 		l.missSeen[eid] = 0
@@ -111,10 +115,22 @@ func (l *ink2ExpertLRU) accessBatch(ids []int32) ([]ink2SlotRefill, error) {
 }
 
 func (p *ink2LayerLRUPool) applyBatch(ids []int32) error {
-	refills, err := p.lru.accessBatch(ids)
+	refills, err := p.lru.accessBatchWithAdmit(ids, false)
 	if err != nil {
 		return err
 	}
+	return p.applyRefills(refills)
+}
+
+func (p *ink2LayerLRUPool) applyWave(ids []int32) error {
+	refills, err := p.lru.accessBatchWithAdmit(ids, true)
+	if err != nil {
+		return err
+	}
+	return p.applyRefills(refills)
+}
+
+func (p *ink2LayerLRUPool) applyRefills(refills []ink2SlotRefill) error {
 	if len(refills) == 0 {
 		return nil
 	}

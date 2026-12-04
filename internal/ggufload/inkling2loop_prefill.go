@@ -26,6 +26,8 @@ func inkling2BatchedPrefill() bool { return os.Getenv("FAK_INKLING2_BATCHED_PREF
 // through the decode expert GEMV instead.
 func inkling2GroupedExperts() bool { return os.Getenv("FAK_INKLING2_PREFILL_GROUPED") != "0" }
 
+func inkling2PrefillLRUStage() bool { return os.Getenv("FAK_INKLING2_PREFILL_LRU_STAGE") == "1" }
+
 // inkling2PrefillControlBatch reports whether a prefill visit runs its Q/K/V
 // controllers as one grid per stage; FAK_INKLING2_PREFILL_CTRL_BATCH=1 opts in.
 func inkling2PrefillControlBatch() bool { return os.Getenv("FAK_INKLING2_PREFILL_CTRL_BATCH") == "1" }
@@ -895,6 +897,11 @@ func (p *ink2Prefill) experts(e *ink2Experts, ids, x ink2Ref, xDiv, xStride int,
 		return
 	}
 	npairs := p.T * s.hp.ExpertsUsed
+	if p.grouped && inkling2PrefillLRUStage() && e.pool != nil {
+		if p.expertsLRUStaged(e, ids, x, xDiv, xStride, y, rows) {
+			return
+		}
+	}
 	nexp := e.stack.Shape[0] / rows
 	if b.nexp != nexp {
 		*b = ink2Bucket{nexp: nexp, scratch: p.tmp(compute.Ink2PGroupScratch(npairs, nexp))}
@@ -940,11 +947,16 @@ func (p *ink2Prefill) moeRows(l *ink2Layer, x ink2Ref) (ink2Ref, ink2Ref) {
 		p.fail(p.pd.Ink2PRoute(logits, l.probsBias, ids, wts, l.router.rows, k, hp.ExpertWeightsScale, p.T))
 	}
 	npairs := p.T * k
+	pairwise := (p.verify || p.fewRows) && !p.grouped
+	if !pairwise && p.grouped && inkling2PrefillLRUStage() {
+		if down, ok := p.moeRowsLRUStaged(l, x, ids); ok {
+			return down, wts
+		}
+	}
 	gu := p.tmp(npairs * 2 * width)
 	var bucket ink2Bucket
 	// a verify chunk runs the decode expert GEMV straight over its T*k pairs: at a
 	// few rows, bucketing pairs by expert costs more than it saves
-	pairwise := (p.verify || p.fewRows) && !p.grouped
 	switch {
 	case pairwise && p.verifyExperts(&l.gateUp, ids, x, k, hp.Hidden, gu, 2*width, npairs):
 	case pairwise:
@@ -982,6 +994,352 @@ func (p *ink2Prefill) moeRows(l *ink2Layer, x ink2Ref) (ink2Ref, ink2Ref) {
 		p.experts(&l.down, ids, act, 1, padK, down, hp.Hidden, &bucket)
 	}
 	return down, wts
+}
+
+type ink2LRUWave struct {
+	experts []int32
+	pairs   []int
+	ids     []int32
+}
+
+func partitionLRUExpertWaves(hostIDs []int32, nexp, slots int) ([]ink2LRUWave, int) {
+	if len(hostIDs) == 0 || nexp <= 0 || slots <= 0 {
+		return nil, 0
+	}
+	unique := filterValidUniqueExpertIDs(hostIDs, nexp)
+	if len(unique) == 0 {
+		return nil, 0
+	}
+	nwaves := (len(unique) + slots - 1) / slots
+	waves := make([]ink2LRUWave, nwaves)
+	expToWave := make(map[int32]int, len(unique))
+	for i, eid := range unique {
+		w := i / slots
+		waves[w].experts = append(waves[w].experts, eid)
+		expToWave[eid] = w
+	}
+	for pairIdx, rawID := range hostIDs {
+		eid := int(rawID)
+		if eid < 0 || eid >= nexp {
+			continue
+		}
+		w := expToWave[rawID]
+		waves[w].pairs = append(waves[w].pairs, pairIdx)
+		waves[w].ids = append(waves[w].ids, rawID)
+	}
+	maxWinPairs := 0
+	for i := range waves {
+		if len(waves[i].pairs) > maxWinPairs {
+			maxWinPairs = len(waves[i].pairs)
+		}
+	}
+	return waves, maxWinPairs
+}
+
+func lruExpertBufStack(pool *ink2LayerLRUPool, e *ink2Experts) *ink2ExpertBufStack {
+	if pool == nil {
+		return nil
+	}
+	if e != nil && e.devPtrs != nil {
+		if pool.gateUp != nil && pool.gateUp.devPtrs == e.devPtrs {
+			return pool.gateUp
+		}
+		if pool.down != nil && pool.down.devPtrs == e.devPtrs {
+			return pool.down
+		}
+	}
+	if pool.gateUp != nil {
+		return pool.gateUp
+	}
+	return pool.down
+}
+
+func canStageExpertStack(pool *ink2LayerLRUPool, e *ink2Experts) (*ink2ExpertBufStack, bool) {
+	if pool == nil || pool.lru == nil || pool.lru.expertLimit <= 0 || pool.ptrDev == nil {
+		return nil, false
+	}
+	st := lruExpertBufStack(pool, e)
+	if st == nil || st.vramStack.Buf() == nil || st.vramStack.Dtype == compute.NVFP4 {
+		return nil, false
+	}
+	return st, true
+}
+
+func fillWaveScale(dst []float32, hostScale []float32, slotOwner []int) {
+	for s, owner := range slotOwner {
+		if owner >= 0 && owner < len(hostScale) {
+			dst[s] = hostScale[owner]
+		} else {
+			dst[s] = 1
+		}
+	}
+}
+
+func (p *ink2Prefill) moeRowsLRUStaged(l *ink2Layer, x, ids ink2Ref) (ink2Ref, bool) {
+	s := p.s
+	if s.err != nil {
+		return ink2Ref{}, false
+	}
+	pool := l.gateUp.pool
+	if pool == nil || pool != l.down.pool {
+		return ink2Ref{}, false
+	}
+	guStack, ok := canStageExpertStack(pool, &l.gateUp)
+	if !ok {
+		return ink2Ref{}, false
+	}
+	dnStack, ok := canStageExpertStack(pool, &l.down)
+	if !ok {
+		return ink2Ref{}, false
+	}
+
+	hp := s.hp
+	k, width, padK := hp.ExpertsUsed, hp.ExpertWidth, l.down.padK
+	npairs := p.T * k
+	nexp := l.gateUp.stack.Shape[0] / (2 * width)
+	slots := pool.lru.expertLimit
+
+	hostIDs, err := s.dev.Ink2ReadInts(ids, npairs)
+	if err != nil {
+		p.fail(err)
+		return ink2Ref{}, true
+	}
+	waves, maxWinPairs := partitionLRUExpertWaves(hostIDs, nexp, slots)
+	down := p.tmp(npairs * hp.Hidden)
+	if s.err != nil || len(waves) == 0 || maxWinPairs == 0 {
+		return down, true
+	}
+
+	hostX, err := s.dev.Ink2Read(x, p.T*hp.Hidden)
+	if err != nil {
+		p.fail(err)
+		return down, true
+	}
+	var hostGateScale, hostDownScale []float32
+	if l.gateUp.scale.T.Buf() != nil {
+		hostGateScale, err = s.dev.Ink2Read(l.gateUp.scale, nexp)
+		if err != nil {
+			p.fail(err)
+			return down, true
+		}
+	}
+	if l.down.scale.T.Buf() != nil {
+		hostDownScale, err = s.dev.Ink2Read(l.down.scale, nexp)
+		if err != nil {
+			p.fail(err)
+			return down, true
+		}
+	}
+
+	winIDsRef := p.tmp(maxWinPairs)
+	winXRef := p.tmp(maxWinPairs * hp.Hidden)
+	winGU := p.tmp(maxWinPairs * 2 * width)
+	winAct := p.tmp(maxWinPairs * padK)
+	winDown := p.tmp(maxWinPairs * hp.Hidden)
+	winScratch := p.tmp(compute.Ink2PGroupScratch(maxWinPairs, slots))
+	var winGateScaleRef, winDownScaleRef ink2Ref
+	if hostGateScale != nil {
+		winGateScaleRef = p.tmp(slots)
+	}
+	if hostDownScale != nil {
+		winDownScaleRef = p.tmp(slots)
+	}
+	var actCodes, actScales, actFP32 ink2Ref
+	if p.fp8Arena != nil && !p.verify && padK > 0 {
+		actCodes = p.tmp((maxWinPairs*padK + 3) / 4)
+		actScales = p.tmp(maxWinPairs)
+		actFP32 = p.tmp(maxWinPairs * padK)
+	}
+	if s.err != nil {
+		return down, true
+	}
+
+	hostDown := make([]float32, npairs*hp.Hidden)
+	winX := make([]float32, maxWinPairs*hp.Hidden)
+	winIDBits := make([]float32, maxWinPairs)
+	winScaleBuf := make([]float32, slots)
+
+	for _, w := range waves {
+		if err := pool.applyWave(w.experts); err != nil {
+			p.fail(err)
+			return down, true
+		}
+		winNpairs := len(w.pairs)
+		for j, eid := range w.ids {
+			slot := pool.lru.expertIdx[eid]
+			winIDBits[j] = math.Float32frombits(uint32(slot))
+			srcRow := (w.pairs[j] / k) * hp.Hidden
+			copy(winX[j*hp.Hidden:(j+1)*hp.Hidden], hostX[srcRow:srcRow+hp.Hidden])
+		}
+		if err := s.dev.Ink2Write(winIDsRef, winIDBits[:winNpairs]); err != nil {
+			p.fail(err)
+			return down, true
+		}
+		if err := s.dev.Ink2Write(winXRef, winX[:winNpairs*hp.Hidden]); err != nil {
+			p.fail(err)
+			return down, true
+		}
+		if hostGateScale != nil {
+			fillWaveScale(winScaleBuf, hostGateScale, pool.lru.slotOwner)
+			if err := s.dev.Ink2Write(winGateScaleRef, winScaleBuf); err != nil {
+				p.fail(err)
+				return down, true
+			}
+		}
+		ok, err := p.pd.Ink2PExpertGrouped(guStack.vramStack, 2*width, slots, winIDsRef, winXRef, 1, hp.Hidden, winGU, winNpairs, winGateScaleRef, winScratch, false)
+		if err != nil {
+			p.fail(err)
+			return down, true
+		}
+		if !ok {
+			return ink2Ref{}, false
+		}
+		if p.verify {
+			p.fail(s.dev.Ink2Situ(winGU, winAct, winNpairs, width, padK, float64(hp.SituBeta), float64(hp.SituLinearBeta)))
+		} else {
+			p.fail(p.pd.Ink2PSitu(winGU, winAct, winNpairs, width, padK, float64(hp.SituBeta), float64(hp.SituLinearBeta)))
+		}
+		if s.err != nil {
+			return down, true
+		}
+		winActIn := winAct
+		if p.fp8Arena != nil && !p.verify && padK > 0 {
+			p.fail(p.fp8Arena.Ink2PQuantizeFP8(winAct, actCodes, actScales, winNpairs, padK))
+			p.fail(p.fp8Arena.Ink2PDequantFP8(actCodes, actScales, actFP32, winNpairs, padK))
+			if s.err != nil {
+				return down, true
+			}
+			winActIn = actFP32
+		}
+		if hostDownScale != nil {
+			fillWaveScale(winScaleBuf, hostDownScale, pool.lru.slotOwner)
+			if err := s.dev.Ink2Write(winDownScaleRef, winScaleBuf); err != nil {
+				p.fail(err)
+				return down, true
+			}
+		}
+		ok, err = p.pd.Ink2PExpertGrouped(dnStack.vramStack, hp.Hidden, slots, winIDsRef, winActIn, 1, padK, winDown, winNpairs, winDownScaleRef, winScratch, true)
+		if err != nil {
+			p.fail(err)
+			return down, true
+		}
+		if !ok {
+			return ink2Ref{}, false
+		}
+		winOut, err := s.dev.Ink2Read(winDown, winNpairs*hp.Hidden)
+		if err != nil {
+			p.fail(err)
+			return down, true
+		}
+		for j, pairIdx := range w.pairs {
+			copy(hostDown[pairIdx*hp.Hidden:(pairIdx+1)*hp.Hidden], winOut[j*hp.Hidden:(j+1)*hp.Hidden])
+		}
+	}
+	p.fail(s.dev.Ink2Write(down, hostDown))
+	return down, true
+}
+
+func (p *ink2Prefill) expertsLRUStaged(e *ink2Experts, ids, x ink2Ref, xDiv, xStride int, y ink2Ref, rows int) bool {
+	s := p.s
+	if s.err != nil {
+		return true
+	}
+	st, ok := canStageExpertStack(e.pool, e)
+	if !ok {
+		return false
+	}
+	npairs := p.T * s.hp.ExpertsUsed
+	nexp := e.stack.Shape[0] / rows
+	slots := e.pool.lru.expertLimit
+
+	hostIDs, err := s.dev.Ink2ReadInts(ids, npairs)
+	if err != nil {
+		p.fail(err)
+		return true
+	}
+	waves, maxWinPairs := partitionLRUExpertWaves(hostIDs, nexp, slots)
+	if len(waves) == 0 || maxWinPairs == 0 {
+		return true
+	}
+
+	numXRows := (npairs + xDiv - 1) / xDiv
+	hostX, err := s.dev.Ink2Read(x, numXRows*xStride)
+	if err != nil {
+		p.fail(err)
+		return true
+	}
+	var hostScale []float32
+	if e.scale.T.Buf() != nil {
+		hostScale, err = s.dev.Ink2Read(e.scale, nexp)
+		if err != nil {
+			p.fail(err)
+			return true
+		}
+	}
+
+	winIDsRef := p.tmp(maxWinPairs)
+	winXRef := p.tmp(maxWinPairs * xStride)
+	winYRef := p.tmp(maxWinPairs * rows)
+	winScratch := p.tmp(compute.Ink2PGroupScratch(maxWinPairs, slots))
+	var winScaleRef ink2Ref
+	if hostScale != nil {
+		winScaleRef = p.tmp(slots)
+	}
+	if s.err != nil {
+		return true
+	}
+
+	hostY := make([]float32, npairs*rows)
+	winX := make([]float32, maxWinPairs*xStride)
+	winIDBits := make([]float32, maxWinPairs)
+	winScaleBuf := make([]float32, slots)
+
+	for _, w := range waves {
+		if err := e.pool.applyWave(w.experts); err != nil {
+			p.fail(err)
+			return true
+		}
+		winNpairs := len(w.pairs)
+		for j, eid := range w.ids {
+			slot := e.pool.lru.expertIdx[eid]
+			winIDBits[j] = math.Float32frombits(uint32(slot))
+			srcRow := (w.pairs[j] / xDiv) * xStride
+			copy(winX[j*xStride:(j+1)*xStride], hostX[srcRow:srcRow+xStride])
+		}
+		if err := s.dev.Ink2Write(winIDsRef, winIDBits[:winNpairs]); err != nil {
+			p.fail(err)
+			return true
+		}
+		if err := s.dev.Ink2Write(winXRef, winX[:winNpairs*xStride]); err != nil {
+			p.fail(err)
+			return true
+		}
+		if hostScale != nil {
+			fillWaveScale(winScaleBuf, hostScale, e.pool.lru.slotOwner)
+			if err := s.dev.Ink2Write(winScaleRef, winScaleBuf); err != nil {
+				p.fail(err)
+				return true
+			}
+		}
+		ok, err := p.pd.Ink2PExpertGrouped(st.vramStack, rows, slots, winIDsRef, winXRef, 1, xStride, winYRef, winNpairs, winScaleRef, winScratch, false)
+		if err != nil {
+			p.fail(err)
+			return true
+		}
+		if !ok {
+			return false
+		}
+		winOut, err := s.dev.Ink2Read(winYRef, winNpairs*rows)
+		if err != nil {
+			p.fail(err)
+			return true
+		}
+		for j, pairIdx := range w.pairs {
+			copy(hostY[pairIdx*rows:(pairIdx+1)*rows], winOut[j*rows:(j+1)*rows])
+		}
+	}
+	p.fail(s.dev.Ink2Write(y, hostY))
+	return true
 }
 
 // verifyExperts runs npairs pairs through e reading each routed expert once for
