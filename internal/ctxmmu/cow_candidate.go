@@ -306,11 +306,8 @@ func (t *COWPageTable) ForkCandidate(parentBranchID string, candidateID string) 
 		return nil, ErrCandidateExists
 	}
 
-	var parentBlocks []*PageBlock
-	var tokenCount int
-	var depth int
+	var cand *ForkedCandidate
 
-	// First check if parent is another candidate branch (hierarchical draft tree)
 	if pVal, isCand := t.candidates.Load(parentBranchID); isCand {
 		parentCand := pVal.(*ForkedCandidate)
 		parentCand.mu.RLock()
@@ -322,12 +319,10 @@ func (t *COWPageTable) ForkCandidate(parentBranchID string, candidateID string) 
 			parentCand.mu.RUnlock()
 			return nil, ErrMaxTreeDepth
 		}
-		depth = parentCand.depth + 1
-		tokenCount = parentCand.TokenCount
-		parentBlocks = parentCand.Blocks
+		cand = t.acquireCandidate(candidateID, parentBranchID, parentCand.depth+1, parentCand.TokenCount)
+		retainBlocksInto(cand, parentCand.Blocks)
 		parentCand.mu.RUnlock()
 	} else {
-		// Parent must be a root session branch. Use RLock to allow concurrent forks.
 		t.mu.RLock()
 		parentSess, ok := t.sessions[parentBranchID]
 		if !ok {
@@ -341,20 +336,26 @@ func (t *COWPageTable) ForkCandidate(parentBranchID string, candidateID string) 
 		parentSess.mu.RLock()
 		t.mu.RUnlock()
 
-		depth = 1
-		tokenCount = parentSess.TokenCount
-		parentBlocks = parentSess.Blocks
+		cand = t.acquireCandidate(candidateID, parentBranchID, 1, parentSess.TokenCount)
+		retainBlocksInto(cand, parentSess.Blocks)
 		parentSess.mu.RUnlock()
 	}
 
-	// Allocate candidate descriptor from pool
+	cand.ForkLatency = time.Since(start)
+	cand.SyncUMA()
+	cand.mu.Unlock()
+
+	t.candidates.Store(candidateID, cand)
+	return cand, nil
+}
+
+func (t *COWPageTable) acquireCandidate(candidateID, parentBranchID string, depth, tokenCount int) *ForkedCandidate {
 	var cand *ForkedCandidate
 	if obj := t.candidatePool.Get(); obj != nil {
 		cand = obj.(*ForkedCandidate)
 	} else {
 		cand = &ForkedCandidate{table: t}
 	}
-
 	cand.mu.Lock()
 	cand.table = t
 	cand.ID = candidateID
@@ -364,27 +365,21 @@ func (t *COWPageTable) ForkCandidate(parentBranchID string, candidateID string) 
 	cand.released = false
 	cand.authoritative = false
 	cand.CreatedAt = time.Now()
+	return cand
+}
 
+func retainBlocksInto(cand *ForkedCandidate, parentBlocks []*PageBlock) {
 	nBlocks := len(parentBlocks)
 	if nBlocks <= len(cand.inlineBlocks) {
 		cand.Blocks = cand.inlineBlocks[:nBlocks]
 	} else {
 		cand.Blocks = make([]*PageBlock, nBlocks)
 	}
-
-	// Atomically retain each block and mark immutable
 	for i, blk := range parentBlocks {
 		blk.Retain()
 		blk.markImmutable()
 		cand.Blocks[i] = blk
 	}
-
-	cand.ForkLatency = time.Since(start)
-	cand.SyncUMA()
-	cand.mu.Unlock()
-
-	t.candidates.Store(candidateID, cand)
-	return cand, nil
 }
 
 // ForkCandidateUInt32 is a convenience helper for uint32 candidate IDs.
@@ -464,57 +459,6 @@ func (t *COWPageTable) PromoteCandidate(candidateID string, acceptedTokens ...in
 		numAccepted = acceptedTokens[0]
 	}
 
-	// Prepare accepted blocks: take prefix up to numAccepted, release any unaccepted tail blocks
-	newBlocks := make([]*PageBlock, 0, len(cand.Blocks))
-	tokensRemaining := numAccepted
-
-	for _, blk := range cand.Blocks {
-		if tokensRemaining <= 0 {
-			// Unaccepted draft tail page - release immediately
-			t.releaseBlockLockFree(blk)
-			continue
-		}
-
-		blk.mu.RLock()
-		blkTokCount := blk.TokenCount
-		blk.mu.RUnlock()
-
-		if tokensRemaining >= blkTokCount {
-			// Full block accepted
-			newBlocks = append(newBlocks, blk)
-			tokensRemaining -= blkTokCount
-		} else {
-			// Partial block acceptance: truncate to tokensRemaining
-			if blk.RefCount() > 1 || blk.immutable.Load() {
-				// Block is shared, allocate private copy for truncated portion
-				cloned := t.allocBlockLockFree()
-				blk.mu.RLock()
-				cloned.Tokens = append(cloned.Tokens[:0], blk.Tokens[:tokensRemaining]...)
-				cloned.TokenCount = tokensRemaining
-				copy(cloned.Buffer, blk.Buffer[:tokensRemaining*t.bytesPerToken])
-				blk.mu.RUnlock()
-				cloned.immutable.Store(false)
-				t.releaseBlockLockFree(blk)
-				blk = cloned
-			} else {
-				// Private block: truncate in place
-				blk.mu.Lock()
-				blk.Tokens = blk.Tokens[:tokensRemaining]
-				blk.TokenCount = tokensRemaining
-				startByte := tokensRemaining * t.bytesPerToken
-				if startByte < len(blk.Buffer) {
-					for b := startByte; b < len(blk.Buffer); b++ {
-						blk.Buffer[b] = 0
-					}
-				}
-				blk.mu.Unlock()
-			}
-			newBlocks = append(newBlocks, blk)
-			tokensRemaining = 0
-		}
-	}
-
-	// Promote into parent (candidate or session branch)
 	if pCandVal, isCand := t.candidates.Load(cand.ParentID); isCand {
 		parentCand := pCandVal.(*ForkedCandidate)
 		parentCand.mu.Lock()
@@ -522,6 +466,7 @@ func (t *COWPageTable) PromoteCandidate(candidateID string, acceptedTokens ...in
 			parentCand.mu.Unlock()
 			return ErrCandidateReleased
 		}
+		newBlocks := t.buildPromotedBlocks(cand, numAccepted)
 		for _, oldBlk := range parentCand.Blocks {
 			t.releaseBlockLockFree(oldBlk)
 		}
@@ -530,7 +475,6 @@ func (t *COWPageTable) PromoteCandidate(candidateID string, acceptedTokens ...in
 		parentCand.SyncUMA()
 		parentCand.mu.Unlock()
 	} else {
-		// Parent is a root session branch
 		t.mu.Lock()
 		parentSess, ok := t.sessions[cand.ParentID]
 		if !ok {
@@ -543,6 +487,8 @@ func (t *COWPageTable) PromoteCandidate(candidateID string, acceptedTokens ...in
 			t.mu.Unlock()
 			return ErrSessionReleased
 		}
+
+		newBlocks := t.buildPromotedBlocks(cand, numAccepted)
 
 		for _, oldBlk := range parentSess.Blocks {
 			t.releaseBlockLocked(oldBlk)
@@ -572,6 +518,54 @@ func (t *COWPageTable) PromoteCandidate(candidateID string, acceptedTokens ...in
 	cand.SyncUMA()
 
 	return nil
+}
+
+func (t *COWPageTable) buildPromotedBlocks(cand *ForkedCandidate, numAccepted int) []*PageBlock {
+	newBlocks := make([]*PageBlock, 0, len(cand.Blocks))
+	tokensRemaining := numAccepted
+
+	for _, blk := range cand.Blocks {
+		if tokensRemaining <= 0 {
+			t.releaseBlockLockFree(blk)
+			continue
+		}
+
+		blk.mu.RLock()
+		blkTokCount := blk.TokenCount
+		blk.mu.RUnlock()
+
+		if tokensRemaining >= blkTokCount {
+			newBlocks = append(newBlocks, blk)
+			tokensRemaining -= blkTokCount
+		} else {
+			if blk.RefCount() > 1 || blk.immutable.Load() {
+				cloned := t.allocBlockLockFree()
+				blk.mu.RLock()
+				cloned.Tokens = append(cloned.Tokens[:0], blk.Tokens[:tokensRemaining]...)
+				cloned.TokenCount = tokensRemaining
+				copy(cloned.Buffer, blk.Buffer[:tokensRemaining*t.bytesPerToken])
+				blk.mu.RUnlock()
+				cloned.immutable.Store(false)
+				t.releaseBlockLockFree(blk)
+				blk = cloned
+			} else {
+				blk.mu.Lock()
+				blk.Tokens = blk.Tokens[:tokensRemaining]
+				blk.TokenCount = tokensRemaining
+				startByte := tokensRemaining * t.bytesPerToken
+				if startByte < len(blk.Buffer) {
+					for b := startByte; b < len(blk.Buffer); b++ {
+						blk.Buffer[b] = 0
+					}
+				}
+				blk.mu.Unlock()
+			}
+			newBlocks = append(newBlocks, blk)
+			tokensRemaining = 0
+		}
+	}
+
+	return newBlocks
 }
 
 // PromoteCandidateBranch promotes candidate by pointer reference.

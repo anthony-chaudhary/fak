@@ -578,7 +578,8 @@ func (c *Compactor) CompactInPlace(pages []TokenPage, out *CompactionReport) ([]
 			out.TokensReclaimed += p.Tokens
 			out.BytesReclaimed += len(p.Content)
 			if c.freelist != nil {
-				c.freelist.Put(p)
+				c.freelist.Put(&TokenPage{Content: p.Content})
+				p.Content = nil
 			}
 			continue
 		}
