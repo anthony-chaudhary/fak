@@ -14,6 +14,8 @@ type PrepareOptions struct {
 	// Sparse enables non-cone sparse checkout using .worktreeinclude patterns
 	// from the repo root (when present) after `worktree add --no-checkout`.
 	Sparse bool
+	// NoSparse disables automatic sparse checkout when .worktreeinclude exists.
+	NoSparse bool
 	// SparseCone specifies directory prefixes for cone-mode sparse checkout
 	// (`git sparse-checkout init --cone` + `set`) after `worktree add --no-checkout`.
 	SparseCone []string
@@ -21,6 +23,21 @@ type PrepareOptions struct {
 
 func (o PrepareOptions) sparseEnabled() bool {
 	return o.Sparse || len(o.SparseCone) > 0
+}
+
+func resolvePrepareOptions(root string, opts PrepareOptions) PrepareOptions {
+	if !opts.NoSparse && len(opts.SparseCone) == 0 && !opts.Sparse && hasWorktreeInclude(root) {
+		opts.Sparse = true
+	}
+	return opts
+}
+
+func hasWorktreeInclude(root string) bool {
+	if root == "" {
+		return false
+	}
+	fi, err := os.Stat(filepath.Join(root, ".worktreeinclude"))
+	return err == nil && !fi.IsDir()
 }
 
 // PrepareWithOptions is Prepare with explicit PrepareOptions (e.g. --sparse / --sparse-cone).

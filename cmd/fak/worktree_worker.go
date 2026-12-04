@@ -226,6 +226,7 @@ func worktreeWorkerPrepare(argv []string) {
 	wipCap := fs.Int("wip-cap", -1, "maximum active worker worktrees before bounded auto-reap and admission refusal (-1 uses "+workerworktree.ActiveWorktreeWIPCapEnv+" / default 32; 0 disables)")
 	message := fs.String("message", "", "intended signed commit message retained for lifecycle recovery")
 	sandboxCompatible := fs.Bool("sandbox-compatible", false, "localize worktree gitdir pointer for strict host sandboxes")
+	noSparse := fs.Bool("no-sparse", false, "disable automatic sparse checkout when .worktreeinclude exists")
 	var paths repeatedString
 	fs.Var(&paths, "path", "explicit intended land path (repeatable; required with --message for LAND_READY inventory)")
 	wtRoot := fs.String("wt-root", "", "parent dir for the worktree (default: FLEET_WORKER_WORKTREE_ROOT or per-OS scratch)")
@@ -290,7 +291,7 @@ func worktreeWorkerPrepare(argv []string) {
 			owner, *leaseHolder, *leaseGeneration, admittedPaths, *baseSHA, *reserveBytes)
 		res = workerworktree.PreparePreservingBounded(repoRoot, *lane, *key, *baseSHA, *wtRoot, owner, *prepareBudget, preservingGate, workerworktree.PreservingIntent{Message: *message, Paths: paths, AdmittedPaths: admittedPaths})
 	} else {
-		res = workerworktree.PrepareOwnedBounded(repoRoot, *lane, *key, strings.TrimSpace(*baseSHA), strings.TrimSpace(*wtRoot), owner, *prepareBudget)
+		res = workerworktree.PrepareOwnedBoundedWithOptions(repoRoot, *lane, *key, strings.TrimSpace(*baseSHA), strings.TrimSpace(*wtRoot), owner, *prepareBudget, workerworktree.PrepareOptions{NoSparse: *noSparse})
 	}
 	prospectiveCount := len(capacityCensus.Paths)
 	if res.OK && !res.Reused {
@@ -314,10 +315,12 @@ func worktreeWorkerPrepare(argv []string) {
 	out := worktreePrepareOut{Result: res, Capacity: capacity, SandboxCompatible: *sandboxCompatible, PreserveExisting: *preserveExisting}
 	if res.OK && res.Path != "" {
 		hasInclude := false
-		if fi, err := os.Stat(filepath.Join(repoRoot, ".worktreeinclude")); err == nil && !fi.IsDir() {
-			hasInclude = true
-		} else if fi, err := os.Stat(filepath.Join(res.Path, ".worktreeinclude")); err == nil && !fi.IsDir() {
-			hasInclude = true
+		if !*noSparse {
+			if fi, err := os.Stat(filepath.Join(repoRoot, ".worktreeinclude")); err == nil && !fi.IsDir() {
+				hasInclude = true
+			} else if fi, err := os.Stat(filepath.Join(res.Path, ".worktreeinclude")); err == nil && !fi.IsDir() {
+				hasInclude = true
+			}
 		}
 		if hasInclude {
 			if err := dojocal.ApplyWorktreeInclude(res.Path, nil); err != nil {

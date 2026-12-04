@@ -607,6 +607,7 @@ func prepareOwnedLocked(ctx context.Context, root, lane, key, baseSHA, wtRoot st
 }
 
 func prepareOwnedLockedWithOptions(ctx context.Context, root, lane, key, baseSHA, wtRoot string, git GitRunner, backend IsolationBackend, owner OwnerStamp, verifyReady bool, opts PrepareOptions) Result {
+	opts = resolvePrepareOptions(root, opts)
 	sweepDeadWorktrees(root, wtRoot, git)
 	if backend == nil {
 		backend = defaultIsolationBackend
@@ -652,6 +653,7 @@ func prepareTarget(root, lane, key, baseSHA, wtRoot string, git GitRunner, backe
 }
 
 func prepareTargetWithOptions(root, lane, key, baseSHA, wtRoot string, git GitRunner, backend IsolationBackend, owner OwnerStamp, verifyReady bool, opts PrepareOptions) Result {
+	opts = resolvePrepareOptions(root, opts)
 	var res Result
 	if opts.sparseEnabled() && isGitWorktreeBackend(backend) {
 		res = gitWorktree{}.materializeOwnedWithOptions(root, lane, key, baseSHA, wtRoot, git, owner, opts)
@@ -828,6 +830,7 @@ func cleanupPartialPrepare(root, path string, git GitRunner) {
 	}
 	common := commonGitDirFor(root)
 	_, _ = worktreeprune.UnlockInitializingForWorktree(common, path)
+	unlockDeadInitializingWorktree(path)
 	_, _ = run(git, root, []string{"worktree", "remove", "--force", path})
 	if _, err := os.Stat(path); err == nil {
 		_ = safeRemoveAll(path)
