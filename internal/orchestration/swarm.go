@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -39,6 +41,23 @@ const (
 	SwarmWorkspaceBranch  SwarmWorkspaceMode = "branch"
 )
 
+type SwarmRole string
+
+const (
+	SwarmRoleCoordinator SwarmRole = "coordinator"
+	SwarmRoleWorker      SwarmRole = "worker"
+	SwarmRoleMonitor     SwarmRole = "monitor"
+	SwarmRoleNarrator    SwarmRole = "narrator"
+)
+
+type SwarmWakeMode string
+
+const (
+	SwarmWakeMentions SwarmWakeMode = "mentions"
+	SwarmWakeAnything SwarmWakeMode = "anything"
+	SwarmWakeWorking  SwarmWakeMode = "working"
+)
+
 // SwarmPostKind categorizes entries appended to the shared public board.
 type SwarmPostKind string
 
@@ -48,6 +67,7 @@ const (
 	SwarmPostModelSwitch SwarmPostKind = "model_switch"
 	SwarmPostKill        SwarmPostKind = "kill"
 	SwarmPostSystem      SwarmPostKind = "system"
+	SwarmPostControl     SwarmPostKind = "control"
 )
 
 var (
@@ -58,9 +78,14 @@ var (
 	ErrSwarmInvalidState      = errors.New("invalid swarm member state")
 	ErrSwarmWorkspaceUnlanded = errors.New("swarm workspace must be landed before kill")
 	ErrSwarmInvalidRequest    = errors.New("invalid swarm request")
+	ErrSwarmInvalidChannel    = errors.New("invalid swarm channel")
 )
 
-var swarmMentionPattern = regexp.MustCompile(`(^|[^A-Za-z0-9_-])@([a-z0-9][a-z0-9_-]{0,23})`)
+var (
+	swarmMentionPattern    = regexp.MustCompile(`(^|[^A-Za-z0-9_-])@([a-z0-9][a-z0-9_-]{0,23})`)
+	swarmCopyPrefixPattern = regexp.MustCompile(`^(.+)-\d+$`)
+	swarmRoleNamePattern   = regexp.MustCompile(`^(?:narrator|monitor)(?:-\d+)?$`)
+)
 
 // SwarmModelSwitch records an in-place model transition without losing history.
 type SwarmModelSwitch struct {
@@ -73,41 +98,54 @@ type SwarmModelSwitch struct {
 
 // SwarmMember represents one participant (coordinator or worker) on the roster.
 type SwarmMember struct {
-	Name         string             `json:"name"`
-	Owner        string             `json:"owner"`
-	Model        string             `json:"model"`
-	State        SwarmMemberState   `json:"state"`
-	Workspace    SwarmWorkspaceMode `json:"workspace"`
-	ForkFrom     string             `json:"fork_from,omitempty"`
-	Brief        string             `json:"brief,omitempty"`
-	WorktreeRef  string             `json:"worktree_ref,omitempty"`
-	HistoryEpoch int                `json:"history_epoch"`
-	ModelHistory []SwarmModelSwitch `json:"model_history,omitempty"`
-	CreatedAt    time.Time          `json:"created_at"`
-	UpdatedAt    time.Time          `json:"updated_at"`
-	KilledAt     *time.Time         `json:"killed_at,omitempty"`
+	Name               string             `json:"name"`
+	Owner              string             `json:"owner"`
+	Role               SwarmRole          `json:"role,omitempty"`
+	Model              string             `json:"model"`
+	State              SwarmMemberState   `json:"state"`
+	WakeMode           SwarmWakeMode      `json:"wake_mode,omitempty"`
+	WaitSince          uint64             `json:"wait_since,omitempty"`
+	LastReadSeq        uint64             `json:"last_read_seq,omitempty"`
+	LastNudgedSeq      uint64             `json:"last_nudged_seq,omitempty"`
+	LastParkBlockedSeq uint64             `json:"last_park_blocked_seq,omitempty"`
+	Channels           []string           `json:"channels,omitempty"`
+	TranscriptPath     string             `json:"transcript_path,omitempty"`
+	Workspace          SwarmWorkspaceMode `json:"workspace"`
+	ForkFrom           string             `json:"fork_from,omitempty"`
+	Brief              string             `json:"brief,omitempty"`
+	WorktreeRef        string             `json:"worktree_ref,omitempty"`
+	HistoryEpoch       int                `json:"history_epoch"`
+	ModelHistory       []SwarmModelSwitch `json:"model_history,omitempty"`
+	CreatedAt          time.Time          `json:"created_at"`
+	UpdatedAt          time.Time          `json:"updated_at"`
+	KilledAt           *time.Time         `json:"killed_at,omitempty"`
 }
 
 // SwarmPost is an immutable public message on the shared swarm board.
 type SwarmPost struct {
-	Seq       uint64        `json:"seq"`
-	Author    string        `json:"author"`
-	Kind      SwarmPostKind `json:"kind"`
-	Mentions  []string      `json:"mentions,omitempty"`
-	Body      string        `json:"body"`
-	CreatedAt time.Time     `json:"created_at"`
+	Seq       uint64               `json:"seq"`
+	Author    string               `json:"author"`
+	Kind      SwarmPostKind        `json:"kind"`
+	Channel   string               `json:"channel,omitempty"`
+	Control   *SwarmChannelControl `json:"control,omitempty"`
+	Mentions  []string             `json:"mentions,omitempty"`
+	Body      string               `json:"body"`
+	CreatedAt time.Time            `json:"created_at"`
 }
 
 // SwarmAddRequest specifies one or more workers to spawn onto the roster.
 type SwarmAddRequest struct {
-	Actor     string             `json:"actor,omitempty"`
-	Name      string             `json:"name"`
-	Brief     string             `json:"brief"`
-	Model     string             `json:"model,omitempty"`
-	N         int                `json:"n,omitempty"`
-	Tasks     []string           `json:"tasks,omitempty"`
-	ForkFrom  string             `json:"fork,omitempty"`
-	Workspace SwarmWorkspaceMode `json:"workspace,omitempty"`
+	Actor          string             `json:"actor,omitempty"`
+	Name           string             `json:"name"`
+	Brief          string             `json:"brief"`
+	Role           SwarmRole          `json:"role,omitempty"`
+	Model          string             `json:"model,omitempty"`
+	N              int                `json:"n,omitempty"`
+	Tasks          []string           `json:"tasks,omitempty"`
+	ForkFrom       string             `json:"fork,omitempty"`
+	Workspace      SwarmWorkspaceMode `json:"workspace,omitempty"`
+	Channels       []string           `json:"channels,omitempty"`
+	TranscriptPath string             `json:"transcript_path,omitempty"`
 }
 
 // SwarmStatus is a compact status projection suitable for CLI/TUI reporting.
@@ -123,15 +161,18 @@ type SwarmStatus struct {
 
 // SwarmState is the durable state of a board-coordinated swarm.
 type SwarmState struct {
-	Schema       string        `json:"schema"`
-	ID           string        `json:"id"`
-	Title        string        `json:"title,omitempty"`
-	DefaultModel string        `json:"default_model"`
-	NextSeq      uint64        `json:"next_seq"`
-	Members      []SwarmMember `json:"members"`
-	Board        []SwarmPost   `json:"board"`
-	CreatedAt    time.Time     `json:"created_at"`
-	UpdatedAt    time.Time     `json:"updated_at"`
+	Schema       string             `json:"schema"`
+	ID           string             `json:"id"`
+	Title        string             `json:"title,omitempty"`
+	DefaultModel string             `json:"default_model"`
+	NextSeq      uint64             `json:"next_seq"`
+	Members      []SwarmMember      `json:"members"`
+	Board        []SwarmPost        `json:"board"`
+	Channels     []SwarmChannel     `json:"channels,omitempty"`
+	Plan         *SwarmPlan         `json:"plan,omitempty"`
+	Monitor      *SwarmMonitorState `json:"monitor,omitempty"`
+	CreatedAt    time.Time          `json:"created_at"`
+	UpdatedAt    time.Time          `json:"updated_at"`
 }
 
 // NewSwarm initializes a swarm with a waiting coordinator member.
@@ -153,8 +194,10 @@ func NewSwarm(id, defaultModel string, now time.Time) *SwarmState {
 			{
 				Name:         SwarmCoordinatorName,
 				Owner:        SwarmCoordinatorName,
+				Role:         SwarmRoleCoordinator,
 				Model:        model,
 				State:        SwarmStateWaiting,
+				WakeMode:     SwarmWakeMentions,
 				Workspace:    SwarmWorkspaceInherit,
 				HistoryEpoch: 1,
 				CreatedAt:    ts,
@@ -313,102 +356,49 @@ func (s *SwarmState) Add(req SwarmAddRequest, now time.Time) ([]SwarmMember, err
 
 	ts := now.UTC()
 	created := make([]SwarmMember, 0, len(specs))
+	var initChannels []string
+	for _, ch := range req.Channels {
+		c := strings.TrimSpace(strings.ToLower(ch))
+		if c != "" {
+			if err := ValidateSwarmChannelName(c); err != nil && c != SwarmChannelAll {
+				return nil, err
+			}
+			initChannels = append(initChannels, c)
+		}
+	}
 	for _, spec := range specs {
 		var worktreeRef string
 		if ws != SwarmWorkspaceInherit {
 			worktreeRef = fmt.Sprintf("swarm-%s-%s", s.ID, spec.name)
 		}
+		role := EffectiveRole(spec.name, req.Role)
 		member := SwarmMember{
-			Name:         spec.name,
-			Owner:        actorName,
-			Model:        model,
-			State:        SwarmStateWaiting,
-			Workspace:    ws,
-			ForkFrom:     forkFrom,
-			Brief:        spec.brief,
-			WorktreeRef:  worktreeRef,
-			HistoryEpoch: 1,
-			CreatedAt:    ts,
-			UpdatedAt:    ts,
+			Name:           spec.name,
+			Owner:          actorName,
+			Role:           role,
+			Model:          model,
+			State:          SwarmStateWaiting,
+			WakeMode:       SwarmWakeMentions,
+			Channels:       append([]string(nil), initChannels...),
+			TranscriptPath: strings.TrimSpace(req.TranscriptPath),
+			Workspace:      ws,
+			ForkFrom:       forkFrom,
+			Brief:          spec.brief,
+			WorktreeRef:    worktreeRef,
+			HistoryEpoch:   1,
+			CreatedAt:      ts,
+			UpdatedAt:      ts,
 		}
 		s.Members = append(s.Members, member)
-		s.appendPost(actorName, SwarmPostBrief, []string{spec.name}, fmt.Sprintf("@%s %s", spec.name, spec.brief), ts)
+		s.appendPost(actorName, SwarmPostBrief, SwarmChannelMain, nil, []string{spec.name}, fmt.Sprintf("@%s %s", spec.name, spec.brief), ts)
 		created = append(created, member)
 	}
 	s.UpdatedAt = ts
 	return created, nil
 }
 
-// Post appends a message to the shared board and returns any non-killed
-// mentioned members that should wake (reviving stopped members to waiting).
 func (s *SwarmState) Post(actor, body string, now time.Time) (SwarmPost, []string, error) {
-	if s == nil {
-		return SwarmPost{}, nil, fmt.Errorf("%w: nil swarm", ErrSwarmInvalidRequest)
-	}
-	actorName := normalizeSwarmActor(actor)
-	actorIdx := s.memberIndex(actorName)
-	if actorIdx < 0 {
-		return SwarmPost{}, nil, fmt.Errorf("%w: actor %q", ErrSwarmUnknownMember, actorName)
-	}
-	if s.Members[actorIdx].State == SwarmStateKilled {
-		return SwarmPost{}, nil, fmt.Errorf("%w: killed member %q cannot post", ErrSwarmInvalidState, actorName)
-	}
-	trimmed := strings.TrimSpace(body)
-	if trimmed == "" {
-		return SwarmPost{}, nil, fmt.Errorf("%w: post body is required", ErrSwarmInvalidRequest)
-	}
-
-	ts := now.UTC()
-	tokens := ParseSwarmMentions(trimmed)
-	wokenSet := make(map[string]struct{})
-	mentionAll := false
-	for _, tok := range tokens {
-		if tok == "all" {
-			mentionAll = true
-			break
-		}
-	}
-	if mentionAll {
-		for i := range s.Members {
-			m := &s.Members[i]
-			if m.Name == actorName || m.State == SwarmStateKilled {
-				continue
-			}
-			if m.State == SwarmStateStopped {
-				m.State = SwarmStateWaiting
-				m.UpdatedAt = ts
-			}
-			if m.State == SwarmStateWaiting {
-				wokenSet[m.Name] = struct{}{}
-			}
-		}
-	}
-	for _, tok := range tokens {
-		if tok == "all" || tok == actorName {
-			continue
-		}
-		idx := s.memberIndex(tok)
-		if idx < 0 || s.Members[idx].State == SwarmStateKilled {
-			continue
-		}
-		if s.Members[idx].State == SwarmStateStopped {
-			s.Members[idx].State = SwarmStateWaiting
-			s.Members[idx].UpdatedAt = ts
-		}
-		if s.Members[idx].State == SwarmStateWaiting {
-			wokenSet[s.Members[idx].Name] = struct{}{}
-		}
-	}
-
-	woken := make([]string, 0, len(wokenSet))
-	for name := range wokenSet {
-		woken = append(woken, name)
-	}
-	sort.Strings(woken)
-
-	post := s.appendPost(actorName, SwarmPostMessage, tokens, trimmed, ts)
-	s.UpdatedAt = ts
-	return post, woken, nil
+	return s.PostInChannel(actor, SwarmChannelMain, body, now)
 }
 
 // SetState transitions a non-killed member between waiting, working, and stopped.
@@ -438,6 +428,11 @@ func (s *SwarmState) SetState(actor, target string, next SwarmMemberState, now t
 	}
 	ts := now.UTC()
 	m.State = next
+	if next == SwarmStateWorking {
+		m.WakeMode = SwarmWakeWorking
+	} else if next == SwarmStateWaiting && m.WakeMode == "" {
+		m.WakeMode = SwarmWakeMentions
+	}
 	m.UpdatedAt = ts
 	s.UpdatedAt = ts
 	return *m, nil
@@ -484,7 +479,7 @@ func (s *SwarmState) SwitchModel(actor, target, newModel, reason string, now tim
 		At:         ts,
 	})
 	m.UpdatedAt = ts
-	s.appendPost(actorName, SwarmPostModelSwitch, []string{m.Name},
+	s.appendPost(actorName, SwarmPostModelSwitch, SwarmChannelMain, nil, []string{m.Name},
 		fmt.Sprintf("@%s model switched %s -> %s (%s)", m.Name, prevModel, nextModel, why), ts)
 	s.UpdatedAt = ts
 	return *m, nil
@@ -523,7 +518,7 @@ func (s *SwarmState) Kill(actor, target string, landed bool, now time.Time) (Swa
 	m.State = SwarmStateKilled
 	m.KilledAt = &ts
 	m.UpdatedAt = ts
-	s.appendPost(actorName, SwarmPostKill, []string{m.Name}, fmt.Sprintf("@%s killed", m.Name), ts)
+	s.appendPost(actorName, SwarmPostKill, SwarmChannelMain, nil, []string{m.Name}, fmt.Sprintf("@%s killed", m.Name), ts)
 	s.UpdatedAt = ts
 	return *m, nil
 }
@@ -564,16 +559,192 @@ func (s *SwarmState) StatusSnapshot() SwarmStatus {
 	}
 }
 
+func EffectiveRole(name string, role SwarmRole) SwarmRole {
+	if strings.TrimSpace(name) == SwarmCoordinatorName || role == SwarmRoleCoordinator {
+		return SwarmRoleCoordinator
+	}
+	switch role {
+	case SwarmRoleMonitor, SwarmRoleNarrator:
+		return role
+	case "", SwarmRoleWorker:
+		if swarmRoleNamePattern.MatchString(strings.ToLower(strings.TrimSpace(name))) {
+			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(name)), "narrator") {
+				return SwarmRoleNarrator
+			}
+			return SwarmRoleMonitor
+		}
+		return SwarmRoleWorker
+	default:
+		return role
+	}
+}
+
+func IsRoleWorker(name string, role SwarmRole) bool {
+	r := EffectiveRole(name, role)
+	return r == SwarmRoleMonitor || r == SwarmRoleNarrator
+}
+
+func (s *SwarmState) MarkRead(actor string, seq uint64, now time.Time) (SwarmMember, error) {
+	if s == nil {
+		return SwarmMember{}, fmt.Errorf("%w: nil swarm", ErrSwarmInvalidRequest)
+	}
+	actorName := normalizeSwarmActor(actor)
+	idx := s.memberIndex(actorName)
+	if idx < 0 {
+		return SwarmMember{}, fmt.Errorf("%w: actor %q", ErrSwarmUnknownMember, actorName)
+	}
+	m := &s.Members[idx]
+	if m.State == SwarmStateKilled {
+		return SwarmMember{}, fmt.Errorf("%w: killed member %q cannot mark read", ErrSwarmInvalidState, actorName)
+	}
+	clamped := seq
+	if clamped > s.NextSeq {
+		clamped = s.NextSeq
+	}
+	if clamped > m.LastReadSeq {
+		m.LastReadSeq = clamped
+	}
+	ts := now.UTC()
+	m.UpdatedAt = ts
+	s.UpdatedAt = ts
+	return *m, nil
+}
+
+func (s *SwarmState) ParkWait(actor string, sinceSeq uint64, mode SwarmWakeMode, now time.Time) (SwarmMember, bool, error) {
+	if s == nil {
+		return SwarmMember{}, false, fmt.Errorf("%w: nil swarm", ErrSwarmInvalidRequest)
+	}
+	actorName := normalizeSwarmActor(actor)
+	idx := s.memberIndex(actorName)
+	if idx < 0 {
+		return SwarmMember{}, false, fmt.Errorf("%w: actor %q", ErrSwarmUnknownMember, actorName)
+	}
+	m := &s.Members[idx]
+	if m.State == SwarmStateKilled {
+		return SwarmMember{}, false, fmt.Errorf("%w: killed member %q cannot wait", ErrSwarmInvalidState, actorName)
+	}
+	if mode == "" {
+		mode = SwarmWakeMentions
+	}
+	if mode != SwarmWakeMentions && mode != SwarmWakeAnything {
+		return SwarmMember{}, false, fmt.Errorf("%w: invalid wake mode %q", ErrSwarmInvalidRequest, mode)
+	}
+
+	ts := now.UTC()
+	view := ComputeMemberView(m.Name, m.Role, m.Channels, s.Board, s.Channels)
+	activeAt := ActiveChannelsAt(s.Channels, s.Board)
+	sets := ChannelsAt(m.Name, m.Channels, s.Board)
+	for i, post := range s.Board {
+		if post.Seq <= sinceSeq || !view.Unread[i] || post.Author == m.Name {
+			continue
+		}
+		shouldWake := mode == SwarmWakeAnything
+		if !shouldWake {
+			eff := EffectiveChannels(m.Role, sets[i], m.Name)
+			shouldWake = MentionsIn(post.Body, m.Name, eff, activeAt[i])
+		}
+		if shouldWake {
+			m.LastParkBlockedSeq = s.NextSeq
+			m.UpdatedAt = ts
+			s.UpdatedAt = ts
+			return *m, false, nil
+		}
+	}
+
+	m.State = SwarmStateWaiting
+	m.WakeMode = mode
+	m.WaitSince = sinceSeq
+	m.UpdatedAt = ts
+	s.UpdatedAt = ts
+	return *m, true, nil
+}
+
+func isSwarmNameRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-'
+}
+
+func hasSwarmNamedToken(lowerText, lowerName string) bool {
+	if lowerName == "" {
+		return false
+	}
+	for offset := 0; offset < len(lowerText); {
+		rel := strings.IndexByte(lowerText[offset:], '@')
+		if rel < 0 {
+			return false
+		}
+		i := offset + rel
+		offset = i + 1
+		if i > 0 {
+			prev, _ := utf8.DecodeLastRuneInString(lowerText[:i])
+			if isSwarmNameRune(prev) {
+				continue
+			}
+		}
+		if !strings.HasPrefix(lowerText[i+1:], lowerName) {
+			continue
+		}
+		j := i + 1 + len(lowerName)
+		if j >= len(lowerText) {
+			return true
+		}
+		next, _ := utf8.DecodeRuneInString(lowerText[j:])
+		if !isSwarmNameRune(next) {
+			return true
+		}
+	}
+	return false
+}
+
+func MatchesSwarmMention(body, memberName string) bool {
+	lower := strings.ToLower(body)
+	target := strings.ToLower(strings.TrimSpace(memberName))
+	if target == "" {
+		return false
+	}
+	if hasSwarmNamedToken(lower, "all") || hasSwarmNamedToken(lower, target) {
+		return true
+	}
+	if m := swarmCopyPrefixPattern.FindStringSubmatch(target); len(m) == 2 {
+		return hasSwarmNamedToken(lower, m[1])
+	}
+	return false
+}
+
 // ParseSwarmMentions extracts unique @mention tokens in order of first appearance.
 func ParseSwarmMentions(body string) []string {
-	matches := swarmMentionPattern.FindAllStringSubmatch(body, -1)
-	if len(matches) == 0 {
-		return nil
-	}
-	seen := make(map[string]struct{}, len(matches))
-	out := make([]string, 0, len(matches))
-	for _, match := range matches {
-		tok := match[2]
+	lower := strings.ToLower(body)
+	var out []string
+	seen := make(map[string]struct{})
+	for offset := 0; offset < len(lower); {
+		rel := strings.IndexByte(lower[offset:], '@')
+		if rel < 0 {
+			break
+		}
+		i := offset + rel
+		offset = i + 1
+		if i > 0 {
+			prev, _ := utf8.DecodeLastRuneInString(lower[:i])
+			if isSwarmNameRune(prev) {
+				continue
+			}
+		}
+		j := i + 1
+		for j < len(lower) {
+			r, size := utf8.DecodeRuneInString(lower[j:])
+			if !isSwarmNameRune(r) {
+				break
+			}
+			j += size
+		}
+		tok := lower[i+1 : j]
+		if len(tok) == 0 || len(tok) > 24 {
+			continue
+		}
+		if tok[0] < 'a' || tok[0] > 'z' {
+			if tok[0] < '0' || tok[0] > '9' {
+				continue
+			}
+		}
 		if _, ok := seen[tok]; ok {
 			continue
 		}
@@ -592,12 +763,17 @@ func (s *SwarmState) memberIndex(name string) int {
 	return -1
 }
 
-func (s *SwarmState) appendPost(author string, kind SwarmPostKind, mentions []string, body string, ts time.Time) SwarmPost {
+func (s *SwarmState) appendPost(author string, kind SwarmPostKind, channel string, control *SwarmChannelControl, mentions []string, body string, ts time.Time) SwarmPost {
 	s.NextSeq++
+	if channel == SwarmChannelMain {
+		channel = ""
+	}
 	post := SwarmPost{
 		Seq:       s.NextSeq,
 		Author:    author,
 		Kind:      kind,
+		Channel:   channel,
+		Control:   control,
 		Mentions:  append([]string(nil), mentions...),
 		Body:      body,
 		CreatedAt: ts,
@@ -613,3 +789,5 @@ func normalizeSwarmActor(actor string) string {
 	}
 	return trimmed
 }
+
+var _ = sort.Strings

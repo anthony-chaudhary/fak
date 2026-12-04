@@ -27,6 +27,13 @@ Subcommands:
   model     Switch a waiting member's model in place, preserving history
   models    List available models for swarm workers
   state     Transition a member between waiting, working, and stopped
+  channel   Create, archive, subscribe, or unsubscribe a coordination channel
+  read      Advance a member's read cursor (#seq)
+  wait      Park a member in waiting mode with unread-guard
+  monitor   Evaluate stall-monitor rules and optionally post a stall alert
+  analytics Compute communication graph, member metrics, and tail projection
+  plan      Get or set the declarative swarm plan (goal, tasks, threads)
+  overview  Sanitize an untrusted narrator overview against the live board
   kill      Permanently terminate a worker (--landed required for share/branch)
   --selfcheck  Run deterministic offline swarm lifecycle verification`
 
@@ -66,6 +73,20 @@ func runUltracodeSwarm(stdout, stderr io.Writer, args []string) int {
 		return runUltracodeSwarmModels(stdout, stderr, args[1:])
 	case "state":
 		return runUltracodeSwarmState(stdout, stderr, args[1:])
+	case "channel":
+		return runUltracodeSwarmChannel(stdout, stderr, args[1:])
+	case "read":
+		return runUltracodeSwarmRead(stdout, stderr, args[1:])
+	case "wait":
+		return runUltracodeSwarmWait(stdout, stderr, args[1:])
+	case "monitor":
+		return runUltracodeSwarmMonitor(stdout, stderr, args[1:])
+	case "analytics":
+		return runUltracodeSwarmAnalytics(stdout, stderr, args[1:])
+	case "plan":
+		return runUltracodeSwarmPlan(stdout, stderr, args[1:])
+	case "overview":
+		return runUltracodeSwarmOverview(stdout, stderr, args[1:])
 	case "kill":
 		return runUltracodeSwarmKill(stdout, stderr, args[1:])
 	default:
@@ -110,6 +131,55 @@ func runUltracodeSwarmSelfcheck(stdout, stderr io.Writer) int {
 	}
 	if _, err := s.Kill("coordinator", "worker-1", true, now); err != nil {
 		fmt.Fprintf(stderr, "fak ultracode swarm selfcheck: kill: %v\n", err)
+		return 1
+	}
+	if _, _, err := s.CreateChannel("coordinator", "backend", "Backend API", now); err != nil {
+		fmt.Fprintf(stderr, "fak ultracode swarm selfcheck: channel create: %v\n", err)
+		return 1
+	}
+	if _, err := s.SubscribeChannel("coordinator", "backend", []string{"worker-2"}, now); err != nil {
+		fmt.Fprintf(stderr, "fak ultracode swarm selfcheck: channel subscribe: %v\n", err)
+		return 1
+	}
+	if _, _, err := s.PostInChannel("coordinator", "backend", "Check @#backend", now); err != nil {
+		fmt.Fprintf(stderr, "fak ultracode swarm selfcheck: channel post: %v\n", err)
+		return 1
+	}
+	if _, parked, err := s.ParkWait("worker-2", 0, orchestration.SwarmWakeMentions, now); err != nil || parked {
+		fmt.Fprintf(stderr, "fak ultracode swarm selfcheck: park guard: parked=%v err=%v\n", parked, err)
+		return 1
+	}
+	if _, err := s.MarkRead("worker-2", s.NextSeq, now); err != nil {
+		fmt.Fprintf(stderr, "fak ultracode swarm selfcheck: mark read: %v\n", err)
+		return 1
+	}
+	tr := orchestration.SummarizeTranscriptLines([]string{
+		`{"step_index":0,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"swarm_wait"}]}`,
+		`{"step_index":1,"type":"GENERIC","status":"DONE"}`,
+	}, now)
+	if !tr.Idle || tr.Steps != 2 {
+		fmt.Fprintf(stderr, "fak ultracode swarm selfcheck: transcript summary: %+v\n", tr)
+		return 1
+	}
+	stall := orchestration.EvaluateSwarmStall(s, nil, now)
+	if !stall.Stalled || !stall.ShouldPost {
+		fmt.Fprintf(stderr, "fak ultracode swarm selfcheck: stall eval: %+v\n", stall)
+		return 1
+	}
+	analytics := orchestration.ComputeSwarmAnalytics(s, nil, now)
+	if analytics.Schema != orchestration.SwarmAnalyticsSchema || analytics.TaskWorkerCount == 0 {
+		fmt.Fprintf(stderr, "fak ultracode swarm selfcheck: analytics: %+v\n", analytics)
+		return 1
+	}
+	sanitized := orchestration.SanitizeSwarmOverview(orchestration.SwarmOverview{
+		Headline: "Selfcheck",
+		Attention: []orchestration.SwarmOverviewAttention{
+			{ID: "a1", Kind: "fyi", Severity: "low", Title: "Info"},
+			{ID: "a2", Kind: "decision", Severity: "high", Title: "Decide", Refs: []orchestration.SwarmOverviewRef{{Seq: 1}}},
+		},
+	}, s)
+	if len(sanitized.Attention) != 2 || sanitized.Attention[0].ID != "a2" {
+		fmt.Fprintf(stderr, "fak ultracode swarm selfcheck: overview sanitize: %+v\n", sanitized)
 		return 1
 	}
 	raw, err := json.Marshal(s)
@@ -201,6 +271,9 @@ func runUltracodeSwarmAdd(stdout, stderr io.Writer, args []string) int {
 	name := fs.String("name", "", "worker name (or base name when --n or --task is set)")
 	brief := fs.String("brief", "", "worker assignment brief")
 	model := fs.String("model", "", "model override for spawned worker(s)")
+	role := fs.String("role", "", "member role: worker|monitor|narrator")
+	var channels stringSliceFlag
+	fs.Var(&channels, "channel", "initial channel subscription (repeatable)")
 	n := fs.Int("n", 1, "number of homogeneous worker copies")
 	var tasks stringSliceFlag
 	fs.Var(&tasks, "task", "sharded task slice (repeatable)")
@@ -226,11 +299,13 @@ func runUltracodeSwarmAdd(stdout, stderr io.Writer, args []string) int {
 		Actor:     *actor,
 		Name:      *name,
 		Brief:     *brief,
+		Role:      orchestration.SwarmRole(*role),
 		Model:     *model,
 		N:         *n,
 		Tasks:     tasks,
 		ForkFrom:  *forkFrom,
 		Workspace: orchestration.SwarmWorkspaceMode(*workspace),
+		Channels:  channels,
 	}, time.Now().UTC())
 	if err != nil {
 		fmt.Fprintf(stderr, "fak ultracode swarm add: %v\n", err)
@@ -283,6 +358,7 @@ func runUltracodeSwarmPost(stdout, stderr io.Writer, args []string) int {
 	fs := flag.NewFlagSet("ultracode swarm post", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	body := fs.String("body", "", "message body")
+	channel := fs.String("channel", orchestration.SwarmChannelMain, "target channel")
 	actor := fs.String("actor", orchestration.SwarmCoordinatorName, "posting member")
 	swarmDir := fs.String("swarm-dir", "", "swarm state directory")
 	asJSON := fs.Bool("json", false, "emit JSON")
@@ -299,7 +375,7 @@ func runUltracodeSwarmPost(stdout, stderr io.Writer, args []string) int {
 		fmt.Fprintf(stderr, "fak ultracode swarm post: %v\n", err)
 		return 1
 	}
-	post, woken, err := state.Post(*actor, *body, time.Now().UTC())
+	post, woken, err := state.PostInChannel(*actor, *channel, *body, time.Now().UTC())
 	if err != nil {
 		fmt.Fprintf(stderr, "fak ultracode swarm post: %v\n", err)
 		return 2
@@ -485,4 +561,312 @@ func runUltracodeSwarmKill(stdout, stderr io.Writer, args []string) int {
 	}
 	fmt.Fprintf(stdout, "killed @%s\n", killed.Name)
 	return 0
+}
+
+func loadSwarmTranscripts(state *orchestration.SwarmState) map[string]*orchestration.SwarmTranscriptSummary {
+	out := make(map[string]*orchestration.SwarmTranscriptSummary)
+	for _, m := range state.Members {
+		if strings.TrimSpace(m.TranscriptPath) == "" {
+			continue
+		}
+		if tr, err := orchestration.SummarizeTranscriptFile(m.TranscriptPath); err == nil {
+			trCopy := tr
+			out[m.Name] = &trCopy
+		}
+	}
+	return out
+}
+
+func runUltracodeSwarmChannel(stdout, stderr io.Writer, args []string) int {
+	fs := flag.NewFlagSet("ultracode swarm channel", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	op := fs.String("op", "", "operation: create|archive|subscribe|unsubscribe")
+	channel := fs.String("channel", "", "channel name")
+	topic := fs.String("topic", "", "channel topic (create)")
+	membersCSV := fs.String("members", "", "comma-separated member names (subscribe/unsubscribe)")
+	actor := fs.String("actor", orchestration.SwarmCoordinatorName, "acting member")
+	swarmDir := fs.String("swarm-dir", "", "swarm state directory")
+	asJSON := fs.Bool("json", false, "emit JSON")
+	if rc, ok := parseFlagsOrHelp(fs, args); !ok {
+		return rc
+	}
+	dir, err := resolveSwarmDir(*swarmDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "fak ultracode swarm channel: %v\n", err)
+		return 1
+	}
+	state, err := loadOrInitSwarm(dir)
+	if err != nil {
+		fmt.Fprintf(stderr, "fak ultracode swarm channel: %v\n", err)
+		return 1
+	}
+	now := time.Now().UTC()
+	var post orchestration.SwarmPost
+	switch strings.ToLower(strings.TrimSpace(*op)) {
+	case "create":
+		_, post, err = state.CreateChannel(*actor, *channel, *topic, now)
+	case "archive":
+		_, post, err = state.ArchiveChannel(*actor, *channel, now)
+	case "subscribe":
+		post, err = state.SubscribeChannel(*actor, *channel, strings.Split(*membersCSV, ","), now)
+	case "unsubscribe":
+		post, err = state.UnsubscribeChannel(*actor, *channel, strings.Split(*membersCSV, ","), now)
+	default:
+		fmt.Fprintf(stderr, "fak ultracode swarm channel: unknown --op %q\n", *op)
+		return 2
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "fak ultracode swarm channel: %v\n", err)
+		return 2
+	}
+	if err := orchestration.SaveSwarmState(dir, state); err != nil {
+		fmt.Fprintf(stderr, "fak ultracode swarm channel: %v\n", err)
+		return 1
+	}
+	if *asJSON {
+		return writeSwarmJSON(stdout, stderr, post)
+	}
+	fmt.Fprintf(stdout, "channel #%s %s (#%d)\n", *channel, *op, post.Seq)
+	return 0
+}
+
+func runUltracodeSwarmRead(stdout, stderr io.Writer, args []string) int {
+	fs := flag.NewFlagSet("ultracode swarm read", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	actor := fs.String("actor", orchestration.SwarmCoordinatorName, "acting member")
+	seq := fs.Uint64("seq", 0, "highest #seq read")
+	swarmDir := fs.String("swarm-dir", "", "swarm state directory")
+	asJSON := fs.Bool("json", false, "emit JSON")
+	if rc, ok := parseFlagsOrHelp(fs, args); !ok {
+		return rc
+	}
+	dir, err := resolveSwarmDir(*swarmDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "fak ultracode swarm read: %v\n", err)
+		return 1
+	}
+	state, err := loadOrInitSwarm(dir)
+	if err != nil {
+		fmt.Fprintf(stderr, "fak ultracode swarm read: %v\n", err)
+		return 1
+	}
+	m, err := state.MarkRead(*actor, *seq, time.Now().UTC())
+	if err != nil {
+		fmt.Fprintf(stderr, "fak ultracode swarm read: %v\n", err)
+		return 2
+	}
+	if err := orchestration.SaveSwarmState(dir, state); err != nil {
+		fmt.Fprintf(stderr, "fak ultracode swarm read: %v\n", err)
+		return 1
+	}
+	if *asJSON {
+		return writeSwarmJSON(stdout, stderr, m)
+	}
+	fmt.Fprintf(stdout, "@%s last_read_seq=%d\n", m.Name, m.LastReadSeq)
+	return 0
+}
+
+func runUltracodeSwarmWait(stdout, stderr io.Writer, args []string) int {
+	fs := flag.NewFlagSet("ultracode swarm wait", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	actor := fs.String("actor", orchestration.SwarmCoordinatorName, "acting member")
+	sinceSeq := fs.Uint64("since-seq", 0, "sequence cursor")
+	mode := fs.String("mode", string(orchestration.SwarmWakeMentions), "wake mode: mentions|anything")
+	swarmDir := fs.String("swarm-dir", "", "swarm state directory")
+	asJSON := fs.Bool("json", false, "emit JSON")
+	if rc, ok := parseFlagsOrHelp(fs, args); !ok {
+		return rc
+	}
+	dir, err := resolveSwarmDir(*swarmDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "fak ultracode swarm wait: %v\n", err)
+		return 1
+	}
+	state, err := loadOrInitSwarm(dir)
+	if err != nil {
+		fmt.Fprintf(stderr, "fak ultracode swarm wait: %v\n", err)
+		return 1
+	}
+	m, parked, err := state.ParkWait(*actor, *sinceSeq, orchestration.SwarmWakeMode(*mode), time.Now().UTC())
+	if err != nil {
+		fmt.Fprintf(stderr, "fak ultracode swarm wait: %v\n", err)
+		return 2
+	}
+	if err := orchestration.SaveSwarmState(dir, state); err != nil {
+		fmt.Fprintf(stderr, "fak ultracode swarm wait: %v\n", err)
+		return 1
+	}
+	if *asJSON {
+		return writeSwarmJSON(stdout, stderr, struct {
+			Member orchestration.SwarmMember `json:"member"`
+			Parked bool                      `json:"parked"`
+		}{Member: m, Parked: parked})
+	}
+	fmt.Fprintf(stdout, "@%s parked=%v wake_mode=%s wait_since=%d\n", m.Name, parked, m.WakeMode, m.WaitSince)
+	return 0
+}
+
+func runUltracodeSwarmMonitor(stdout, stderr io.Writer, args []string) int {
+	fs := flag.NewFlagSet("ultracode swarm monitor", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	apply := fs.Bool("apply", false, "persist monitor state and post stall alert if ShouldPost")
+	actor := fs.String("actor", orchestration.SwarmCoordinatorName, "posting actor when --apply posts an alert")
+	swarmDir := fs.String("swarm-dir", "", "swarm state directory")
+	asJSON := fs.Bool("json", false, "emit JSON")
+	if rc, ok := parseFlagsOrHelp(fs, args); !ok {
+		return rc
+	}
+	dir, err := resolveSwarmDir(*swarmDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "fak ultracode swarm monitor: %v\n", err)
+		return 1
+	}
+	state, err := loadOrInitSwarm(dir)
+	if err != nil {
+		fmt.Fprintf(stderr, "fak ultracode swarm monitor: %v\n", err)
+		return 1
+	}
+	now := time.Now().UTC()
+	verdict := orchestration.EvaluateSwarmStall(state, loadSwarmTranscripts(state), now)
+	if *apply {
+		if verdict.ShouldPost && verdict.Message != "" {
+			if _, _, err := state.Post(*actor, verdict.Message, now); err != nil {
+				fmt.Fprintf(stderr, "fak ultracode swarm monitor: post: %v\n", err)
+				return 2
+			}
+		}
+		if err := orchestration.SaveSwarmState(dir, state); err != nil {
+			fmt.Fprintf(stderr, "fak ultracode swarm monitor: %v\n", err)
+			return 1
+		}
+	}
+	if *asJSON {
+		return writeSwarmJSON(stdout, stderr, verdict)
+	}
+	fmt.Fprintf(stdout, "stalled=%v cause=%s target=%s should_post=%v dormant=%v\n",
+		verdict.Stalled, verdict.Cause, verdict.Target, verdict.ShouldPost, verdict.Dormant)
+	return 0
+}
+
+func runUltracodeSwarmAnalytics(stdout, stderr io.Writer, args []string) int {
+	fs := flag.NewFlagSet("ultracode swarm analytics", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	tail := fs.Int("tail", 0, "include tail projection of newest N posts")
+	member := fs.String("member", "", "member name for unread cursor projection")
+	swarmDir := fs.String("swarm-dir", "", "swarm state directory")
+	asJSON := fs.Bool("json", false, "emit JSON")
+	if rc, ok := parseFlagsOrHelp(fs, args); !ok {
+		return rc
+	}
+	dir, err := resolveSwarmDir(*swarmDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "fak ultracode swarm analytics: %v\n", err)
+		return 1
+	}
+	state, err := loadOrInitSwarm(dir)
+	if err != nil {
+		fmt.Fprintf(stderr, "fak ultracode swarm analytics: %v\n", err)
+		return 1
+	}
+	analytics := orchestration.ComputeSwarmAnalytics(state, loadSwarmTranscripts(state), time.Now().UTC())
+	if *asJSON {
+		if *tail > 0 {
+			proj := orchestration.BuildTailProjection(state, *member, *tail)
+			return writeSwarmJSON(stdout, stderr, struct {
+				Analytics orchestration.SwarmAnalytics      `json:"analytics"`
+				Tail      orchestration.SwarmTailProjection `json:"tail"`
+			}{Analytics: analytics, Tail: proj})
+		}
+		return writeSwarmJSON(stdout, stderr, analytics)
+	}
+	fmt.Fprintf(stdout, "swarm %s head=#%d workers=%d working=%d waiting=%d edges=%d attention=%d\n",
+		analytics.ID, analytics.Head, analytics.TaskWorkerCount, analytics.WorkingCount, analytics.WaitingCount, len(analytics.Edges), len(analytics.SystemAttention))
+	return 0
+}
+
+func runUltracodeSwarmPlan(stdout, stderr io.Writer, args []string) int {
+	fs := flag.NewFlagSet("ultracode swarm plan", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	file := fs.String("file", "", "path to plan.json to validate and store")
+	swarmDir := fs.String("swarm-dir", "", "swarm state directory")
+	asJSON := fs.Bool("json", false, "emit JSON")
+	if rc, ok := parseFlagsOrHelp(fs, args); !ok {
+		return rc
+	}
+	dir, err := resolveSwarmDir(*swarmDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "fak ultracode swarm plan: %v\n", err)
+		return 1
+	}
+	state, err := loadOrInitSwarm(dir)
+	if err != nil {
+		fmt.Fprintf(stderr, "fak ultracode swarm plan: %v\n", err)
+		return 1
+	}
+	if strings.TrimSpace(*file) != "" {
+		raw, err := os.ReadFile(*file)
+		if err != nil {
+			fmt.Fprintf(stderr, "fak ultracode swarm plan: read %s: %v\n", *file, err)
+			return 1
+		}
+		var plan orchestration.SwarmPlan
+		if err := json.Unmarshal(raw, &plan); err != nil {
+			fmt.Fprintf(stderr, "fak ultracode swarm plan: decode: %v\n", err)
+			return 2
+		}
+		if err := orchestration.ValidateSwarmPlan(plan, state); err != nil {
+			fmt.Fprintf(stderr, "fak ultracode swarm plan: %v\n", err)
+			return 2
+		}
+		state.Plan = &plan
+		state.UpdatedAt = time.Now().UTC()
+		if err := orchestration.SaveSwarmState(dir, state); err != nil {
+			fmt.Fprintf(stderr, "fak ultracode swarm plan: %v\n", err)
+			return 1
+		}
+	}
+	if *asJSON {
+		return writeSwarmJSON(stdout, stderr, state.Plan)
+	}
+	if state.Plan == nil {
+		fmt.Fprintln(stdout, "no plan set")
+		return 0
+	}
+	fmt.Fprintf(stdout, "%s (%d threads)\n", state.Plan.Goal.Title, len(state.Plan.Threads))
+	return 0
+}
+
+func runUltracodeSwarmOverview(stdout, stderr io.Writer, args []string) int {
+	fs := flag.NewFlagSet("ultracode swarm overview", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	file := fs.String("file", "", "path to untrusted view.json")
+	swarmDir := fs.String("swarm-dir", "", "swarm state directory")
+	if rc, ok := parseFlagsOrHelp(fs, args); !ok {
+		return rc
+	}
+	if strings.TrimSpace(*file) == "" {
+		fmt.Fprintln(stderr, "fak ultracode swarm overview: --file is required")
+		return 2
+	}
+	dir, err := resolveSwarmDir(*swarmDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "fak ultracode swarm overview: %v\n", err)
+		return 1
+	}
+	state, err := loadOrInitSwarm(dir)
+	if err != nil {
+		fmt.Fprintf(stderr, "fak ultracode swarm overview: %v\n", err)
+		return 1
+	}
+	raw, err := os.ReadFile(*file)
+	if err != nil {
+		fmt.Fprintf(stderr, "fak ultracode swarm overview: read %s: %v\n", *file, err)
+		return 1
+	}
+	var ov orchestration.SwarmOverview
+	if err := json.Unmarshal(raw, &ov); err != nil {
+		fmt.Fprintf(stderr, "fak ultracode swarm overview: decode: %v\n", err)
+		return 2
+	}
+	return writeSwarmJSON(stdout, stderr, orchestration.SanitizeSwarmOverview(ov, state))
 }

@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -91,5 +93,50 @@ func TestUltracodeSwarmEndToEndLifecycle(t *testing.T) {
 	}
 	if len(posts) < 5 {
 		t.Fatalf("expected at least 5 board posts, got %d", len(posts))
+	}
+
+	if code, _, errOut := run("channel", "--swarm-dir", dir, "--op", "create", "--channel", "api", "--topic", "API"); code != 0 {
+		t.Fatalf("channel create failed: %d %s", code, errOut)
+	}
+	if code, _, errOut := run("channel", "--swarm-dir", dir, "--op", "subscribe", "--channel", "api", "--members", "dev-2"); code != 0 {
+		t.Fatalf("channel subscribe failed: %d %s", code, errOut)
+	}
+	if code, _, errOut := run("post", "--swarm-dir", dir, "--channel", "api", "--body", "Update @#api"); code != 0 {
+		t.Fatalf("channel post failed: %d %s", code, errOut)
+	}
+	if code, _, errOut := run("read", "--swarm-dir", dir, "--actor", "dev-2", "--seq", "1"); code != 0 {
+		t.Fatalf("read failed: %d %s", code, errOut)
+	}
+	if code, waitOut, errOut := run("wait", "--swarm-dir", dir, "--actor", "dev-2", "--since-seq", "0", "--json"); code != 0 {
+		t.Fatalf("wait failed: %d %s", code, errOut)
+	} else if !strings.Contains(waitOut, `"parked": false`) {
+		t.Fatalf("expected wait guard to block park on unread posts, got %s", waitOut)
+	}
+	if code, monOut, errOut := run("monitor", "--swarm-dir", dir, "--apply", "--json"); code != 0 {
+		t.Fatalf("monitor failed: %d %s", code, errOut)
+	} else if !strings.Contains(monOut, `"stalled": true`) {
+		t.Fatalf("expected stalled verdict, got %s", monOut)
+	}
+	if code, anaOut, errOut := run("analytics", "--swarm-dir", dir, "--tail", "2", "--member", "dev-2", "--json"); code != 0 {
+		t.Fatalf("analytics failed: %d %s", code, errOut)
+	} else if !strings.Contains(anaOut, orchestration.SwarmAnalyticsSchema) {
+		t.Fatalf("expected analytics schema, got %s", anaOut)
+	}
+
+	planPath := filepath.Join(dir, "plan.json")
+	if err := os.WriteFile(planPath, []byte(`{"goal":{"title":"Ship swarm","line":"Core + CLI"},"threads":[{"id":"t1","title":"Core","goal":"Core","tasks":["dev-2"]}]}`), 0o600); err != nil {
+		t.Fatalf("write plan.json: %v", err)
+	}
+	if code, _, errOut := run("plan", "--swarm-dir", dir, "--file", planPath, "--json"); code != 0 {
+		t.Fatalf("plan failed: %d %s", code, errOut)
+	}
+	viewPath := filepath.Join(dir, "view.json")
+	if err := os.WriteFile(viewPath, []byte(`{"headline":"Live","attention":[{"id":"a1","kind":"decision","severity":"high","title":"Check","refs":[{"seq":1}]}]}`), 0o600); err != nil {
+		t.Fatalf("write view.json: %v", err)
+	}
+	if code, ovOut, errOut := run("overview", "--swarm-dir", dir, "--file", viewPath); code != 0 {
+		t.Fatalf("overview failed: %d %s", code, errOut)
+	} else if !strings.Contains(ovOut, `"headline": "Live"`) {
+		t.Fatalf("unexpected overview output: %s", ovOut)
 	}
 }
