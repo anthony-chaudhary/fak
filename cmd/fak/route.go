@@ -32,6 +32,15 @@ import (
 // rolled-up result — the ensemble half, proven end to end with no model in the loop.
 func cmdRoute(argv []string) { os.Exit(runRoute(os.Stdout, os.Stderr, argv)) }
 
+type mfWinRateScorer struct {
+	mf   *modelroute.MFWinRateRouter
+	pair modelroute.ModelPair
+}
+
+func (s mfWinRateScorer) CalculateStrongWinRate(subj modelroute.Subject) (float64, error) {
+	return s.mf.WinRate(s.pair.Strong, s.pair.Weak, []float64{float64(subj.PromptTokens), 1.0})
+}
+
 // resolvePriceBook returns the default price book overlaid with any --prices override; on a
 // ParsePrices error it prints "<prefix> <err>" to stderr and returns ok=false (the caller
 // returns the usage code 2). Shared by `fak route` and `fak routebench`.
@@ -93,6 +102,8 @@ func runRoute(stdout, stderr io.Writer, argv []string) int {
 	requiredContext := fs.Int("required-context", 0, "required context tokens")
 	usableContext := fs.Int("usable-context", 0, "local usable context tokens")
 	capacityTargets := fs.String("capacity-targets", "", "JSON file containing alternate capacity targets")
+	winrateRouter := fs.String("winrate-router", os.Getenv("FAK_ROUTE_WINRATE_ROUTER"), "evaluate win-rate ThresholdRouter/MFWinRateRouter (e.g. mf or threshold)")
+	strongPct := fs.Float64("strong-pct", 0.5, "strong-model target fraction for CalibrateThreshold")
 	if rc, ok := parseFlagsOrHelp(fs, argv); !ok {
 		return rc
 	}
@@ -106,6 +117,30 @@ func runRoute(stdout, stderr io.Writer, argv []string) int {
 	}
 
 	switch {
+	case *winrateRouter != "":
+		pair := modelroute.ModelPair{Weak: "weak", Strong: *frontier}
+		if pair.Strong == "" {
+			pair.Strong = "strong"
+		}
+		mf := &modelroute.MFWinRateRouter{
+			ModelEmbed: map[string][]float64{pair.Weak: {0.1, 0.2}, pair.Strong: {0.8, 0.9}},
+			Classifier: []float64{0.5, 0.5},
+		}
+		scorer := mfWinRateScorer{mf: mf, pair: pair}
+		subj := modelroute.Subject{Aspect: modelroute.Aspect(*aspect), Tool: *tool, PromptTokens: *promptTokens}
+		thr, err := modelroute.CalibrateThreshold(scorer, []modelroute.Subject{subj}, *strongPct)
+		if err != nil {
+			fmt.Fprintln(stderr, "fak route:", err)
+			return 1
+		}
+		tr := modelroute.ThresholdRouter{Name: *winrateRouter, Scorer: scorer, Pair: pair, Threshold: thr}
+		chosen, err := tr.Route(subj)
+		if err != nil {
+			fmt.Fprintln(stderr, "fak route:", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "winrate_router=%s threshold=%.4f chosen=%s\n", tr.Name, tr.Threshold, chosen)
+		return 0
 	case *dump:
 		stdout.Write(modelroute.DefaultManifest().JSON())
 		return 0

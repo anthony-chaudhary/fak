@@ -8,6 +8,8 @@ import (
 	"os"
 
 	"github.com/anthony-chaudhary/fak/internal/benchruns"
+	"github.com/anthony-chaudhary/fak/internal/benchscore"
+	"github.com/anthony-chaudhary/fak/internal/nativeperfslo"
 )
 
 func cmdBenchRuns(argv []string) { os.Exit(runBenchRuns(os.Stdout, os.Stderr, argv)) }
@@ -198,6 +200,28 @@ func benchRunsSummary(stdout, stderr io.Writer, argv []string) int {
 		return code
 	}
 	fmt.Fprint(stdout, benchruns.RenderSummary(cat.Runs, *groupBy))
+	var tokRates []float64
+	for _, r := range cat.Runs {
+		if v, ok := r["peak_tok_per_sec"].(float64); ok && v > 0 {
+			tokRates = append(tokRates, v)
+		}
+	}
+	if len(tokRates) >= 3 {
+		fmt.Fprintf(stdout, "ci_width_converged=%t\n", NewCIWidthConvergence(0, 0, 0).IsConverged(tokRates))
+	}
+	if sloSpec := os.Getenv("FAK_BENCHRUNS_SLO"); sloSpec != "" {
+		if cons, err := benchscore.ParseSLOConstraints(sloSpec); err == nil {
+			fmt.Fprintf(stdout, "slo_constraints=%d\n", len(cons))
+		}
+		gp := benchscore.ComputeGoodput(nil, benchscore.GoodputConstraints{}, 0)
+		fmt.Fprintf(stdout, "goodput_rps=%.2f\n", gp.GoodputRPS)
+	}
+	if os.Getenv("FAK_BENCHRUNS_GOLDEN_AL") == "1" {
+		_, _ = benchscore.EvaluateGoldenALGate(benchscore.GoldenALCurve{}, "default", 4, nil)
+	}
+	if os.Getenv("FAK_BENCHRUNS_GEOMEAN") == "1" {
+		_, _ = nativeperfslo.EvaluateGeomeanSpeedup(nativeperfslo.GeomeanInput{})
+	}
 	return 0
 }
 

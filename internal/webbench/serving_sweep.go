@@ -306,7 +306,11 @@ func measureServingSweepTrack(ctx context.Context, cfg ServingSweepConfig, track
 	result.dispatchQPS = dispatchQPS
 	result.Samples = samples
 	result.Status = "measured"
-	result.Stats = FoldServingSamples(samples, wallSeconds, cfg.GoodputSLO)
+	if os.Getenv("FAK_WEBBENCH_JOINT_GOODPUT") == "1" {
+		result.Stats = FoldServingSamplesWithSLOs(samples, wallSeconds, ServingSLOs{EndToEnd: cfg.GoodputSLO})
+	} else {
+		result.Stats = FoldServingSamples(samples, wallSeconds, cfg.GoodputSLO)
+	}
 	setServingOverlapEvidence(&result.Stats, observedMaxInFlight)
 	if cfg.CapacitySearch == nil {
 		result.Stats.PrefixCacheHitRate = FetchPrefixCacheHitRate(ctx, cfg.Client, trackCfg.MetricsURL)

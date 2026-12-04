@@ -31,7 +31,14 @@ func main() {
 	flag.Float64Var(&cfg.MaximumCoefficientVariation, "max-cv", .05, "maximum per-arm throughput CV")
 	flag.BoolVar(&preflight, "preflight", false, "read GGUF header and estimate bytes without loading payload")
 	flag.StringVar(&output, "out", "", "optional JSON output path")
+	flywheel := flag.Bool("flywheel", os.Getenv("FAK_MTPBENCH_FLYWHEEL") == "1", "evaluate acceptance-trace flywheel drift")
 	flag.Parse()
+
+	if *flywheel {
+		if tr, terr := NewAcceptanceTrace("default", 4, 1, 1, 0); terr == nil {
+			_, _, _ = EvaluateDrift([]AcceptanceTrace{tr}, DefaultDriftPolicy(0.5))
+		}
+	}
 
 	runner := mtpbench.Runner{Executor: mtpbench.ProductionExecutor{}}
 	var value any

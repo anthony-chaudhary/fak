@@ -20,8 +20,26 @@ func runSpeedAB(stdout, stderr io.Writer, argv []string) int {
 	fs.SetOutput(stderr)
 	manifest := fs.String("manifest", "", "captured speed A/B manifest JSON")
 	ramp := fs.Bool("ramp", false, "interpret --manifest as an in-run adaptive scale document (ramp_until_fail)")
+	recipe := fs.String("recipe", "", "compile a named speed-ab preset recipe to canonical plan JSON")
+	model := fs.String("model", "", "pinned model identifier for --recipe")
+	account := fs.String("account", "", "pinned account identifier for --recipe")
+	revision := fs.String("revision", "", "pinned revision for --recipe")
 	if fs.Parse(argv) != nil {
 		return 2
+	}
+	if *recipe != "" {
+		plan, err := compileSpeedABRecipe(*recipe, speedABRecipeContext{
+			Model:    *model,
+			Account:  *account,
+			Revision: *revision,
+		})
+		if err != nil {
+			fmt.Fprintln(stderr, "speed-ab:", err)
+			return 2
+		}
+		out, _ := json.MarshalIndent(plan, "", "  ")
+		fmt.Fprintln(stdout, string(out))
+		return 0
 	}
 	if *manifest == "" {
 		fmt.Fprintln(stderr, "speed-ab: --manifest is required")

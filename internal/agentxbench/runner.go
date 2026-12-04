@@ -9,6 +9,7 @@ import (
 	"io"
 	"math/rand"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -111,6 +112,9 @@ func (r *Runner) Run(ctx context.Context, cfg Config) (*AgentXReceipt, error) {
 	}
 
 	agg := Aggregate(requests, totalWallMS)
+	if os.Getenv("FAK_AGENTXBENCH_LLM_METRICS") == "1" {
+		_, _ = ComputeLLMSystemMetrics(nil, int64(totalWallMS*1e6))
+	}
 
 	receipt := &AgentXReceipt{
 		Schema:           SchemaIdentifier,

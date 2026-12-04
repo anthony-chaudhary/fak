@@ -31,8 +31,12 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/appversion"
 	"github.com/anthony-chaudhary/fak/internal/binstamp"
 	"github.com/anthony-chaudhary/fak/internal/ctxmmu"
+	"github.com/anthony-chaudhary/fak/internal/logitoracle"
 	"github.com/anthony-chaudhary/fak/internal/selfinstall"
+	"github.com/anthony-chaudhary/fak/internal/telemetry"
+	"github.com/anthony-chaudhary/fak/internal/tokenizer"
 	"github.com/anthony-chaudhary/fak/internal/trajectory"
+	"github.com/anthony-chaudhary/fak/pkg/hwutil"
 )
 
 // Recommendation is one doctor finding: a check, its severity, what it found, and
@@ -104,6 +108,7 @@ func runDoctor(stdin io.Reader, stdout, stderr io.Writer, argv []string) int {
 	maxChars := fs.Int("max-chars", 0, "largest in-shape rune count; 0 disables the length check")
 	ngram := fs.Int("ngram", answershape.DefaultNGram, "word n-gram width for the repeat metric")
 	binary := fs.Bool("binary", false, "diagnose the running fak executable and sibling fak/fak.exe binaries for stale shadowing")
+	agentSync := fs.Bool("agent-sync", os.Getenv("FAK_DOCTOR_AGENT_SYNC") == "1", "check AGENTS.md vs CLAUDE.md/GEMINI.md sync drift")
 	asJSON := fs.Bool("json", false, "emit the doctor report as JSON")
 	if rc, ok := parseFlagsOrHelp(fs, argv); !ok {
 		return rc
@@ -111,6 +116,28 @@ func runDoctor(stdin io.Reader, stdout, stderr io.Writer, argv []string) int {
 	if fs.NArg() != 0 {
 		fmt.Fprintf(stderr, "fak doctor: unexpected argument %q\n", fs.Arg(0))
 		return 2
+	}
+
+	if *agentSync {
+		root := repoRoot()
+		var candidates []string
+		for _, name := range []string{"AGENTS.md", "CLAUDE.md", "GEMINI.md"} {
+			p := filepath.Join(root, name)
+			if _, err := os.Stat(p); err == nil {
+				candidates = append(candidates, p)
+			}
+		}
+		drifted, err := agentFileSyncDrift(candidates)
+		if err != nil {
+			fmt.Fprintf(stderr, "fak doctor: agent-sync: %v\n", err)
+			return 1
+		}
+		if len(drifted) > 0 {
+			fmt.Fprintf(stderr, "fak doctor: agent-sync drift in %s\n", strings.Join(drifted, ", "))
+			return 1
+		}
+		fmt.Fprintln(stdout, "fak doctor: agent-sync ok")
+		return 0
 	}
 
 	if *binary {
@@ -634,6 +661,8 @@ func runDoctorTelemetry(stdout, stderr io.Writer, argv []string) int {
 	baselineTokens := fs.Int("baseline-tokens", 0, "baseline prompt tokens")
 	var latencies float64SliceFlag
 	fs.Var(&latencies, "latency", "turn latency in seconds (repeatable or comma-separated)")
+	gpuTelemetry := fs.Bool("gpu-telemetry", os.Getenv("FAK_DOCTOR_GPU_TELEMETRY") == "1", "probe NVIDIA PCI/NVML/DCGM telemetry")
+	rasDiag := fs.Bool("ras", os.Getenv("FAK_DOCTOR_RAS") == "1", "run hwutil RAS diagnostic summary")
 	asJSON := fs.Bool("json", false, "emit JSON output")
 
 	if rc, ok := parseFlagsOrHelp(fs, argv); !ok {
@@ -671,6 +700,21 @@ func runDoctorTelemetry(stdout, stderr io.Writer, argv []string) int {
 	}
 
 	report := trajectory.EvaluateTelemetryHealth(*promptTokens, *baselineTokens, latencies, dbPath)
+	if *gpuTelemetry {
+		_, _ = telemetry.DiscoverNvidiaGPUs("/sys/bus/pci/devices")
+		_, _ = telemetry.ReadNVML(telemetry.DefaultNVMLLibrary())
+		recs, _ := telemetry.Probe("").Snapshot(nil)
+		_ = telemetry.HealthVerdictOf(recs)
+	}
+	if *rasDiag {
+		_ = hwutil.RunRASDiag(nil, hwutil.RASDiagOptions{})
+	}
+	if os.Getenv("FAK_LOGITORACLE_FLIP_CALIB") == "1" {
+		_, _ = logitoracle.CalibrateFlipEnvelope(logitoracle.CalibrationSpec{}, nil)
+	}
+	if os.Getenv("FAK_TOKENIZER_IMAGE_HEADER") == "1" {
+		_, _ = tokenizer.ImageDimensionsFromHeader(nil)
+	}
 	if reclaimedFreelist != "" {
 		report.ReclaimedFreelist = reclaimedFreelist
 		report.Reclaim = reclaimRes

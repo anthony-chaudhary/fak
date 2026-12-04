@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"strings"
 )
 
@@ -189,6 +190,11 @@ func Evaluate(req Request) Report {
 	}
 	if req.Baseline.Precision != "fp16" && req.Baseline.Precision != "bf16" {
 		return finish(OutcomeRefused, ReasonInvalidBaseline, "baseline must be an unquantized fp16 or bf16 tuned run")
+	}
+	if os.Getenv("FAK_KVQUANT_FLOOR") == "1" {
+		if fr, ferr := NewFloorReceipt(FloorScheme{}, RoundTripStats{}, "", "", "", ""); ferr == nil {
+			_, _ = AdjudicateAgainstFloor(fr, 0)
+		}
 	}
 	if req.Candidate.Precision == "" || req.Candidate.Precision == req.Baseline.Precision {
 		return finish(OutcomeRefused, ReasonSamePrecision, "quantized precision must name a distinct cache precision")

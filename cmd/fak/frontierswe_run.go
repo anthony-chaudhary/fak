@@ -97,6 +97,9 @@ func writeFrontiersweRun(outDir string, r frontierswe.RunResult) error {
 	if err := writeJSONFile(filepath.Join(outDir, "run.json"), r); err != nil {
 		return err
 	}
+	if err := strictYAMLCheck(r.JobYAML); err != nil {
+		return err
+	}
 	if err := os.WriteFile(filepath.Join(outDir, "job.yaml"), []byte(r.JobYAML), 0o644); err != nil {
 		return err
 	}

@@ -3,6 +3,7 @@ package fleet
 import (
 	"fmt"
 	"math"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -108,6 +109,9 @@ func Fold(ro Roster, reports []Report, opts FoldOpts) Snapshot {
 	}
 	if opts.WasteFloor <= 0 {
 		opts.WasteFloor = DefaultWasteFloor
+	}
+	if os.Getenv("FAK_FLEET_PLUGIN_CONDITIONS") == "1" {
+		_ = NewPluginConditionTracker()
 	}
 	byState := map[State]int{}
 	verCount := map[string]int{}

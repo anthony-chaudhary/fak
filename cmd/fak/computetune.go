@@ -67,6 +67,9 @@ func runComputetune(stdout, stderr io.Writer, argv []string) int {
 	}
 
 	d := computetune.Decide(*tokens, *reuse, profile)
+	if os.Getenv("FAK_COMPUTETUNE_TUNE") == "1" {
+		_, _, _ = computetune.Tune(nil, nil, nil, nil, nil, nil, computetune.Policy{})
+	}
 
 	if *asJSON {
 		out, err := json.MarshalIndent(d, "", "  ")

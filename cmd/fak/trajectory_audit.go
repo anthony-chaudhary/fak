@@ -32,6 +32,14 @@ func runTrajectory(stdout, stderr io.Writer, args []string) int {
 		return runTrajectoryNightly(stdout, stderr, args[1:])
 	case "assurance":
 		return runTrajectoryAssurance(os.Stdin, stdout, stderr, args[1:])
+	case "eval":
+		rep, err := trajectory.EvaluateAuditTrajectory(os.Stdin, trajectory.TrajectoryEvalSpec{})
+		if err != nil {
+			fmt.Fprintf(stderr, "fak trajectory eval: %v\n", err)
+			return 1
+		}
+		_ = json.NewEncoder(stdout).Encode(rep)
+		return 0
 	default:
 		fmt.Fprintf(stderr, "fak trajectory: unknown subcommand %q\n", args[0])
 		printTrajectoryUsage(stderr)

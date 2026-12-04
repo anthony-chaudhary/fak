@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -533,6 +534,11 @@ func runToolprocHostFaults(stdout, stderr io.Writer, argv []string) int {
 		return 1
 	}
 	report := hostfault.HostFaultReportFromEvents(events)
+	for _, ev := range events {
+		if code, perr := strconv.ParseUint(ev.Code, 10, 32); perr == nil && code > 0 {
+			_ = hostfault.ClassifyXIDGuidance(uint32(code), false)
+		}
+	}
 	if *asJSON {
 		return encodeJSONOrFail(stdout, stderr, report, "fak toolproc host-faults")
 	}

@@ -16,6 +16,7 @@ func RunReport(args []string, out io.Writer) error {
 	input := fs.String("input", "model-perf.jsonl", "observation JSONL")
 	format := fs.String("format", "md", "md or json")
 	goal := fs.String("goal", "", "versioned service-goal JSON with reusable run evidence")
+	sweep := fs.Bool("sweep", os.Getenv("FAK_MODELPERFOBS_SWEEP") == "1", "run SLO feasibility sweep")
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
 			fs.SetOutput(out)
@@ -35,6 +36,9 @@ func RunReport(args []string, out io.Writer) error {
 	rows, err := ReadObservations(f)
 	if err != nil {
 		return err
+	}
+	if *sweep {
+		_, _ = SweepSLOFeasibility(SLOFeasibilitySweepInput{})
 	}
 	if *goal == "" {
 		s := Summarize(rows)

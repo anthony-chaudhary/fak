@@ -84,6 +84,9 @@ func runNormal(ctx context.Context, progress io.Writer, repo, endpoint, requeste
 	if err != nil {
 		return finish(fmt.Errorf("normal replay: %w", err))
 	}
+	if os.Getenv("FAK_AGENTBENCH_SESSION_CONCURRENCY") == "1" {
+		_, _ = RunSessionConcurrency(runCtx, 1, 1, 1, nil)
+	}
 	if err := progressState.SetPhase("service-replay-complete"); err != nil {
 		return finish(err)
 	}

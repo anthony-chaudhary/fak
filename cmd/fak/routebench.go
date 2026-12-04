@@ -44,6 +44,7 @@ func runRoutebench(stdout, stderr io.Writer, argv []string) int {
 	latencies := fs.String("latencies", "", "override the rough latency book: model=ms[,model=ms,...]")
 	asJSON := fs.Bool("json", false, "emit the comparison as JSON")
 	dumpCorpus := fs.Bool("dump-corpus", false, "write the built-in demo corpus as JSON to stdout (to edit into your own)")
+	apgr := fs.Bool("apgr", os.Getenv("FAK_ROUTEBENCH_APGR") == "1", "rank routed vs single curves by APGR")
 	if rc, ok := parseFlagsOrHelp(fs, argv); !ok {
 		return rc
 	}
@@ -106,6 +107,16 @@ func runRoutebench(stdout, stderr io.Writer, argv []string) int {
 	}
 
 	cmp := corpus.Compare(routed, single, book, lat, *frontier)
+	if *apgr {
+		curves := []modelroute.RouteCurve{
+			{Name: "routed", Points: []modelroute.RoutePoint{{Cost: cmp.Routed.Cost, Accuracy: cmp.Routed.Quality}}},
+			{Name: "single", Points: []modelroute.RoutePoint{{Cost: cmp.Single.Cost, Accuracy: cmp.Single.Quality}}},
+		}
+		ranked := modelroute.RankRoutesByAPGR(curves, cmp.Single.Quality, cmp.Routed.Quality)
+		for _, r := range ranked {
+			fmt.Fprintf(stderr, "apgr %s: %.4f\n", r.Route, r.APGR)
+		}
+	}
 	if *asJSON {
 		fmt.Fprintln(stdout, routebenchJSON(cmp, corpusSrc))
 		return 0

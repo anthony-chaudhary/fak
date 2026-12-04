@@ -260,6 +260,17 @@ func nightrunRun(stdout, stderr io.Writer, argv []string) int {
 	if !ok {
 		return 1
 	}
+	var maxReq *int
+	if f.max > 0 {
+		v := f.max
+		maxReq = &v
+	}
+	checker := newBenchStopChecker(benchStopLimits{MaxRequests: maxReq})
+	watchdog := newPhaseProgressWatchdog("nightrun", now, 10*time.Minute)
+	if !checker.CanSendAnyTurn(benchStopState{}) {
+		fmt.Fprintln(stderr, "fak nightrun run: stop condition reached before launch")
+		return 0
+	}
 	summary, err := nightrun.RunLoop(context.Background(), nightrun.RunOptions{
 		Root:       root,
 		Caps:       caps,
@@ -270,6 +281,7 @@ func nightrunRun(stdout, stderr io.Writer, argv []string) int {
 		Max:        f.max,
 		LedgerPath: f.ledgerPath(root),
 	})
+	_ = watchdog.Update("nightrun", int64(len(summary.Runs)), time.Now())
 	if err != nil {
 		fmt.Fprintf(stderr, "fak nightrun run: %v\n", err)
 		return 1

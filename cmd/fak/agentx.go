@@ -42,9 +42,13 @@ func runAgentX(stdout, stderr io.Writer, argv []string) int {
 	jsonOutput := fs.Bool("json", false, "output JSON receipt to stdout")
 	prefillSlots := fs.Int("prefill-slots", 0, "bound on concurrent in-flight requests during prefill; each request holds one slot until its first content token arrives (live runs only); 0 disables the gate")
 	parentPID := fs.Int("parent-pid", agentxDefaultParentPID(), "direct-parent supervisor PID captured at launch, not a wrapper shell's parent (env "+agentxParentPIDEnv+"); when set, exit if it is no longer the parent and, on Linux, die with it via PR_SET_PDEATHSIG; 0 disables")
+	synthSessions := fs.Bool("synth-sessions", os.Getenv("FAK_AGENTX_SYNTH_SESSIONS") == "1", "synthesize deterministic session prefixes when --prefix is empty")
 
 	if err := fs.Parse(argv); err != nil {
 		return 2
+	}
+	if os.Getenv("FAK_AGENTX_LOG_ARGS") == "1" {
+		fmt.Fprintf(stderr, "fak agentx: args=%v\n", redactCredentialArgs(argv))
 	}
 
 	if *prefillSlots < 0 {
@@ -84,6 +88,20 @@ func runAgentX(stdout, stderr io.Writer, argv []string) int {
 		return 0
 	}
 
+	sharedPrefix := *prefix
+	if sharedPrefix == "" && *synthSessions {
+		synth := newSessionSynthesizer(sessionSynthConfig{
+			MaxPromptTokens: 4096,
+			BlockSize:       512,
+			Layer1Tokens:    512,
+			NumGroups:       4,
+			ZipfAlpha:       0.6,
+			OutputMin:       16,
+			Seed:            1,
+		})
+		sharedPrefix = synth.newSessionID()
+	}
+
 	cfg := agentxbench.Config{
 		EndpointURL:       *endpoint,
 		Model:             *model,
@@ -93,7 +111,7 @@ func runAgentX(stdout, stderr io.Writer, argv []string) int {
 		TurnsPerAgent:     *turns,
 		MaxTokens:         *maxTokens,
 		Temperature:       *temp,
-		SharedPrefix:      *prefix,
+		SharedPrefix:      sharedPrefix,
 		DeterministicSeed: time.Now().UnixNano(),
 		MockExecution:     *selfcheck,
 	}
@@ -103,6 +121,21 @@ func runAgentX(stdout, stderr io.Writer, argv []string) int {
 	if err != nil {
 		fmt.Fprintf(stderr, "fak agentx: execution failed: %v\n", err)
 		return 1
+	}
+
+	evict := newTwoStrikeEvictionTracker()
+	for _, req := range receipt.Requests {
+		if req.Error != "" {
+			if evict.RecordMiss(req.AgentID) {
+				fmt.Fprintf(stderr, "fak agentx: evicted stale agent %s after 2 misses\n", req.AgentID)
+			}
+		} else {
+			evict.RecordHeartbeat(req.AgentID)
+		}
+	}
+	if os.Getenv("FAK_AGENTX_FOLD_TOOL_DELTAS") == "1" {
+		acc := newToolCallDeltaAccumulator()
+		_ = acc.merged()
 	}
 
 	if *outPath != "" {
