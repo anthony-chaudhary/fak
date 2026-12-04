@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -24,7 +25,14 @@ func TestCapturedPageRendersOperatingStatesAndSecondSkin(t *testing.T) {
 	handler(newStore()).ServeHTTP(response, request)
 	body := response.Body.String()
 	for _, want := range []string{
-		"Harness overview",
+		`id="user-view"`,
+		`id="debug-panel" hidden`,
+		`id="personality-trigger"`,
+		`id="personality-menu" hidden`,
+		`id="user-status-pill"`,
+		`id="ask-form"`,
+		`Ready when you are.`,
+		`Debug`,
 		"Web gateway",
 		"Agent stats",
 		"Goals",
@@ -47,7 +55,7 @@ func TestCapturedPageRendersOperatingStatesAndSecondSkin(t *testing.T) {
 		"Structured startup state is unavailable on this older gateway",
 		"copy.textContent=message.text",
 		"inspect typed startup messages",
-		"@media(max-width:600px){.startup-summary{grid-template-columns:1fr}}",
+		"@media(max-width:600px){.startup-summary{grid-template-columns:1fr}",
 		"const local=data.local_work||{}",
 		"worktrees=local.worker_worktrees||{}",
 		"cleanup ready, not complete",
@@ -1275,4 +1283,87 @@ func TestSessionApprovalAndControlJSONErrorPayloads(t *testing.T) {
 		}
 		assertJSONErrorResponse(res, http.StatusServiceUnavailable, "session authority is not connected")
 	})
+}
+
+func TestPersonalitiesHTTPRoutesAndApprovalRefresh(t *testing.T) {
+	s := newStore()
+	ts := httptest.NewServer(handler(s))
+	defer ts.Close()
+
+	badResp, err := ts.Client().Post(ts.URL+"/api/personalities", "application/json", strings.NewReader(`{"name":"   "}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	badResp.Body.Close()
+	if badResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("empty name status = %d, want 400", badResp.StatusCode)
+	}
+
+	createResp, err := ts.Client().Post(ts.URL+"/api/personalities", "application/json", strings.NewReader(`{"name":"Research","role":"Deep dives","instructions":"Be concise."}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer createResp.Body.Close()
+	if createResp.StatusCode != http.StatusOK {
+		t.Fatalf("create personality status = %d", createResp.StatusCode)
+	}
+	var created Personality
+	if err := json.NewDecoder(createResp.Body).Decode(&created); err != nil {
+		t.Fatal(err)
+	}
+	if created.ID == "" || created.Name != "Research" {
+		t.Fatalf("created = %+v", created)
+	}
+
+	askResp, err := ts.Client().Post(ts.URL+"/api/personalities/"+created.ID+"/ask", "application/json", strings.NewReader(`{"message":"approval: check file"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer askResp.Body.Close()
+	if askResp.StatusCode != http.StatusOK {
+		t.Fatalf("ask status = %d", askResp.StatusCode)
+	}
+	var askResult struct {
+		PersonalityID string           `json:"personality_id"`
+		RunID         string           `json:"run_id"`
+		Entry         PersonalityEntry `json:"entry"`
+	}
+	if err := json.NewDecoder(askResp.Body).Decode(&askResult); err != nil {
+		t.Fatal(err)
+	}
+	if askResult.Entry.Status != "needs_attention" || askResult.Entry.Approval == nil || askResult.Entry.Approval.Resolved {
+		t.Fatalf("entry before approval = %+v", askResult.Entry)
+	}
+
+	approveResp, err := ts.Client().Post(ts.URL+"/api/approvals", "application/json", strings.NewReader(fmt.Sprintf(`{"run_id":%q,"approval_id":%q,"decision":"approve"}`, askResult.RunID, askResult.Entry.Approval.ApprovalID)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	approveResp.Body.Close()
+	if approveResp.StatusCode != http.StatusOK {
+		t.Fatalf("approve status = %d", approveResp.StatusCode)
+	}
+
+	p, ok := s.getPersonality(created.ID)
+	if !ok || len(p.Entries) != 1 || p.Entries[0].Status != "done" || p.Entries[0].Approval == nil || !p.Entries[0].Approval.Resolved {
+		t.Fatalf("refreshed personality = %+v ok=%v", p, ok)
+	}
+}
+
+func TestPersistentStoreLoadsLegacyRunsJSON(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.json")
+	legacy := `{"runs":{"local-4":[{"protocol":"fak.harness.run/v1","run_id":"local-4","sequence":1,"type":"run.completed","payload":{"status":"completed"}}]}}`
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := newPersistentStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.after("local-4", 0)) != 1 {
+		t.Fatalf("legacy run not loaded")
+	}
+	if _, ok := s.getPersonality(defaultPersonalityID); !ok {
+		t.Fatalf("default personality missing after legacy load")
+	}
 }

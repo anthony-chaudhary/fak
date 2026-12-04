@@ -1,10 +1,12 @@
 ---
 title: "Local native harness web UI"
-description: "harnesswebdemo is the local operator home over fak's public pkg/harnesskit contract. Its first screen shows current agent/session totals, recent runs,"
+description: "harnesswebdemo is the local web workspace over fak's public pkg/harnesskit contract, with a calm user-facing personality stream and a collapsible Debug panel."
 ---
 # Local native harness web UI
 
-`harnesswebdemo` is the local operator home over fak's public `pkg/harnesskit` contract. Its first screen shows current agent/session totals, recent runs, the canonical goal registry, and direct links to the Web gateway, health, sessions, loops, fleet, tasks, metrics, and diagnostics. The run composer follows that operational overview instead of replacing it.
+`harnesswebdemo` is the local web workspace over fak's public `pkg/harnesskit` contract. Its default screen (`#user-view`) provides a continuous, distraction-free workspace around long-lived personalities (`#personality-trigger`), distilled result cards, artifact pills, and plain-language approvals without exposing system internals or thread management.
+
+A separate, hidden-by-default `#debug-panel` (toggled via the `Debug` button or `?debug=1` / `#debug`) provides the operator diagnostics surface: gateway status, startup phases and model load, agent/run totals, the canonical goal registry, live dashboard links, Codex sessions, and the raw `Run agent` event-stream composer.
 
 The same loopback product submits deterministic offline turns, renders semantic message start/delta/completion, tools, artifacts, approvals, and typed failures, and reconnects from an exclusive sequence cursor. It does not parse terminal output or expose a remote listener.
 
@@ -17,13 +19,13 @@ fak harness web
 go run ./cmd/harnesswebdemo --selfcheck
 ```
 
-The Run agent section includes three offline operating scenarios:
+The `Debug` panel's Run agent section includes three offline operating scenarios:
 
 - **Tool run:** message → tool progress → artifact → completion.
 - **Approval run:** a scoped approval request; approve or deny exactly once before the run continues.
 - **Failure run:** a typed retryable error and terminal failed run.
 
-The Theme control proves that branding/layout tokens can change without rebuilding the kernel. The selfcheck captures the HTML, verifies the overview's run/goal/dashboard projections, drives all three scenarios over HTTP, validates `fak.harness.run/v1` envelopes, resumes after a cursor, and reports a SHA-256 receipt.
+The Theme control proves that branding/layout tokens can change without rebuilding the kernel. The selfcheck captures the HTML, verifies the user view, hidden debug panel, and personality endpoints (`/api/personalities`, `/api/personalities/default/ask`) alongside overview projections, drives all three scenarios over HTTP, validates `fak.harness.run/v1` envelopes, resumes after a cursor, and reports a SHA-256 receipt.
 
 This is a practical local product-development surface, not yet a complete coding-harness replacement: a live model/tool adapter, durable sessions across process restart, authenticated non-loopback deployment, full screen-reader/browser automation, and the independent second implementation remain follow-ons under #6790.
 

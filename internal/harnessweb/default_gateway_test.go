@@ -56,6 +56,9 @@ func TestStatusModeTracksGatewayReachability(t *testing.T) {
 	if !strings.Contains(page, `status.textContent=data.mode==="live"?"live - gateway connected":"offline - gateway unavailable"`) {
 		t.Fatal("browser headline does not derive from the API mode contract")
 	}
+	if !strings.Contains(page, `userStatusPill.textContent="On"`) || !strings.Contains(page, `userStatusPill.textContent="Off"`) {
+		t.Fatal("user status pill does not derive from the API mode contract")
+	}
 }
 func TestDefaultGatewayConnectsWithoutFlag(t *testing.T) {
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -102,6 +105,16 @@ func TestDefaultGatewayUnavailableKeepsOfflineDemoUseful(t *testing.T) {
 	}
 	if strings.Contains(response.Body.String(), "LIVE_FAK_ERROR") {
 		t.Fatalf("default gateway outage should fall back to the offline demo: %s", response.Body.String())
+	}
+
+	askResp := httptest.NewRecorder()
+	askReq := httptest.NewRequest(http.MethodPost, "/api/personalities/default/ask", strings.NewReader(`{"message":"book a meeting"}`))
+	handlerWithLive(newStore(), live).ServeHTTP(askResp, askReq)
+	if askResp.Code != http.StatusOK {
+		t.Fatalf("personality ask status = %d body=%s", askResp.Code, askResp.Body.String())
+	}
+	if strings.Contains(askResp.Body.String(), "LIVE_FAK_ERROR") {
+		t.Fatalf("personality ask outage should fall back to offline demo: %s", askResp.Body.String())
 	}
 }
 

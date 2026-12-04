@@ -10,6 +10,6 @@ The block below is the complete deterministic stdout capture consumed by the pac
 
 <!-- BEGIN SELFCHECK OUTPUT -->
 ```text
-HARNESS_WEB_SELFCHECK ok protocol=fak.harness.run/v1 normal=8 resumed=2 approval=4 failure=3 skins=2 runs=3 goals=1 dashboards=8 html_sha256=4955e5b3de7a2c3b1e97aa09e3fcf18e6c173551783dfcc5d9941dc007861ecb
+HARNESS_WEB_SELFCHECK ok protocol=fak.harness.run/v1 normal=8 resumed=2 approval=4 failure=3 skins=2 runs=3 goals=1 dashboards=8 personalities=1 html_sha256=abd4af36cb6cd3bec09af313192c9d28999477419f31c147c8d7845dcad85547
 ```
 <!-- END SELFCHECK OUTPUT -->
