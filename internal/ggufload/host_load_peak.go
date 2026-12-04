@@ -89,6 +89,10 @@ func (p HostLoadPeak) Dominant(n int) []HostLoadTypeRow {
 // It returns ErrQ4KLoadEstimateUnsupported for the routes walkQ4KLoadStorage does not qualify
 // (MoE, split fused projections, unbounded streaming, expert shards, W3).
 func (s *WeightSource) EstimateQ4KHostLoadPeak(mapped bool, opts ...Q4KLoadOption) (HostLoadPeak, error) {
+	return s.estimateQ4KHostLoadPeak(func(TensorInfo, int64) bool { return mapped }, opts...)
+}
+
+func (s *WeightSource) estimateQ4KHostLoadPeak(mapped func(TensorInfo, int64) bool, opts ...Q4KLoadOption) (HostLoadPeak, error) {
 	byType := map[TensorType]*HostLoadTypeRow{}
 	var windows []int64
 	var out HostLoadPeak
@@ -145,7 +149,7 @@ func (s *WeightSource) EstimateQ4KHostLoadPeak(mapped bool, opts ...Q4KLoadOptio
 			if err := add(&hostDenseStreamed, stored); err != nil {
 				return err
 			}
-		case st.kind == q4kStoragePacked && mapped && mappedResidentFileBacked(cfgSeen, st, residency):
+		case mappedResidentFileBacked(cfgSeen, st, residency) && mapped(st.info, payload):
 			if err := add(&row.MappedBytes, stored); err != nil {
 				return err
 			}

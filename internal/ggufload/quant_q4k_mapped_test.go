@@ -695,11 +695,35 @@ func TestMappedResidentQ4KSplitShardShortSpanFallbackAndParity(t *testing.T) {
 	equalWantBits := runMappedQ4KTestLogits(t, equalBaseline)
 
 	mixedOpen := openSyntheticSplitWeightSource(t, equalFix, true, false)
-	mixedModel, err := loadModelQ4KMappedResidentContext(context.Background(), equalFix.shard1Path, nil, func(string) (*WeightSource, error) {
+	ownedPeak, err := mixedOpen.ws.EstimateQ4KHostLoadPeak(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var admitted HostLoadPeak
+	mixedModel, err := loadModelQ4KMappedResidentWithHostCheck(context.Background(), equalFix.shard1Path, nil, func(string) (*WeightSource, error) {
 		return mixedOpen.ws, nil
-	})
+	}, func(peak HostLoadPeak) error {
+		admitted = peak
+		if mixedOpen.r1.reads.Load() != 0 || mixedOpen.r2.reads.Load() != 0 {
+			t.Fatal("admission ran after payload reads")
+		}
+		return nil
+	}, WithStreamedDenseDeviceResident(func(string) bool { return true }))
 	if err != nil {
 		t.Fatalf("mixed split load: %v", err)
+	}
+	if admitted.MappedBytes <= 0 || ownedPeak.SteadyAnonBytes-admitted.SteadyAnonBytes != admitted.MappedBytes {
+		t.Fatalf("mixed source mapped and anonymous bytes disagree: got %+v, owned %+v", admitted, ownedPeak)
+	}
+	var retainedMapped int64
+	for _, canon := range equalFix.canons {
+		raw, ok := mixedModel.Q4KRaw(canon)
+		if ok && mappedSliceInside(raw, mixedOpen.map1) {
+			retainedMapped += int64(len(raw))
+		}
+	}
+	if admitted.MappedBytes != retainedMapped {
+		t.Fatalf("charged %d mapped bytes, retained %d", admitted.MappedBytes, retainedMapped)
 	}
 	if vRaw, ok := mixedModel.Q4KRaw("model.layers.0.self_attn.v_proj.weight"); !ok || !mappedSliceInside(vRaw, mixedOpen.map1) {
 		t.Fatal("mixed split shard 1 tensor lost its mapped view")

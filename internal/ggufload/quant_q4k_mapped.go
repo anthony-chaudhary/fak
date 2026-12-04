@@ -107,6 +107,19 @@ func mappedResidentArchSupported(cfg model.Config) bool {
 }
 
 func loadModelQ4KMappedResidentContext(ctx context.Context, path string, p *LoadProfiler, open func(string) (*WeightSource, error), opts ...Q4KLoadOption) (*model.Model, error) {
+	return loadModelQ4KMappedResidentWithHostCheck(ctx, path, p, open, nil, opts...)
+}
+
+// LoadModelQ4KMappedResidentWithHostCheck admits the actual mapped and owned spans on the source
+// that will supply the payloads. The callback runs before materializing any tensor.
+func LoadModelQ4KMappedResidentWithHostCheck(path string, p *LoadProfiler, admit func(HostLoadPeak) error, opts ...Q4KLoadOption) (*model.Model, error) {
+	if admit == nil {
+		return nil, fmt.Errorf("gguf: mapped residency requires a host admission callback")
+	}
+	return loadModelQ4KMappedResidentWithHostCheck(context.Background(), path, p, OpenWeightsMapped, admit, opts...)
+}
+
+func loadModelQ4KMappedResidentWithHostCheck(ctx context.Context, path string, p *LoadProfiler, open func(string) (*WeightSource, error), admit func(HostLoadPeak) error, opts ...Q4KLoadOption) (*model.Model, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -122,6 +135,28 @@ func loadModelQ4KMappedResidentContext(ctx context.Context, path string, p *Load
 	if err != nil {
 		_ = ws.Close()
 		return nil, err
+	}
+	if admit != nil {
+		opts = append(append([]Q4KLoadOption(nil), opts...), WithStreamedDenseDeviceResident(nil))
+		canMap := mappedResidentArchSupported(cfg)
+		peak, err := ws.estimateQ4KHostLoadPeak(func(info TensorInfo, bytes int64) bool {
+			if !canMap || bytes <= 0 || bytes > int64(^uint(0)>>1) {
+				return false
+			}
+			_, size, err := ws.tensorReader(info)
+			if err != nil {
+				return false
+			}
+			_, _, mapped := ws.mappedShardSpan(info, size, int(bytes))
+			return mapped
+		}, opts...)
+		if err == nil {
+			err = admit(peak)
+		}
+		if err != nil {
+			_ = ws.Close()
+			return nil, err
+		}
 	}
 	if !mappedResidentArchSupported(cfg) {
 		// Same owned-copy residency as LoadModelQ4KProfileOptions, while transferring

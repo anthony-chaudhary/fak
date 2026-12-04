@@ -52,10 +52,15 @@ func serveNativeHostLoadPeakAdmissionPeak(ggufPath string, mapped bool, opts []g
 			"native host-peak admission disabled by %s; the load is not checked against host RAM", ggufload.HostLoadPeakOverrideEnv)), ggufload.HostLoadPeak{}, false, nil
 	}
 	peak, estErr := estimateServeNativeHostLoadPeak(ggufPath, mapped, opts)
+	msg, peakOK, err := evaluateServeHostLoadPeak(peak, estErr, opts, getenv)
+	return msg, peak, peakOK, err
+}
+
+func evaluateServeHostLoadPeak(peak ggufload.HostLoadPeak, estErr error, opts []ggufload.Q4KLoadOption, getenv func(string) string) (gateway.StartupMessage, bool, error) {
 	total, free, known := compute.HostSystemMemoryInfo()
 	msg, err := serveNativeHostLoadPeakDecision(peak, estErr, free, known && total > 0, getenv, opts...)
-	peakOK := err == nil && estErr == nil && peak.PeakAnonBytes > 0 && !ggufload.ApplyQ4KLoadOptions(opts).StreamedExperts
-	return msg, peak, peakOK, err
+	peakOK := err == nil && estErr == nil && peak.PeakAnonBytes > 0 && !ggufload.ApplyQ4KLoadOptions(opts).StreamedExperts && !serveHostPeakAdmissionDisabled(getenv)
+	return msg, peakOK, err
 }
 
 // The mapped reader can fall back to owned storage when mapping is unavailable.

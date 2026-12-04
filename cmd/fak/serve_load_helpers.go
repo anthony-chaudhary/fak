@@ -1256,19 +1256,25 @@ func loadResidentQ4KProfiledForErr(mapped bool, ggufPath string, tLoad time.Time
 	return mm, prof, loadNanos, nil
 }
 
-// serveDeviceMappedQ4KResidency selects mapped ordinary residency for the
-// supported Vulkan device load. Streamed and sharded requests retain their
-// dedicated lifetime and working-set contracts.
-func serveDeviceMappedQ4KResidency(backend compute.Backend, opts []ggufload.Q4KLoadOption) bool {
-	if backend == nil || runtime.GOOS != "linux" || backend.Name() != "vulkan" ||
-		!backend.Caps().DeviceMemory || !backend.Caps().UploadDtype {
+// serveDeviceMappedQ4KResidency selects ordinary mapped residency for Vulkan or explicit CUDA opt-in.
+func serveDeviceMappedQ4KResidency(goos string, backend compute.Backend, opts []ggufload.Q4KLoadOption) bool {
+	if backend == nil || goos != "linux" || !backend.Caps().DeviceMemory || !backend.Caps().UploadDtype {
+		return false
+	}
+	mmap := strings.ToLower(strings.TrimSpace(os.Getenv("FAK_GGUF_MMAP")))
+	switch backend.Name() {
+	case "vulkan":
+		if mmap == "0" || mmap == "off" || mmap == "false" {
+			return false
+		}
+	case "cuda":
+		if mmap != "1" && mmap != "on" && mmap != "true" {
+			return false
+		}
+	default:
 		return false
 	}
 	if os.Getenv("FAK_STREAM_Q4K") == "1" || os.Getenv("FAK_METAL_STREAM_Q4K") == "1" {
-		return false
-	}
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("FAK_GGUF_MMAP"))) {
-	case "0", "off", "false":
 		return false
 	}
 	effects := ggufload.ApplyQ4KLoadOptions(opts)
@@ -1310,19 +1316,48 @@ func loadResidentQ4KDevice(ggufPath string, tLoad time.Time, memPlan compute.Mem
 // returned errors, for the fit-commit back-off driver. It returns memPlan as the attempt's plan
 // so the driver can fingerprint repeated layouts.
 func loadResidentQ4KDeviceErr(ggufPath string, tLoad time.Time, memPlan compute.MemoryPlan, backend compute.Backend, messages []gateway.StartupMessage, opts ...ggufload.Q4KLoadOption) (*fakmodel.Model, bool, *gateway.ModelLoadProfile, gateway.StartupPhase, compute.MemoryPlan, error) {
-	mapped := serveDeviceMappedQ4KResidency(backend, opts)
-	admission, peak, peakOK, err := serveNativeHostLoadPeakAdmissionPeak(ggufPath, mapped, opts, os.Getenv)
-	if err != nil {
-		return nil, false, nil, gateway.StartupPhase{}, memPlan, err
+	mapped := serveDeviceMappedQ4KResidency(runtime.GOOS, backend, opts)
+	cudaMapped := mapped && backend.Name() == "cuda"
+	if cudaMapped {
+		cfg, supported := serveQwen35SequencePrefillConfig(backend, ggufPath)
+		cudaMapped = supported && !cfg.IsMoE()
+		mapped = cudaMapped
 	}
-	fmt.Fprintln(os.Stderr, "fak serve: host-peak admission:", admission.Text)
-	messages = append(messages, admission)
-	if peakOK {
-		limitMsg := applyServeGoMemoryLimit(planServeGoMemoryLimit(peak, true, 0, false, os.Getenv))
-		fmt.Fprintln(os.Stderr, "fak serve: go memory limit:", limitMsg.Text)
-		messages = append(messages, limitMsg)
+	recordAdmission := func(admission gateway.StartupMessage, peak ggufload.HostLoadPeak, peakOK bool) {
+		fmt.Fprintln(os.Stderr, "fak serve: host-peak admission:", admission.Text)
+		messages = append(messages, admission)
+		if peakOK {
+			limitMsg := applyServeGoMemoryLimit(planServeGoMemoryLimit(peak, true, 0, false, os.Getenv))
+			fmt.Fprintln(os.Stderr, "fak serve: go memory limit:", limitMsg.Text)
+			messages = append(messages, limitMsg)
+		}
 	}
-	mm, prof, loadNanos, err := loadResidentQ4KProfiledForErr(mapped, ggufPath, tLoad, opts...)
+	var mm *fakmodel.Model
+	var prof *ggufload.LoadProfiler
+	var loadNanos int64
+	var err error
+	if cudaMapped {
+		prof = newServeLoadProfiler()
+		mm, err = ggufload.LoadModelQ4KMappedResidentWithHostCheck(ggufPath, prof, func(peak ggufload.HostLoadPeak) error {
+			msg, peakOK, err := evaluateServeHostLoadPeak(peak, nil, opts, os.Getenv)
+			if err != nil {
+				return err
+			}
+			recordAdmission(msg, peak, peakOK)
+			return nil
+		}, opts...)
+		if err == nil {
+			modelengine.PreloadQ4K(mm)
+			loadNanos = time.Since(tLoad).Nanoseconds()
+		}
+	} else {
+		admission, peak, peakOK, admissionErr := serveNativeHostLoadPeakAdmissionPeak(ggufPath, mapped, opts, os.Getenv)
+		if admissionErr != nil {
+			return nil, false, nil, gateway.StartupPhase{}, memPlan, admissionErr
+		}
+		recordAdmission(admission, peak, peakOK)
+		mm, prof, loadNanos, err = loadResidentQ4KProfiledForErr(mapped, ggufPath, tLoad, opts...)
+	}
 	if err != nil {
 		return nil, false, nil, gateway.StartupPhase{}, memPlan, err
 	}
