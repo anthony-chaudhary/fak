@@ -500,6 +500,7 @@ func parallelVerifyKernelOwned(
 
 	// Single target forward pass for all K draft tokens (cloning row buffers to avoid aliasing in quantized modes)
 	var rows [][]float32
+	var scalarStepNS []int64
 	var v41Round *v41StepRound
 	v41Transactional := target.M.Cfg.IsDeepSeekV41() && !target.M.v41EPRequested() &&
 		target.v41IncrementalEligible() && len(draft) <= 32 && v41ActivationTraceEnvPath() == ""
@@ -559,8 +560,11 @@ func parallelVerifyKernelOwned(
 		}
 	} else {
 		rows = make([][]float32, len(draft))
+		scalarStepNS = make([]int64, len(draft))
 		for i, tok := range draft {
+			started := time.Now()
 			stepLogits := target.Step(tok)
+			scalarStepNS[i] = time.Since(started).Nanoseconds()
 			rows[i] = append([]float32(nil), stepLogits...)
 		}
 	}
@@ -609,12 +613,27 @@ func parallelVerifyKernelOwned(
 	}
 
 	return VerificationResult{
-		AcceptedTokens:  acceptedTokens,
-		CorrectionToken: bonusToken,
-		NumAccepted:     numAccepted,
-		RollbackKVCount: rollbackCount,
-		TargetLogits:    rows,
+		AcceptedTokens:      acceptedTokens,
+		CorrectionToken:     bonusToken,
+		NumAccepted:         numAccepted,
+		RollbackKVCount:     rollbackCount,
+		TargetLogits:        rows,
+		ScalarVerifyDiscard: scalarVerifyDiscard(scalarStepNS, numAccepted),
 	}, nil
+}
+
+func scalarVerifyDiscard(stepNS []int64, accepted int) *ScalarVerifyDiscard {
+	if len(stepNS) == 0 || accepted < 0 || accepted > len(stepNS) {
+		return nil
+	}
+	var discarded int64
+	for _, ns := range stepNS[accepted:] {
+		if ns <= 0 || ns > math.MaxInt64-discarded {
+			return nil
+		}
+		discarded += ns
+	}
+	return &ScalarVerifyDiscard{Rows: len(stepNS) - accepted, StepWallNS: discarded}
 }
 
 // parallelVerifyV41Step runs one entry of an already-owned speculative round

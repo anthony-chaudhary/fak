@@ -247,14 +247,16 @@ type PrefillRoute struct {
 // independent of client TTFT and request wall time, which can include agent-loop
 // tool turns. A zero phase is unknown and omitted.
 type NativeTiming struct {
-	WasteRemovalSources []WasteRemovalSource `json:"waste_removal_sources,omitempty"`
-	CounterWindow       *DecodeCounterWindow `json:"decode_counter_window,omitempty"`
-	PrefillMS           float64              `json:"prefill_ms,omitempty"`
-	DecodeMS            float64              `json:"decode_ms,omitempty"`
-	PrefillTokens       int                  `json:"prefill_tokens,omitempty"`
-	DecodeTokens        int                  `json:"decode_tokens,omitempty"`
-	PrefillTPS          float64              `json:"prefill_tps,omitempty"`
-	DecodeTPS           float64              `json:"decode_tps,omitempty"`
+	WasteRemovalSources   []WasteRemovalSource           `json:"waste_removal_sources,omitempty"`
+	ScalarVerifyDiscard   *ScalarVerifyDiscardWindow     `json:"scalar_verify_discard,omitempty"`
+	HostResultBookkeeping *DecodeResultBookkeepingWindow `json:"decode_result_bookkeeping,omitempty"`
+	CounterWindow         *DecodeCounterWindow           `json:"decode_counter_window,omitempty"`
+	PrefillMS             float64                        `json:"prefill_ms,omitempty"`
+	DecodeMS              float64                        `json:"decode_ms,omitempty"`
+	PrefillTokens         int                            `json:"prefill_tokens,omitempty"`
+	DecodeTokens          int                            `json:"decode_tokens,omitempty"`
+	PrefillTPS            float64                        `json:"prefill_tps,omitempty"`
+	DecodeTPS             float64                        `json:"decode_tps,omitempty"`
 	// CPUMSPerToken is process CPU milliseconds per decode step and HostShare is
 	// process CPU over decode wall in cores (can exceed 1), both sampled around
 	// the decode loop. Nil is unmeasured; a nonnil zero is a measured zero.
@@ -286,6 +288,18 @@ type WasteRemovalSource struct {
 	Submits           *uint64 `json:"submits,omitempty"`
 	StartNS           *int64  `json:"start_ns,omitempty"`
 	EndNS             *int64  `json:"end_ns,omitempty"`
+}
+
+type ScalarVerifyDiscardWindow struct {
+	Rounds     int   `json:"rounds"`
+	Rows       int   `json:"rows"`
+	StepWallNS int64 `json:"step_wall_ns"`
+}
+
+type DecodeResultBookkeepingWindow struct {
+	Driver       string `json:"driver"`
+	ForwardSteps int    `json:"forward_steps"`
+	WallNS       int64  `json:"wall_ns"`
 }
 
 type DecodeCounterWindow struct {

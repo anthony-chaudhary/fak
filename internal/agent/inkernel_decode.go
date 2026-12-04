@@ -627,15 +627,25 @@ func (p *InKernelPlanner) generateReusedContextWithBias(ctx context.Context, ids
 	defer hostSpan.Abandon()
 	td := time.Now()
 	var coalescedErr error
+	observation := nativeperf.RequestDecodeHostWork(ctx)
 	if coordinated, coordinateErr := coalescedDecode(ctx, ln); coordinated {
 		coalescedErr = coordinateErr
 	} else if p.batchDecode && visionPrefill == nil {
 		// Opt-in: drive this one request through the shared continuous-batch step. For B==1
 		// StepBatchActive is exactly Seqs[0].Step, so the served tokens are unchanged.
+		if observation != nil {
+			ln.bookkeeping = &decodeResultBookkeeping{driver: "one-lane-batch-wrapper"}
+		}
 		inKernelDecodeLanesBatched(ctx, []*decodeLane{ln}, p.m, p.quant)
 	} else {
 		ln.engramAttempt, _ = ctx.Value(inKernelEngramAttemptContextKey{}).(*inKernelEngramAttempt)
+		if observation != nil && ln.engramAttempt == nil {
+			ln.bookkeeping = &decodeResultBookkeeping{driver: "token-serial"}
+		}
 		inKernelDecodeSerial(ctx, ln)
+	}
+	if observed := ln.bookkeeping; observed != nil && ln.err == nil {
+		hostSpan.RecordHostResultBookkeeping(observed.driver, observed.steps, observed.wall)
 	}
 	gen, stopped, err = ln.gen, ln.stopped, ln.err
 	if err == nil {
@@ -676,7 +686,19 @@ func (e *NativeThinkingBudgetUnsupportedError) Error() string {
 // decode loop body EXCEPT the model forward, so the serial driver (Session.Step) and the
 // opt-in batched driver (BatchSession.StepBatchActive) share identical per-token semantics —
 // the property that makes the two paths bit-for-bit equivalent.
+type decodeResultBookkeeping struct {
+	driver string
+	steps  int
+	wall   time.Duration
+}
+
+func (b *decodeResultBookkeeping) record(started time.Time) {
+	b.steps++
+	b.wall += time.Since(started)
+}
+
 type decodeLane struct {
+	bookkeeping *decodeResultBookkeeping
 	// engramAttempt belongs to this generation, never to a cached Session.
 	engramAttempt *inKernelEngramAttempt
 	// pages is the request's paged prefix lease, grown as decode appends tokens.
@@ -1130,14 +1152,23 @@ func (ln *decodeLane) step(ctx context.Context, id int) error {
 		return ln.stepWithEngramLookAhead(ctx, id)
 	}
 	if ln.deviceSamplingCandidates() {
+		ln.bookkeeping = nil
 		ln.stepSamplingCandidates(id)
 		return nil
 	}
 	ln.compact.ready = false
 	if !ln.deviceGreedy() {
-		ln.logits = ln.s.Step(id)
+		logits := ln.s.Step(id)
+		if ln.bookkeeping != nil {
+			started := time.Now()
+			ln.logits = logits
+			ln.bookkeeping.record(started)
+		} else {
+			ln.logits = logits
+		}
 		return nil
 	}
+	ln.bookkeeping = nil
 	if ln.logits != nil {
 		ln.vocab = len(ln.logits)
 	}
@@ -1404,8 +1435,8 @@ func (d *inKernelDecodeIteration) step(ctx context.Context) bool {
 	d.serialSteps = 0
 	var next []int
 	out, panels, macs, probed := runQwenSharedReceiptProbe(bs, ids, active)
+	anyGreedy := false
 	if !probed {
-		anyGreedy := false
 		for i, ln := range lanes {
 			greedy[i] = active[i] && ln.deviceGreedy()
 			if greedy[i] {
@@ -1446,6 +1477,13 @@ func (d *inKernelDecodeIteration) step(ctx context.Context) bool {
 	d.sharedMACs += macs
 	for i, ln := range lanes {
 		if active[i] {
+			if len(lanes) != 1 || probed || anyGreedy {
+				ln.bookkeeping = nil
+			}
+			var bookkeepingStarted time.Time
+			if ln.bookkeeping != nil {
+				bookkeepingStarted = time.Now()
+			}
 			if ln.logits != nil {
 				ln.vocab = len(ln.logits)
 			}
@@ -1454,6 +1492,9 @@ func (d *inKernelDecodeIteration) step(ctx context.Context) bool {
 			ln.greedyReady = next != nil && greedy[i] && out[i] == nil
 			if ln.greedyReady {
 				ln.greedyNext = next[i]
+			}
+			if ln.bookkeeping != nil {
+				ln.bookkeeping.record(bookkeepingStarted)
 			}
 			if lanes[i].forwarded != nil {
 				lanes[i].forwarded = append(lanes[i].forwarded, ids[i])

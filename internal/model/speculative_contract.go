@@ -184,14 +184,20 @@ type DraftVerifier interface {
 
 // VerificationResult contains the outcome of a single speculative verification pass.
 type VerificationResult struct {
-	AcceptedTokens  []int
-	CorrectionToken int
-	NumAccepted     int
-	RollbackKVCount int
-	TargetLogits    [][]float32
+	AcceptedTokens      []int
+	CorrectionToken     int
+	NumAccepted         int
+	RollbackKVCount     int
+	TargetLogits        [][]float32
+	ScalarVerifyDiscard *ScalarVerifyDiscard
 	// LastAcceptedLogits identifies the final accepted tree node's logits when
 	// accepted nodes are not contiguous in TargetLogits panel order.
 	LastAcceptedLogits []float32
+}
+
+type ScalarVerifyDiscard struct {
+	Rows       int
+	StepWallNS int64
 }
 
 // DeriveMask computes the N x N causal attention mask for the candidate tree.

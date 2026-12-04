@@ -61,6 +61,9 @@ func (w *NonDecodeWork) End() {
 // DecodeSpan samples process CPU time and device-work counters around one
 // request's decode loop. The zero value is inert.
 type DecodeSpan struct {
+	scalarVerifyDiscard   *perfledger.ScalarVerifyDiscardWindow
+	hostResultBookkeeping *perfledger.DecodeResultBookkeepingWindow
+
 	removalSources []perfledger.WasteRemovalSource
 	started        time.Time
 	cpu            time.Duration
@@ -127,7 +130,11 @@ func (s *DecodeSpan) Abandon() {
 // profile was kept, the window had steps, and neither another decode nor
 // non-decode device work (NonDecodeOverlap) ran inside it.
 type DecodeHostWork struct {
-	RemovalSources   []perfledger.WasteRemovalSource
+	RemovalSources []perfledger.WasteRemovalSource
+
+	ScalarVerifyDiscard   *perfledger.ScalarVerifyDiscardWindow
+	HostResultBookkeeping *perfledger.DecodeResultBookkeepingWindow
+
 	Wall             time.Duration
 	Steps            int
 	CPU              *time.Duration
@@ -179,6 +186,12 @@ func (s *DecodeSpan) Finish(ctx context.Context, steps int) DecodeHostWork {
 	defer decodeSpansInFlight.Add(-1)
 	w := DecodeHostWork{Wall: time.Since(s.started), Steps: max(steps, 0)}
 	w.RemovalSources = append(w.RemovalSources, s.removalSources...)
+	if observed := s.scalarVerifyDiscard; observed != nil && observed.StepWallNS <= w.Wall.Nanoseconds() {
+		w.ScalarVerifyDiscard = observed
+	}
+	if observed := s.hostResultBookkeeping; observed != nil && observed.ForwardSteps == w.Steps && observed.WallNS <= w.Wall.Nanoseconds() {
+		w.HostResultBookkeeping = observed
+	}
 	cpu, cpuOK := processCPUTime()
 	w.Overlapped = s.inFlight > 1 || decodeSpanStarts.Load() != s.startSeq
 	// A zero delta is below the clock's resolution (a Windows tick is ~15.6ms),
@@ -254,6 +267,7 @@ func (s *DecodeSpan) Finish(ctx context.Context, steps int) DecodeHostWork {
 	if w.Overlapped || w.NonDecodeOverlap {
 		w.Submits, w.VulkanQueue = nil, nil
 		w.RemovalSources = nil
+		w.ScalarVerifyDiscard, w.HostResultBookkeeping = nil, nil
 		w.CPU, w.Kernel, w.Kernels = nil, nil, nil
 		w.DeviceIdle, w.SyncSites, w.SyncsObserved = nil, nil, false
 		w.Dispatches, w.Readback = 0, 0
@@ -264,6 +278,26 @@ func (s *DecodeSpan) Finish(ctx context.Context, steps int) DecodeHostWork {
 		acc.add(w)
 	}
 	return w
+}
+
+func (s *DecodeSpan) RecordScalarVerifyDiscard(rows int, wall time.Duration) {
+	if s == nil || !s.measuring || s.finished || rows < 0 || wall < 0 {
+		return
+	}
+	if s.scalarVerifyDiscard == nil {
+		s.scalarVerifyDiscard = &perfledger.ScalarVerifyDiscardWindow{}
+	}
+	s.scalarVerifyDiscard.Rounds++
+	s.scalarVerifyDiscard.Rows += rows
+	s.scalarVerifyDiscard.StepWallNS += wall.Nanoseconds()
+}
+
+func (s *DecodeSpan) RecordHostResultBookkeeping(driver string, steps int, wall time.Duration) {
+	if s == nil || !s.measuring || s.finished || steps <= 0 || wall <= 0 ||
+		(driver != "token-serial" && driver != "one-lane-batch-wrapper") {
+		return
+	}
+	s.hostResultBookkeeping = &perfledger.DecodeResultBookkeepingWindow{Driver: driver, ForwardSteps: steps, WallNS: wall.Nanoseconds()}
 }
 
 func vulkanQueueWindow(before, after compute.DeviceWork, submits, dispatches uint64) *perfledger.VulkanQueueWindow {
@@ -354,17 +388,21 @@ type DecodeHostWorkAccumulator struct {
 	submits             uint64
 	submitsGap          bool
 	vulkanQueue         *perfledger.VulkanQueueWindow
-	deviceIdle          time.Duration
-	deviceIdleGap       bool
-	syncSites           []compute.DeviceSyncSite
-	syncGap             bool
-	h2dBytes            uint64
-	h2dGap              bool
-	graphEngaged        uint64
-	graphDegraded       uint64
-	graphWindows        int
-	graphArmed          bool
-	graphGap            bool
+
+	scalarVerifyDiscard   *perfledger.ScalarVerifyDiscardWindow
+	hostResultBookkeeping *perfledger.DecodeResultBookkeepingWindow
+
+	deviceIdle    time.Duration
+	deviceIdleGap bool
+	syncSites     []compute.DeviceSyncSite
+	syncGap       bool
+	h2dBytes      uint64
+	h2dGap        bool
+	graphEngaged  uint64
+	graphDegraded uint64
+	graphWindows  int
+	graphArmed    bool
+	graphGap      bool
 }
 
 // WithDecodeHostWork installs a per-request accumulator on ctx.
@@ -395,9 +433,11 @@ func (a *DecodeHostWorkAccumulator) add(w DecodeHostWork) {
 	a.windows++
 	if a.windows == 1 {
 		a.vulkanQueue = w.VulkanQueue
+		a.scalarVerifyDiscard, a.hostResultBookkeeping = w.ScalarVerifyDiscard, w.HostResultBookkeeping
 		a.removalSources = append(a.removalSources, w.RemovalSources...)
 	} else {
 		a.vulkanQueue = nil
+		a.scalarVerifyDiscard, a.hostResultBookkeeping = nil, nil
 		a.removalSources = nil
 	}
 	a.wall += w.Wall
@@ -467,15 +507,19 @@ func (a *DecodeHostWorkAccumulator) add(w DecodeHostWork) {
 // only when every window measured it: one gap makes the request total absent.
 type DecodeHostWorkTotals struct {
 	RemovalSources []perfledger.WasteRemovalSource
-	Windows        int
-	Wall           time.Duration
-	Steps          int
-	CPU            *time.Duration
-	Kernel         *time.Duration
-	Submits        *uint64
-	VulkanQueue    *perfledger.VulkanQueueWindow
-	Backend        string
-	Kernels        *compute.KernelProfile
+
+	ScalarVerifyDiscard   *perfledger.ScalarVerifyDiscardWindow
+	HostResultBookkeeping *perfledger.DecodeResultBookkeepingWindow
+
+	Windows     int
+	Wall        time.Duration
+	Steps       int
+	CPU         *time.Duration
+	Kernel      *time.Duration
+	Submits     *uint64
+	VulkanQueue *perfledger.VulkanQueueWindow
+	Backend     string
+	Kernels     *compute.KernelProfile
 	// DeviceIdle and SyncSites fold every window's device-idle wall and host
 	// syncs; SyncsObserved is false (SyncSites nil) when any window lacked them.
 	DeviceIdle    *time.Duration
@@ -520,6 +564,14 @@ func (a *DecodeHostWorkAccumulator) Totals() (DecodeHostWorkTotals, bool) {
 	if !a.submitsGap {
 		submits := a.submits
 		t.Submits = &submits
+	}
+	if a.scalarVerifyDiscard != nil {
+		observed := *a.scalarVerifyDiscard
+		t.ScalarVerifyDiscard = &observed
+	}
+	if a.hostResultBookkeeping != nil {
+		observed := *a.hostResultBookkeeping
+		t.HostResultBookkeeping = &observed
 	}
 	if a.vulkanQueue != nil {
 		queue := *a.vulkanQueue

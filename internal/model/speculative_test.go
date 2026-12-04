@@ -1028,3 +1028,17 @@ func TestParallelVerifyKnownBoundaryReject(t *testing.T) {
 		}
 	})
 }
+
+func TestScalarVerifyDiscardCountsOnlyIndividuallyExecutedSuffix(t *testing.T) {
+	hit := scalarVerifyDiscard([]int64{1, 2, 4, 8}, 2)
+	if hit == nil || hit.Rows != 2 || hit.StepWallNS != 12 {
+		t.Fatalf("discarded suffix = %+v", hit)
+	}
+	allAccepted := scalarVerifyDiscard([]int64{1, 2}, 2)
+	if allAccepted == nil || allAccepted.Rows != 0 || allAccepted.StepWallNS != 0 {
+		t.Fatalf("all-accepted result = %+v", allAccepted)
+	}
+	if scalarVerifyDiscard(nil, 0) != nil || scalarVerifyDiscard([]int64{1, 0}, 1) != nil {
+		t.Fatal("missing physical row clocks became measured time")
+	}
+}

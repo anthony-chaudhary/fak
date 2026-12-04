@@ -197,3 +197,28 @@ func TestVulkanQueueWindowRequiresBalancedCoverage(t *testing.T) {
 		t.Fatalf("accepted more pipelined submits than total submits: %+v", got)
 	}
 }
+
+func TestDecodeAttributionOmitsMismatchedAndSharedScopes(t *testing.T) {
+	ctx, request := WithDecodeHostWork(context.Background())
+	span := StartDecodeSpan()
+	span.started = time.Now().Add(-time.Millisecond)
+	span.RecordScalarVerifyDiscard(2, time.Nanosecond)
+	span.RecordScalarVerifyDiscard(0, 0)
+	span.RecordHostResultBookkeeping("token-serial", 2, time.Nanosecond)
+	window := span.Finish(ctx, 2)
+	if window.ScalarVerifyDiscard == nil || window.ScalarVerifyDiscard.Rounds != 2 ||
+		window.ScalarVerifyDiscard.Rows != 2 || window.ScalarVerifyDiscard.StepWallNS != 1 ||
+		window.HostResultBookkeeping == nil || window.HostResultBookkeeping.Driver != "token-serial" {
+		t.Fatalf("wrong request-local observations: %+v", window)
+	}
+	span = StartDecodeSpan()
+	span.RecordHostResultBookkeeping("one-lane-batch-wrapper", 2, time.Nanosecond)
+	window = span.Finish(ctx, 3)
+	if window.HostResultBookkeeping != nil {
+		t.Fatal("claimed incomplete driver coverage")
+	}
+	total, _ := request.Totals()
+	if total.ScalarVerifyDiscard != nil || total.HostResultBookkeeping != nil {
+		t.Fatal("shared across multiple decode windows")
+	}
+}

@@ -176,6 +176,8 @@ func applyRequestObservation(o *requestObservation, rec *perfledger.Record) {
 			rec.NativeTiming = rec.NativeTiming.WithDeviceSync(idle, idleOK, syncs, syncsOK, nativeSyncSites(totals))
 			if rec.NativeTiming != nil {
 				rec.NativeTiming.WasteRemovalSources = totals.RemovalSources
+				rec.NativeTiming.ScalarVerifyDiscard = totals.ScalarVerifyDiscard
+				rec.NativeTiming.HostResultBookkeeping = totals.HostResultBookkeeping
 			}
 			if rec.NativeTiming != nil && totals.Steps > 0 && (totals.Kernel != nil || totals.DeviceIdle != nil || totals.Submits != nil) {
 				window := &perfledger.DecodeCounterWindow{Backend: totals.Backend, DecodeSteps: totals.Steps,

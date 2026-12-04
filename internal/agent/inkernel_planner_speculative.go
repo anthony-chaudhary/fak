@@ -957,6 +957,9 @@ func (p *InKernelPlanner) generateReusedSpeculative(
 			err = vErr
 			break
 		}
+		if discarded := vRes.ScalarVerifyDiscard; discarded != nil {
+			hostSpan.RecordScalarVerifyDiscard(discarded.Rows, time.Duration(discarded.StepWallNS))
+		}
 		if emissionRound != nil {
 			// Keep only the active V4.1 journal reachable through actual emission.
 			emissionOwner = emissionRound
