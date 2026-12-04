@@ -155,6 +155,10 @@ func (s *turnkeyServer) handleCompletions(w http.ResponseWriter, r *http.Request
 		http.Error(w, "bad request: "+err.Error(), http.StatusBadRequest)
 		return
 	}
+	if err := validateTurnkeyMinP(req.MinP); err != nil {
+		err.write(w)
+		return
+	}
 	prompt := turnkeyNormalizePrompt(req.Prompt)
 	if strings.TrimSpace(prompt) == "" {
 		http.Error(w, "prompt: field required", http.StatusBadRequest)
@@ -171,6 +175,8 @@ func (s *turnkeyServer) handleCompletions(w http.ResponseWriter, r *http.Request
 		MaxTokens:             req.MaxTokens,
 		Temperature:           req.Temperature,
 		TopP:                  req.TopP,
+		MinP:                  req.MinP,
+		Stop:                  req.Stop,
 		Stream:                req.Stream,
 		ResponseFormat:        req.ResponseFormat,
 		GuidedJSON:            req.GuidedJSON,
@@ -182,6 +188,10 @@ func (s *turnkeyServer) handleCompletions(w http.ResponseWriter, r *http.Request
 		Regex:                 req.Regex,
 		EBNF:                  req.EBNF,
 		StructuredOutputs:     req.StructuredOutputs,
+	}
+	if err := gateway.ValidateStopLimits(chatReq.DeclaredStop()); err != nil {
+		turnkeyBadRequest(err.Error()).write(w)
+		return
 	}
 	modelID := s.plan.Tier.ModelID
 	if chatReq.Model != "" {

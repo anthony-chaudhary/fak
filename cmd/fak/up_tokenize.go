@@ -28,6 +28,8 @@ func turnkeyChatSampleOpts(req gateway.ChatRequest, contextTokens uint64) []agen
 	}
 	return append(opts,
 		agent.WithTopP(req.TopP),
+		agent.WithMinP(req.MinP),
+		agent.WithStop(req.DeclaredStop()),
 		agent.WithToolChoice(req.ToolChoice),
 		agent.WithResponseFormat(req.ResponseFormat),
 		agent.WithGuidedDecode(req.GuidedDecodeFields()),

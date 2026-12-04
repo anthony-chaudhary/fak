@@ -31,12 +31,25 @@ func turnkeyBadRequest(msg string) *turnkeyHTTPError {
 	return &turnkeyHTTPError{Status: http.StatusBadRequest, Message: msg}
 }
 
+func validateTurnkeyMinP(minP *float64) *turnkeyHTTPError {
+	if minP != nil && !(*minP >= 0 && *minP <= 1) {
+		return turnkeyBadRequest("min_p: must be between 0 and 1")
+	}
+	return nil
+}
+
 // decodeTurnkeyChatRequest rejects option combinations fak up cannot honor
 // before any inference work starts, and fills the model default.
 func decodeTurnkeyChatRequest(body io.Reader, defaultModel string) (turnkeyChatRequest, *turnkeyHTTPError) {
 	var req gateway.ChatRequest
 	if err := json.NewDecoder(body).Decode(&req); err != nil {
 		return turnkeyChatRequest{}, turnkeyBadRequest("bad request: " + err.Error())
+	}
+	if err := validateTurnkeyMinP(req.MinP); err != nil {
+		return turnkeyChatRequest{}, err
+	}
+	if err := gateway.ValidateStopLimits(req.DeclaredStop()); err != nil {
+		return turnkeyChatRequest{}, turnkeyBadRequest(err.Error())
 	}
 	if req.Fak != nil && req.Fak.BeamSearch != nil {
 		return turnkeyChatRequest{}, turnkeyBadRequest("native beam search is not supported by fak up; use the native fak serve chat route")
@@ -61,6 +74,8 @@ type turnkeyCompletionRequest struct {
 	MaxTokens             int             `json:"max_tokens,omitempty"`
 	Temperature           *float64        `json:"temperature,omitempty"`
 	TopP                  *float64        `json:"top_p,omitempty"`
+	MinP                  *float64        `json:"min_p,omitempty"`
+	Stop                  json.RawMessage `json:"stop,omitempty"`
 	Stream                bool            `json:"stream,omitempty"`
 	ResponseFormat        json.RawMessage `json:"response_format,omitempty"`
 	GuidedJSON            json.RawMessage `json:"guided_json,omitempty"`

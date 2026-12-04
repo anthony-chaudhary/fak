@@ -23,17 +23,22 @@ const maxStopSequenceBytes = 256
 // Accepted requests retain exact stop bytes, ordering and semantics.
 // #12406 remains partial: guided regexes are not bounded here.
 func rejectStopLimits(w http.ResponseWriter, stops []string) bool {
-	if len(stops) > maxStopSequences {
-		writeErrCode(w, http.StatusBadRequest, "parameter_out_of_range",
-			fmt.Sprintf("at most %d stop strings are allowed, got %d", maxStopSequences, len(stops)))
+	if err := ValidateStopLimits(stops); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "parameter_out_of_range", err.Error())
 		return true
+	}
+	return false
+}
+
+// ValidateStopLimits checks the count and decoded byte length of stop strings.
+func ValidateStopLimits(stops []string) error {
+	if len(stops) > maxStopSequences {
+		return fmt.Errorf("at most %d stop strings are allowed, got %d", maxStopSequences, len(stops))
 	}
 	for i, stop := range stops {
 		if len(stop) > maxStopSequenceBytes {
-			writeErrCode(w, http.StatusBadRequest, "parameter_out_of_range",
-				fmt.Sprintf("stop string %d is %d bytes, over the %d-byte limit", i, len(stop), maxStopSequenceBytes))
-			return true
+			return fmt.Errorf("stop string %d is %d bytes, over the %d-byte limit", i, len(stop), maxStopSequenceBytes)
 		}
 	}
-	return false
+	return nil
 }

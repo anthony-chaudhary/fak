@@ -534,6 +534,11 @@ func addGuidedDecodeField(fields map[string]json.RawMessage, key string, raw jso
 	fields[key] = append(json.RawMessage(nil), raw...)
 }
 
+// DeclaredStop decodes the OpenAI stop carrier into the planner's string sequences.
+func (r ChatRequest) DeclaredStop() []string {
+	return normalizeStop(r.Stop)
+}
+
 // normalizeStop folds the OpenAI `stop` field (a bare string, an array of strings,
 // or absent/null) into a string slice for the planner seam. Anything malformed
 // degrades to nil (treated as "no stop sequences") rather than erroring the request.
