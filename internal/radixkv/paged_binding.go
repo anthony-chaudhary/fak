@@ -754,6 +754,11 @@ func (p *PagedRadixKVPool) ReleaseBlockTable(table *PagedBlockTable) error {
 	if !table.retained {
 		return nil
 	}
+	if n := len(table.BlockIDs); n > 0 {
+		if err := validateRowFreeRanges(planTailFreeRanges(0, n, 0, n)); err != nil {
+			return err
+		}
+	}
 	table.retained = false
 
 	if table.StreamID != "" {

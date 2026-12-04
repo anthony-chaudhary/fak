@@ -42,6 +42,7 @@ package l3kv
 import (
 	"context"
 	"errors"
+	"os"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
 )
@@ -145,15 +146,53 @@ func (r ResumeReport) CacheReadFraction() float64 {
 // hit. Spans that never made it into the manifest (going-idle could not durably stage
 // them) are part of the prefix but page back cold; they are counted as MISSes so the
 // three outcome buckets sum to TotalPositions and the fraction is never inflated.
-func RestorePrefix(ctx context.Context, backend abi.KVBackend, m PrefixManifest) ResumeReport {
+func RestorePrefix(ctx context.Context, kb abi.KVBackend, m PrefixManifest) ResumeReport {
 	rep := ResumeReport{TotalPositions: m.TotalPositions}
 	accounted := 0
+	if os.Getenv("FAK_KV_PARTIAL_GRANULAR") == "1" {
+		if bk, ok := kb.(*backend); ok && bk.store != nil && len(m.Spans) > 0 {
+			if sum, err := LookupPartialGranular(ctx, bk.store, m.Spans); err == nil {
+				servable := make(map[int]bool, len(m.Spans))
+				for _, r := range sum.ServableRanges {
+					for idx := r.FirstBlock; idx <= r.LastBlock; idx++ {
+						servable[idx] = true
+					}
+				}
+				var requests []abi.KVResidencyRequest
+				var reqIndices []int
+				for i, sp := range m.Spans {
+					accounted += sp.Positions
+					if servable[i] {
+						requests = append(requests, abi.KVResidencyRequest{Digest: sp.Digest, Positions: sp.Positions})
+						reqIndices = append(reqIndices, i)
+					} else {
+						rep.MissedPositions += sp.Positions
+					}
+				}
+				for j, res := range abi.RestoreSpans(ctx, kb, requests) {
+					positions := m.Spans[reqIndices[j]].Positions
+					switch res.Outcome {
+					case abi.KVResidencyOK:
+						rep.RestoredPositions += positions
+					case abi.KVResidencyMiss:
+						rep.MissedPositions += positions
+					default:
+						rep.FaultedPositions += positions
+					}
+				}
+				if accounted < m.TotalPositions {
+					rep.MissedPositions += m.TotalPositions - accounted
+				}
+				return rep
+			}
+		}
+	}
 	requests := make([]abi.KVResidencyRequest, len(m.Spans))
 	for i, sp := range m.Spans {
 		accounted += sp.Positions
 		requests[i] = abi.KVResidencyRequest{Digest: sp.Digest, Positions: sp.Positions}
 	}
-	for i, res := range abi.RestoreSpans(ctx, backend, requests) {
+	for i, res := range abi.RestoreSpans(ctx, kb, requests) {
 		positions := m.Spans[i].Positions
 		switch res.Outcome {
 		case abi.KVResidencyOK:

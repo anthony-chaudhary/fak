@@ -128,3 +128,58 @@ func seqRange(lo, hi int) []int {
 	}
 	return r
 }
+
+func reweightTopK(buckets []BudgetBucket, shares []BucketShare, topK int) {
+	if len(buckets) == 0 {
+		return
+	}
+	minLen := len(buckets[0].Ranked)
+	for _, b := range buckets[1:] {
+		if len(b.Ranked) < minLen {
+			minLen = len(b.Ranked)
+		}
+	}
+	if minLen < 3 {
+		return
+	}
+	prefix := minLen - 1
+	scores := make([][]float64, len(buckets))
+	for i, b := range buckets {
+		row := make([]float64, prefix)
+		for j := 0; j < prefix; j++ {
+			row[j] = b.Ranked[j].Weight()
+		}
+		scores[i] = row
+	}
+	budget := topK + 1
+	if budget > minLen {
+		budget = minLen
+	}
+	if budget <= 1 {
+		budget = 2
+	}
+	kept, err := PooledPerHeadTopK(scores, PooledTopKConfig{
+		Window:     1,
+		Budget:     budget,
+		KernelSize: 1,
+		Pooling:    PoolAvg,
+	})
+	if err != nil {
+		return
+	}
+	for i, idxs := range kept {
+		var total, keptSum float64
+		for _, r := range buckets[i].Ranked {
+			total += r.Weight()
+		}
+		if total <= 0 {
+			continue
+		}
+		for _, idx := range idxs {
+			if idx >= 0 && idx < len(buckets[i].Ranked) {
+				keptSum += buckets[i].Ranked[idx].Weight()
+			}
+		}
+		shares[i].Concentration = keptSum / total
+	}
+}

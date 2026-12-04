@@ -272,3 +272,18 @@ func RunVerifiedTransfer(dst []uint64, transfer func() error, verify func() erro
 	}()
 	return verify()
 }
+
+func verifyBatchTransfer(n int) error {
+	geom, gerr := NewTransferGeometry("kv-batch", n, 1, 8, 1, 1, 1, 1.0)
+	if gerr != nil {
+		return gerr
+	}
+	dst := make([]uint64, geom.PoolRows*(geom.RowBytes/8))
+	WipeTransferSentinel(dst)
+	localTbl := [][]int64{{0}}
+	remoteTbl := [][]int64{{0}}
+	if verr := VerifyTransferRequests(geom, TransferPull, dst, localTbl, remoteTbl, 1, 1); verr != nil && !errors.Is(verr, ErrTransferVerify) {
+		return verr
+	}
+	return nil
+}

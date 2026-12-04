@@ -89,6 +89,7 @@ type DiskStore struct {
 	dir         string
 	mu          sync.Mutex
 	lastModNano int64
+	directRead  bool
 }
 
 type diskStore = DiskStore
@@ -108,7 +109,13 @@ func newDiskStore(dir string) (*diskStore, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("l3kv: create store dir %s: %w", dir, err)
 	}
-	return &DiskStore{dir: dir}, nil
+	ds := &DiskStore{dir: dir}
+	if os.Getenv("FAK_KV_DIRECT_READ") == "1" {
+		if ok, perr := ds.ProbeDirectRead(); perr == nil && ok {
+			ds.directRead = true
+		}
+	}
+	return ds, nil
 }
 
 // validKey guards the on-disk filename: a span digest is a lowercase/uppercase hex
@@ -319,37 +326,50 @@ func (s *DiskStore) get(ctx context.Context, key string, maxPayloadBytes int64) 
 	if !validKey(key) {
 		return nil, false, fmt.Errorf("l3kv: invalid span key %q", key)
 	}
-	f, err := os.Open(s.path(key))
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, false, nil // clean MISS: never staged / reaped
+	var b []byte
+	if s.directRead && maxPayloadBytes == 0 {
+		var rerr error
+		b, _, rerr = readRecordWithBounce(s.path(key), nil)
+		if rerr != nil {
+			if os.IsNotExist(rerr) {
+				return nil, false, nil
+			}
+			return nil, false, rerr
 		}
-		return nil, false, err // FAULT: I/O error
-	}
-	defer f.Close()
-	if maxPayloadBytes > 0 {
-		info, statErr := f.Stat()
-		if statErr != nil {
-			return nil, false, statErr
+	} else {
+		f, err := os.Open(s.path(key))
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil, false, nil // clean MISS: never staged / reaped
+			}
+			return nil, false, err // FAULT: I/O error
 		}
-		if info.Size() > maxPayloadBytes+int64(recordHeaderLen) {
-			return nil, false, fmt.Errorf("l3kv: record for %s exceeds %d-byte payload limit", key, maxPayloadBytes)
+		defer f.Close()
+		if maxPayloadBytes > 0 {
+			info, statErr := f.Stat()
+			if statErr != nil {
+				return nil, false, statErr
+			}
+			if info.Size() > maxPayloadBytes+int64(recordHeaderLen) {
+				return nil, false, fmt.Errorf("l3kv: record for %s exceeds %d-byte payload limit", key, maxPayloadBytes)
+			}
 		}
-	}
-	limit := int64(-1)
-	if maxPayloadBytes > 0 {
-		limit = maxPayloadBytes + int64(recordHeaderLen) + 1
-	}
-	var reader io.Reader = f
-	if limit > 0 {
-		reader = io.LimitReader(f, limit)
-	}
-	b, err := io.ReadAll(reader)
-	if err != nil {
-		return nil, false, err
-	}
-	if maxPayloadBytes > 0 && int64(len(b)) > maxPayloadBytes+int64(recordHeaderLen) {
-		return nil, false, fmt.Errorf("l3kv: record for %s grew beyond %d-byte payload limit", key, maxPayloadBytes)
+		limit := int64(-1)
+		if maxPayloadBytes > 0 {
+			limit = maxPayloadBytes + int64(recordHeaderLen) + 1
+		}
+		var reader io.Reader = f
+		if limit > 0 {
+			reader = io.LimitReader(f, limit)
+		}
+		var rerr error
+		b, rerr = io.ReadAll(reader)
+		if rerr != nil {
+			return nil, false, rerr
+		}
+		if maxPayloadBytes > 0 && int64(len(b)) > maxPayloadBytes+int64(recordHeaderLen) {
+			return nil, false, fmt.Errorf("l3kv: record for %s grew beyond %d-byte payload limit", key, maxPayloadBytes)
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, false, err

@@ -115,3 +115,30 @@ func TestAllocateByConcentrationEdges(t *testing.T) {
 		t.Errorf("zero-total budgets = %d/%d, want 0/0", z[0].Budget, z[1].Budget)
 	}
 }
+
+func TestAllocateByConcentrationEnvGatedWiring(t *testing.T) {
+	buckets := []BudgetBucket{
+		bucketOf("peaky", 10, 1, 1, 1),
+		bucketOf("diffuse", 2, 2, 2, 2),
+	}
+	t.Run("pooled_topk", func(t *testing.T) {
+		t.Setenv("FAK_KV_SNAPKV_POOLED_TOPK", "1")
+		got := AllocateByConcentration(buckets, 1000, 1)
+		if got[0].Budget+got[1].Budget != 1000 {
+			t.Fatalf("sum = %d, want 1000", got[0].Budget+got[1].Budget)
+		}
+		if got[0].Budget <= got[1].Budget {
+			t.Fatalf("expected peaky bucket to receive more budget, got %+v", got)
+		}
+	})
+	t.Run("quest_select", func(t *testing.T) {
+		t.Setenv("FAK_KV_QUEST_SELECT", "1")
+		got := AllocateByConcentration(buckets, 1000, 1)
+		if got[0].Budget+got[1].Budget != 1000 {
+			t.Fatalf("sum = %d, want 1000", got[0].Budget+got[1].Budget)
+		}
+		if got[0].Budget <= got[1].Budget {
+			t.Fatalf("expected selected peaky bucket to receive more budget, got %+v", got)
+		}
+	})
+}

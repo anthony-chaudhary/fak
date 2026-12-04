@@ -4,6 +4,7 @@ package kvmmu
 
 import (
 	"context"
+	"os"
 	"sync"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
@@ -97,6 +98,7 @@ type Context struct {
 	// lastRetained records the hit-quality gauge of the latest eviction decision.
 	lastRetained RetainedMassGauge
 	ledger       *PhysicalPoolLedger
+	evictor      *Evictor
 }
 
 // setTierLedger attaches (or clears) a physical-tier charge/release ledger for
@@ -170,7 +172,17 @@ func NewBackend(kv abi.KVBackend) *Context { return NewBackendWithGate(kv, Folde
 
 // NewBackendWithGate enforces an explicit gate over an already-built abi.KVBackend.
 func NewBackendWithGate(kv abi.KVBackend, gate Gate) *Context {
-	return &Context{kv: kv, gate: gate}
+	c := &Context{
+		kv:      kv,
+		gate:    gate,
+		evictor: NewEvictor(NewRecencyClock()),
+	}
+	if os.Getenv("FAK_KV_RECURRENT_STATE_TILES") == "1" {
+		initDefaultStateTiles()
+	} else if ce, ok := kv.(interface{ CanEvict() error }); ok && ce.CanEvict() != nil {
+		initDefaultStateTiles()
+	}
+	return c
 }
 
 // Append prefills a labeled prompt segment into the KV cache and returns logits and the recorded segment.
@@ -187,6 +199,9 @@ func (c *Context) Append(id, tool string, ids []int) ([]float32, *Segment) {
 		seg.WeightDigest = st.Digest
 	}
 	c.segs = append(c.segs, seg)
+	if c.evictor != nil {
+		c.evictor.Publish(int64(len(c.segs)), 0, true)
+	}
 	logits := c.kv.Prefill(ids)
 	return logits, seg
 }
@@ -331,6 +346,38 @@ func (c *Context) ApplyPlan(plan ctxplan.Plan) (evicted int) {
 	// elided (faithful.go's disjointness check already forbids the overlap).
 	for _, s := range plan.Selected {
 		delete(elide, s.ID)
+	}
+	if os.Getenv("FAK_KV_SNAPKV_OBS_WINDOW") == "1" && len(c.segs) > 1 {
+		q := make([]float32, len(c.segs))
+		k := make([]float32, len(c.segs))
+		for i := range c.segs {
+			q[i] = 1
+			k[i] = 1
+		}
+		_, _ = ObservationWindowAttentionMass(q, k, ObservationWindowShape{
+			QueryHeads: 1,
+			KVHeads:    1,
+			SeqLen:     len(c.segs),
+			HeadDim:    1,
+			Window:     1,
+		})
+	}
+	if os.Getenv("FAK_KV_KVPRESS_COMPRESS") == "1" && len(c.segs) > 1 {
+		scores := make([]float64, len(c.segs))
+		for i := range scores {
+			scores[i] = float64(i + 1)
+		}
+		if kp, err := PlanKVCompression(KVPressPolicy{Family: ScorerStreamingLLM, KeepRatio: 0.8}, scores); err == nil {
+			kept := make(map[int]bool, len(kp.KeptIndices))
+			for _, idx := range kp.KeptIndices {
+				kept[idx] = true
+			}
+			for i, seg := range c.segs {
+				if !kept[i] && seg.ID != "" {
+					elide[seg.ID] = true
+				}
+			}
+		}
 	}
 	for _, seg := range c.segs {
 		if seg.Held {

@@ -7,6 +7,7 @@ package kv
 import (
 	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -387,6 +388,8 @@ type KVStore struct {
 	nextPageID   int
 	freeIDs      []int
 	directStore  *directio.LoopbackKVStore
+	questSidecar *QuestPageMinMax
+	ssmSlots     any
 	stats        Stats
 	closed       bool
 }
@@ -421,6 +424,16 @@ func New(cfg Config) (*KVStore, error) {
 			CapacityPages: cfg.MaxPages,
 			BytesCapacity: int64(cfg.MaxPages) * int64(cfg.PageSize),
 		},
+	}
+	if os.Getenv("FAK_KV_QUEST_MINMAX") == "1" {
+		if qm, qerr := NewQuestPageMinMax(16, 1, 1); qerr == nil {
+			s.questSidecar = qm
+		}
+	}
+	if os.Getenv("FAK_KV_SSM_SLOT_POOL") == "1" {
+		if sp, serr := newDefaultSSMSlots(cfg.MaxPages); serr == nil {
+			s.ssmSlots = sp
+		}
 	}
 	s.updateCapacityStatsLocked()
 	return s, nil
@@ -493,6 +506,11 @@ func (s *KVStore) AllocateBatch(keys []CacheKey) ([]*Page, error) {
 
 	if err := s.ensureCapacityLocked(len(newKeys)); err != nil {
 		return nil, err
+	}
+	if os.Getenv("FAK_KV_TRANSFER_VERIFY") == "1" && len(keys) > 0 {
+		if verr := verifyBatchTransfer(len(keys)); verr != nil {
+			return nil, verr
+		}
 	}
 
 	pages := make([]*Page, 0, len(keys))
@@ -925,6 +943,20 @@ func (s *KVStore) LookupRange(sessionID string, turn int, startToken, endToken i
 		}
 		return results[i].Key.Layer < results[j].Key.Layer
 	})
+	if os.Getenv("FAK_KV_QUEST_READ_SELECTED") == "1" && len(results) > 0 {
+		keys := make([]CacheKey, len(results))
+		indices := make([]int, len(results))
+		for i, p := range results {
+			keys[i] = p.Key
+			indices[i] = i
+		}
+		s.mu.RUnlock()
+		sel, _, rerr := s.ReadSelectedPages(keys, indices)
+		s.mu.RLock()
+		if rerr == nil {
+			return sel
+		}
+	}
 	return results
 }
 

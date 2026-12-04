@@ -187,3 +187,11 @@ func (p *SSMStateSlotPool) Stats() SSMStateSlotPoolStats {
 		TotalPoolBytes: int64(p.maxSlots) * perSlot,
 	}
 }
+
+func newDefaultSSMSlots(maxPages int) (*SSMStateSlotPool, error) {
+	slots := maxPages
+	if slots <= 0 {
+		slots = 64
+	}
+	return NewSSMStateSlotPool(SSMStateShape{Layers: 1, ConvDim: 4, DConv: 2, NumHeads: 1, HeadDim: 4, DState: 4}, slots)
+}

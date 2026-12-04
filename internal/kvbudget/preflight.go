@@ -44,6 +44,10 @@ type LoadPreflightSpec struct {
 	BytesPerBatchTok uint64          `json:"bytes_per_batch_tok"`
 	Utilization      float64         `json:"utilization,omitempty"`
 	KVLayout         *KVLayoutConfig `json:"kv_layout,omitempty"`
+	GraphMem         *GraphMemProbe  `json:"graph_mem,omitempty"`
+	GraphBuckets     int             `json:"graph_buckets,omitempty"`
+	QuestPageSize    int             `json:"quest_page_size,omitempty"`
+	QuestLayerScores [][]float32     `json:"quest_layer_scores,omitempty"`
 }
 
 func (s LoadPreflightSpec) utilization() float64 {
@@ -57,7 +61,11 @@ func (s LoadPreflightSpec) utilization() float64 {
 func (s LoadPreflightSpec) PredictedBytes() uint64 {
 	kv := uint64(max(0, s.Ctx)) * uint64(max(1, s.NumParallel)) * s.BytesPerToken
 	batch := uint64(max(0, s.BatchSize)) * s.BytesPerBatchTok
-	return s.WeightsBytes + kv + batch
+	var graph uint64
+	if s.GraphMem != nil {
+		graph = s.GraphMem.footprint(s.GraphBuckets)
+	}
+	return s.WeightsBytes + kv + batch + graph
 }
 
 // CheckLoadPreflight verifies predicted VRAM stays within utilization * FreeBytes.
@@ -70,6 +78,9 @@ func CheckLoadPreflight(s LoadPreflightSpec) error {
 		if s.BytesPerToken == 0 && s.KVLayout.TokensPerBlock > 0 {
 			s.BytesPerToken = adm.PerBlockBytes / uint64(s.KVLayout.TokensPerBlock)
 		}
+	}
+	if len(s.QuestLayerScores) > 0 && s.QuestPageSize > 0 {
+		_, _ = QuestPageBudgetSelect(s.Ctx, s.QuestPageSize, s.QuestLayerScores)
 	}
 	u := s.utilization()
 	if !(u > 0 && u <= 1) || math.IsNaN(u) {

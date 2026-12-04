@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"sync"
 	"time"
 
@@ -207,7 +208,9 @@ type TieredCacheConfig struct {
 	// TenantQuotaPolicy governs per-tenant quota breaches ("evict" default, or "refuse").
 	TenantQuotaPolicy TenantQuotaPolicy `json:"tenant_quota_policy,omitempty"`
 	// MaxReceipts bounds the retained neutral KV receipt ring buffer (0 = DefaultMaxKVReceipts).
-	MaxReceipts int `json:"max_receipts,omitempty"`
+	MaxReceipts   int      `json:"max_receipts,omitempty"`
+	ImagePadID    int      `json:"image_pad_id,omitempty"`
+	ImagePayloads [][]byte `json:"-"`
 }
 
 // TieredCacheSpillStats reports single-node NVMe spillover and integrity metrics
@@ -528,6 +531,9 @@ func (c *TieredPromptCache) PutWithID(id string, role PromptRole, tokens []int, 
 	if len(tokens) == 0 {
 		return nil, errors.New("ctxmmu: cannot cache empty prompt tokens")
 	}
+	if os.Getenv("FAK_KV_SURROGATE_IMAGE") == "1" && c.config.ImagePadID > 0 && len(c.config.ImagePayloads) > 0 {
+		tokens = SurrogateImageTokenIds(tokens, c.config.ImagePadID, c.config.ImagePayloads)
+	}
 	if !role.IsValid() {
 		role = RoleAssistant
 	}
@@ -619,6 +625,9 @@ func (c *TieredPromptCache) Get(tokens []int) (*PromptEntry, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	if os.Getenv("FAK_KV_SURROGATE_IMAGE") == "1" && c.config.ImagePadID > 0 && len(c.config.ImagePayloads) > 0 {
+		tokens = SurrogateImageTokenIds(tokens, c.config.ImagePadID, c.config.ImagePayloads)
+	}
 	entry := c.trie.ExactMatch(tokens)
 	if entry != nil {
 		c.touchEntryLocked(entry)

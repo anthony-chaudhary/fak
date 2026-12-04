@@ -61,6 +61,8 @@ type ChunkStoreConfig struct {
 
 	// AutoSync flushes the active chunk and syncs the manifest on every Put operation.
 	AutoSync bool
+
+	MaxLiveBytes uint64
 }
 
 // chunkManifest is the persistent JSON envelope for the index manifest.
@@ -79,11 +81,12 @@ type chunkManifest struct {
 type ChunkStore struct {
 	mu sync.RWMutex
 
-	dir        string
-	chunkSize  uint64
-	alignment  uint64
-	padToChunk bool
-	autoSync   bool
+	dir          string
+	chunkSize    uint64
+	alignment    uint64
+	padToChunk   bool
+	autoSync     bool
+	maxLiveBytes uint64
 
 	// in-memory index manifest recording map[string]SpanLocation
 	spans map[string]SpanLocation
@@ -128,15 +131,16 @@ func NewChunkStore(cfg ChunkStoreConfig) (*ChunkStore, error) {
 	}
 
 	cs := &ChunkStore{
-		dir:        cfg.Dir,
-		chunkSize:  cfg.ChunkSize,
-		alignment:  cfg.Alignment,
-		padToChunk: cfg.PadToChunk,
-		autoSync:   cfg.AutoSync,
-		spans:      make(map[string]SpanLocation),
-		keyTicks:   make(map[string]uint64),
-		segments:   make(map[uint64]*segmentMeta),
-		activeBuf:  make([]byte, cfg.ChunkSize),
+		dir:          cfg.Dir,
+		chunkSize:    cfg.ChunkSize,
+		alignment:    cfg.Alignment,
+		padToChunk:   cfg.PadToChunk,
+		autoSync:     cfg.AutoSync,
+		maxLiveBytes: cfg.MaxLiveBytes,
+		spans:        make(map[string]SpanLocation),
+		keyTicks:     make(map[string]uint64),
+		segments:     make(map[uint64]*segmentMeta),
+		activeBuf:    make([]byte, cfg.ChunkSize),
 	}
 
 	// Load existing manifest if present (recovers index from disk)
@@ -234,6 +238,16 @@ func (s *ChunkStore) Put(ctx context.Context, digest string, payload []byte) err
 		if err := s.flushActiveChunkLocked(); err != nil {
 			return fmt.Errorf("l3kv: autosync flush: %w", err)
 		}
+	}
+
+	maxBudget := s.maxLiveBytes
+	if maxBudget == 0 && os.Getenv("FAK_KV_CHUNK_STORE") == "1" {
+		maxBudget = s.chunkSize * 4
+	}
+	if maxBudget > 0 {
+		s.mu.Unlock()
+		_, _, _ = s.ReclaimToBudget(maxBudget)
+		s.mu.Lock()
 	}
 
 	return nil

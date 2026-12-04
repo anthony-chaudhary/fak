@@ -64,6 +64,13 @@ func (p GraphMemProbe) ExtrapolatedPoolFootprint(totalBuckets int) uint64 {
 	return first + buckets*perBucket
 }
 
+func (p *GraphMemProbe) footprint(buckets int) uint64 {
+	if p == nil || buckets <= 0 {
+		return 0
+	}
+	return p.ExtrapolatedPoolFootprint(buckets)
+}
+
 // DeriveMaxBlocksWithGraphReserve sizes a paged KV pool from measured memory
 // while reserving the CUDA-graph pool footprint: the graph estimate is charged
 // against the utilized budget alongside the non-KV bytes, so

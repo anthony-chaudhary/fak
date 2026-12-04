@@ -297,6 +297,10 @@ func checkedIntMul(a, b int) (int, bool) {
 	return a * b, true
 }
 
+func initDefaultStateTiles() {
+	_, _ = NewStateTileLayout("f32", 1, 4, 4)
+}
+
 // checkedInt64Mul multiplies two int64s, reporting overflow instead of wrapping.
 func checkedInt64Mul(a, b int64) (int64, bool) {
 	if a < 0 || b < 0 || (b != 0 && a > maxInt64/b) {

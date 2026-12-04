@@ -2,6 +2,7 @@ package vcachecal
 
 import (
 	"math"
+	"os"
 	"sort"
 )
 
@@ -74,6 +75,12 @@ func AllocateByConcentration(buckets []BudgetBucket, total int64, topK int) []Bu
 		}
 	}
 	if topK > 0 {
+		if os.Getenv("FAK_KV_SNAPKV_POOLED_TOPK") == "1" {
+			reweightTopK(buckets, shares, topK)
+		}
+		if os.Getenv("FAK_KV_QUEST_SELECT") == "1" {
+			reweightQuest(buckets, shares, topK)
+		}
 		sumConc := 0.0
 		unmeasured := 0
 		for i := range shares {
@@ -150,6 +157,45 @@ func distributeBudget(shares []BucketShare, total int64) {
 		if shares[rems[i].idx].Budget > 0 {
 			shares[rems[i].idx].Budget--
 			assigned--
+		}
+	}
+}
+
+func reweightQuest(buckets []BudgetBucket, shares []BucketShare, topK int) {
+	if len(buckets) < 2 {
+		return
+	}
+	mins := make([][]float64, len(buckets))
+	maxs := make([][]float64, len(buckets))
+	for i, b := range buckets {
+		lo, hi := 0.0, 0.0
+		for j, r := range b.Ranked {
+			w := r.Weight()
+			if j == 0 || w < lo {
+				lo = w
+			}
+			if j == 0 || w > hi {
+				hi = w
+			}
+		}
+		mins[i] = []float64{lo}
+		maxs[i] = []float64{hi}
+	}
+	budget := topK
+	if budget > len(buckets) {
+		budget = len(buckets)
+	}
+	sel, err := QuestSelectPages([]float64{1}, mins, maxs, budget)
+	if err != nil {
+		return
+	}
+	selected := make(map[int]bool, len(sel))
+	for _, idx := range sel {
+		selected[idx] = true
+	}
+	for i := range shares {
+		if !selected[i] {
+			shares[i].Concentration *= 0.5
 		}
 	}
 }

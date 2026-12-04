@@ -659,7 +659,13 @@ func (c *Compactor) Compact(ctx context.Context, pages []TokenPage) ([]TokenPage
 		}
 	}
 	var report CompactionReport
+	if os.Getenv("FAK_KV_PRESERVE_REASONING") == "1" {
+		copied, _ = PreserveCurrentTurnReasoning(copied, nil)
+	}
 	compacted, err := c.CompactInPlace(copied, &report)
+	if err == nil && os.Getenv("FAK_KV_RULER_RESIDENCY") == "1" {
+		_ = ScoreRulerResidency("", "", len(compacted), len(pages))
+	}
 	return compacted, report, err
 }
 

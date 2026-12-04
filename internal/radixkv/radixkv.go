@@ -56,6 +56,7 @@ package radixkv
 
 import (
 	"context"
+	"os"
 	"sync/atomic"
 
 	"github.com/anthony-chaudhary/fak/internal/cacheprice"
@@ -456,6 +457,9 @@ type Tree struct {
 	// Halt eviction early when shared allocation capacity is sufficient (#12414).
 	haltPredicate                  EvictionHaltPredicate
 	evictionHaltSufficientCapacity int64
+
+	s3fifo  *S3FIFOPolicy
+	tinyLFU *TinyLFUAdmission
 }
 
 // New builds an empty prefix cache. maxTokens is the LRU budget in cached tokens; pass 0
@@ -499,6 +503,20 @@ func NewWithTierBudgetsAndEvictionPolicy(maxTokens int, maxSnapshotBytes, maxHos
 		maxHostSnapshotBytes: maxHostSnapshotBytes,
 	}
 	t.SetEvictionPolicy(policy)
+	if strat := os.Getenv("FAK_KV_RADIX_EVICT"); strat != "" {
+		_ = t.SetEvictionStrategy(strat)
+	}
+	if os.Getenv("FAK_KV_S3FIFO") == "1" && maxTokens > 0 {
+		if sp, err := NewS3FIFOPolicy(S3FIFOConfig{Capacity: uint64(maxTokens)}); err == nil {
+			t.s3fifo = sp
+		}
+	}
+	if os.Getenv("FAK_KV_TINYLFU") == "1" {
+		t.tinyLFU = NewTinyLFUAdmission(1024, 1)
+	}
+	if os.Getenv("FAK_KV_RECURRENT_RETENTION") == "1" {
+		t.ConfigureRecurrentRetention(64)
+	}
 	return t
 }
 
@@ -1184,6 +1202,12 @@ func (t *Tree) insertWithLogitsAndChunk(boundary *node, suffix []int, kv *model.
 		return boundary, false
 	}
 	keyHash := t.admissionKeyHash(boundary, suffix)
+	if t.tinyLFU != nil {
+		t.tinyLFU.Increment(keyHash)
+	}
+	if t.s3fifo != nil {
+		_ = t.s3fifo.Add(keyHash, 1)
+	}
 	if t.admissionEnabled {
 		comparisons = append(comparisons, t.tokenAdmissionComparisons(boundary, suffix)...)
 	} else {

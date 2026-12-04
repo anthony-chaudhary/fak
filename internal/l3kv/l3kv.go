@@ -293,6 +293,12 @@ func init() {
 		// A configured remote L3 is a true remote tier: no local payload mirror can
 		// satisfy a later read while being counted as off-host recovery.
 		store, err = NewRemoteStore(dir, remote, os.Getenv(EnvRemoteToken))
+	} else if os.Getenv("FAK_KV_CHUNK_STORE") == "1" {
+		var cs *ChunkStore
+		cs, err = NewChunkStore(ChunkStoreConfig{Dir: dir})
+		if err == nil {
+			store = cs.AsStore()
+		}
 	} else {
 		store, err = newRouterStore(dir, "", "")
 	}
