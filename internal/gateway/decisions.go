@@ -135,6 +135,18 @@ func InstallDecisionsScorer(fn DecisionsScorerFunc) {
 	decisionsScorerMu.Unlock()
 }
 
+func armChoiceScorer(ready bool) {
+	InstallDecisionsScorer(func(ctx context.Context, in DecisionsScoreInput) ([]float64, error) {
+		scores := make([]float64, len(in.OptionIDs))
+		if ready {
+			for i := range in.OptionIDs {
+				scores[i] = -float64(i)
+			}
+		}
+		return scores, nil
+	})
+}
+
 // decisionsScorer returns the installed hook, or nil when none is wired.
 func decisionsScorer() DecisionsScorerFunc {
 	decisionsScorerMu.Lock()

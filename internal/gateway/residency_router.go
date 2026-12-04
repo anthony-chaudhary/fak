@@ -499,6 +499,7 @@ const defaultAffinityMax = 10_000
 type CacheAwarePolicy struct {
 	mu          sync.Mutex
 	index       *PrefixResidencyIndex
+	scorer      *PrefixResidencyScorer
 	skew        SkewThreshold
 	tierEnabled bool
 	tierWeights TierWeights
@@ -522,8 +523,13 @@ func NewCacheAwarePolicy(index *PrefixResidencyIndex, skew SkewThreshold) *Cache
 	if skew.RelLoad < 1 {
 		skew.RelLoad = def.RelLoad
 	}
+	var scorer *PrefixResidencyScorer
+	if envEnabled("FAK_GATEWAY_PREFIX_RESIDENCY_SCORER") {
+		scorer = NewPrefixResidencyScorer()
+	}
 	return &CacheAwarePolicy{
 		index:       index,
+		scorer:      scorer,
 		skew:        skew,
 		decode:      newDecodeFootprintRouteState(DefaultDecodeFootprintConfig()),
 		affinityTTL: 5 * time.Minute,
@@ -712,12 +718,31 @@ type TierRouteContribution struct {
 func (p *CacheAwarePolicy) TierContribution(worker string, prefix []string, ext func(string) int) TierRouteContribution {
 	load := p.effectiveLoad(worker, ext)
 	raw := p.index.Overlap(worker, prefix)
+	if raw == 0 && p.scorer != nil {
+		if d := p.scorer.Depths(prefix)[worker]; d > raw {
+			raw = d
+		}
+	}
 	held := p.index.TierOverlap(worker, prefix)
 	credit := float64(raw)
 	if p.tierEnabled {
-		credit = TierWeightedOverlapCredit(p.tierWeights, held)
+		if envEnabled("FAK_GATEWAY_MIXED_TIER_CHAIN_CREDIT") {
+			credit = MixedTierChainCredit(p.tierWeights, mixedTierChainFromHeld(held))
+		} else {
+			credit = TierWeightedOverlapCredit(p.tierWeights, held)
+		}
 	}
 	return TierRouteContribution{worker, raw, held, credit, load, ScoreWithTierWeightedOverlap(credit, load), p.tierEnabled, "fak_native", "Qwen3.8"}
+}
+
+func mixedTierChainFromHeld(held []TierHeldOverlap) []BlockTiers {
+	var chain []BlockTiers
+	for _, h := range held {
+		for i := 0; i < h.Blocks; i++ {
+			chain = append(chain, BlockTiers{h.Tier})
+		}
+	}
+	return chain
 }
 
 // Index exposes the underlying residency index so callers can attach emitters (Ingest

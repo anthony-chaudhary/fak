@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/agent"
+	"github.com/anthony-chaudhary/fak/pkg/stepspan"
 )
 
 const traceparentHeader = "traceparent"
@@ -77,7 +78,17 @@ func providerSpanContext(ctx context.Context, exporter *otlpExporter) context.Co
 			if callErr != nil && status == 0 {
 				status = 500
 			}
-			exporter.enqueue(otlpSpan{TraceID: child.TraceID, SpanID: child.ParentID, ParentSpanID: parent.ParentID, Name: "provider " + req.Method, Route: "provider", Method: req.Method, Status: status, Start: start, End: time.Now()})
+			var genAI *stepspan.GenAISpan
+			if req.URL != nil && req.URL.Host != "" {
+				st := stepspan.OK
+				if callErr != nil || status >= 400 {
+					st = stepspan.Error
+				}
+				if g, ok := stepspan.GenAI(stepspan.Span{Plane: stepspan.Agent, Kind: stepspan.LLMCall, Status: st}, stepspan.GenAIOptions{ProviderName: req.URL.Host}); ok {
+					genAI = &g
+				}
+			}
+			exporter.enqueue(otlpSpan{TraceID: child.TraceID, SpanID: child.ParentID, ParentSpanID: parent.ParentID, Name: "provider " + req.Method, Route: "provider", Method: req.Method, Status: status, Start: start, End: time.Now(), GenAI: genAI})
 		}
 	})
 }

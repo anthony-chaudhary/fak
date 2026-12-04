@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -221,6 +222,48 @@ func (s *Server) writeServingMetricsWithStats(b *strings.Builder, inf inferenceS
 	writeServingCounterFamily(b, "fak_serving_prefix_cache_hits_total",
 		"Observed prefix-cache hit tokens, not request events. Omitted without a token counter witness.",
 		rows, func(r ServingMetricRow) ServingGauge { return r.PrefixCacheHits })
+	if envEnabled("FAK_GATEWAY_SERVING_QUANTILES") {
+		writeServingTTFTQuantiles(b, rows)
+	}
+}
+
+func servingHistogramQuantile(h ServingHistogram, q float64) (float64, bool) {
+	if len(h.Buckets) == 0 {
+		return 0, false
+	}
+	buckets := make([]HistogramBucket, 0, len(h.Buckets))
+	for _, b := range h.Buckets {
+		bound := math.Inf(1)
+		if b.LE != "+Inf" && b.LE != "+inf" {
+			v, err := strconv.ParseFloat(b.LE, 64)
+			if err != nil {
+				continue
+			}
+			bound = v
+		}
+		buckets = append(buckets, HistogramBucket{Bound: bound, Count: b.Value})
+	}
+	return HistQuantile(buckets, q)
+}
+
+func writeServingTTFTQuantiles(b *strings.Builder, rows []ServingMetricRow) {
+	var emitted bool
+	for _, row := range rows {
+		for _, spec := range []struct {
+			label string
+			q     float64
+		}{{"0.5", 0.5}, {"0.99", 0.99}} {
+			v, ok := servingHistogramQuantile(row.TTFT, spec.q)
+			if !ok {
+				continue
+			}
+			if !emitted {
+				writeHelpType(b, "fak_serving_time_to_first_token_quantile_seconds", "Estimated TTFT quantiles from normalized serving histograms.", "gauge")
+				emitted = true
+			}
+			fmt.Fprintf(b, "fak_serving_time_to_first_token_quantile_seconds{%s,quantile=\"%s\"} %s\n", servingLabels(row.Labels), spec.label, promFloat(v))
+		}
+	}
 }
 
 func (s *Server) nativeServingMetricRow(inf inferenceSnapshot, kvStats agent.KVMemoryStats, kvOK bool) (ServingMetricRow, bool) {
@@ -504,6 +547,7 @@ type ServingScrapeEmitter struct {
 	mu              sync.Mutex
 	rows            []ServingMetricRow
 	previousSuccess map[string]servingScrapeSuccess
+	resolved        map[string]ServerMetricResolution
 }
 
 var defaultServingMetricsHTTPClient = &http.Client{Timeout: 10 * time.Second}
@@ -520,6 +564,17 @@ func (e *ServingScrapeEmitter) Scrape(ctx context.Context, endpoint string) erro
 }
 
 func (e *ServingScrapeEmitter) ScrapeWithClient(ctx context.Context, client *http.Client, endpoint string) error {
+	resolved, _, err := DiscoverMetricsEndpoint([]DiscoveryRung{
+		{Name: "explicit", Find: func() (string, bool) { return endpoint, endpoint != "" }},
+		{Name: "env", Find: func() (string, bool) {
+			v := strings.TrimSpace(os.Getenv("FAK_GATEWAY_METRICS_ENDPOINT"))
+			return v, v != ""
+		}},
+	})
+	if err != nil {
+		return err
+	}
+	endpoint = resolved
 	if client == nil {
 		client = defaultServingMetricsHTTPClient
 	}
@@ -552,12 +607,18 @@ func (e *ServingScrapeEmitter) IngestPrometheusAt(text string, at time.Time) err
 	}
 	rows := map[string]*ServingMetricRow{}
 	counters := map[string]*servingScrapeCounters{}
+	scraped := map[string]ServerMetricSample{}
 	sc := bufio.NewScanner(strings.NewReader(text))
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for sc.Scan() {
 		sample, ok := parsePromSample(sc.Text())
 		if !ok {
 			continue
+		}
+		if strings.HasSuffix(sample.name, "_total") {
+			scraped[strings.TrimSuffix(sample.name, "_total")] = ServerMetricSample{Kind: ServerMetricCounter, Value: sample.value}
+		} else {
+			scraped[sample.name] = ServerMetricSample{Kind: ServerMetricGauge, Value: sample.value}
 		}
 		labels := servingLabelsForPromSample(e.labels, sample.labels)
 		key := servingLabelKey(labels)
@@ -591,8 +652,11 @@ func (e *ServingScrapeEmitter) IngestPrometheusAt(text string, at time.Time) err
 		}
 	}
 
+	resolved := ResolveServerMetrics(scraped)
+
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.resolved = resolved
 	if e.previousSuccess == nil {
 		e.previousSuccess = map[string]servingScrapeSuccess{}
 	}
@@ -622,6 +686,19 @@ func (e *ServingScrapeEmitter) SnapshotServingMetrics() []ServingMetricRow {
 		}
 	}
 	return rows
+}
+
+func (e *ServingScrapeEmitter) ResolvedMetrics() map[string]ServerMetricResolution {
+	if e == nil {
+		return nil
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := make(map[string]ServerMetricResolution, len(e.resolved))
+	for k, v := range e.resolved {
+		out[k] = v
+	}
+	return out
 }
 
 // NativeServingMetricsEmitter is the native step-loop seam for the same schema.

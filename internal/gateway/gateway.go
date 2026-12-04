@@ -284,7 +284,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	var admissionCtl *AdmissionController
 	if cfg.InKernelModel != nil && cfg.Tokenizer != nil && len(proxyURLs) == 0 {
-		admissionCtl = NewAdmissionController(DefaultAdmissionPolicy())
+		admissionCtl = NewAdmissionController(admissionPolicyFromEnv(DefaultAdmissionPolicy()))
 	}
 
 	var nativeCodeCatalog []agent.ToolDef
@@ -470,6 +470,22 @@ func New(cfg Config) (*Server, error) {
 	if router := replicaDispatchOf(s.planner); router != nil {
 		s.fleetRouter = router
 		s.SetFleetMembership(router.FleetMembership())
+		if envEnabled("FAK_GATEWAY_STICKY_PREFIX_ROUTE") {
+			n := len(router.Replicas())
+			if n < 1 {
+				n = 1
+			}
+			s.UseFleetPickPolicy(context.Background(), NewFleetCachePickPolicy(NewSlackTolerantFleetCacheRouter(n, 64, 1.5)))
+		}
+	}
+	if envEnabled("FAK_GATEWAY_CHANNEL_SPLIT") {
+		s.channelSplit = NewChannelSplit(64, 64)
+	}
+	if envEnabled("FAK_GATEWAY_PAIR_ROUTER") {
+		s.pairRouter = newGatewayPairRouter(s.fleetRouter)
+	}
+	if envEnabled("FAK_GATEWAY_TENSORFOLD_SCORER") {
+		armChoiceScorer(s.planner != nil)
 	}
 
 	// #4003: seed the model-routing hot-reload seam behind POST /v1/fak/route/reload.
@@ -722,6 +738,27 @@ func ablateUncachedTrimBytes(configured int) int {
 		return DefaultElideResultBytes
 	}
 	return configured
+}
+
+func admissionPolicyFromEnv(p AdmissionPolicy) AdmissionPolicy {
+	if envEnabled("FAK_GATEWAY_PREFILL_BUDGET") && p.PrefillTokenBudget <= 0 {
+		if p.TokenBudget > 0 {
+			p.PrefillTokenBudget = p.TokenBudget / 2
+		} else {
+			p.PrefillTokenBudget = 4096
+		}
+	}
+	return p
+}
+
+func newGatewayPairRouter(fleet *ReplicaDispatch) *PairRouter {
+	pr := NewPairRouter()
+	if fleet != nil {
+		for _, r := range fleet.Replicas() {
+			pr.Register(PairDevice{ID: r.Name, Healthy: true})
+		}
+	}
+	return pr
 }
 
 func envEnabled(name string) bool {

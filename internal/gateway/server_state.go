@@ -1181,7 +1181,9 @@ type Server struct {
 	// and runFleetHealthLoop promotes it after the first probe. nil for a non-fleet
 	// deployment (lone upstream, in-kernel model, or mock). Immutable after New, so it
 	// needs no lock of its own.
-	fleetRouter *ReplicaDispatch
+	fleetRouter  *ReplicaDispatch
+	pairRouter   *PairRouter
+	channelSplit *ChannelSplit
 
 	// admissionCtl is the optional native-serving ADMISSION / PRIORITY / FAIRNESS gate
 	// (#35, admission.go) — the policy layer above modelengine.NativeScheduler's

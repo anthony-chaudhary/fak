@@ -103,6 +103,7 @@ type otlpExporter struct {
 	endpoint                                    string
 	client                                      *http.Client
 	queue                                       chan otlpSpan
+	backlog                                     *BacklogSender[otlpSpan]
 	done                                        chan struct{}
 	closeOnce                                   sync.Once
 	closedMu                                    sync.RWMutex
@@ -136,6 +137,9 @@ func newOTLPExporter(endpoint string, capacity int, timeout time.Duration) (*otl
 	policy.LocalOnly = false
 	policy.Telemetry.Enabled = true
 	e := &otlpExporter{privacy: policy, endpoint: u.String(), client: &http.Client{Timeout: timeout}, queue: make(chan otlpSpan, capacity), done: make(chan struct{})}
+	if envEnabled("FAK_GATEWAY_OTLP_BACKLOG") {
+		e.backlog = NewBacklogSender(e.queue)
+	}
 	go e.run()
 	return e, nil
 }
@@ -155,6 +159,11 @@ func (e *otlpExporter) enqueue(span otlpSpan) {
 		atomic.AddUint64(&e.denied, 1)
 		return
 	}
+	if e.backlog != nil {
+		e.backlog.Send(span)
+		atomic.AddUint64(&e.accepted, 1)
+		return
+	}
 	select {
 	case e.queue <- span:
 		atomic.AddUint64(&e.accepted, 1)
@@ -165,6 +174,9 @@ func (e *otlpExporter) enqueue(span otlpSpan) {
 func (e *otlpExporter) run() {
 	defer close(e.done)
 	for span := range e.queue {
+		if e.backlog != nil {
+			e.backlog.Drain()
+		}
 		if err := e.export(span); err != nil {
 			atomic.AddUint64(&e.failed, 1)
 		} else {
@@ -221,6 +233,9 @@ func (e *otlpExporter) close(ctx context.Context) error {
 	e.closeOnce.Do(func() {
 		e.closedMu.Lock()
 		e.closed = true
+		if e.backlog != nil {
+			e.backlog.Drain()
+		}
 		close(e.queue)
 		e.closedMu.Unlock()
 	})
