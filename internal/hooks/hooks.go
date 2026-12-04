@@ -172,6 +172,8 @@ func PreCommitGates() []Gate {
 		// directory (Go package) — cheap enough to run every commit, and the most actionable clone to
 		// flag ("call the sibling helper"). Cross-package clones stay the whole-tree scorecard's job.
 		// Set FLEET_DUP_GUARD=block to hard-enforce it, ALLOW_DUP=1 to skip it once. It runs LAST.
+		{Name: "BLOAT_PREVENT", ModeEnv: "FLEET_BLOAT_PREVENT_GUARD", DefaultMode: "warn", EscapeEnv: "ALLOW_BLOAT_PREVENT", Check: CheckBloatPrevent},
+		{Name: "ORPHAN_BIRTH", ModeEnv: "FLEET_ORPHAN_BIRTH_GUARD", DefaultMode: "warn", EscapeEnv: "ALLOW_ORPHAN_BIRTH", Check: CheckOrphanBirth},
 		{Name: "DUPLICATION", ModeEnv: "FLEET_DUP_GUARD", DefaultMode: "warn", EscapeEnv: "ALLOW_DUP", Check: gateDuplication},
 	})
 }
