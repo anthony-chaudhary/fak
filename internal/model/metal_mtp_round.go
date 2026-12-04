@@ -327,6 +327,16 @@ func (c *MetalMTPCoordinator) stepRoundImpl(ctx context.Context, committed []int
 		targetArgmax[i+1] = argmaxF32(r)
 	}
 
+	forceGreedy := os.Getenv("FAK_MODEL_NGRAM_FORCE_GREEDY") == "1"
+	ngramAccepted := AdaptiveNgramVerifyAccepted(forceGreedy, drafts, targetArgmax, targetArgmax)
+	if c.replayRing != nil {
+		replayKey := fmt.Sprintf("%v|%v", drafts, targetArgmax[:len(drafts)])
+		ngramAccepted, _ = c.replayRing.Verify(replayKey, func() int {
+			return ngramAccepted
+		})
+	}
+	_ = ngramAccepted
+
 	// 7. Verify acceptance against target argmax
 	accTokens, bonusTok, tripErr := TripwireVerify(drafts, targetArgmax, boundaryLogits, rows)
 	if tripErr != nil {

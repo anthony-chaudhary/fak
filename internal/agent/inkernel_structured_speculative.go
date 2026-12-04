@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/anthony-chaudhary/fak/internal/grammar"
 	"github.com/anthony-chaudhary/fak/internal/model"
 )
 
@@ -94,12 +95,23 @@ func verifyStructuredSpeculativeRound(ctx context.Context, target *model.Session
 		return result, nil
 	}
 	base := target.Cache.Len()
+	var fsmCP grammar.RowCheckpoint
+	var hasFSMCP bool
+	if parent.batchFSM != nil {
+		if cp, cpErr := parent.batchFSM.CheckpointRow(0); cpErr == nil {
+			fsmCP = cp
+			hasFSMCP = true
+		}
+	}
 	complete := false
 	defer func() {
 		if !complete {
 			primary := recover()
 			if primary != nil {
 				defer func() { _ = recover(); panic(primary) }()
+			}
+			if hasFSMCP {
+				_ = parent.batchFSM.RollbackRow(0, fsmCP)
 			}
 			target.RollbackResidentSuffix(target.Cache.Len() - base)
 		}
@@ -118,6 +130,9 @@ func verifyStructuredSpeculativeRound(ctx context.Context, target *model.Session
 		if err = fork.accept(token, choice); err != nil {
 			return result, err
 		}
+		if hasFSMCP {
+			_ = parent.batchFSM.StepRow(0, token)
+		}
 		result.AcceptedTokens = append(result.AcceptedTokens, token)
 		choice, err = fork.maskLogits(rows[i], stops)
 		if err != nil {
@@ -129,6 +144,9 @@ func verifyStructuredSpeculativeRound(ctx context.Context, target *model.Session
 	result.RollbackKVCount = len(draft) - result.NumAccepted
 	result.TargetLogits = rows
 	target.RollbackResidentSuffix(result.RollbackKVCount)
+	if hasFSMCP {
+		_ = parent.batchFSM.RollbackRow(0, fsmCP)
+	}
 	complete = true
 	return result, nil
 }

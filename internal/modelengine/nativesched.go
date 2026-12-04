@@ -1558,6 +1558,30 @@ func (s *NativeScheduler) canMaterializeLaneLocked(candidate *schedLane) nativeA
 			reserve(ln)
 		}
 	}
+	if nativeEnvBool("FAK_MODELENGINE_ATOMIC_KV_ADMISSION", true) {
+		maxBlocks := max(need, reservedBlocks+need)
+		freeBlocks := need
+		if s.preemption.Mode == NativePreemptRecompute {
+			maxBlocks = s.preemption.MaxBlocks
+			freeBlocks = s.preemption.MaxBlocks - reservedBlocks
+		}
+		dec, err := PlanCoherentPromptAdmission(DPAdmissionRequest{
+			PromptTokens:     len(candidate.prompt),
+			NeededBlocks:     need,
+			FreeBlocks:       freeBlocks,
+			MaxBlocks:        maxBlocks,
+			NeededStateSlots: 1,
+			FreeStateSlots:   maxRun - stateReservations,
+			MaxStateSlots:    maxRun,
+		})
+		if err != nil {
+			return nativeAllocationNever
+		}
+		if dec.Defer {
+			return nativeAllocationLater
+		}
+		return nativeAllocationOK
+	}
 	if maxRun > 0 && stateReservations >= maxRun {
 		return nativeAllocationLater
 	}

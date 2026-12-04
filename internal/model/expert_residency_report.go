@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"os"
 	"sort"
 )
 
@@ -294,6 +295,9 @@ func (r *pagedRing) placementReport(numExperts int) ExpertPlacementReport {
 	// k is the PLAN's own width: drift asks "of the k hottest units, how many did the plan keep?",
 	// and scoring a k-sized plan against a different k would report drift the plan could not avoid.
 	score := ScoreExpertPlacement(hist, mask, basisWidth)
+	if os.Getenv("FAK_MODEL_EPLB_REPLICA_SHUFFLE") == "1" && numExperts > 0 && len(hist) >= numExperts {
+		_, _ = NewV4ExpertReplicaPlacement([][]int64{hist[:numExperts]}, numExperts, numExperts)
+	}
 	return ExpertPlacementReport{
 		Basis:           basis,
 		Coverage:        score.Coverage,

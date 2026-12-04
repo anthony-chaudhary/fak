@@ -186,6 +186,11 @@ func newProxyPlanner(cfg Config, model string, baseURLs []string) (agent.Planner
 	if envEnabled("FAK_GATEWAY_CACHE_AWARE_ROUTING") {
 		router.WithCacheAwareRouting(SkewThreshold{})
 	}
+	if envEnabled("FAK_GATEWAY_POWER_OF_K_ROUTING") {
+		if _, err := router.WithPowerOfKPolicy(DefaultPowerOfKConfig()); err != nil {
+			return nil, err
+		}
+	}
 	// Build the live health/drain registry over exactly these replicas and stash it
 	// UNARMED (issue fak-private#2417): the router keeps its blind round-robin until
 	// the Serve-run fleet-health loop probes once and arms it (runFleetHealthLoop), so

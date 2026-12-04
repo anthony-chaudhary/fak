@@ -325,7 +325,25 @@ func LoadSafetensorsDir(dir string, cfg Config) (*Model, error) {
 	if err := refuseDeepSeekV41Native(cfg); err != nil {
 		return nil, err
 	}
+	if raw := strings.TrimSpace(os.Getenv("FAK_MODEL_DRAFT_SHARD_FILTER")); raw != "" {
+		var wanted []string
+		for _, part := range strings.Split(raw, ",") {
+			if p := strings.TrimSpace(part); p != "" {
+				wanted = append(wanted, p)
+			}
+		}
+		if len(wanted) > 0 {
+			return loadSafetensorsDirFiltered(dir, cfg, openSafetensorsFile, wanted)
+		}
+	}
 	return loadSafetensorsDir(dir, cfg, openSafetensorsFile)
+}
+
+func LoadSafetensorsDirFiltered(dir string, cfg Config, wanted []string) (*Model, error) {
+	if err := refuseDeepSeekV41Native(cfg); err != nil {
+		return nil, err
+	}
+	return loadSafetensorsDirFiltered(dir, cfg, openSafetensorsFile, wanted)
 }
 
 // safetensorsIndexShards reads a model.safetensors.index.json at idxPath and returns the

@@ -34,6 +34,8 @@ const (
 	// cap on a long prefill while other requests compete for the step.
 	envNativeLongPrefillTokenThreshold = "FAK_NATIVE_LONG_PREFILL_TOKEN_THRESHOLD"
 	envNativeOverlapScheduling         = "FAK_NATIVE_OVERLAP_SCHEDULING"
+	envNativeAsyncScheduling           = "FAK_NATIVE_ASYNC_SCHEDULING"
+	envNativeDeferredBlockFrees        = "FAK_NATIVE_DEFERRED_BLOCK_FREES"
 
 	envModelengineKVLoadBookkeeping     = "FAK_MODELENGINE_KV_LOAD_BOOKKEEPING"
 	envModelengineTransferAdmission     = "FAK_MODELENGINE_TRANSFER_ADMISSION"
@@ -164,6 +166,12 @@ func applyNativeServeKnobs(sched *NativeScheduler, blockTokens int) {
 		sched.SetSpecAdmissionPad(n)
 	}
 	sched.SetOverlapScheduling(nativeEnvBool(envNativeOverlapScheduling, true))
+	if nativeEnvOn(envNativeDeferredBlockFrees) {
+		sched.SetDeferredBlockFrees(true)
+	}
+	if nativeEnvOn(envNativeAsyncScheduling) {
+		sched.SetAsyncScheduling(true)
+	}
 	applyNativeLongPrefillTokenThreshold(sched)
 	if nativeEnvBool(envModelengineKVLoadBookkeeping, true) {
 		poolSize := 4096

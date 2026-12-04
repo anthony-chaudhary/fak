@@ -79,6 +79,7 @@ func providerSpanContext(ctx context.Context, exporter *otlpExporter) context.Co
 				status = 500
 			}
 			var genAI *stepspan.GenAISpan
+			var openInf *OpenInferenceSpan
 			if req.URL != nil && req.URL.Host != "" {
 				st := stepspan.OK
 				if callErr != nil || status >= 400 {
@@ -87,8 +88,9 @@ func providerSpanContext(ctx context.Context, exporter *otlpExporter) context.Co
 				if g, ok := stepspan.GenAI(stepspan.Span{Plane: stepspan.Agent, Kind: stepspan.LLMCall, Status: st}, stepspan.GenAIOptions{ProviderName: req.URL.Host}); ok {
 					genAI = &g
 				}
+				openInf = &OpenInferenceSpan{Kind: OpenInferenceKindLLM}
 			}
-			exporter.enqueue(otlpSpan{TraceID: child.TraceID, SpanID: child.ParentID, ParentSpanID: parent.ParentID, Name: "provider " + req.Method, Route: "provider", Method: req.Method, Status: status, Start: start, End: time.Now(), GenAI: genAI})
+			exporter.enqueue(otlpSpan{TraceID: child.TraceID, SpanID: child.ParentID, ParentSpanID: parent.ParentID, Name: "provider " + req.Method, Route: "provider", Method: req.Method, Status: status, Start: start, End: time.Now(), GenAI: genAI, OpenInference: openInf})
 		}
 	})
 }

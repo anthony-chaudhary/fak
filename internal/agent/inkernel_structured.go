@@ -449,6 +449,7 @@ type nativeStructuredConstraint struct {
 
 	budget         *nativeGrammarBudget
 	budgetSnapshot []float32
+	batchFSM       *grammar.BatchBitmaskFSM
 
 	// forcedTool marks the planner's own mask over a forced tool envelope,
 	// which is lifted into a tool call and falls back rather than refuses.
@@ -571,7 +572,11 @@ func (p *InKernelPlanner) newNativeJSONSchemaConstraint(schema json.RawMessage, 
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrNativeStructuredUnsupported, err)
 	}
-	return &nativeStructuredConstraint{mask: mask, stopID: stopID, openID: -1, closeID: -1}, nil
+	var batchFSM *grammar.BatchBitmaskFSM
+	if os.Getenv("FAK_AGENT_BATCH_FSM_ROLLBACK") != "0" {
+		batchFSM, _ = grammar.NewBatchBitmaskFSM([]*grammar.JSONSchemaMask{mask}, p.tok.Vocab())
+	}
+	return &nativeStructuredConstraint{mask: mask, stopID: stopID, openID: -1, closeID: -1, batchFSM: batchFSM}, nil
 }
 
 // newNativeJSONObjectConstraint enforces OpenAI JSON mode: one JSON object of

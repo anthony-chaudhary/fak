@@ -42,6 +42,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -248,6 +249,18 @@ func runServePDRole(stdout, stderr io.Writer, cfg servePDConfig) int {
 			if place != nil {
 				place(sess) // graded --n-cpu-moe: the plan the load was sized for (ds41 ncpumoe)
 			}
+		}))
+	}
+
+	if raw := strings.TrimSpace(os.Getenv("FAK_PD_COST_ADMISSION_CEILING_MS")); raw != "" {
+		if ms, err := strconv.Atoi(raw); err == nil && ms > 0 {
+			opts = append(opts, modelengine.WithNativePDCostAdmission(time.Duration(ms)*time.Millisecond, func(_ context.Context, promptTokens int, _ string) (modelengine.NativePDCostEstimate, error) {
+				return modelengine.NativePDCostEstimate{Prefill: time.Duration(promptTokens) * time.Microsecond}, nil
+			}))
+		}
+	} else if os.Getenv("FAK_PD_COST_ADMISSION") == "1" {
+		opts = append(opts, modelengine.WithNativePDCostAdmission(5*time.Second, func(_ context.Context, promptTokens int, _ string) (modelengine.NativePDCostEstimate, error) {
+			return modelengine.NativePDCostEstimate{Prefill: time.Duration(promptTokens) * time.Microsecond}, nil
 		}))
 	}
 
