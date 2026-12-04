@@ -46,6 +46,7 @@ var maintainerDevCommands = []string{
 	"agent-queue",
 	"agents",
 	"ailuminate",
+	"internal",
 	// Host-only GGUF-vs-RCO-sidecar tensor audit (#14091): fak's own weight
 	// machinery, not a portable adopter pattern.
 	"allocation-check",
@@ -260,6 +261,7 @@ var maintainerDevCommands = []string{
 	// checks whether the concept-disambiguation scorecard's coverage debt re-opened since the
 	// recorded baseline; fak-maintainer corpus machinery, not a portable adopter pattern.
 	"conceptdrift",
+	"comment-check",
 	"leak-audit",
 	"learning-debt-dispatch",
 	"learning-observation",

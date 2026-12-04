@@ -700,7 +700,7 @@ func BenchmarkValidRun(b *testing.B) {
 }
 
 func TestExcessCommentsDetectedAndPenalized(t *testing.T) {
-	// 1. High comment ratio (> 0.35) on substantive code (> 30 lines) is flagged as excess comments.
+	// 1. High comment ratio (> 0.10) on substantive code (> 30 lines) is flagged as excess comments.
 	evHighRatio := Evidence{
 		HasCode:         true,
 		CodeLines:       100,
