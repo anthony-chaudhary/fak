@@ -53,6 +53,13 @@ func (p *kvPackedRow) len() int {
 	return len(p.codes) / p.width
 }
 
+func (p *kvPackedRow) groupsPerRow() int {
+	if p == nil || p.width <= 0 {
+		return 0
+	}
+	return (p.width + kvQ8_0GroupSize - 1) / kvQ8_0GroupSize
+}
+
 // appendRow encodes one row (width elements) and appends it.
 func (p *kvPackedRow) appendRow(row []float32) {
 	q := QuantizeKVQ8_0(row)
@@ -79,7 +86,7 @@ func (p *kvPackedRow) appendRowsBulk(panel []float32, rows, width int) {
 	if n > len(panel) {
 		return
 	}
-	if width != p.width {
+	if width != p.width || p.width%kvQ8_0GroupSize != 0 {
 		// A caller whose stride disagrees with the packing cannot be bulk-encoded on
 		// this packing's row boundaries without changing the bytes; fall back to the
 		// single-row path so correctness wins over the batched conversion.
@@ -191,9 +198,10 @@ func (p *kvPackedRow) decodeRowInto(dst []float32, r int) {
 	if base < 0 || base+n > len(p.codes) {
 		return
 	}
+	scaleBase := r * p.groupsPerRow()
 	dst = dst[:n]
 	for i := 0; i < n; i++ {
-		dst[i] = float32(p.codes[base+i]) * p.scales[(base+i)/kvQ8_0GroupSize]
+		dst[i] = float32(p.codes[base+i]) * p.scales[scaleBase+i/kvQ8_0GroupSize]
 	}
 }
 
@@ -210,9 +218,10 @@ func (p *kvPackedRow) decodeRangeInto(dst []float32, r, off, n int) {
 	if base < 0 || base+n > len(p.codes) {
 		return
 	}
+	scaleBase := r * p.groupsPerRow()
 	dst = dst[:n]
 	for i := 0; i < n; i++ {
-		dst[i] = float32(p.codes[base+i]) * p.scales[(base+i)/kvQ8_0GroupSize]
+		dst[i] = float32(p.codes[base+i]) * p.scales[scaleBase+(off+i)/kvQ8_0GroupSize]
 	}
 }
 
@@ -231,7 +240,7 @@ func (p *kvPackedRow) encodeRowInto(row []float32, i int) {
 	for j := 0; j < p.width; j++ {
 		p.codes[base+j] = q.Codes[j]
 	}
-	fromGroup := base / kvQ8_0GroupSize
+	fromGroup := i * p.groupsPerRow()
 	for g := 0; g < len(q.Scale); g++ {
 		if fromGroup+g < len(p.scales) {
 			p.scales[fromGroup+g] = q.Scale[g]
@@ -258,7 +267,7 @@ func (p *kvPackedRow) truncate(targetPositions int) {
 		return
 	}
 	p.codes = p.codes[:codes]
-	groups := codes / kvQ8_0GroupSize
+	groups := targetPositions * p.groupsPerRow()
 	if groups > len(p.scales) {
 		groups = len(p.scales)
 	}
@@ -279,8 +288,9 @@ func (p *kvPackedRow) dropSpan(from, end int) {
 		endElem = len(p.codes)
 	}
 	p.codes = append(p.codes[:fromElem], p.codes[endElem:]...)
-	fromGroup := fromElem / kvQ8_0GroupSize
-	endGroup := endElem / kvQ8_0GroupSize
+	gpr := p.groupsPerRow()
+	fromGroup := from * gpr
+	endGroup := end * gpr
 	if endGroup > len(p.scales) {
 		endGroup = len(p.scales)
 	}
@@ -299,7 +309,7 @@ func (p *kvPackedRow) reserve(extraPositions int) {
 		copy(codes, p.codes)
 		p.codes = codes
 	}
-	extraGroups := (extraCodes + kvQ8_0GroupSize - 1) / kvQ8_0GroupSize
+	extraGroups := extraPositions * p.groupsPerRow()
 	if cap(p.scales) < len(p.scales)+extraGroups {
 		scales := make([]float32, len(p.scales), len(p.scales)+extraGroups)
 		copy(scales, p.scales)
@@ -314,8 +324,8 @@ func clonePacked(src *kvPackedRow, extraPositions int) *kvPackedRow {
 	}
 	extraCodes := extraPositions * src.width
 	extraGroups := 0
-	if extraCodes > 0 {
-		extraGroups = (extraCodes + kvQ8_0GroupSize - 1) / kvQ8_0GroupSize
+	if extraPositions > 0 {
+		extraGroups = extraPositions * src.groupsPerRow()
 	}
 	dst := &kvPackedRow{width: src.width}
 	dst.codes = make([]int8, len(src.codes), len(src.codes)+extraCodes)

@@ -221,6 +221,31 @@ func (c *msa2KVCache) reserve(cfg Config, extraPositions int) {
 	}
 }
 
+func (c *msa2KVCache) truncate(cfg Config, targetLen int) {
+	if c == nil || targetLen < 0 {
+		return
+	}
+	hd := cfg.HeadDim
+	idxStride := cfg.IndexHeadDim
+	for l := range c.C {
+		if l < len(c.C) && len(c.C[l]) >= targetLen*hd {
+			c.C[l] = c.C[l][:targetLen*hd]
+		}
+		if l < len(c.Craw) && len(c.Craw[l]) >= targetLen*hd {
+			c.Craw[l] = c.Craw[l][:targetLen*hd]
+		}
+		if l < len(c.IndexK) && len(c.IndexK[l]) >= targetLen*idxStride {
+			c.IndexK[l] = c.IndexK[l][:targetLen*idxStride]
+		}
+		if l < len(c.IndexKraw) && len(c.IndexKraw[l]) >= targetLen*idxStride {
+			c.IndexKraw[l] = c.IndexKraw[l][:targetLen*idxStride]
+		}
+		if l < len(c.IndexKComp) {
+			c.IndexKComp[l] = nil
+		}
+	}
+}
+
 func (c *msa2KVCache) evict(cfg Config, from, end int) {
 	if c == nil {
 		return

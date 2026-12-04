@@ -72,6 +72,32 @@ func (c *glmDsaKVCache) reserve(cfg Config, extraPositions int) {
 	}
 }
 
+func (c *glmDsaKVCache) truncate(cfg Config, targetLen int) {
+	if c == nil || targetLen < 0 {
+		return
+	}
+	kStride := glmDsaAttentionKStride(cfg)
+	vStride := glmDsaAttentionVStride(cfg)
+	idxStride := cfg.IndexHeadDim
+	for l := range c.K {
+		if l < len(c.K) && len(c.K[l]) >= targetLen*kStride {
+			c.K[l] = c.K[l][:targetLen*kStride]
+		}
+		if l < len(c.Kraw) && len(c.Kraw[l]) >= targetLen*kStride {
+			c.Kraw[l] = c.Kraw[l][:targetLen*kStride]
+		}
+		if l < len(c.V) && len(c.V[l]) >= targetLen*vStride {
+			c.V[l] = c.V[l][:targetLen*vStride]
+		}
+		if l < len(c.IndexK) && len(c.IndexK[l]) >= targetLen*idxStride {
+			c.IndexK[l] = c.IndexK[l][:targetLen*idxStride]
+		}
+		if l < len(c.IndexKraw) && len(c.IndexKraw[l]) >= targetLen*idxStride {
+			c.IndexKraw[l] = c.IndexKraw[l][:targetLen*idxStride]
+		}
+	}
+}
+
 func (c *glmDsaKVCache) evict(cfg Config, from, end int) {
 	if c == nil {
 		return

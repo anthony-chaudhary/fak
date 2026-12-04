@@ -1194,14 +1194,16 @@ func glm5ClampedSwiglu(x, gateW, upW, downW []float32, inter, hidden int, limit 
 	gate := glm5MatVec(gateW, x, inter, hidden)
 	up := glm5MatVec(upW, x, inter, hidden)
 	for i := range gate {
-		if float64(gate[i]) > limit {
-			gate[i] = float32(limit)
-		}
-		if float64(up[i]) > limit {
-			up[i] = float32(limit)
-		}
-		if float64(up[i]) < -limit {
-			up[i] = float32(-limit)
+		if limit > 0 {
+			if float64(gate[i]) > limit {
+				gate[i] = float32(limit)
+			}
+			if float64(up[i]) > limit {
+				up[i] = float32(limit)
+			}
+			if float64(up[i]) < -limit {
+				up[i] = float32(-limit)
+			}
 		}
 		gate[i] = silu(gate[i]) * up[i]
 	}

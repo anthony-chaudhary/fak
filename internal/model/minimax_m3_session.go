@@ -68,6 +68,21 @@ func (c *minimaxKVCache) reserve(cfg Config, extraPositions int) {
 	}
 }
 
+func (c *minimaxKVCache) truncate(cfg Config, targetLen int) {
+	if c == nil || targetLen < 0 {
+		return
+	}
+	idxStride := cfg.IndexHeadDim
+	for l := range c.IndexK {
+		if l < len(c.IndexK) && len(c.IndexK[l]) >= targetLen*idxStride {
+			c.IndexK[l] = c.IndexK[l][:targetLen*idxStride]
+		}
+		if l < len(c.IndexKraw) && len(c.IndexKraw[l]) >= targetLen*idxStride {
+			c.IndexKraw[l] = c.IndexKraw[l][:targetLen*idxStride]
+		}
+	}
+}
+
 func (c *minimaxKVCache) evict(cfg Config, from, end int) {
 	if c == nil {
 		return
