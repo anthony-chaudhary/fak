@@ -55,14 +55,14 @@ func TestBPESpansReachEncodeConsumers(t *testing.T) {
 			}
 		})
 	}
-	gemma, err := FromGGML([]string{"a", "b", "▁", "�", "ab", "�a"}, []string{"� a", "a b"}, nil, "gemma4")
+	gemma, err := FromGGML([]string{"a", "b", "▁", "ab", "<0xFF>", "<0xFE>"}, []string{"a b"}, nil, "gemma4")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Run("metaspace_invalid_utf8", func(t *testing.T) {
 		got, err := gemma.Encode("\xff\xfeab")
-		if err != nil || !reflect.DeepEqual(got, []int{3, 5, 1}) {
-			t.Fatalf("invalid-byte ids=%v err=%v; want [3 5 1]", got, err)
+		if err != nil || !reflect.DeepEqual(got, []int{4, 5, 3}) {
+			t.Fatalf("invalid-byte ids=%v err=%v; want [4 5 3]", got, err)
 		}
 	})
 }

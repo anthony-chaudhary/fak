@@ -39,6 +39,7 @@ type Tokenizer struct {
 	idToToken        []string
 	tokenToID        map[string]int
 	special          map[int]string
+	addedLiteral     map[int]string
 	addedByContent   []specialToken
 	specialByContent []specialToken
 	mergeRank        map[tokenPair]int
@@ -281,6 +282,7 @@ func ParseJSON(b []byte) (*Tokenizer, error) {
 		tokenToID[tok] = id
 	}
 	special := make(map[int]string)
+	addedLiteral := make(map[int]string)
 	addedByContent := make([]specialToken, 0, len(doc.AddedTokens))
 	specialByContent := make([]specialToken, 0, len(doc.AddedTokens))
 	for _, tok := range doc.AddedTokens {
@@ -297,6 +299,8 @@ func ParseJSON(b []byte) (*Tokenizer, error) {
 		if tok.Special {
 			special[tok.ID] = tok.Content
 			specialByContent = append(specialByContent, specialToken{content: tok.Content, id: tok.ID})
+		} else {
+			addedLiteral[tok.ID] = tok.Content
 		}
 	}
 	sort.Slice(addedByContent, func(i, j int) bool {
@@ -327,6 +331,7 @@ func ParseJSON(b []byte) (*Tokenizer, error) {
 		idToToken:        idToToken,
 		tokenToID:        tokenToID,
 		special:          special,
+		addedLiteral:     addedLiteral,
 		addedByContent:   addedByContent,
 		specialByContent: specialByContent,
 		mergeRank:        mergeRank,

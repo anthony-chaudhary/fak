@@ -25,7 +25,7 @@ func (t *Tokenizer) bpe(encoded string) ([]string, error) {
 	}
 	// The old rune-to-string nodes replaced each invalid UTF-8 byte with RuneError.
 	// Normalize only that uncommon input so span boundaries preserve those symbols.
-	if !utf8.ValidString(encoded) {
+	if !t.metaspace && !utf8.ValidString(encoded) {
 		encoded = string([]rune(encoded))
 	}
 	// A single normalized symbol has no adjacent pairs, so skip node/heap allocation.
@@ -38,8 +38,10 @@ func (t *Tokenizer) bpe(encoded string) ([]string, error) {
 	// span instead of allocating a new concatenated string. Node storage is unchanged.
 	// One node per rune, linked in order; cap by byte length (>= rune count).
 	nodes := make([]bpeNode, 0, nodeCapacity)
-	for start, r := range encoded {
-		nodes = append(nodes, bpeNode{start: start, end: start + utf8.RuneLen(r)})
+	for start := 0; start < len(encoded); {
+		_, width := utf8.DecodeRuneInString(encoded[start:])
+		nodes = append(nodes, bpeNode{start: start, end: start + width})
+		start += width
 	}
 	n := len(nodes)
 	for i := range nodes {

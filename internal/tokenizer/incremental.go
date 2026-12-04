@@ -115,6 +115,9 @@ func (t *Tokenizer) decodeTokenInto(dst []byte, id int) (decodedToken, error) {
 	if special, ok := t.special[id]; ok {
 		return decodedToken{special: special, isSpecial: true}, nil
 	}
+	if lit, ok := t.addedLiteral[id]; ok {
+		return decodedToken{bytes: append(dst, lit...)}, nil
+	}
 	if t.metaspace {
 		if b, ok := byteFallback(piece); ok {
 			return decodedToken{bytes: append(dst, b)}, nil
