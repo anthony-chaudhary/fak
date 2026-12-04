@@ -174,8 +174,12 @@ func applyRequestObservation(o *requestObservation, rec *perfledger.Record) {
 			idle, idleOK := totals.GPUIdleMSPerToken()
 			syncs, syncsOK := totals.SyncsPerToken()
 			rec.NativeTiming = rec.NativeTiming.WithDeviceSync(idle, idleOK, syncs, syncsOK, nativeSyncSites(totals))
-			if rec.NativeTiming != nil && totals.Steps > 0 && (totals.Kernel != nil || totals.DeviceIdle != nil) {
-				window := &perfledger.DecodeCounterWindow{Backend: totals.Backend, DecodeSteps: totals.Steps, DecodeWallMS: float64(totals.Wall) / float64(time.Millisecond)}
+			if rec.NativeTiming != nil {
+				rec.NativeTiming.WasteRemovalSources = totals.RemovalSources
+			}
+			if rec.NativeTiming != nil && totals.Steps > 0 && (totals.Kernel != nil || totals.DeviceIdle != nil || totals.Submits != nil) {
+				window := &perfledger.DecodeCounterWindow{Backend: totals.Backend, DecodeSteps: totals.Steps,
+					DecodeWallMS: float64(totals.Wall) / float64(time.Millisecond), Submits: totals.Submits}
 				if totals.Kernel != nil {
 					ms := float64(*totals.Kernel) / float64(time.Millisecond)
 					window.SubmitWaitMS = &ms

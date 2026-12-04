@@ -11,10 +11,12 @@ import (
 // SubmitWaitNS is host wall from queue submit to fence signal: the time the host
 // observed the device busy with submitted work, not a device-clock reading.
 type DeviceWork struct {
-	Backend       string
-	Dispatches    uint64
-	ReadbackBytes uint64
-	SubmitWaitNS  uint64
+	Backend         string
+	Dispatches      uint64
+	ReadbackBytes   uint64
+	SubmitWaitNS    uint64
+	Submits         uint64
+	SubmitsObserved bool
 	// SubmitWaitObserved is true only when this reader accounts for every
 	// relevant submission path throughout the counter lifetime. False means
 	// unavailable, even when SubmitWaitNS is nonzero. The current Vulkan reader

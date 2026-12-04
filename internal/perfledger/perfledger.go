@@ -247,13 +247,14 @@ type PrefillRoute struct {
 // independent of client TTFT and request wall time, which can include agent-loop
 // tool turns. A zero phase is unknown and omitted.
 type NativeTiming struct {
-	CounterWindow *DecodeCounterWindow `json:"decode_counter_window,omitempty"`
-	PrefillMS     float64              `json:"prefill_ms,omitempty"`
-	DecodeMS      float64              `json:"decode_ms,omitempty"`
-	PrefillTokens int                  `json:"prefill_tokens,omitempty"`
-	DecodeTokens  int                  `json:"decode_tokens,omitempty"`
-	PrefillTPS    float64              `json:"prefill_tps,omitempty"`
-	DecodeTPS     float64              `json:"decode_tps,omitempty"`
+	WasteRemovalSources []WasteRemovalSource `json:"waste_removal_sources,omitempty"`
+	CounterWindow       *DecodeCounterWindow `json:"decode_counter_window,omitempty"`
+	PrefillMS           float64              `json:"prefill_ms,omitempty"`
+	DecodeMS            float64              `json:"decode_ms,omitempty"`
+	PrefillTokens       int                  `json:"prefill_tokens,omitempty"`
+	DecodeTokens        int                  `json:"decode_tokens,omitempty"`
+	PrefillTPS          float64              `json:"prefill_tps,omitempty"`
+	DecodeTPS           float64              `json:"decode_tps,omitempty"`
 	// CPUMSPerToken is process CPU milliseconds per decode step and HostShare is
 	// process CPU over decode wall in cores (can exceed 1), both sampled around
 	// the decode loop. Nil is unmeasured; a nonnil zero is a measured zero.
@@ -274,12 +275,26 @@ type NativeTiming struct {
 	SyncSites         []NativeSyncSite `json:"sync_sites,omitempty"`
 }
 
+type WasteRemovalSource struct {
+	Class             string  `json:"class"`
+	Condition         string  `json:"condition"`
+	MeasurementSource string  `json:"measurement_source"`
+	ComputeSHA256     string  `json:"compute_sha256"`
+	ControlSHA256     string  `json:"control_sha256,omitempty"`
+	ExclusiveNS       *int64  `json:"exclusive_ns"`
+	Units             *uint64 `json:"observed_units,omitempty"`
+	Submits           *uint64 `json:"submits,omitempty"`
+	StartNS           *int64  `json:"start_ns,omitempty"`
+	EndNS             *int64  `json:"end_ns,omitempty"`
+}
+
 type DecodeCounterWindow struct {
 	DecodeWallMS           float64  `json:"decode_wall_ms"`
 	Backend                string   `json:"backend"`
 	DecodeSteps            int      `json:"decode_steps"`
 	SubmitWaitMS           *float64 `json:"submit_wait_ms,omitempty"`
 	DeviceIdleLowerBoundMS *float64 `json:"device_idle_lower_bound_ms,omitempty"`
+	Submits                *uint64  `json:"submits,omitempty"`
 }
 
 // NativeSyncSite is one host-sync (site, stage) cell per decode step.

@@ -13,9 +13,41 @@ import (
 	"testing"
 	"time"
 
+	"github.com/anthony-chaudhary/fak/internal/compute"
 	"github.com/anthony-chaudhary/fak/internal/enginestep"
+	"github.com/anthony-chaudhary/fak/internal/nativeperf"
 	"github.com/anthony-chaudhary/fak/internal/perfledger"
 )
+
+// fak-test:runtime fast est=10ms lane=default
+func TestRequestObservationProjectsMeasuredWasteSources(t *testing.T) {
+	work := compute.DeviceWork{SubmitsObserved: true, SubmitWaitObserved: true, SyncObserved: true}
+	t.Cleanup(compute.RegisterDeviceWorkReader("fixture-waste", func() compute.DeviceWork { return work }))
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"fixture"}`))
+	o := newRequestObservation(req)
+	ctx, _ := nativeperf.WithDecodeHostWork(req.Context())
+	o.phaseContext = ctx
+	span := nativeperf.StartDecodeSpan()
+	units := uint64(4)
+	source := perfledger.WasteRemovalSource{
+		Class: "W3", Condition: "copy", MeasurementSource: "exclusive-copy-conversion",
+		ComputeSHA256: strings.Repeat("a", 64), ControlSHA256: strings.Repeat("b", 64), Units: &units,
+	}
+	if err := span.MeasureWasteRemoval(source, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	work.Dispatches, work.Submits = 1, 2
+	span.Finish(ctx, 1)
+	row := perfledger.Record{NativeTiming: &perfledger.NativeTiming{}}
+	applyRequestObservation(o, &row)
+	window := row.NativeTiming.CounterWindow
+	got := row.NativeTiming.WasteRemovalSources
+	if window == nil || window.Submits == nil || *window.Submits != 2 || len(got) != 2 ||
+		got[0].Class != "W3" || got[0].ExclusiveNS == nil || got[0].StartNS == nil || got[0].EndNS == nil ||
+		got[1].Class != "W5" || got[1].ExclusiveNS == nil || *got[1].ExclusiveNS != 0 {
+		t.Fatalf("window = %+v, observed sources = %+v", window, got)
+	}
+}
 
 // fak-test:runtime fast est=10ms lane=default
 func TestRequestObservationConsumedBodyAndUniqueIdentity(t *testing.T) {

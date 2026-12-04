@@ -144,6 +144,32 @@ func TestBackendCounterArithmeticCoversEveryField(t *testing.T) {
 }
 
 // fak-test:runtime fast est=10ms lane=default
+func TestSubmitCountDeltaRequiresContinuousObservedCounters(t *testing.T) {
+	a := DeviceWork{Backend: "vulkan", Submits: 42, SubmitsObserved: true}
+	if count, ok := SubmitCountDelta(a, a); !ok || count != 0 {
+		t.Fatalf("observed zero = %d, %v", count, ok)
+	}
+	b := a
+	b.Submits = 48
+	if count, ok := SubmitCountDelta(a, b); !ok || count != 6 {
+		t.Fatalf("submit delta = %d, %v", count, ok)
+	}
+	b.SubmitsObserved = false
+	if _, ok := SubmitCountDelta(a, b); ok {
+		t.Fatal("absent reader became a measurement")
+	}
+	b = a
+	b.Submits--
+	if _, ok := SubmitCountDelta(a, b); ok {
+		t.Fatal("reset became a measurement")
+	}
+	b = a
+	b.Backend = "cuda"
+	if _, ok := SubmitCountDelta(a, b); ok {
+		t.Fatal("different backend became a measurement")
+	}
+}
+
 func TestSubmitWaitDeltaRequiresMatchingObservedBoundedCounters(t *testing.T) {
 	observed := func(name string, ns uint64) DeviceWork {
 		return DeviceWork{Backend: name, SubmitWaitNS: ns, SubmitWaitObserved: true}

@@ -2,6 +2,8 @@ package nativeperf
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"math"
 	"sync"
 	"sync/atomic"
@@ -9,6 +11,7 @@ import (
 
 	"github.com/anthony-chaudhary/fak/internal/compute"
 	"github.com/anthony-chaudhary/fak/internal/model"
+	"github.com/anthony-chaudhary/fak/internal/perfledger"
 )
 
 // processCPUTime is swappable so tests can drive deterministic CPU deltas.
@@ -58,15 +61,16 @@ func (w *NonDecodeWork) End() {
 // DecodeSpan samples process CPU time and device-work counters around one
 // request's decode loop. The zero value is inert.
 type DecodeSpan struct {
-	started   time.Time
-	cpu       time.Duration
-	cpuOK     bool
-	device    []compute.DeviceWork
-	inFlight  int64
-	startSeq  int64
-	finished  bool
-	measuring bool
-	kernels   *compute.KernelProfile
+	removalSources []perfledger.WasteRemovalSource
+	started        time.Time
+	cpu            time.Duration
+	cpuOK          bool
+	device         []compute.DeviceWork
+	inFlight       int64
+	startSeq       int64
+	finished       bool
+	measuring      bool
+	kernels        *compute.KernelProfile
 	// nonDecodeSeq and nonDecodeBusy are read before every opening snapshot,
 	// so work that starts inside a snapshot still drops the window.
 	nonDecodeSeq  int64
@@ -123,10 +127,12 @@ func (s *DecodeSpan) Abandon() {
 // profile was kept, the window had steps, and neither another decode nor
 // non-decode device work (NonDecodeOverlap) ran inside it.
 type DecodeHostWork struct {
+	RemovalSources   []perfledger.WasteRemovalSource
 	Wall             time.Duration
 	Steps            int
 	CPU              *time.Duration
 	Kernel           *time.Duration
+	Submits          *uint64
 	Backend          string
 	Dispatches       uint64
 	Readback         uint64
@@ -171,6 +177,7 @@ func (s *DecodeSpan) Finish(ctx context.Context, steps int) DecodeHostWork {
 	// through every read, and release it even when a snapshot panics.
 	defer decodeSpansInFlight.Add(-1)
 	w := DecodeHostWork{Wall: time.Since(s.started), Steps: max(steps, 0)}
+	w.RemovalSources = append(w.RemovalSources, s.removalSources...)
 	cpu, cpuOK := processCPUTime()
 	w.Overlapped = s.inFlight > 1 || decodeSpanStarts.Load() != s.startSeq
 	// A zero delta is below the clock's resolution (a Windows tick is ~15.6ms),
@@ -183,6 +190,8 @@ func (s *DecodeSpan) Finish(ctx context.Context, steps int) DecodeHostWork {
 	for _, d := range s.device {
 		before[d.Backend] = d
 	}
+	var zeroWait perfledger.WasteRemovalSource
+	var zeroWaitObserved bool
 	for _, after := range compute.DeviceWorkSnapshot() {
 		prev, ok := before[after.Backend]
 		if !ok || after.Dispatches < prev.Dispatches {
@@ -196,6 +205,10 @@ func (s *DecodeSpan) Finish(ctx context.Context, steps int) DecodeHostWork {
 		// Each candidate owns its values. A later backend with unavailable or
 		// reset counters must not inherit the prior backend's measurement.
 		w.Readback, w.Kernel = 0, nil
+		w.Submits = nil
+		if count, ok := compute.SubmitCountDelta(prev, after); ok {
+			w.Submits = &count
+		}
 		w.DeviceIdle, w.SyncSites, w.SyncsObserved = nil, nil, false
 		if !w.Overlapped && prev.SyncObserved && after.SyncObserved {
 			w.DeviceIdle, w.SyncSites, w.SyncsObserved = decodeWindowSyncs(prev, after, w.Wall)
@@ -206,6 +219,10 @@ func (s *DecodeSpan) Finish(ctx context.Context, steps int) DecodeHostWork {
 		if delta, ok := compute.SubmitWaitDelta(prev, after, w.Wall); ok && !w.Overlapped {
 			w.Kernel = &delta
 		}
+		zeroWait, zeroWaitObserved = measuredZeroWaitSource(prev, after, w)
+	}
+	if zeroWaitObserved {
+		w.RemovalSources = append(w.RemovalSources, zeroWait)
 	}
 	if s.kernels != nil {
 		after := compute.KernelProfileSnapshot()
@@ -233,6 +250,8 @@ func (s *DecodeSpan) Finish(ctx context.Context, steps int) DecodeHostWork {
 	w.Overlapped = s.inFlight > 1 || decodeSpanStarts.Load() != s.startSeq
 	w.NonDecodeOverlap = s.nonDecodeBusy || nonDecodeWorkStarts.Load() != s.nonDecodeSeq
 	if w.Overlapped || w.NonDecodeOverlap {
+		w.Submits = nil
+		w.RemovalSources = nil
 		w.CPU, w.Kernel, w.Kernels = nil, nil, nil
 		w.DeviceIdle, w.SyncSites, w.SyncsObserved = nil, nil, false
 		w.Dispatches, w.Readback = 0, 0
@@ -243,6 +262,41 @@ func (s *DecodeSpan) Finish(ctx context.Context, steps int) DecodeHostWork {
 		acc.add(w)
 	}
 	return w
+}
+
+func (s *DecodeSpan) MeasureWasteRemoval(source perfledger.WasteRemovalSource, work func() error) error {
+	if s == nil || !s.measuring || s.finished {
+		return work()
+	}
+	started := time.Now()
+	if err := work(); err != nil {
+		return err
+	}
+	finished := time.Now()
+	startNS, endNS, exclusive := started.Sub(s.started).Nanoseconds(), finished.Sub(s.started).Nanoseconds(),
+		finished.Sub(started).Nanoseconds()
+	source.StartNS, source.EndNS, source.ExclusiveNS = &startNS, &endNS, &exclusive
+	if len(s.removalSources) < 10 {
+		s.removalSources = append(s.removalSources, source)
+	}
+	return nil
+}
+
+func measuredZeroWaitSource(before, after compute.DeviceWork, w DecodeHostWork) (perfledger.WasteRemovalSource, bool) {
+	if !before.SyncObserved || !after.SyncObserved || after.PipelinedSubmits < before.PipelinedSubmits ||
+		w.Steps <= 0 || w.Kernel == nil || *w.Kernel != 0 || w.Submits == nil || *w.Submits == 0 {
+		return perfledger.WasteRemovalSource{}, false
+	}
+	condition := "synchronous"
+	if after.PipelinedSubmits > before.PipelinedSubmits {
+		condition = "async-reordered"
+	}
+	computeIdentity := fmt.Sprintf("%s:%d:%d:%d", w.Backend, w.Steps, w.Dispatches, w.Readback)
+	zero := int64(0)
+	return perfledger.WasteRemovalSource{
+		Class: "W5", Condition: condition, MeasurementSource: "exclusive-device-idle-at-submit-wait",
+		ComputeSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(computeIdentity))), ExclusiveNS: &zero, Submits: w.Submits,
+	}, true
 }
 
 // decodeWindowSyncs is the window's idle and per-site sync delta between two
@@ -267,6 +321,7 @@ type decodeHostWorkKey struct{}
 // DecodeHostWorkAccumulator sums every decode window of one served request
 // (an agent loop may decode several times).
 type DecodeHostWorkAccumulator struct {
+	removalSources      []perfledger.WasteRemovalSource
 	mu                  sync.Mutex
 	windows             int
 	wall                time.Duration
@@ -281,6 +336,8 @@ type DecodeHostWorkAccumulator struct {
 	kernels             *compute.KernelProfile
 	kernelWindows       int
 	kernelGap           bool
+	submits             uint64
+	submitsGap          bool
 	deviceIdle          time.Duration
 	deviceIdleGap       bool
 	syncSites           []compute.DeviceSyncSite
@@ -320,6 +377,11 @@ func (a *DecodeHostWorkAccumulator) add(w DecodeHostWork) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.windows++
+	if a.windows == 1 {
+		a.removalSources = append(a.removalSources, w.RemovalSources...)
+	} else {
+		a.removalSources = nil
+	}
 	a.wall += w.Wall
 	a.steps += w.Steps
 	if w.CPU == nil {
@@ -331,6 +393,11 @@ func (a *DecodeHostWorkAccumulator) add(w DecodeHostWork) {
 		a.submitWaitGap = true
 	} else {
 		a.kernel += *w.Kernel
+	}
+	if w.Submits == nil || *w.Submits > math.MaxUint64-a.submits {
+		a.submitsGap = true
+	} else {
+		a.submits += *w.Submits
 	}
 	if w.Backend != "" {
 		a.backend = w.Backend
@@ -381,13 +448,15 @@ func (a *DecodeHostWorkAccumulator) add(w DecodeHostWork) {
 // DecodeHostWorkTotals is a request's folded decode windows. A field is set
 // only when every window measured it: one gap makes the request total absent.
 type DecodeHostWorkTotals struct {
-	Windows int
-	Wall    time.Duration
-	Steps   int
-	CPU     *time.Duration
-	Kernel  *time.Duration
-	Backend string
-	Kernels *compute.KernelProfile
+	RemovalSources []perfledger.WasteRemovalSource
+	Windows        int
+	Wall           time.Duration
+	Steps          int
+	CPU            *time.Duration
+	Kernel         *time.Duration
+	Submits        *uint64
+	Backend        string
+	Kernels        *compute.KernelProfile
 	// DeviceIdle and SyncSites fold every window's device-idle wall and host
 	// syncs; SyncsObserved is false (SyncSites nil) when any window lacked them.
 	DeviceIdle    *time.Duration
@@ -419,7 +488,8 @@ func (a *DecodeHostWorkAccumulator) Totals() (DecodeHostWorkTotals, bool) {
 	if a.windows == 0 {
 		return DecodeHostWorkTotals{}, false
 	}
-	t := DecodeHostWorkTotals{Windows: a.windows, Wall: a.wall, Steps: a.steps, Backend: a.backend}
+	t := DecodeHostWorkTotals{Windows: a.windows, Wall: a.wall, Steps: a.steps, Backend: a.backend,
+		RemovalSources: append([]perfledger.WasteRemovalSource(nil), a.removalSources...)}
 	if !a.cpuGap {
 		cpu := a.cpu
 		t.CPU = &cpu
@@ -427,6 +497,10 @@ func (a *DecodeHostWorkAccumulator) Totals() (DecodeHostWorkTotals, bool) {
 	if !a.submitWaitGap {
 		kernel := a.kernel
 		t.Kernel = &kernel
+	}
+	if !a.submitsGap {
+		submits := a.submits
+		t.Submits = &submits
 	}
 	if !a.kernelGap && a.kernelWindows == a.windows && a.kernels != nil {
 		k := *a.kernels

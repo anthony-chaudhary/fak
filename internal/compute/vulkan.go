@@ -231,6 +231,7 @@ func readVulkanDeviceWork() DeviceWork {
 	var dispatches, readback, submitWait C.uint64_t
 	C.fvk_device_work_counters(&dispatches, &readback, &submitWait)
 	w := DeviceWork{Dispatches: uint64(dispatches), ReadbackBytes: uint64(readback), SubmitWaitNS: uint64(submitWait)}
+	w.Submits, w.SubmitsObserved = uint64(C.fvk_device_submits()), true
 	readVulkanDeviceSync(&w)
 	return w
 }

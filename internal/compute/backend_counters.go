@@ -17,6 +17,14 @@ func SubmitWaitDelta(before, after DeviceWork, wall time.Duration) (time.Duratio
 	return time.Duration(ns), true
 }
 
+func SubmitCountDelta(before, after DeviceWork) (uint64, bool) {
+	if before.Backend == "" || before.Backend != after.Backend || !before.SubmitsObserved ||
+		!after.SubmitsObserved || after.Submits < before.Submits {
+		return 0, false
+	}
+	return after.Submits - before.Submits, true
+}
+
 // backendCounterReader is the optional cheap seam behind ReadBackendCounters:
 // the cumulative Counters of BackendExecutionSnapshot without identity,
 // memory-budget or upload-attribution work.
