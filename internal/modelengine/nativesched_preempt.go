@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/anthony-chaudhary/fak/internal/abi"
 	"github.com/anthony-chaudhary/fak/internal/compute"
 	"github.com/anthony-chaudhary/fak/internal/model"
 	"github.com/anthony-chaudhary/fak/internal/modelperfobs"
@@ -462,10 +463,21 @@ func (s *NativeScheduler) restorePreemptedLaneLocked(ln *schedLane) error {
 		history := make([]int, 0, len(ln.prompt)+len(ln.gen))
 		history = append(history, ln.prompt...)
 		history = append(history, ln.gen...)
+		var replayWall time.Duration
 		ln.logits = copyF32(RunWithOp(s.coupler, OpPrefill, func() []float32 {
-			return sess.Prefill(history)
+			started := time.Now()
+			logits := sess.Prefill(history)
+			replayWall = time.Since(started)
+			return logits
 		}))
 		ln.sess = sess
+		if len(ln.logits) > 0 && ln.preemptedResidentTokens > 0 && replayWall > 0 {
+			ln.preemptReplay.count++
+			ln.preemptReplay.replayedTokens += len(history)
+			ln.preemptReplay.residentTokens += min(ln.preemptedResidentTokens, len(history))
+			ln.preemptReplay.wall += replayWall
+		}
+		ln.preemptedResidentTokens = 0
 	case NativePreemptSwap:
 		var cache *model.KVCache
 		qwenHybrid := s.m.Cfg.IsQwen35Hybrid()
@@ -508,6 +520,26 @@ func (s *NativeScheduler) restorePreemptedLaneLocked(ln *schedLane) error {
 	ln.hostKV = nil
 	ln.savedLogits = nil
 	return nil
+}
+
+type nativePreemptReplayObservation struct {
+	count          int
+	replayedTokens int
+	residentTokens int
+	wall           time.Duration
+}
+
+func (o nativePreemptReplayObservation) addResultMetadata(res *abi.Result) {
+	if o.count == 0 || res == nil || res.Status != abi.StatusOK {
+		return
+	}
+	if res.Meta == nil {
+		res.Meta = make(map[string]string, 4)
+	}
+	res.Meta["kv_recompute_replays"] = strconv.Itoa(o.count)
+	res.Meta["kv_recompute_input_tokens"] = strconv.Itoa(o.replayedTokens)
+	res.Meta["kv_recompute_resident_tokens"] = strconv.Itoa(o.residentTokens)
+	res.Meta["kv_recompute_wall_ns"] = strconv.FormatInt(o.wall.Nanoseconds(), 10)
 }
 
 func (s *NativeScheduler) enforcePreemptionLocked() {
@@ -732,6 +764,9 @@ func (s *NativeScheduler) preemptLaneLocked(ln *schedLane) error {
 	switch mode {
 	case NativePreemptRecompute:
 		s.preemptStats.RecomputeCount++
+		if ln.emitted > 0 && ln.sess != nil && ln.sess.Cache != nil {
+			ln.preemptedResidentTokens = ln.sess.Cache.Len()
+		}
 	case NativePreemptGPUDirectSwap:
 		if ln.sess == nil || ln.sess.Cache == nil {
 			return fmt.Errorf("modelengine: cannot gpudirect swap preempt lane without resident KV")

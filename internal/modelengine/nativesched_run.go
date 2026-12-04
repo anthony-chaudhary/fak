@@ -1185,13 +1185,15 @@ type schedLane struct {
 
 	// Preemption state. A preempted lane is removed from the running set without closing
 	// its token stream; readmit restores sess/logits and the stream resumes.
-	preemptMode   NativePreemptionMode
-	preemptRound  int64
-	hostKV        []byte
-	gpuDirectKV   *model.Qwen38GPUDirectDescriptor
-	savedLogits   []float32
-	materializing bool
-	deferredToken *nativeDeferredToken
+	preemptMode             NativePreemptionMode
+	preemptRound            int64
+	hostKV                  []byte
+	preemptedResidentTokens int
+	preemptReplay           nativePreemptReplayObservation
+	gpuDirectKV             *model.Qwen38GPUDirectDescriptor
+	savedLogits             []float32
+	materializing           bool
+	deferredToken           *nativeDeferredToken
 
 	numOutputPlaceholders     int
 	asyncStageTokens          []int
@@ -1277,6 +1279,9 @@ func (ln *schedLane) finish(res *abi.Result, err error) {
 		}
 		ln.closeRealSession(published, shell)
 	}()
+	if err == nil {
+		ln.preemptReplay.addResultMetadata(res)
+	}
 	retired = true
 }
 

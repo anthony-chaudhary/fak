@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -905,6 +906,57 @@ func TestNativeSchedulerQwenSwapReadmitRestoresTokenLineageAndContinuation(t *te
 	}
 	if stats := s.KVPreemptionStats(); stats.Readmitted != 1 || stats.SwapRestoredBytes == 0 || stats.SwapRestoredBytes != stats.SwapBytes {
 		t.Fatalf("readmit stats=%+v, want one byte-bearing readmit", stats)
+	}
+}
+
+// fak-test:runtime fast est=50ms
+// fak-test:justify why=contract when=changed:internal/modelengine/nativesched_preempt.go,changed:internal/modelengine/nativesched_run.go
+func TestNativeSchedulerReadmitReplayObservation(t *testing.T) {
+	prompt := []int{3, 7, 11, 5}
+	for _, tc := range []struct {
+		name       string
+		mode       NativePreemptionMode
+		generated  int
+		wantReplay bool
+	}{
+		{"decode_recompute", NativePreemptRecompute, 2, true},
+		{"prefill_recompute", NativePreemptRecompute, 0, false},
+		{"decode_swap", NativePreemptSwap, 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewNativeScheduler(nativeSchedulerQwenSwapModel())
+			defer s.Close()
+			s.SetKVPreemptionPolicy(NativePreemptionPolicy{Mode: tc.mode, MaxBlocks: 8, BlockTokens: 4})
+			ln := nativeSchedulerQwenReadmitLane(t, s, prompt, tc.generated)
+			defer ln.cancel()
+			before := ln.sess.Cache.Len()
+			if err := s.preemptLaneLocked(ln); err != nil {
+				t.Fatalf("preempt: %v", err)
+			}
+			s.readmitPreemptedLocked()
+			if ln.sess == nil || s.KVPreemptionStats().Readmitted != 1 {
+				t.Fatalf("readmit missing: %+v", s.KVPreemptionStats())
+			}
+			result := assembleSyscallResult(ln.ctx, "read_file", EngineID, "test", len(prompt), ln.gen, nil)
+			ln.finish(result, nil)
+			got, err := ln.Result()
+			if err != nil || got == nil {
+				t.Fatalf("terminal result: %v", err)
+			}
+			if tc.wantReplay {
+				elapsed, parseErr := strconv.ParseInt(got.Meta["kv_recompute_wall_ns"], 10, 64)
+				if got.Meta["kv_recompute_replays"] != "1" || got.Meta["kv_recompute_input_tokens"] != strconv.Itoa(len(prompt)+tc.generated) ||
+					got.Meta["kv_recompute_resident_tokens"] != strconv.Itoa(before) || parseErr != nil || elapsed <= 0 {
+					t.Fatalf("missing request-bound replay evidence: %v", got.Meta)
+				}
+				return
+			}
+			for _, key := range []string{"kv_recompute_replays", "kv_recompute_input_tokens", "kv_recompute_resident_tokens", "kv_recompute_wall_ns"} {
+				if _, found := got.Meta[key]; found {
+					t.Fatalf("unexpected replay evidence %s: %v", key, got.Meta)
+				}
+			}
+		})
 	}
 }
 
