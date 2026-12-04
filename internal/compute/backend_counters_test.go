@@ -4,6 +4,7 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 )
 
 type counterReaderTestBackend struct {
@@ -139,5 +140,38 @@ func TestBackendCounterArithmeticCoversEveryField(t *testing.T) {
 		sum, _ = SubBackendCounters(sum, d)
 	}); allocs != 0 {
 		t.Fatalf("counter arithmetic allocates %.1f per run", allocs)
+	}
+}
+
+// fak-test:runtime fast est=10ms lane=default
+func TestSubmitWaitDeltaRequiresMatchingObservedBoundedCounters(t *testing.T) {
+	observed := func(name string, ns uint64) DeviceWork {
+		return DeviceWork{Backend: name, SubmitWaitNS: ns, SubmitWaitObserved: true}
+	}
+	scenarios := []struct {
+		name          string
+		before, after DeviceWork
+		wall, want    time.Duration
+		valid         bool
+	}{
+		{"positive", observed("a", 8), observed("a", 13), 10, 5, true},
+		{"equal-to-wall", observed("a", 8), observed("a", 13), 5, 5, true},
+		{"observed-zero", observed("a", 8), observed("a", 8), 0, 0, true},
+		{"missing-before", DeviceWork{Backend: "a"}, observed("a", 8), 10, 0, false},
+		{"missing-after", observed("a", 8), DeviceWork{Backend: "a", SubmitWaitNS: 8}, 10, 0, false},
+		{"backend-changed", observed("a", 8), observed("b", 8), 10, 0, false},
+		{"counter-reset", observed("a", 8), observed("a", 7), 10, 0, false},
+		{"negative-wall", observed("a", 8), observed("a", 8), -1, 0, false},
+		{"over-wall", observed("a", 8), observed("a", 13), 4, 0, false},
+		{"duration-overflow", observed("a", 0), observed("a", ^uint64(0)), 1<<63 - 1, 0, false},
+		{"high-counter-small-delta", observed("a", ^uint64(0)-1), observed("a", ^uint64(0)), 1, 1, true},
+	}
+	for _, scenario := range scenarios {
+		t.Run(scenario.name, func(t *testing.T) {
+			got, valid := SubmitWaitDelta(scenario.before, scenario.after, scenario.wall)
+			if got != scenario.want || valid != scenario.valid {
+				t.Fatalf("SubmitWaitDelta = (%v, %v), want (%v, %v)", got, valid, scenario.want, scenario.valid)
+			}
+		})
 	}
 }

@@ -316,9 +316,10 @@ func (s *ConversionSession) Finish(tokens int, obs ConversionHostCounters) (Conv
 			if after.WorkObserved && s.before.WorkObserved && after.Work.ReadbackBytes >= s.before.Work.ReadbackBytes {
 				readback = after.Work.ReadbackBytes - s.before.Work.ReadbackBytes
 			}
-			if hostDur == 0 && after.WorkObserved && s.before.WorkObserved &&
-				after.Work.SubmitWaitNS >= s.before.Work.SubmitWaitNS {
-				hostDur = time.Duration(after.Work.SubmitWaitNS - s.before.Work.SubmitWaitNS)
+			if hostDur == 0 && after.WorkObserved && s.before.WorkObserved {
+				if delta, ok := SubmitWaitDelta(s.before.Work, after.Work, wall); ok {
+					hostDur = delta
+				}
 			}
 		}
 	}

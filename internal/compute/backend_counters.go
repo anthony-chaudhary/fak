@@ -1,6 +1,21 @@
 package compute
 
-import "errors"
+import (
+	"errors"
+	"time"
+)
+
+func SubmitWaitDelta(before, after DeviceWork, wall time.Duration) (time.Duration, bool) {
+	if before.Backend != after.Backend || !before.SubmitWaitObserved || !after.SubmitWaitObserved ||
+		after.SubmitWaitNS < before.SubmitWaitNS || wall < 0 {
+		return 0, false
+	}
+	ns := after.SubmitWaitNS - before.SubmitWaitNS
+	if ns > uint64(wall) {
+		return 0, false
+	}
+	return time.Duration(ns), true
+}
 
 // backendCounterReader is the optional cheap seam behind ReadBackendCounters:
 // the cumulative Counters of BackendExecutionSnapshot without identity,

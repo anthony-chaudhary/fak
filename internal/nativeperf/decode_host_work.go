@@ -203,13 +203,8 @@ func (s *DecodeSpan) Finish(ctx context.Context, steps int) DecodeHostWork {
 		if after.ReadbackBytes >= prev.ReadbackBytes {
 			w.Readback = after.ReadbackBytes - prev.ReadbackBytes
 		}
-		if !w.Overlapped && prev.SubmitWaitObserved && after.SubmitWaitObserved && after.SubmitWaitNS >= prev.SubmitWaitNS {
-			// Bound before converting to signed Duration so overflow cannot mint
-			// a negative, apparently valid sample. An observed zero stays valid.
-			if delta := after.SubmitWaitNS - prev.SubmitWaitNS; delta <= uint64(w.Wall) {
-				k := time.Duration(delta)
-				w.Kernel = &k
-			}
+		if delta, ok := compute.SubmitWaitDelta(prev, after, w.Wall); ok && !w.Overlapped {
+			w.Kernel = &delta
 		}
 	}
 	if s.kernels != nil {
