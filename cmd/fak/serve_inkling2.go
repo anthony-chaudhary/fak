@@ -280,6 +280,7 @@ func (e *inkling2LoopEngine) run() {
 			fn()
 		case <-e.quit:
 			err := e.dropAllSlots()
+			inkling2PrefixStates.Delete(e)
 			if e.closeSpec != nil {
 				err = errors.Join(err, e.closeSpec())
 				e.closeSpec = nil

@@ -678,7 +678,6 @@ func (e *inkling2LoopEngine) dropAllSlots() error {
 		errs = append(errs, e.dropSlot(e.cache[0]))
 	}
 	e.cur = nil
-	inkling2PrefixStates.Delete(e)
 	return errors.Join(errs...)
 }
 

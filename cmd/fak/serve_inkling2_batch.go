@@ -434,6 +434,7 @@ func inkling2ConfigSanityWarnings(lookup func(string) (string, bool), batchEnabl
 }
 
 type inkling2PrefixHitWatch struct {
+	mu    sync.Mutex
 	inner cohortbatch.PrefixHitWatch
 }
 
@@ -441,6 +442,8 @@ type inkling2PrefixHitWatch struct {
 // prefix tokens and emits a rate-limited red-flag alert on the 2nd miss and
 // every 10th miss thereafter.
 func (w *inkling2PrefixHitWatch) observe(promptTokens, cachedTokens int, cacheEnabled bool) string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.inner.Hint == "" {
 		w.inner.Hint = "default multi-turn usage is re-prefilling every turn from scratch; check FAK_INKLING2_BATCH_PREFIX_CACHE_MIB, FAK_INKLING2_PREFIX_REUSE, or dynamic prompt/tool jitter"
 	}
