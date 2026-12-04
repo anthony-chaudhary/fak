@@ -93,14 +93,26 @@ func recordConvertTrace(be Backend, src, dst Tensor, started time.Time) {
 	if !computetrace.Emitting() {
 		return
 	}
+	elapsed := time.Since(started)
+	read, fromHost := hostTensorPayloadBytes(src)
+	written, toHost := hostTensorPayloadBytes(dst)
+	device, route := converterDevice(be), "host-call"
+	if fromHost && toHost {
+		device, route = "host", "synchronous-host"
+	} else {
+		read, written = 0, 0
+	}
 	computetrace.Record(computetrace.Event{
 		Operation:        "convert",
 		Phase:            "kernel",
 		Backend:          converterBackendName(be),
-		Device:           converterDevice(be),
+		Device:           device,
+		Route:            route,
+		BytesRead:        read,
+		BytesWritten:     written,
 		Kernel:           src.Dtype.String() + "_to_" + dst.Dtype.String(),
 		StartedAt:        started.UTC(),
-		DurationNS:       time.Since(started).Nanoseconds(),
+		DurationNS:       elapsed.Nanoseconds(),
 		TimerDomain:      "host_monotonic",
 		InputDType:       src.Dtype.String(),
 		OutputDType:      dst.Dtype.String(),

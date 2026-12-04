@@ -98,12 +98,16 @@ func (c *cpuBackend) Upload(t Tensor, as Dtype) Tensor {
 }
 func (c *cpuBackend) Free(Tensor) {} // host GC owns it
 func (c *cpuBackend) CloneTensor(t Tensor) (Tensor, error) {
-	out := t
-	out.Shape = append([]int(nil), t.Shape...)
 	h, ok := t.buf.(*hostBuf)
 	if !ok || h == nil {
 		return Tensor{}, errors.New("cpu-ref: CloneTensor requires host buffer")
 	}
+	var started time.Time
+	if computetrace.Emitting() {
+		started = time.Now()
+	}
+	out := t
+	out.Shape = append([]int(nil), t.Shape...)
 	out.buf = &hostBuf{f32: append([]float32(nil), h.f32...), i8: append([]int8(nil), h.i8...), nvfp4: h.nvfp4}
 	if h.nvfp4Scales != nil {
 		out.buf.(*hostBuf).nvfp4Scales = append([]int8(nil), h.nvfp4Scales...)
@@ -111,7 +115,31 @@ func (c *cpuBackend) CloneTensor(t Tensor) (Tensor, error) {
 	if t.Quant != nil {
 		out.Quant = cloneQuantSpec(t.Quant)
 	}
+	if !started.IsZero() {
+		elapsed := time.Since(started)
+		payload, _ := hostTensorPayloadBytes(t)
+		computetrace.Record(computetrace.Event{
+			Operation: "copy", Phase: "storage", Backend: c.Name(), Device: "host",
+			Kernel: "host_tensor_clone", Route: "synchronous-host", TimerDomain: "host_monotonic",
+			StartedAt: started.UTC(), DurationNS: elapsed.Nanoseconds(),
+			InputDType: t.Dtype.String(), OutputDType: t.Dtype.String(),
+			BytesRead: payload, BytesWritten: payload, Shapes: [][]int{out.Shape}, Status: "ok",
+			ProvenanceDigest: computetrace.Digest(c.Name(), t.Dtype.String(), "host_tensor_clone"),
+		})
+	}
 	return out, nil
+}
+
+func hostTensorPayloadBytes(t Tensor) (int64, bool) {
+	h, ok := t.buf.(*hostBuf)
+	if !ok || h == nil {
+		return 0, false
+	}
+	n := int64(len(h.f32))*4 + int64(len(h.i8)) + int64(len(h.nvfp4Scales))
+	if t.Quant != nil {
+		n += int64(len(t.Quant.Scale))*4 + int64(len(t.Quant.ZeroPoint))*4
+	}
+	return n, true
 }
 
 func cloneQuantSpec(q *QuantSpec) *QuantSpec {

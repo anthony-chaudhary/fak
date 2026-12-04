@@ -62,6 +62,20 @@ func H2DCensusRecord(site string, nbytes int64) {
 	}
 }
 
+// H2DCensusRecordDeviceStaging observes a completed model-side F32 staging call
+// returning device-owned, non-host storage. It does not identify the physical
+// link or time device completion. Immutable weight calls can reuse storage.
+func H2DCensusRecordDeviceStaging(result Tensor, class MemoryClass, site string, payloadBytes int64) {
+	if !h2dCensusOn || payloadBytes <= 0 || result.Dtype != F32 ||
+		class == "" || class == MemoryUnknown || class == MemoryWeights ||
+		result.Buf() == nil || result.Backend() == nil || !result.Backend().Caps().DeviceMemory {
+		return
+	}
+	if _, host := result.Buf().(HostBuffer); !host {
+		H2DCensusRecord(site, payloadBytes)
+	}
+}
+
 // renderH2DCensusLineLocked snapshots the per-site counts; caller holds
 // h2dCensusMu.
 func renderH2DCensusLineLocked(total int64) string {
