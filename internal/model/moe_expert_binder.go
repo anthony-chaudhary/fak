@@ -17,6 +17,7 @@ const (
 	MoEFamilyDeepSeek MoEFamily = "deepseek"
 	MoEFamilyGLM      MoEFamily = "glm-moe"
 	MoEFamilyMixtral  MoEFamily = "mixtral"
+	MoEFamilyInkling2 MoEFamily = "inkling2"
 )
 
 // DetectMoEFamily infers the MoE family from Config metadata.
@@ -54,6 +55,8 @@ func DetectMoEFamily(cfg Config) MoEFamily {
 		return MoEFamilyGLM
 	case strings.Contains(joined, "mixtral"):
 		return MoEFamilyMixtral
+	case strings.Contains(joined, "inkling"):
+		return MoEFamilyInkling2
 	default:
 		return MoEFamilyUnknown
 	}
