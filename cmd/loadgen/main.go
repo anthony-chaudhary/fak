@@ -107,15 +107,9 @@ func main() {
 	defer cancel()
 
 	res := Run(ctx, cfg)
-	enc, _ := json.MarshalIndent(res, "", "  ")
-	if *out == "" {
-		fmt.Println(string(enc))
-	} else {
-		if err := os.WriteFile(*out, enc, 0o644); err != nil {
-			fmt.Fprintln(os.Stderr, "loadgen: write:", err)
-			os.Exit(1)
-		}
-		fmt.Fprintf(os.Stderr, "loadgen: wrote %s (%d points)\n", *out, len(res.Points))
+	if err := writeMatrixOutput(*out, res); err != nil {
+		fmt.Fprintln(os.Stderr, "loadgen: write:", err)
+		os.Exit(1)
 	}
 
 	// Summary + error-rate gate to stderr so JSON stdout stays clean.
@@ -139,6 +133,46 @@ func main() {
 		fmt.Fprintf(os.Stderr, "loadgen: FAIL worst error rate %.1f%% > max %.1f%%\n", worst*100, *maxErrorRate*100)
 		os.Exit(1)
 	}
+}
+
+func writeMatrixOutput(outPath string, res MatrixResult) error {
+	if envEnabled("FAK_LOADGEN_BOUNDED_JSON") {
+		recs := make([]any, len(res.Points))
+		for i, pt := range res.Points {
+			recs[i] = pt
+		}
+		chunks, err := BoundedJSONChunks(recs, 0)
+		if err != nil {
+			return err
+		}
+		if outPath == "" {
+			for _, ch := range chunks {
+				fmt.Println(string(ch))
+			}
+			return nil
+		}
+		for i, ch := range chunks {
+			part := fmt.Sprintf("%s.chunk-%03d.json", outPath, i)
+			if err := os.WriteFile(part, ch, 0o644); err != nil {
+				return err
+			}
+		}
+		fmt.Fprintf(os.Stderr, "loadgen: wrote %d bounded JSON chunks for %s\n", len(chunks), outPath)
+		return nil
+	}
+	enc, err := json.MarshalIndent(res, "", "  ")
+	if err != nil {
+		return err
+	}
+	if outPath == "" {
+		fmt.Println(string(enc))
+		return nil
+	}
+	if err := os.WriteFile(outPath, enc, 0o644); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "loadgen: wrote %s (%d points)\n", outPath, len(res.Points))
+	return nil
 }
 
 func openDatasetForRun(dataPath, indexPath string, prefault bool) (*DatasetClient, error) {

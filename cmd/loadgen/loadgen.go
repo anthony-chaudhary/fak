@@ -12,12 +12,15 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"math"
 	"net/http"
+	"os"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -329,12 +332,13 @@ type PointResult struct {
 
 // MatrixResult is the full sweep, shaped to be a drop-in MATRIX.json.
 type MatrixResult struct {
-	Endpoint     string `json:"endpoint"`
-	Model        string `json:"model"`
-	Stack        string `json:"stack,omitempty"`
-	StartedAtUTC string `json:"started_at_utc"`
-	Canceled     bool   `json:"canceled,omitempty"`
-	WorkloadMode string `json:"workload_mode,omitempty"`
+	Endpoint        string `json:"endpoint"`
+	Model           string `json:"model"`
+	Stack           string `json:"stack,omitempty"`
+	StartedAtUTC    string `json:"started_at_utc"`
+	Canceled        bool   `json:"canceled,omitempty"`
+	WorkloadMode    string `json:"workload_mode,omitempty"`
+	DatasetCacheKey string `json:"dataset_cache_key,omitempty"`
 	// Arrival echoes the shape applied across every point.
 	Arrival *ArrivalEcho  `json:"arrival,omitempty"`
 	Points  []PointResult `json:"points"`
@@ -385,6 +389,13 @@ type Config struct {
 	// UniquePrompts appends a per-request sequence tag to each synthetic prompt so
 	// requests do not share an identical prompt (otherwise tagged warm_prefix_only).
 	UniquePrompts bool
+	Tokenizer     Tokenizer
+	TargetISL     int
+}
+
+func envEnabled(name string) bool {
+	v := strings.TrimSpace(os.Getenv(name))
+	return v == "1" || strings.EqualFold(v, "true")
 }
 
 // ArrivalEcho is the top-level MatrixResult block recording the arrival shape a
@@ -851,6 +862,40 @@ func runPoint(ctx context.Context, cfg *Config, concurrency, requests int) Point
 	results := make([]reqResult, requests)
 	jobs := make(chan int)
 	prefillCap := prefillCapFor(cfg, concurrency)
+	if envEnabled("FAK_LOADGEN_CPU_SHARES") {
+		totalShares := max(runtime.GOMAXPROCS(0), 2)
+		if shares, err := CPUShares(totalShares, []CPUShareSpec{
+			{Name: "prefill", Pinned: 1, Weight: prefillCap},
+			{Name: "decode", Pinned: 1, Weight: concurrency},
+		}); err == nil && len(shares) == 2 && shares[0] < prefillCap {
+			prefillCap = shares[0]
+		}
+	}
+	var islBudgets []ISLCompensatedRequest
+	if envEnabled("FAK_LOADGEN_ISL_COMPENSATION") && requests > 0 {
+		targetISL := cfg.TargetISL
+		if targetISL <= 0 {
+			targetISL = 128
+		}
+		comp := NewISLCompensation(CacheBustFirstTurnSuffix, false, true, 2, 3, 4)
+		reqs := make([]ISLRequest, requests)
+		for i := range reqs {
+			reqs[i] = ISLRequest{Turns: 1}
+		}
+		islBudgets = CompensateWorkload(targetISL, comp, reqs)
+	}
+	var blkCache *HashIDBlockCache
+	var blkMu sync.Mutex
+	if envEnabled("FAK_LOADGEN_HASHID_CACHE") && cfg.Dataset == nil {
+		corpus := make([]int, 256)
+		for i := range corpus {
+			corpus[i] = 'a' + (i % 26)
+		}
+		if c, err := NewHashIDBlockCache(HashIDBlockCacheConfig{Corpus: corpus, Seed: uint64(cfg.ArrivalSeed)}); err == nil {
+			c.SetTrace(cfg.Model)
+			blkCache = c
+		}
+	}
 	inFlight := newClientInFlight(concurrency, prefillCap)
 	var wg sync.WaitGroup
 	wallStart := cfg.now()
@@ -875,6 +920,21 @@ func runPoint(ctx context.Context, cfg *Config, concurrency, requests int) Point
 					override = bodies[i%len(bodies)]
 				} else if cfg.Dataset != nil {
 					results[i] = reqResult{err: errNoPayloads}
+					continue
+				} else if blkCache != nil {
+					blkMu.Lock()
+					toks, _, berr := blkCache.Build(16, []int64{int64(i % 4)}, 8)
+					blkMu.Unlock()
+					if berr == nil && len(toks) > 0 {
+						reqCopy := *cfg
+						reqCopy.Prompt = byteTokenizer{}.Decode(toks)
+						results[i] = oneRequest(ctx, &reqCopy, inFlight, nil)
+						continue
+					}
+				} else if len(islBudgets) > i && len(islBudgets[i].TurnBudgets) > 0 && islBudgets[i].TurnBudgets[0] > 0 && cfg.MaxTokens > islBudgets[i].TurnBudgets[0] {
+					reqCopy := *cfg
+					reqCopy.MaxTokens = islBudgets[i].TurnBudgets[0]
+					results[i] = oneRequest(ctx, &reqCopy, inFlight, nil)
 					continue
 				}
 				results[i] = oneRequest(ctx, cfg, inFlight, override)
@@ -1054,6 +1114,11 @@ func percentile(sorted []float64, p float64) float64 {
 
 // Run executes the full concurrency sweep.
 func Run(ctx context.Context, cfg *Config) MatrixResult {
+	preloader := NewSharedTokenizerPreloader(func() (*SharedTokenizerHandle, error) {
+		return &SharedTokenizerHandle{ModelID: cfg.Model}, nil
+	})
+	_, _ = preloader.Get()
+
 	workloadMode := ""
 	if cfg.Dataset == nil {
 		if cfg.UniquePrompts {
@@ -1067,6 +1132,24 @@ func Run(ctx context.Context, cfg *Config) MatrixResult {
 		StartedAtUTC: cfg.now().UTC().Format(time.RFC3339),
 		WorkloadMode: workloadMode,
 	}
+	if cfg.Dataset != nil {
+		idx := cfg.Dataset.Index()
+		var metaBuf [16]byte
+		binary.BigEndian.PutUint64(metaBuf[:8], uint64(idx.TotalSize))
+		binary.BigEndian.PutUint64(metaBuf[8:], uint64(len(idx.ConversationIDs)))
+		if key, err := ComputeDatasetCacheKey(DatasetCacheKeyInput{
+			InputBytes:  metaBuf[:],
+			TokenizerID: cfg.Model,
+			Settings: map[string]any{
+				"format":         idx.Format,
+				"requests_per":   cfg.RequestsPer,
+				"max_tokens":     cfg.MaxTokens,
+				"unique_prompts": cfg.UniquePrompts,
+			},
+		}); err == nil {
+			mr.DatasetCacheKey = key
+		}
+	}
 	if cfg.Arrival != "" {
 		echo := &ArrivalEcho{Pattern: string(cfg.Arrival), Seed: cfg.ArrivalSeed}
 		if cfg.Arrival != arrivalBurst {
@@ -1077,12 +1160,44 @@ func Run(ctx context.Context, cfg *Config) MatrixResult {
 		}
 		mr.Arrival = echo
 	}
-	for _, c := range cfg.Concurrencies {
+	reqsPerPoint := make([]int, len(cfg.Concurrencies))
+	for i := range reqsPerPoint {
+		reqsPerPoint[i] = cfg.RequestsPer
+	}
+	if envEnabled("FAK_LOADGEN_SPLIT_BUDGET") && len(cfg.Concurrencies) > 0 && cfg.RequestsPer > 0 {
+		total := cfg.RequestsPer * len(cfg.Concurrencies)
+		if split, err := SplitBudget(total, cfg.Concurrencies, cfg.Concurrencies); err == nil {
+			reqsPerPoint = split
+		}
+	}
+	if envEnabled("FAK_LOADGEN_LOOP_SCHEDULER") {
+		sched := NewLoopScheduler()
+		defer sched.CancelAll()
+		for i, c := range cfg.Concurrencies {
+			if ctx.Err() != nil {
+				mr.Canceled = true
+				break
+			}
+			conc, reqN := c, reqsPerPoint[i]
+			var pt PointResult
+			sched.ScheduleAt(cfg.now(), func(sctx context.Context) {
+				pt = runPoint(ctx, cfg, conc, reqN)
+			})
+			sched.Wait()
+			mr.Points = append(mr.Points, pt)
+			if ctx.Err() != nil {
+				mr.Canceled = true
+				break
+			}
+		}
+		return mr
+	}
+	for i, c := range cfg.Concurrencies {
 		if ctx.Err() != nil {
 			mr.Canceled = true
 			break
 		}
-		mr.Points = append(mr.Points, runPoint(ctx, cfg, c, cfg.RequestsPer))
+		mr.Points = append(mr.Points, runPoint(ctx, cfg, c, reqsPerPoint[i]))
 		if ctx.Err() != nil {
 			mr.Canceled = true
 			break

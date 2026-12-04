@@ -16,13 +16,50 @@ type streamOptions struct {
 	IncludeUsage bool `json:"include_usage"`
 }
 
+type byteTokenizer struct{}
+
+func (byteTokenizer) Encode(text string) []int {
+	out := make([]int, len(text))
+	for i := 0; i < len(text); i++ {
+		out[i] = int(text[i])
+	}
+	return out
+}
+
+func (byteTokenizer) Decode(tokens []int) string {
+	b := make([]byte, len(tokens))
+	for i, t := range tokens {
+		b[i] = byte(t)
+	}
+	return string(b)
+}
+
 // syntheticChatRequest is the chat request oneRequest sends when no stored
 // payload is being replayed.
 func syntheticChatRequest(cfg *Config) chatRequest {
 	prompt := cfg.Prompt
+	var suffix string
 	if cfg.UniquePrompts {
 		seq := uniquePromptSeq.Add(1)
-		prompt = fmt.Sprintf("%s [unique:%d]", prompt, seq)
+		suffix = fmt.Sprintf(" [unique:%d]", seq)
+	}
+	if cfg.Tokenizer != nil || envEnabled("FAK_LOADGEN_ASSEMBLE_PROMPT") {
+		tok := cfg.Tokenizer
+		if tok == nil {
+			tok = byteTokenizer{}
+		}
+		prefixToks := tok.Encode(prompt)
+		var bodyToks []int
+		if suffix != "" {
+			bodyToks = tok.Encode(suffix)
+		}
+		if assembled, err := AssemblePrompt(tok, prefixToks, bodyToks, nil); err == nil {
+			prompt = assembled
+		} else {
+			prompt += suffix
+		}
+	} else {
+		prompt += suffix
 	}
 	return chatRequest{
 		Model:       cfg.Model,

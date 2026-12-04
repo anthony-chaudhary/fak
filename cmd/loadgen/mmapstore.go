@@ -124,6 +124,7 @@ type DatasetStore struct {
 	currentOffset  int
 	sessionIDs     []string
 	payloadOffsets map[string][]PayloadOffset
+	lock           *PopulateLock
 	finalized      bool
 }
 
@@ -141,10 +142,15 @@ func NewDatasetStore(baseDir, id, format string) (*DatasetStore, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("loadgen/mmap: create dir: %w", err)
 	}
+	lock := NewPopulateLock(filepath.Join(dir, ".populate.lock"), 0)
+	if _, err := lock.Acquire(os.Getpid()); err != nil {
+		return nil, fmt.Errorf("loadgen/mmap: acquire populate lock: %w", err)
+	}
 	dataPath := filepath.Join(dir, "dataset.dat")
 	indexPath := filepath.Join(dir, "index.dat")
 	f, err := os.OpenFile(dataPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
 	if err != nil {
+		_ = lock.Release()
 		return nil, fmt.Errorf("loadgen/mmap: open data file: %w", err)
 	}
 	return &DatasetStore{
@@ -154,6 +160,7 @@ func NewDatasetStore(baseDir, id, format string) (*DatasetStore, error) {
 		indexPath:      indexPath,
 		dataFile:       f,
 		payloadOffsets: map[string][]PayloadOffset{},
+		lock:           lock,
 	}, nil
 }
 
@@ -250,6 +257,10 @@ func (s *DatasetStore) Finalize() error {
 		return fmt.Errorf("close index file: %w", err)
 	}
 	s.finalized = true
+	if s.lock != nil {
+		_ = s.lock.Release()
+		s.lock = nil
+	}
 	return nil
 }
 
@@ -258,6 +269,10 @@ func (s *DatasetStore) Finalize() error {
 func (s *DatasetStore) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.lock != nil {
+		_ = s.lock.Release()
+		s.lock = nil
+	}
 	return s.closeDataFile()
 }
 
