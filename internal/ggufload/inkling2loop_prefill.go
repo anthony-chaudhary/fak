@@ -953,18 +953,26 @@ func (p *ink2Prefill) moeRows(l *ink2Layer, x ink2Ref) (ink2Ref, ink2Ref) {
 			return down, wts
 		}
 	}
+	usePairwiseLRU := false
+	if pairwise && s.err == nil && s.ptrDev != nil && l.gateUp.pool != nil && l.gateUp.devPtrs != nil && l.down.devPtrs != nil && inkling2PrefillLRUStage() {
+		if hostIDs, rerr := s.dev.Ink2ReadInts(ids, npairs); rerr != nil {
+			p.fail(rerr)
+		} else if berr := l.gateUp.pool.applyBatch(hostIDs); berr == nil {
+			usePairwiseLRU = true
+		}
+	}
 	gu := p.tmp(npairs * 2 * width)
 	var bucket ink2Bucket
 	// a verify chunk runs the decode expert GEMV straight over its T*k pairs: at a
 	// few rows, bucketing pairs by expert costs more than it saves
 	switch {
-	case pairwise && p.verifyExperts(&l.gateUp, ids, x, k, hp.Hidden, gu, 2*width, npairs):
+	case pairwise && !usePairwiseLRU && p.verifyExperts(&l.gateUp, ids, x, k, hp.Hidden, gu, 2*width, npairs):
 	case pairwise:
 		xr := p.tmp(npairs * hp.Hidden)
 		if s.err == nil {
 			p.fail(p.vd.Ink2VRepeatRows(x, xr, hp.Hidden, p.T, k))
 		}
-		p.pairExperts(&l.gateUp, ids, xr, hp.Hidden, gu, 2*width, npairs)
+		p.pairExperts(&l.gateUp, ids, xr, hp.Hidden, gu, 2*width, npairs, usePairwiseLRU)
 	default:
 		p.experts(&l.gateUp, ids, x, k, hp.Hidden, gu, 2*width, &bucket)
 	}
@@ -987,9 +995,9 @@ func (p *ink2Prefill) moeRows(l *ink2Layer, x ink2Ref) (ink2Ref, ink2Ref) {
 	}
 	down := p.tmp(npairs * hp.Hidden)
 	switch {
-	case pairwise && p.verifyExperts(&l.down, ids, act, 1, padK, down, hp.Hidden, npairs):
+	case pairwise && !usePairwiseLRU && p.verifyExperts(&l.down, ids, act, 1, padK, down, hp.Hidden, npairs):
 	case pairwise:
-		p.pairExperts(&l.down, ids, act, padK, down, hp.Hidden, npairs)
+		p.pairExperts(&l.down, ids, act, padK, down, hp.Hidden, npairs, usePairwiseLRU)
 	default:
 		p.experts(&l.down, ids, act, 1, padK, down, hp.Hidden, &bucket)
 	}
@@ -1358,12 +1366,20 @@ func (p *ink2Prefill) verifyExperts(e *ink2Experts, ids, x ink2Ref, xDiv, xStrid
 
 // pairExperts runs npairs (token, slot) pairs through e with the decode expert GEMV,
 // pair i reading x row i (stride xStride) and writing y row i.
-func (p *ink2Prefill) pairExperts(e *ink2Experts, ids, x ink2Ref, xStride int, y ink2Ref, rows, npairs int) {
+func (p *ink2Prefill) pairExperts(e *ink2Experts, ids, x ink2Ref, xStride int, y ink2Ref, rows, npairs int, usePtrs bool) {
 	s := p.s
 	if s.err != nil {
 		return
 	}
-	ok, err := s.dev.Ink2ExpertMatVec(e.stack, rows, ids, x, xStride, y, npairs, e.scale, nil)
+	var (
+		ok  bool
+		err error
+	)
+	if usePtrs && s.ptrDev != nil && e.devPtrs != nil {
+		ok, err = s.ptrDev.Ink2ExpertMatVecPtrs(e.stack, e.devPtrs, rows, ids, x, xStride, y, npairs, e.scale, nil)
+	} else {
+		ok, err = s.dev.Ink2ExpertMatVec(e.stack, rows, ids, x, xStride, y, npairs, e.scale, nil)
+	}
 	if err == nil && !ok {
 		err = fmt.Errorf("inkling2 verify: expert dtype %s has no indexed kernel", e.stack.Dtype)
 	}

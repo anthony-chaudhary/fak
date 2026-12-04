@@ -525,3 +525,191 @@ func TestInkling2PrefillLRUStageMoERowsReuseParity(t *testing.T) {
 		}
 	}
 }
+
+type pairwiseVerifyTestDev struct {
+	*lruStageTestDev
+	compute.Inkling2VerifyDevice
+	matVecCalls    int
+	matVecPtrCalls int
+	guWeights      []float32
+	dnWeights      []float32
+	hidden         int
+	width          int
+	nexp           int
+}
+
+func (d *pairwiseVerifyTestDev) Ink2VRows(w compute.Tensor, x, y ink2Ref, rows int) (bool, error) {
+	return false, nil
+}
+
+func (d *pairwiseVerifyTestDev) Ink2VRepeatRows(src, dst ink2Ref, cols, T, k int) error {
+	sbuf := d.bufs[src.T.Buf()]
+	dbuf := d.bufs[dst.T.Buf()]
+	for t := 0; t < T; t++ {
+		for s := 0; s < k; s++ {
+			copy(dbuf[dst.Off+(t*k+s)*cols:dst.Off+(t*k+s+1)*cols], sbuf[src.Off+t*cols:src.Off+(t+1)*cols])
+		}
+	}
+	return nil
+}
+
+func (d *pairwiseVerifyTestDev) Ink2ExpertMatVec(stack compute.Tensor, expertRows int, ids, x ink2Ref, xStride int, y ink2Ref, n int, scale ink2Ref, situ *compute.Ink2Situ) (bool, error) {
+	d.matVecCalls++
+	return d.evalPairwise(expertRows, ids, x, xStride, y, n)
+}
+
+func (d *pairwiseVerifyTestDev) Ink2ExpertMatVecPtrs(stack compute.Tensor, ptrTable unsafe.Pointer, expertRows int, ids, x ink2Ref, xStride int, y ink2Ref, n int, scale ink2Ref, situ *compute.Ink2Situ) (bool, error) {
+	d.matVecPtrCalls++
+	return d.evalPairwise(expertRows, ids, x, xStride, y, n)
+}
+
+func (d *pairwiseVerifyTestDev) evalPairwise(expertRows int, ids, x ink2Ref, xStride int, y ink2Ref, n int) (bool, error) {
+	idBuf := d.bufs[ids.T.Buf()]
+	xBuf := d.bufs[x.T.Buf()]
+	yBuf := d.bufs[y.T.Buf()]
+	var w []float32
+	if expertRows == 2*d.width {
+		w = d.guWeights
+	} else {
+		w = d.dnWeights
+	}
+	for p := 0; p < n; p++ {
+		eid := int(int32(math.Float32bits(idBuf[ids.Off+p])))
+		for r := 0; r < expertRows; r++ {
+			var acc float32
+			for c := 0; c < xStride; c++ {
+				acc += w[(eid*expertRows+r)*xStride+c] * xBuf[x.Off+p*xStride+c]
+			}
+			yBuf[y.Off+p*expertRows+r] = acc
+		}
+	}
+	return true, nil
+}
+
+func TestInkling2PrefillPairwiseVerifyUsesLRUBatch(t *testing.T) {
+	const (
+		T      = 4
+		hidden = 4
+		nexp   = 8
+		k      = 2
+		width  = 2
+		slots  = 6
+	)
+	base := newLRUStageTestDev()
+	dev := &pairwiseVerifyTestDev{
+		lruStageTestDev: base,
+		hidden:          hidden,
+		width:           width,
+		nexp:            nexp,
+		guWeights:       make([]float32, nexp*2*width*hidden),
+		dnWeights:       make([]float32, nexp*hidden*width),
+	}
+	for i := range dev.guWeights {
+		dev.guWeights[i] = float32((i%9)-4) * 0.125
+	}
+	for i := range dev.dnWeights {
+		dev.dnWeights[i] = float32((i%7)-3) * 0.25
+	}
+
+	routerW := make([]float32, nexp*hidden)
+	for i := range routerW {
+		routerW[i] = float32((i%5)-2) * 0.1
+	}
+	routerT := compute.NewF32(dev, []int{nexp, hidden}, routerW)
+	dev.bufs[routerT.Buf()] = routerW
+
+	guSize := 2 * width * hidden * 4
+	dnSize := hidden * width * 4
+	guHost := make([]byte, nexp*guSize)
+	dnHost := make([]byte, nexp*dnSize)
+	guVRAMBytes := make([]byte, slots*guSize)
+	dnVRAMBytes := make([]byte, slots*dnSize)
+	guStack := compute.NewF32(dev, []int{nexp * 2 * width, hidden}, make([]float32, nexp*2*width*hidden))
+	dnStack := compute.NewF32(dev, []int{nexp * hidden, width}, make([]float32, nexp*hidden*width))
+	guVRAM := compute.NewF32(dev, []int{slots * 2 * width, hidden}, make([]float32, slots*2*width*hidden))
+	dnVRAM := compute.NewF32(dev, []int{slots * hidden, width}, make([]float32, slots*hidden*width))
+	guPtrs := make([]unsafe.Pointer, nexp)
+	dnPtrs := make([]unsafe.Pointer, nexp)
+
+	lru := newInk2ExpertLRU(nexp, slots)
+	for i := 0; i < slots; i++ {
+		lru.expertIdx[i] = i
+		lru.slotOwner[i] = i
+		lru.nodes[i] = lru.order.PushFront(i)
+	}
+	pool := &ink2LayerLRUPool{
+		lru:    lru,
+		ptrDev: dev,
+		gateUp: &ink2ExpertBufStack{
+			devPtrs:     unsafe.Pointer(&guPtrs[0]),
+			hostPtrs:    make([]unsafe.Pointer, nexp),
+			mappedBase:  unsafe.Pointer(&guHost[0]),
+			vramBase:    unsafe.Pointer(&guVRAMBytes[0]),
+			vramStack:   guVRAM,
+			expertBytes: guSize,
+		},
+		down: &ink2ExpertBufStack{
+			devPtrs:     unsafe.Pointer(&dnPtrs[0]),
+			hostPtrs:    make([]unsafe.Pointer, nexp),
+			mappedBase:  unsafe.Pointer(&dnHost[0]),
+			vramBase:    unsafe.Pointer(&dnVRAMBytes[0]),
+			vramStack:   dnVRAM,
+			expertBytes: dnSize,
+		},
+	}
+
+	layer := &ink2Layer{
+		router: ink2Mat{t: routerT, rows: nexp, cols: hidden},
+		gateUp: ink2Experts{stack: guStack, devPtrs: unsafe.Pointer(&guPtrs[0]), pool: pool},
+		down:   ink2Experts{stack: dnStack, devPtrs: unsafe.Pointer(&dnPtrs[0]), pool: pool, padK: width},
+	}
+
+	s := &inkling2Resident{
+		be:     dev,
+		dev:    dev,
+		ptrDev: dev,
+	}
+	s.hp.Hidden = hidden
+	s.hp.ExpertsUsed = k
+	s.hp.ExpertWidth = width
+	s.hp.ExpertWeightsScale = 1
+	s.hp.SituBeta = 1
+	s.hp.SituLinearBeta = 1
+
+	xT, _ := dev.Ink2Alloc(T * hidden)
+	xData := make([]float32, T*hidden)
+	for i := range xData {
+		xData[i] = float32(i+1) * 0.1
+	}
+	_ = dev.Ink2Write(compute.Ink2At(xT, 0), xData)
+	scrT, _ := dev.Ink2Alloc(1 << 16)
+
+	t.Setenv("FAK_INKLING2_PREFILL_LRU_STAGE", "0")
+	pRef := &ink2Prefill{s: s, pd: dev, vd: dev, T: T, fewRows: true, grouped: false, scr: compute.Ink2At(scrT, 0), scrFloats: 1 << 16}
+	wantDownRef, _ := pRef.moeRows(layer, compute.Ink2At(xT, 0))
+	if s.err != nil {
+		t.Fatalf("ref moeRows failed: %v", s.err)
+	}
+	wantDown, _ := dev.Ink2Read(wantDownRef, T*k*hidden)
+	if dev.matVecCalls != 2 || dev.matVecPtrCalls != 0 {
+		t.Fatalf("expected 2 matVecCalls and 0 ptrCalls when disabled, got %d/%d", dev.matVecCalls, dev.matVecPtrCalls)
+	}
+
+	dev.matVecCalls = 0
+	dev.copyCalls = 0
+	t.Setenv("FAK_INKLING2_PREFILL_LRU_STAGE", "1")
+	pLRU := &ink2Prefill{s: s, pd: dev, vd: dev, T: T, fewRows: true, grouped: false, scr: compute.Ink2At(scrT, 0), scrFloats: 1 << 16}
+	gotDownRef, _ := pLRU.moeRows(layer, compute.Ink2At(xT, 0))
+	if s.err != nil {
+		t.Fatalf("lru pairwise moeRows failed: %v", s.err)
+	}
+	gotDown, _ := dev.Ink2Read(gotDownRef, T*k*hidden)
+	for i := range wantDown {
+		if math.Float32bits(gotDown[i]) != math.Float32bits(wantDown[i]) {
+			t.Fatalf("down mismatch at %d: got %08x want %08x", i, math.Float32bits(gotDown[i]), math.Float32bits(wantDown[i]))
+		}
+	}
+	if dev.matVecPtrCalls != 2 || dev.matVecCalls != 0 {
+		t.Fatalf("expected 2 matVecPtrCalls and 0 matVecCalls, got %d/%d", dev.matVecPtrCalls, dev.matVecCalls)
+	}
+}
