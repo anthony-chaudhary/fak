@@ -4,6 +4,8 @@ description: "harnesswebdemo is the local web workspace over fak's public pkg/ha
 ---
 # Local native harness web UI
 
+> **Legacy Go protocol selfcheck surface.** Use [`rust/fak-agent-ui`](../rust/fak-agent-ui/README.md) (`http://127.0.0.1:7788`) as the canonical interactive Web/TUI UI.
+
 `harnesswebdemo` is the local web workspace over fak's public `pkg/harnesskit` contract. Its default screen (`#user-view`) provides a continuous, distraction-free workspace around long-lived personalities (`#personality-trigger`), distilled result cards, artifact pills, and plain-language approvals without exposing system internals or thread management.
 
 A separate, hidden-by-default `#debug-panel` (toggled via the `Debug` button or `?debug=1` / `#debug`) provides the operator diagnostics surface: gateway status, startup phases and model load, agent/run totals, the canonical goal registry, live dashboard links, Codex sessions, and the raw `Run agent` event-stream composer.

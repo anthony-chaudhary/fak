@@ -1,20 +1,18 @@
-# fak-agent-ui (Pure-Rust v1)
+# fak-agent-ui (Pure-Rust v0.2.0)
 
 Zero-dependency pure-Rust UI/UX for the `fak` native agent.
 
-## Design
+## Capabilities
 
-- **Swarm-default:** Opens directly in Swarm mode (`fak.ultracode.swarm.v1` compatible `swarm-state.json`).
-- **Super-agent coordinator:** Never executes leaf work itself; decomposes goals into `scout` (`inherit`), `builder` (`share`), and `verifier` (`inherit`) workers.
-- **Opinionated 3-thing rollup:** Surfaces `1. Verdict`, `2. Findings` (max 3), and `3. Next Move` while hiding raw shared-board posts until drilled into (`:board` / `--board` / Web UI toggle).
+- **Swarm-default Super-Agent:** Opens in Swarm mode (`fak.ultracode.swarm.v1` compatible) and scales fan-out adaptively (1 `scout` for Q&A, 2 for audits/checks, 3 for builds).
+- **Minimal light-theme Web UI:** Single status/report card at top, `Ask anything...` + `Send` below, relaxing indeterminate-to-determinate loader, `Stop` / `Esc` cancel, and `More` (`New` reset, agents, messages) collapsed by default.
+- **OpenAI-compatible router & eval:** `--backend router` (with `reasoning_content` fallback + URL pre-fetch) and `--eval` UX contract suite.
 
 ## Usage
 
 ```bash
 cargo run --manifest-path rust/fak-agent-ui/Cargo.toml -- --demo
-cargo run --manifest-path rust/fak-agent-ui/Cargo.toml -- --goal "Audit cache hit rate"
-cargo run --manifest-path rust/fak-agent-ui/Cargo.toml -- --web --addr 127.0.0.1:7788
+cargo run --manifest-path rust/fak-agent-ui/Cargo.toml -- --web --backend router --addr 127.0.0.1:7788
+cargo run --manifest-path rust/fak-agent-ui/Cargo.toml -- --eval
 cargo test --manifest-path rust/fak-agent-ui/Cargo.toml
 ```
-
-Use `--backend fak` to delegate worker briefs to `fak agent --native --task ... --output-style caveman:medium`.

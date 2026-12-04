@@ -1,5 +1,7 @@
 # Local harness web UI demo
 
+> **Legacy Go protocol selfcheck surface.** Use [`rust/fak-agent-ui`](../../rust/fak-agent-ui/README.md) (`http://127.0.0.1:7788`) as the canonical interactive Web/TUI UI.
+
 A deterministic offline selfcheck for fak's loopback operator home, including its protocol events, approvals, typed failures, reconnect cursor, overview projections, and captured HTML receipt.
 
 ## Quickstart

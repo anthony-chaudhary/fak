@@ -44,6 +44,7 @@ New dated notes go under [`docs/notes/`](docs/notes/) and get a line in **Notes 
 
 
 - [README](README.md) — what fak is and why, in one read.
+- [Canonical Agent UI (`rust/fak-agent-ui`)](rust/fak-agent-ui/README.md) — pure-Rust Swarm-default Web/TUI UI (`http://127.0.0.1:7788`) with automatic live router discovery (`--backend auto` default).
 - [START-HERE](START-HERE.md) — the job-to-authority route map: pick the task you have now and get one destination and one next action.
 - [Getting started](GETTING-STARTED.md) — choose install, deterministic proof, or production setup with prerequisites and a first check.
 - [Install fak](INSTALL.md) — external-adopter paths for a verified release binary, manual archive, Docker image, or source build, followed by the first-session tutorial.
@@ -303,6 +304,7 @@ Developer, design, and internal reference docs — indexed here so each is reach
 
 ## Notes & research (`docs/notes/`)
 
+- [Concept Study: JetBrains Two-Tier KV Offloading (`--kvq`) for 500K Context on 16 GiB GPUs](docs/notes/CONCEPT-STUDY-JETBRAINS-KVQ-500K-2026-12-03.md) -- auto-indexed dated note.
 - [Why fak-native: what every upstream engine is missing for Kimi-K3.1-Pro (2026-11-12)](docs/notes/2026-11-12-fak-native-value-kimi-k31-pro-upstream-gaps.md) -- auto-indexed dated note.
 - [Lane ledger: bottom-up model of one decode launch](docs/notes/2026-11-25-lane-ledger-bottom-up-model.md) -- auto-indexed dated note.
 - [SubagentSupervisor: deliberately tested-but-unwired (decision record)](docs/notes/2026-11-17-subagent-supervisor-unwired-decision.md) -- auto-indexed dated note.

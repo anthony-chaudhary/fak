@@ -10,89 +10,275 @@ const INDEX_HTML: &str = r#"<!doctype html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>fak native agent — Swarm Command Center</title>
+<title>Swarm</title>
 <style>
   :root {
-    --bg: #0b0f17; --card: #121826; --border: #232d42;
-    --text: #e6edf7; --muted: #8b9bb4; --accent: #38bdf8;
-    --green: #34d399; --yellow: #fbbf24; --red: #f87171;
+    --bg: #ffffff; --surface: #f8fafc; --border: #e5e7eb;
+    --text: #0f172a; --muted: #64748b; --btn: #111827; --btn-text: #ffffff;
+    --green: #059669; --yellow: #d97706; --red: #dc2626;
   }
   * { box-sizing: border-box; }
   body { margin: 0; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif; background: var(--bg); color: var(--text); }
-  .wrap { max-width: 980px; margin: 0 auto; padding: 24px 18px 48px; }
-  .top { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
-  .badge { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px; background: rgba(56,189,248,0.12); border: 1px solid rgba(56,189,248,0.35); color: var(--accent); font-weight: 700; font-size: 12px; letter-spacing: 0.04em; }
-  .composer { display: flex; gap: 10px; margin-bottom: 18px; }
-  input[type=text] { flex: 1; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--border); background: var(--card); color: var(--text); font-size: 14px; }
-  button { padding: 10px 16px; border-radius: 10px; border: 1px solid var(--border); background: var(--accent); color: #06121e; font-weight: 700; cursor: pointer; }
-  button.ghost { background: transparent; color: var(--muted); }
-  .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 18px; margin-bottom: 16px; }
-  .card h2 { margin: 0 0 12px; font-size: 13px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
-  .thing { margin-bottom: 10px; font-size: 15px; line-height: 1.45; }
-  .thing strong { color: var(--accent); }
-  ul.findings { margin: 6px 0 8px 18px; padding: 0; }
+  .wrap { max-width: 640px; margin: 0 auto; padding: 36px 20px 64px; }
+  .topbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; position: relative; }
+  .p-pill { background: var(--surface); border: 1px solid var(--border); color: var(--text); padding: 5px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; cursor: pointer; }
+  .p-pill:hover { border-color: #cbd5e1; }
+  .p-menu { position: absolute; top: 38px; left: 0; z-index: 20; width: 260px; background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 10px; box-shadow: 0 12px 28px rgba(15,23,42,.1); display: grid; gap: 6px; }
+  .p-item { width: 100%; text-align: left; background: transparent; border: 1px solid transparent; color: var(--text); padding: 6px 10px; border-radius: 8px; font-size: 13px; font-weight: 500; cursor: pointer; }
+  .p-item[aria-current="true"] { background: var(--surface); border-color: var(--border); font-weight: 600; }
+  .p-add { display: flex; gap: 6px; padding-top: 6px; border-top: 1px solid var(--border); }
+  .p-add input { flex: 1; min-width: 0; padding: 6px 8px; font-size: 12px; border-radius: 8px; border: 1px solid var(--border); }
+  .p-add button { padding: 6px 10px; font-size: 12px; border-radius: 8px; }
+  .conn-pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); }
+  .conn-pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
+  .conn-pill.local::before { background: var(--muted); }
+  .composer { display: flex; gap: 8px; margin-bottom: 18px; }
+  input[type=text] { flex: 1; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 15px; outline: none; }
+  input[type=text]:focus { border-color: #94a3b8; }
+  input[type=text]:disabled { background: #f1f5f9; color: #94a3b8; cursor: not-allowed; }
+  button { padding: 10px 18px; border-radius: 10px; border: 1px solid transparent; background: var(--btn); color: var(--btn-text); font-weight: 600; font-size: 14px; cursor: pointer; }
+  button:disabled { opacity: 0.55; cursor: wait; }
+  button.stop-btn { background: #fee2e2; color: #b91c1c; border-color: #fecaca; }
+  button.stop-btn:hover { background: #fecaca; }
+  button.ghost { background: var(--bg); border-color: var(--border); color: var(--muted); padding: 6px 12px; font-size: 12px; font-weight: 500; }
+  button.ghost:hover { color: var(--text); border-color: #cbd5e1; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 18px 20px; margin-bottom: 12px; }
+  .status-line { font-size: 16px; font-weight: 600; margin-bottom: 10px; color: var(--green); }
+  .status-line.running { color: var(--yellow); }
+  .status-line.warn { color: var(--red); }
+  .status-line.stopped { color: var(--muted); }
+  .loader-track { position: relative; height: 3px; background: #e2e8f0; border-radius: 999px; overflow: hidden; margin: 2px 0 12px; }
+  .loader-bar { position: absolute; top: 0; left: 0; height: 100%; border-radius: 999px; background: #38bdf8; transition: width 0.55s ease, background-color 0.6s ease; }
+  .loader-bar.indeterminate { width: 38%; animation: glide 2.2s ease-in-out infinite; }
+  .loader-bar.determinate { animation: breathe 2.4s ease-in-out infinite; }
+  .loader-bar.slow { background: #f59e0b; }
+  @keyframes glide { 0% { left: -38%; } 50% { left: 45%; } 100% { left: 100%; } }
+  @keyframes breathe { 0%, 100% { opacity: 0.95; } 50% { opacity: 0.55; } }
+  ul.findings { margin: 0; padding-left: 18px; line-height: 1.55; font-size: 14px; color: var(--text); }
   ul.findings li { margin: 4px 0; }
-  .roster { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }
-  .worker { border: 1px solid var(--border); border-radius: 10px; padding: 12px; background: rgba(255,255,255,0.02); }
-  .worker .head { display: flex; justify-content: space-between; align-items: center; font-weight: 700; margin-bottom: 4px; }
-  .state { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); text-transform: uppercase; }
-  .waiting { color: var(--green); } .working { color: var(--yellow); } .killed { color: var(--red); }
-  .meta { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
-  .board { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--muted); max-height: 260px; overflow-y: auto; }
+  .next-line { font-size: 13px; color: var(--muted); margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
+  .more-bar { display: flex; justify-content: flex-end; margin-top: 6px; }
+  .link-btn { background: none; border: none; color: var(--muted); font-size: 12px; padding: 4px 0; cursor: pointer; font-weight: 500; }
+  .link-btn:hover { color: var(--text); }
+  .more-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; font-size: 12px; color: var(--muted); }
+  .label { font-size: 11px; font-weight: 600; color: var(--muted); margin: 12px 0 6px; }
+  .roster { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 8px; margin-bottom: 12px; }
+  .worker { border: 1px solid var(--border); border-radius: 8px; padding: 10px; background: var(--bg); }
+  .worker .head { display: flex; justify-content: space-between; align-items: center; font-weight: 600; font-size: 12px; margin-bottom: 4px; }
+  .state { font-size: 11px; }
+  .done, .ready { color: var(--green); } .running { color: var(--yellow); } .stopped { color: var(--red); } .idle, .paused { color: var(--muted); }
+  .meta { font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+  .board { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--muted); max-height: 200px; overflow-y: auto; line-height: 1.5; }
   .hidden { display: none; }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <div class="top">
-    <div>
-      <div class="badge">SWARM MODE · SUPER-AGENT DEFAULT</div>
-      <h1 style="margin:8px 0 2px;font-size:22px;">fak native agent v1</h1>
-      <div id="subtitle" style="color:var(--muted);font-size:13px;">Loading swarm state...</div>
+  <div class="topbar">
+    <button id="personalityBtn" class="p-pill" type="button" onclick="togglePersonalityMenu()">Primary</button>
+    <div id="personalityMenu" class="p-menu hidden">
+      <div id="personalityList"></div>
+      <form class="p-add" onsubmit="addPersonality(event)">
+        <input id="personalityName" type="text" placeholder="New personality..." />
+        <button type="submit">Add</button>
+      </form>
     </div>
-    <button class="ghost" onclick="toggleBoard()">Toggle Raw Board (<span id="boardCount">0</span>)</button>
+    <span id="connPill" class="conn-pill">On</span>
+  </div>
+  <div id="reportCard" class="card">
+    <div id="verdict" class="status-line">Ready</div>
+    <div id="loaderTrack" class="loader-track hidden"><div id="loaderBar" class="loader-bar indeterminate"></div></div>
+    <ul id="findings" class="findings hidden"></ul>
+    <div id="nextWrap" class="next-line hidden"><span id="nextMove"></span></div>
   </div>
   <form class="composer" onsubmit="submitGoal(event)">
-    <input id="goalInput" type="text" placeholder="Give the Super-Agent a goal (delegates to scout / builder / verifier)..." />
-    <button type="submit">Dispatch Swarm</button>
+    <input id="goalInput" type="text" placeholder="Ask anything..." autofocus />
+    <button id="sendBtn" type="submit">Send</button>
   </form>
-  <div class="card">
-    <h2>The 3 Things</h2>
-    <div class="thing"><strong>1. Verdict:</strong> <span id="verdict">-</span></div>
-    <div class="thing"><strong>2. Findings:</strong><ul id="findings" class="findings"></ul></div>
-    <div class="thing" style="margin-bottom:0;"><strong>3. Next Move:</strong> <span id="nextMove">-</span></div>
+  <div class="more-bar">
+    <button id="moreBtn" class="link-btn" onclick="toggleMore()">More</button>
   </div>
-  <div class="card">
-    <h2>Swarm Roster</h2>
+  <div id="morePane" class="card hidden" style="margin-top:8px;">
+    <div class="more-head">
+      <span id="backendInfo">Swarm</span>
+      <button class="ghost" onclick="resetSwarm()">New</button>
+    </div>
+    <div class="label" style="margin-top:0;">Agents</div>
     <div id="roster" class="roster"></div>
-  </div>
-  <div id="boardCard" class="card hidden">
-    <h2>Raw Shared Board (Hidden By Default)</h2>
+    <div class="label">Messages</div>
     <div id="board" class="board"></div>
   </div>
 </div>
 <script>
-let boardVisible = false;
-function toggleBoard() {
-  boardVisible = !boardVisible;
-  document.getElementById('boardCard').classList.toggle('hidden', !boardVisible);
+let activePersonality = localStorage.getItem('fak_personality') || 'Primary';
+let personalities = JSON.parse(localStorage.getItem('fak_personalities') || '["Primary"]');
+if (!personalities.includes(activePersonality)) personalities.unshift(activePersonality);
+function renderPersonalities() {
+  document.getElementById('personalityBtn').textContent = activePersonality;
+  const list = document.getElementById('personalityList');
+  list.innerHTML = '';
+  personalities.forEach(name => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'p-item';
+    b.textContent = name;
+    b.setAttribute('aria-current', name === activePersonality ? 'true' : 'false');
+    b.onclick = () => {
+      activePersonality = name;
+      localStorage.setItem('fak_personality', name);
+      document.getElementById('personalityMenu').classList.add('hidden');
+      renderPersonalities();
+    };
+    list.appendChild(b);
+  });
+}
+function togglePersonalityMenu() {
+  document.getElementById('personalityMenu').classList.toggle('hidden');
+}
+function addPersonality(e) {
+  e.preventDefault();
+  const input = document.getElementById('personalityName');
+  const name = input.value.trim();
+  if (!name) return;
+  if (!personalities.includes(name)) personalities.push(name);
+  activePersonality = name;
+  localStorage.setItem('fak_personalities', JSON.stringify(personalities));
+  localStorage.setItem('fak_personality', name);
+  input.value = '';
+  document.getElementById('personalityMenu').classList.add('hidden');
+  renderPersonalities();
+}
+renderPersonalities();
+let moreVisible = false;
+function toggleMore() {
+  moreVisible = !moreVisible;
+  document.getElementById('morePane').classList.toggle('hidden', !moreVisible);
+  document.getElementById('moreBtn').textContent = moreVisible ? 'Less' : 'More';
+}
+function humanState(member, board) {
+  if (member.state === 'working') return { text: 'Running', cls: 'running' };
+  if (member.state === 'stopped') return { text: 'Paused', cls: 'paused' };
+  if (member.state === 'killed') return { text: 'Stopped', cls: 'stopped' };
+  if (member.name === 'coordinator') return { text: 'Ready', cls: 'ready' };
+  const posted = board.some(p => p.kind === 'message' && p.author === member.name);
+  return posted ? { text: 'Done', cls: 'done' } : { text: 'Idle', cls: 'idle' };
 }
 async function refresh() {
   const res = await fetch('/api/state');
-  const data = await res.json();
-  render(data);
+  render(await res.json());
+}
+function renderProgress(p) {
+  const track = document.getElementById('loaderTrack');
+  const bar = document.getElementById('loaderBar');
+  const verdictEl = document.getElementById('verdict');
+  if (!p || !p.active) {
+    track.classList.add('hidden');
+    return;
+  }
+  track.classList.remove('hidden');
+  verdictEl.className = 'status-line running';
+  const secs = Math.floor((p.elapsed_ms || 0) / 1000);
+  const slow = (p.elapsed_ms || 0) >= 12000;
+  if (p.phase === 'summarizing') {
+    verdictEl.textContent = slow ? `Still working... (${secs}s)` : 'Summarizing...';
+    bar.className = 'loader-bar determinate' + (slow ? ' slow' : '');
+    bar.style.width = '90%';
+  } else {
+    verdictEl.textContent = slow ? `Still working... (${secs}s)` : 'Working...';
+    bar.className = 'loader-bar indeterminate' + (slow ? ' slow' : '');
+    bar.style.width = '';
+  }
+}
+let activeCtrl = null;
+let stoppedByUser = false;
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && activeCtrl) {
+    stopRun();
+  }
+});
+function stopRun() {
+  if (!activeCtrl) return;
+  stoppedByUser = true;
+  activeCtrl.abort();
+  fetch('/api/cancel', { method: 'POST' }).then(r => r.json()).then(render).catch(() => {});
+  document.getElementById('loaderTrack').classList.add('hidden');
+  const verdictEl = document.getElementById('verdict');
+  verdictEl.textContent = 'Stopped';
+  verdictEl.className = 'status-line stopped';
 }
 async function submitGoal(e) {
   e.preventDefault();
+  if (activeCtrl) return;
   const input = document.getElementById('goalInput');
+  const btn = document.getElementById('sendBtn');
+  const verdictEl = document.getElementById('verdict');
   const goal = input.value.trim();
   if (!goal) return;
   input.value = '';
-  const res = await fetch('/api/goal', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ goal })
-  });
+  input.disabled = true;
+  stoppedByUser = false;
+  btn.type = 'button';
+  btn.textContent = 'Stop';
+  btn.title = 'Stop (Esc)';
+  btn.classList.add('stop-btn');
+  btn.onclick = stopRun;
+  const findingsEl = document.getElementById('findings');
+  findingsEl.innerHTML = '';
+  findingsEl.classList.add('hidden');
+  document.getElementById('nextWrap').classList.add('hidden');
+  renderProgress({ active: true, phase: 'starting', done_workers: 0, total_workers: 3, elapsed_ms: 0 });
+  const poller = setInterval(async () => {
+    try {
+      const sres = await fetch('/api/state');
+      const sdata = await sres.json();
+      if (sdata && sdata.progress && sdata.progress.active && !stoppedByUser) {
+        renderProgress(sdata.progress);
+      }
+    } catch (_) {}
+  }, 600);
+  const ctrl = new AbortController();
+  activeCtrl = ctrl;
+  const timer = setTimeout(() => ctrl.abort(), 65000);
+  try {
+    const res = await fetch('/api/goal', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ goal }),
+      signal: ctrl.signal
+    });
+    if (!stoppedByUser) {
+      render(await res.json());
+    }
+  } catch (err) {
+    if (stoppedByUser) {
+      verdictEl.textContent = 'Stopped';
+      verdictEl.className = 'status-line stopped';
+    } else {
+      verdictEl.textContent = "Couldn't run";
+      verdictEl.className = 'status-line warn';
+      const f = document.getElementById('findings');
+      f.innerHTML = '';
+      const li = document.createElement('li');
+      li.textContent = err && err.name === 'AbortError' ? 'Request timed out after 65s.' : String(err);
+      f.appendChild(li);
+      f.classList.remove('hidden');
+    }
+  } finally {
+    clearInterval(poller);
+    clearTimeout(timer);
+    activeCtrl = null;
+    document.getElementById('loaderTrack').classList.add('hidden');
+    input.disabled = false;
+    btn.type = 'submit';
+    btn.textContent = 'Send';
+    btn.title = '';
+    btn.classList.remove('stop-btn');
+    btn.onclick = null;
+    input.focus();
+  }
+}
+async function resetSwarm() {
+  const res = await fetch('/api/reset', { method: 'POST' });
   render(await res.json());
 }
 async function killWorker(name) {
@@ -106,26 +292,37 @@ async function killWorker(name) {
 function render(data) {
   const r = data.rollup;
   const s = data.swarm;
-  document.getElementById('subtitle').textContent = (s.title || 'untitled swarm') + ' · schema ' + s.schema;
-  document.getElementById('boardCount').textContent = r.hidden_board_posts;
-  document.getElementById('verdict').textContent = r.verdict;
-  document.getElementById('nextMove').textContent = r.next_move;
+  const isLocal = !data.backend || data.backend === 'local';
+  const connPill = document.getElementById('connPill');
+  connPill.textContent = isLocal ? 'Local' : 'On';
+  connPill.classList.toggle('local', isLocal);
+  document.getElementById('backendInfo').textContent = 'Swarm · ' + (data.backend || 'local');
+  const verdictEl = document.getElementById('verdict');
+  verdictEl.textContent = r.verdict;
+  const isWarn = r.stalled_workers > 0 || r.verdict.startsWith("Couldn't") || r.verdict.startsWith('Needs attention');
+  const isStopped = r.verdict === 'Stopped';
+  verdictEl.className = 'status-line' + (isWarn ? ' warn' : isStopped ? ' stopped' : r.active_workers > 0 ? ' running' : '');
+  const nextWrap = document.getElementById('nextWrap');
+  document.getElementById('nextMove').textContent = r.next_move || '';
+  nextWrap.classList.toggle('hidden', !r.next_move);
   const f = document.getElementById('findings');
   f.innerHTML = '';
   r.findings.forEach(item => { const li = document.createElement('li'); li.textContent = item; f.appendChild(li); });
+  f.classList.toggle('hidden', r.findings.length === 0);
   const roster = document.getElementById('roster');
   roster.innerHTML = '';
   s.members.forEach(m => {
     const div = document.createElement('div');
     div.className = 'worker';
-    const killBtn = (m.name !== 'coordinator' && m.state !== 'killed') ? `<button class="ghost" style="padding:4px 8px;font-size:11px;" onclick="killWorker('${m.name}')">Kill</button>` : '';
-    div.innerHTML = `<div class="head"><span>${m.name}</span><span class="state ${m.state}">${m.state}</span></div>
-      <div class="meta">${m.workspace} · ${m.model}</div>
-      <div style="font-size:12px;margin-bottom:8px;">${m.brief || 'super-agent coordinator'}</div>${killBtn}`;
+    const st = humanState(m, s.board);
+    const stopBtn = (m.name !== 'coordinator' && m.state !== 'killed') ? `<button class="ghost" style="padding:2px 6px;font-size:11px;" onclick="killWorker('${m.name}')">Stop</button>` : '';
+    div.innerHTML = `<div class="head"><span>${m.name}</span><span class="state ${st.cls}">${st.text}</span></div>
+      <div class="meta">${m.model}</div>
+      <div style="font-size:11px;color:var(--muted);margin-bottom:4px;">${m.brief || 'Coordinator'}</div>${stopBtn}`;
     roster.appendChild(div);
   });
   const board = document.getElementById('board');
-  board.innerHTML = s.board.map(p => `<div>#${p.seq} [${p.kind}] <b>${p.author}</b>: ${p.body}</div>`).join('');
+  board.innerHTML = s.board.map(p => `<div>#${p.seq} <b>${p.author}</b>: ${p.body}</div>`).join('');
 }
 refresh();
 </script>
@@ -199,6 +396,26 @@ fn handle_connection(mut stream: TcpStream, agent: &SuperAgent) -> std::io::Resu
             let payload = state_payload(agent).to_compact_string();
             write_response(&mut stream, 200, "application/json", payload.as_bytes())
         }
+        ("POST", "/api/reset") => match agent.reset_swarm() {
+            Ok(_) => {
+                let payload = state_payload(agent).to_compact_string();
+                write_response(&mut stream, 200, "application/json", payload.as_bytes())
+            }
+            Err(err) => {
+                let err_json = JsonValue::obj(vec![("error", JsonValue::Str(err))]).to_compact_string();
+                write_response(&mut stream, 400, "application/json", err_json.as_bytes())
+            }
+        },
+        ("POST", "/api/cancel") => match agent.cancel_run() {
+            Ok(_) => {
+                let payload = state_payload(agent).to_compact_string();
+                write_response(&mut stream, 200, "application/json", payload.as_bytes())
+            }
+            Err(err) => {
+                let err_json = JsonValue::obj(vec![("error", JsonValue::Str(err))]).to_compact_string();
+                write_response(&mut stream, 400, "application/json", err_json.as_bytes())
+            }
+        },
         ("POST", "/api/goal") => match JsonValue::parse(&body_str)
             .map_err(|e| e.to_string())
             .and_then(|v| {
@@ -265,6 +482,8 @@ fn state_payload(agent: &SuperAgent) -> JsonValue {
     let rollup = agent.rollup();
     JsonValue::obj(vec![
         ("mode", JsonValue::Str("swarm".to_string())),
+        ("backend", JsonValue::Str(agent.backend_label())),
+        ("progress", agent.progress().to_json_value()),
         ("rollup", rollup.to_json_value()),
         ("swarm", snap.to_json_value()),
     ])

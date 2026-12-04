@@ -59,76 +59,73 @@ pub fn synthesize_rollup(state: &SwarmState, now_secs: u64, stall_threshold_secs
     let stalls = state.detect_stalls(now_secs, stall_threshold_secs);
     let stalled_workers = stalls.len();
 
-    let verdict = if workers.is_empty() {
-        "READY · swarm idle (enter a goal to delegate)".to_string()
-    } else if stalled_workers > 0 {
-        format!(
-            "STALLED · {}/{} workers stuck (>{}s idle)",
-            stalled_workers,
-            workers.len(),
-            stall_threshold_secs
-        )
-    } else if active_workers > 0 {
-        format!(
-            "WORKING · {}/{} workers active",
-            active_workers,
-            workers.len()
-        )
-    } else {
-        format!(
-            "DONE · {}/{} workers converged",
-            waiting_workers,
-            workers.len()
-        )
-    };
-
-    let mut findings = Vec::new();
-    for alert in &stalls {
-        if findings.len() >= 3 {
-            break;
-        }
-        findings.push(truncate_bullet(&format!(
-            "@{} stalled: {}",
-            alert.member, alert.reason
-        )));
-    }
-
+    let mut worker_msgs: Vec<(&str, String)> = Vec::new();
     for post in state.board.iter().rev() {
-        if findings.len() >= 3 {
-            break;
-        }
         if post.kind != PostKind::Message || post.author == SWARM_COORDINATOR_NAME {
             continue;
         }
-        let line = format!("{}: {}", post.author, clean_one_line(&post.body));
-        let bullet = truncate_bullet(&line);
-        if !findings.iter().any(|existing| existing == &bullet) {
-            findings.push(bullet);
+        let one_line = clean_one_line(&post.body);
+        let cleaned = strip_coordinator_mention(&one_line).to_string();
+        if !worker_msgs.iter().any(|(a, _)| *a == post.author.as_str()) {
+            worker_msgs.push((post.author.as_str(), cleaned));
         }
     }
 
-    if findings.is_empty() {
-        if workers.is_empty() {
-            findings.push("Super-agent coordinator armed; no worker slices dispatched yet.".to_string());
-        } else {
-            findings.push(format!(
-                "Dispatched {} worker(s); awaiting board receipts.",
-                workers.len()
-            ));
+    let all_errors = !worker_msgs.is_empty()
+        && worker_msgs
+            .iter()
+            .all(|(_, msg)| is_error_receipt(msg));
+
+    let verdict = if workers.is_empty() {
+        "Ready".to_string()
+    } else if all_errors {
+        "Couldn't run".to_string()
+    } else if stalled_workers > 0 {
+        format!("Needs attention ({} stalled)", stalled_workers)
+    } else if active_workers > 0 {
+        format!("Running ({}/{} active)", active_workers, workers.len())
+    } else {
+        format!("Done ({}/{} finished)", waiting_workers, workers.len())
+    };
+
+    let mut findings = Vec::new();
+    if all_errors {
+        if let Some((_, first_err)) = worker_msgs.first() {
+            findings.push(truncate_bullet(strip_error_prefix(first_err)));
+        }
+    } else {
+        for alert in &stalls {
+            if findings.len() >= 3 {
+                break;
+            }
+            findings.push(truncate_bullet(&format!(
+                "{} stalled: {}",
+                alert.member, alert.reason
+            )));
+        }
+
+        for (author, cleaned) in &worker_msgs {
+            if findings.len() >= 3 {
+                break;
+            }
+            let bullet = truncate_bullet(&format!("{}: {}", author, cleaned));
+            let dup_body = findings
+                .iter()
+                .any(|existing| existing == &bullet || existing.ends_with(cleaned));
+            if !dup_body {
+                findings.push(bullet);
+            }
         }
     }
 
     let next_move = if workers.is_empty() {
-        "Submit a goal to spawn scout/builder/verifier workers.".to_string()
+        String::new()
+    } else if all_errors {
+        "Check backend under More, then retry.".to_string()
     } else if let Some(first_stall) = stalls.first() {
-        format!(
-            "Unstick @{} (`:inspect {}` or `:kill {}`) before continuing.",
-            first_stall.member, first_stall.member, first_stall.member
-        )
-    } else if active_workers > 0 {
-        "Let active workers finish; press Enter or refresh for rollup.".to_string()
+        format!("Inspect or stop {} before continuing.", first_stall.member)
     } else {
-        "Review findings, enter next goal, or `:board` to inspect raw posts.".to_string()
+        String::new()
     };
 
     RollupReport {
@@ -142,6 +139,22 @@ pub fn synthesize_rollup(state: &SwarmState, now_secs: u64, stall_threshold_secs
         killed_workers,
         hidden_board_posts: state.board.len(),
     }
+}
+
+fn is_error_receipt(msg: &str) -> bool {
+    msg.starts_with("router error:")
+        || msg.starts_with("exec ")
+        || msg.starts_with("exited ")
+}
+
+fn strip_error_prefix(msg: &str) -> &str {
+    msg.strip_prefix("router error:")
+        .map(str::trim)
+        .unwrap_or(msg)
+}
+
+fn strip_coordinator_mention(s: &str) -> &str {
+    s.strip_prefix("@coordinator ").unwrap_or(s)
 }
 
 fn clean_one_line(raw: &str) -> String {
@@ -175,9 +188,27 @@ mod tests {
             .unwrap();
         let report = synthesize_rollup(&s, 1_200, 60);
         assert_eq!(report.mode, "swarm");
-        assert!(report.verdict.starts_with("STALLED"));
+        assert!(report.verdict.starts_with("Needs attention"));
         assert!(report.findings.len() <= 3);
-        assert!(report.findings[0].contains("@builder stalled"));
-        assert!(report.next_move.contains("@builder"));
+        assert!(report.findings[0].contains("builder stalled"));
+        assert!(report.next_move.contains("builder"));
+    }
+
+    #[test]
+    fn rollup_collapses_all_error_receipts_into_single_cause() {
+        let mut s = SwarmState::new("err", "fak-pro", 1_000);
+        s.add_worker("coordinator", "scout", "Map", None, WorkspaceMode::Inherit, None, 1_001)
+            .unwrap();
+        s.add_worker("coordinator", "builder", "Build", None, WorkspaceMode::Share, None, 1_001)
+            .unwrap();
+        s.post("scout", "@coordinator router error: connect 127.0.0.1:18101: refused", 1_002)
+            .unwrap();
+        s.post("builder", "@coordinator router error: connect 127.0.0.1:18101: refused", 1_002)
+            .unwrap();
+        let report = synthesize_rollup(&s, 1_010, 60);
+        assert_eq!(report.verdict, "Couldn't run");
+        assert_eq!(report.findings.len(), 1);
+        assert!(!report.findings[0].contains("router error:"));
+        assert!(!report.next_move.is_empty());
     }
 }
