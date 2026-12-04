@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"slices"
 )
 
@@ -97,6 +98,11 @@ func (b *inkling2Batch) saveRow(row int) (*ink2RowCkpt, error) {
 // step from there. Each saved position lands on its ring row in this cohort's rings,
 // so a checkpoint taken under one ring size restores under another.
 func (b *inkling2Batch) restoreRow(row int, ck *ink2RowCkpt) error {
+	if os.Getenv("FAK_GGUFLOAD_SHARED_EXPERT_OVERLAY") == "1" {
+		if _, err := ValidateAndApplyOverlay(nil, nil, 0); err != nil {
+			return err
+		}
+	}
 	if row < 0 || row >= b.C {
 		return fmt.Errorf("inkling2 batch: restore row %d of %d", row, b.C)
 	}

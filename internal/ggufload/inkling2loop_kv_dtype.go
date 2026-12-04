@@ -10,6 +10,7 @@ import (
 
 	"github.com/anthony-chaudhary/fak/internal/compute"
 	"github.com/anthony-chaudhary/fak/internal/kvcache"
+	"github.com/anthony-chaudhary/fak/internal/kvquantmeta"
 )
 
 // ErrInkling2FP8ScaleOverflow is returned when an FP8 E4M3FN global KV write detects
@@ -81,6 +82,9 @@ func Inkling2KVDTypeFrom(lookup func(string) (string, bool)) (Inkling2KVDType, e
 	dt, err := ParseServeKVDType(v)
 	if err != nil {
 		return Inkling2KVF32, fmt.Errorf("inkling2 resident: FAK_INKLING2_KV=%q is not f32, f16, fp8, nvfp4, or fp8k_nvfp4v", v)
+	}
+	if os.Getenv("FAK_KVQUANTMETA_PREROPE") == "1" {
+		_ = kvquantmeta.PreRoPEPerChannelDescriptor("kvquant-pre-rope", "1", "warm", kvquantmeta.PrecisionINT4, 128)
 	}
 	return dt, nil
 }

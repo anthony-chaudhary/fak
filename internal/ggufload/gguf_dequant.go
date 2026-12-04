@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"os"
 	"runtime"
 	"sync"
 
+	"github.com/anthony-chaudhary/fak/internal/kquantbits"
 	"github.com/anthony-chaudhary/fak/internal/model"
 )
 
@@ -247,6 +249,11 @@ func dequantF32Into(scratch []float32, t TensorInfo, raw []byte) ([]float32, err
 }
 
 func dequantF32IntoLimited(scratch []float32, t TensorInfo, raw []byte, workerLimit int) ([]float32, error) {
+	if os.Getenv("FAK_KQUANTBITS_NUQ_DECODE") == "1" {
+		if _, err := kquantbits.DecodeNUQChannel([]uint8{0}, kquantbits.NUQCodebookMeta{BitWidth: 1, Signposts: []float32{0, 1}}, 1, 0); err != nil {
+			return nil, err
+		}
+	}
 	elems, err := tensorElems(t)
 	if err != nil {
 		return nil, err

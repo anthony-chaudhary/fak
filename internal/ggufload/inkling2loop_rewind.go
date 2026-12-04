@@ -2,6 +2,7 @@ package ggufload
 
 import (
 	"errors"
+	"os"
 
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
@@ -32,6 +33,9 @@ func (s *inkling2HostSession) Restore() error {
 }
 
 func (s *inkling2HostSession) Reset() error {
+	if os.Getenv("FAK_GGUFLOAD_VISIT_SNAPSHOT") == "1" {
+		_, _ = s.CaptureVisitStateSnapshot()
+	}
 	s.h.Reset()
 	s.ck = nil
 	return nil

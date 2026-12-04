@@ -26,7 +26,7 @@ func Open(path string) (*File, error) {
 // config-carrying shard by general.architecture (not the split.no index, whose base
 // differs between HuggingFace and llama.cpp), so a caller may hand it any shard path.
 func OpenWeights(path string) (*WeightSource, error) {
-	return openWeights(path, ggufMmapEnabled())
+	return openWeights(path, ggufMmapResolved())
 }
 
 // OpenWeightsMapped is OpenWeights with the retained shard readers forced onto a read-only

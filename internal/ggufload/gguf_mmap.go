@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -181,6 +182,11 @@ func ggufMmapRequest() LoadMode {
 		return LoadModeMmap
 	}
 	return LoadModeNone
+}
+
+func ggufMmapResolved() bool {
+	resolved, _ := ResolveLoadMode(ggufMmapRequest(), runtime.GOOS != "windows", false)
+	return resolved == LoadModeMmap
 }
 
 // openShardReader opens the RETAINED reader for one GGUF shard: the io.ReaderAt that

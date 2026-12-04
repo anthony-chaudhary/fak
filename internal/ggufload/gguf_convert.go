@@ -162,7 +162,13 @@ func ConvertGGUF(ctx context.Context, input, output string, target TensorType) (
 				for j := range f32 {
 					f32[j] = math.Float32frombits(binary.LittleEndian.Uint32(raw[j*4:]))
 				}
-				encoded, err := quantizeKRow(f32[:], target)
+				var encoded []byte
+				var err error
+				if target == TensorQ4_K {
+					encoded, err = QuantizeQ4KWeighted(f32[:], nil)
+				} else {
+					encoded, err = quantizeKRow(f32[:], target)
+				}
 				if err != nil {
 					return report, fmt.Errorf("gguf: tensor %s: %w", source.Name, err)
 				}

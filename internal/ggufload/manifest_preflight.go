@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"os"
 	"sort"
 	"strings"
 
@@ -153,6 +154,32 @@ func BuildManifestPreflight(in ManifestPreflightInput) ManifestPreflight {
 		deepseek41ForwardRequestCensus(&out, &f, cfg)
 	}
 	checkDTypes(&out, &f, cfg, cfgErr == nil)
+	if scheme, ok := f.String("general.quantization_scheme"); ok && strings.EqualFold(strings.TrimSpace(scheme), foreignW4AFP8Scheme) {
+		if _, err := TranslateQuantDescriptor(ForeignQuantDescriptor{
+			Scheme:      strings.TrimSpace(scheme),
+			WeightBits:  4,
+			WeightType:  "int",
+			Symmetric:   true,
+			Strategy:    "group",
+			GroupSize:   w4afp8GroupSize,
+			ActBits:     8,
+			ActType:     "float",
+			ActStrategy: "token",
+			ActDynamic:  true,
+		}); err != nil {
+			out.refuse(newmodel.RefusalHeaderConfigInvalid, "quant_descriptor", "%v", err)
+		}
+	}
+	if cfgErr == nil && cfg.NumLayers > 0 {
+		if _, err := AssignLayers(cfg.NumLayers, cfg.NumLayers, []float64{1}); err != nil {
+			out.refuse(newmodel.RefusalHeaderConfigInvalid, "layer_split", "%v", err)
+		}
+	}
+	if cfgErr == nil && len(f.Tensors) > 0 && os.Getenv("FAK_GGUFLOAD_WEIGHT_BYTE_FLOOR") == "1" {
+		if _, err := SweepWeightByteFloor(cfg, f.Tensors, DefaultWeightByteFloorSpec()); err != nil {
+			out.refuse(newmodel.RefusalHeaderConfigInvalid, "weight_byte_floor", "%v", err)
+		}
+	}
 	return out.finish()
 }
 

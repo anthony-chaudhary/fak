@@ -35,7 +35,7 @@ type ShardIdentity struct {
 // mappings do not protect against concurrent in-place writes to the same file.
 // Reader selection follows OpenWeights, including its mmap opt-in.
 func OpenWeightsAuthenticated(ctx context.Context, shards []ShardIdentity, expectedSetSHA256 string) (*WeightSource, error) {
-	return openWeightsAuthenticated(ctx, shards, expectedSetSHA256, ggufMmapEnabled(), openShardReader)
+	return openWeightsAuthenticated(ctx, shards, expectedSetSHA256, ggufMmapResolved(), openShardReader)
 }
 
 func openWeightsAuthenticated(ctx context.Context, shards []ShardIdentity, expectedSetSHA256 string, mmap bool,

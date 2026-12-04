@@ -115,7 +115,7 @@ func v41EPLoadLegacyResult(result V41ExpertParallelSessionResult) (*model.Sessio
 func LoadV41ExpertParallelSessionWithResult(ctx context.Context, req V41ExpertParallelSessionRequest) V41ExpertParallelSessionResult {
 	return loadV41ExpertParallelSessionWithAuthenticatedResult(ctx, req,
 		func(ctx context.Context, shards []ShardIdentity, set string) authenticatedWeightOpenResult {
-			return openWeightsAuthenticatedWithResult(ctx, shards, set, ggufMmapEnabled(), openShardReader)
+			return openWeightsAuthenticatedWithResult(ctx, shards, set, ggufMmapResolved(), openShardReader)
 		})
 }
 

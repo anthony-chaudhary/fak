@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 )
@@ -834,6 +835,13 @@ func (p *Qwen4ExpMetalPlan) GenerateExecutionReceipt(
 ) (*Qwen4ExpExecutionReceipt, error) {
 	if err := p.ValidateTopology(); err != nil {
 		return nil, err
+	}
+	if streaming && os.Getenv("FAK_METALGEMM_EXPERT_STREAM") == "1" {
+		q, err := NewExpertStreamQueue(StreamConfig{QueueDepth: 1, SlotBytes: 64})
+		if err != nil {
+			return nil, err
+		}
+		_ = q.Close()
 	}
 
 	budget, err := p.CalculateMemoryFootprint(tier, physicalRAM, streaming, contextLen, batchSize)
