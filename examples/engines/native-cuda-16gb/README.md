@@ -9,6 +9,14 @@ cd examples/engines/native-cuda-16gb
 go build -o engine-bin ./cmd/engine
 ```
 
+For native CUDA kernels (`-tags cuda`) and a real GGUF model on RTX 50-series (`sm_120f`), first build `libfakcuda.a` from the `fak` repo root:
+
+```bash
+go run ./cmd/fak-dev build-cuda build --arch=sm_120f
+cd examples/engines/native-cuda-16gb
+FAK_GGUF_PATH=/path/to/model.gguf go run -tags cuda ./cmd/engine --selfcheck --json
+```
+
 ## Offline Selfcheck
 
 Emit NDJSON semantic events:
