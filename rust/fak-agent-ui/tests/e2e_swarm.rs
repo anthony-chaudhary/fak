@@ -288,7 +288,53 @@ fn router_backend_dispatches_workers_and_synthesizes_rollup() {
 fn eval_suite_passes_offline() {
     let report = run_eval(Backend::LocalSim, "fak-pro").unwrap();
     assert!(report.all_passed());
-    assert_eq!(report.total, 5);
+    assert_eq!(report.total, 14);
+    assert_eq!(report.overall_score, 100);
+    assert_eq!(report.eval_debt, 0);
+}
+
+#[test]
+fn web_ui_escapes_xss_and_exposes_retry_and_why_drilldown() {
+    let html = fak_agent_ui::web::index_html();
+    assert!(html.contains("function escapeHtml"));
+    assert!(!html.contains("${m.brief ||"));
+    assert!(!html.contains("${p.body}"));
+    assert!(html.contains("id=\"retryBtn\""));
+    assert!(html.contains("function retryGoal"));
+    assert!(html.contains("lastSubmittedGoal"));
+    assert!(html.contains("id=\"whyBtn\""));
+    assert!(html.contains("id=\"whyPane\" class=\"hidden\""));
+}
+
+#[test]
+fn rsi_loop_climbs_degraded_policy_and_records_keep_revert_ledger() {
+    let dir = temp_swarm_dir("rsi-climb");
+    let degraded = fak_agent_ui::policy::AgentUiPolicy {
+        schema: fak_agent_ui::policy::POLICY_SCHEMA_VERSION.to_string(),
+        max_findings: 3,
+        max_finding_chars: 160,
+        worker_synthesis_chars: 115,
+        strip_internal_jargon: false,
+        include_prior_goal_context: false,
+        enable_provenance: false,
+    };
+    degraded.save_to_dir(&dir).unwrap();
+
+    let report = fak_agent_ui::rsi::run_rsi_loop(&dir, Backend::LocalSim, "fak-pro", 6, true).unwrap();
+    assert!(report.baseline_score < 100);
+    assert_eq!(report.final_score, 100);
+    assert!(report.kept >= 4);
+    assert!(report.holdout_passed);
+    assert!(report.applied);
+    assert!(fak_agent_ui::policy::AgentUiPolicy::file_path(&dir).is_file());
+    assert!(fak_agent_ui::rsi::RsiLedger::file_path(&dir).is_file());
+
+    let reloaded = fak_agent_ui::policy::AgentUiPolicy::load_or_default(&dir);
+    assert!(reloaded.strip_internal_jargon);
+    assert!(reloaded.include_prior_goal_context);
+    assert!(reloaded.enable_provenance);
+    assert!(reloaded.worker_synthesis_chars >= 600);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

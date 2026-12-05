@@ -1,8 +1,10 @@
 pub mod eval;
 pub mod goals;
 pub mod json;
+pub mod policy;
 pub mod rollup;
 pub mod router;
+pub mod rsi;
 pub mod super_agent;
 pub mod swarm;
 pub mod tui;

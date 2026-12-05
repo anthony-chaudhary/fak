@@ -3,6 +3,7 @@ use fak_agent_ui::json::JsonValue;
 use fak_agent_ui::router::{
     auto_discover_router, resolve_base_url, RouterConfig, DEFAULT_INKLING_MODEL,
 };
+use fak_agent_ui::rsi::run_rsi_loop;
 use fak_agent_ui::super_agent::{Backend, SuperAgent};
 use fak_agent_ui::tui::{render_frame, run_interactive};
 use fak_agent_ui::web::bind_and_serve;
@@ -24,6 +25,9 @@ Modes:
   --demo                      Run deterministic offline Swarm demo and print 3-thing rollup
   --web                       Launch local Web UI (Swarm Command Center)
   --eval                      Run Swarm + UX contract eval suite
+  --rsi                       Run witnessed, holdout-gated RSI self-improvement loop
+  --budget <N>                Max RSI iterations (default: 6)
+  --apply                     Persist improved policy and RSI ledger to --dir
   --selfcheck                 Run offline end-to-end verification
 
 Flags:
@@ -52,6 +56,9 @@ fn run(args: &[String]) -> Result<(), String> {
     let mut demo = false;
     let mut web = false;
     let mut eval = false;
+    let mut rsi = false;
+    let mut rsi_budget = 6usize;
+    let mut rsi_apply = false;
     let mut selfcheck = false;
     let mut show_board = false;
     let mut as_json = false;
@@ -75,6 +82,13 @@ fn run(args: &[String]) -> Result<(), String> {
             "--demo" => demo = true,
             "--web" => web = true,
             "--eval" => eval = true,
+            "--rsi" => rsi = true,
+            "--apply" => rsi_apply = true,
+            "--budget" => {
+                i += 1;
+                let raw = args.get(i).ok_or("--budget requires a value")?;
+                rsi_budget = raw.parse::<usize>().map_err(|_| format!("invalid --budget {:?}", raw))?;
+            }
             "--selfcheck" => selfcheck = true,
             "--board" => show_board = true,
             "--json" => as_json = true,
@@ -167,6 +181,24 @@ fn run(args: &[String]) -> Result<(), String> {
             ))
         }
     };
+
+    if rsi {
+        let report = run_rsi_loop(&dir, backend, &resolved_model, rsi_budget, rsi_apply)?;
+        if as_json {
+            print!("{}", report.to_json_value().to_pretty_string());
+        } else {
+            println!(
+                "RSI {}% -> {}% (kept={}, reverted={}, holdout_passed={}, applied={})",
+                report.baseline_score,
+                report.final_score,
+                report.kept,
+                report.reverted,
+                report.holdout_passed,
+                report.applied
+            );
+        }
+        return Ok(());
+    }
 
     if eval {
         let report = run_eval(backend, &resolved_model)?;

@@ -1,6 +1,7 @@
 use crate::goals::{GoalLedger, GoalStatus};
 use crate::json::JsonValue;
-use crate::rollup::{synthesize_rollup, RollupReport};
+use crate::policy::AgentUiPolicy;
+use crate::rollup::{synthesize_rollup, synthesize_rollup_with_policy, RollupReport};
 use crate::router::{self, RouterConfig};
 use crate::swarm::{
     now_unix_secs, MemberState, SwarmMember, SwarmState, WorkspaceMode, SWARM_COORDINATOR_NAME,
@@ -78,6 +79,7 @@ pub struct SuperAgent {
     swarm_dir: PathBuf,
     backend: Backend,
     stall_threshold_secs: u64,
+    policy: AgentUiPolicy,
 }
 
 #[derive(Debug, Clone)]
@@ -96,6 +98,17 @@ impl SuperAgent {
         backend: Backend,
         stall_threshold_secs: u64,
     ) -> Result<Self, String> {
+        let policy = AgentUiPolicy::load_or_default(&swarm_dir);
+        Self::with_policy(swarm_dir, default_model, backend, stall_threshold_secs, policy)
+    }
+
+    pub fn with_policy(
+        swarm_dir: PathBuf,
+        default_model: &str,
+        backend: Backend,
+        stall_threshold_secs: u64,
+        policy: AgentUiPolicy,
+    ) -> Result<Self, String> {
         let now = now_unix_secs();
         let state = SwarmState::load_or_init(&swarm_dir, default_model, now)?;
         let goals = GoalLedger::load_or_init(&swarm_dir)?;
@@ -111,6 +124,7 @@ impl SuperAgent {
             swarm_dir,
             backend,
             stall_threshold_secs,
+            policy,
         })
     }
 
@@ -120,6 +134,18 @@ impl SuperAgent {
 
     pub fn interaction_mode(&self) -> &'static str {
         "goal"
+    }
+
+    pub fn worker_synthesis_chars(&self) -> usize {
+        self.policy.worker_synthesis_chars
+    }
+
+    pub fn policy(&self) -> &AgentUiPolicy {
+        &self.policy
+    }
+
+    pub fn swarm_dir(&self) -> &std::path::Path {
+        &self.swarm_dir
     }
 
     pub fn goals_snapshot(&self) -> GoalLedger {
@@ -152,7 +178,7 @@ impl SuperAgent {
             return cached;
         }
         let guard = self.state.lock().expect("swarm lock");
-        synthesize_rollup(&guard, now_unix_secs(), self.stall_threshold_secs)
+        synthesize_rollup_with_policy(&guard, now_unix_secs(), self.stall_threshold_secs, &self.policy)
     }
 
     pub fn reset_swarm(&self) -> Result<SwarmState, String> {
@@ -225,6 +251,7 @@ impl SuperAgent {
                 goal_status: "stopped".to_string(),
                 verdict: "Stopped".to_string(),
                 findings: Vec::new(),
+                provenance: Vec::new(),
                 next_move: String::new(),
                 active_workers: 0,
                 waiting_workers: base.waiting_workers,
@@ -273,11 +300,33 @@ impl SuperAgent {
         if self.cancelled.load(Ordering::SeqCst) {
             return self.cancel_run();
         }
-        let effective_goal = if url_context.is_empty() {
-            trimmed.to_string()
+        let prior_context = if self.policy.include_prior_goal_context {
+            let goals_guard = self.goals.lock().expect("goals lock");
+            let prior: Vec<String> = goals_guard
+                .goals
+                .iter()
+                .rev()
+                .filter(|g| g.status == GoalStatus::Achieved)
+                .take(2)
+                .map(|g| format!("{} ({})", truncate_goal(&g.objective, 100), g.outcome))
+                .collect();
+            if prior.is_empty() {
+                String::new()
+            } else {
+                format!("Prior achieved context: {}", prior.join(" | "))
+            }
         } else {
-            format!("{}\n\nFetched URL context:\n{}", trimmed, url_context)
+            String::new()
         };
+        let mut effective_goal = trimmed.to_string();
+        if !prior_context.is_empty() {
+            effective_goal.push_str("\n\n");
+            effective_goal.push_str(&prior_context);
+        }
+        if !url_context.is_empty() {
+            effective_goal.push_str("\n\nFetched URL context:\n");
+            effective_goal.push_str(&url_context);
+        }
         let specs = plan_workers(&effective_goal, trimmed, &self.snapshot());
         let witness_hint = format!(
             "swarm({})",
@@ -317,12 +366,13 @@ impl SuperAgent {
             g.info.total_workers = specs.len();
         }
 
+        let synth_chars = self.policy.worker_synthesis_chars;
         let mut handles = Vec::with_capacity(specs.len());
         for spec in specs {
             let backend = self.backend.clone();
             let progress = Arc::clone(&self.progress);
             handles.push(thread::spawn(move || {
-                let receipt = execute_worker(&backend, &spec);
+                let receipt = execute_worker(&backend, &spec, synth_chars);
                 if let Ok(mut g) = progress.lock() {
                     g.info.done_workers = (g.info.done_workers + 1).min(g.info.total_workers);
                 }
@@ -351,7 +401,7 @@ impl SuperAgent {
                 guard.set_state(name, MemberState::Waiting, now)?;
             }
             guard.save_to_dir(&self.swarm_dir)?;
-            synthesize_rollup(&guard, now_unix_secs(), self.stall_threshold_secs)
+            synthesize_rollup_with_policy(&guard, now_unix_secs(), self.stall_threshold_secs, &self.policy)
         };
 
         let mut final_rollup = if worker_count > 1 {
@@ -469,7 +519,7 @@ fn has_word(haystack: &str, word: &str) -> bool {
         .any(|tok| tok == word)
 }
 
-fn execute_worker(backend: &Backend, spec: &WorkerSpec) -> String {
+fn execute_worker(backend: &Backend, spec: &WorkerSpec, synth_chars: usize) -> String {
     match backend {
         Backend::LocalSim => spec.sim_receipt.clone(),
         Backend::FakCli { binary, model } => {
@@ -510,7 +560,7 @@ fn execute_worker(backend: &Backend, spec: &WorkerSpec) -> String {
                     let clean = res.content.split_whitespace().collect::<Vec<_>>().join(" ");
                     format!(
                         "{} ({} tok, {}ms)",
-                        truncate_goal(&clean, 115),
+                        truncate_goal(&clean, synth_chars.max(120)),
                         res.completion_tokens,
                         res.elapsed_ms
                     )

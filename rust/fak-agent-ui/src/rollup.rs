@@ -1,4 +1,5 @@
 use crate::json::JsonValue;
+use crate::policy::AgentUiPolicy;
 use crate::swarm::{MemberState, PostKind, SwarmState, SWARM_COORDINATOR_NAME};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -10,6 +11,7 @@ pub struct RollupReport {
     pub goal_status: String,
     pub verdict: String,
     pub findings: Vec<String>,
+    pub provenance: Vec<String>,
     pub next_move: String,
     pub active_workers: usize,
     pub waiting_workers: usize,
@@ -31,6 +33,10 @@ impl RollupReport {
                 "findings",
                 JsonValue::Array(self.findings.iter().cloned().map(JsonValue::Str).collect()),
             ),
+            (
+                "provenance",
+                JsonValue::Array(self.provenance.iter().cloned().map(JsonValue::Str).collect()),
+            ),
             ("next_move", JsonValue::Str(self.next_move.clone())),
             ("active_workers", JsonValue::UInt(self.active_workers as u64)),
             ("waiting_workers", JsonValue::UInt(self.waiting_workers as u64)),
@@ -45,6 +51,15 @@ impl RollupReport {
 }
 
 pub fn synthesize_rollup(state: &SwarmState, now_secs: u64, stall_threshold_secs: u64) -> RollupReport {
+    synthesize_rollup_with_policy(state, now_secs, stall_threshold_secs, &AgentUiPolicy::default())
+}
+
+pub fn synthesize_rollup_with_policy(
+    state: &SwarmState,
+    now_secs: u64,
+    stall_threshold_secs: u64,
+    policy: &AgentUiPolicy,
+) -> RollupReport {
     let workers: Vec<_> = state
         .members
         .iter()
@@ -96,31 +111,49 @@ pub fn synthesize_rollup(state: &SwarmState, now_secs: u64, stall_threshold_secs
         format!("Done ({}/{} finished)", waiting_workers, workers.len())
     };
 
+    let max_findings = policy.max_findings.max(1);
+    let max_chars = policy.max_finding_chars.max(40);
     let mut findings = Vec::new();
+    let mut provenance = Vec::new();
     if all_errors {
-        if let Some((_, first_err)) = worker_msgs.first() {
-            findings.push(truncate_bullet(strip_error_prefix(first_err)));
+        if let Some((author, first_err)) = worker_msgs.first() {
+            findings.push(truncate_bullet(strip_error_prefix(first_err), max_chars));
+            if policy.enable_provenance {
+                provenance.push(truncate_bullet(&format!("{}: {}", author, first_err), 200));
+            }
         }
     } else {
         for alert in &stalls {
-            if findings.len() >= 3 {
+            if findings.len() >= max_findings {
                 break;
             }
-            findings.push(truncate_bullet(&format!(
-                "{} stalled: {}",
-                alert.member, alert.reason
-            )));
+            findings.push(truncate_bullet(
+                &format!("{} stalled: {}", alert.member, alert.reason),
+                max_chars,
+            ));
+            if policy.enable_provenance {
+                provenance.push(truncate_bullet(
+                    &format!("{} stalled: {}", alert.member, alert.reason),
+                    200,
+                ));
+            }
         }
 
         for (author, cleaned) in &worker_msgs {
-            if findings.len() >= 3 {
-                break;
+            if policy.enable_provenance {
+                provenance.push(truncate_bullet(&format!("{}: {}", author, cleaned), 200));
             }
-            let bullet = truncate_bullet(&format!("{}: {}", author, cleaned));
-            let dup_body = findings
-                .iter()
-                .any(|existing| existing == &bullet || existing.ends_with(cleaned));
-            if !dup_body {
+            if findings.len() >= max_findings {
+                continue;
+            }
+            let display_text = if policy.strip_internal_jargon {
+                strip_telemetry_suffix(cleaned)
+            } else {
+                format!("{}: {}", author, cleaned)
+            };
+            let bullet = truncate_bullet(&display_text, max_chars);
+            let dup_body = findings.iter().any(|existing| existing == &bullet);
+            if !dup_body && !bullet.is_empty() {
                 findings.push(bullet);
             }
         }
@@ -154,6 +187,7 @@ pub fn synthesize_rollup(state: &SwarmState, now_secs: u64, stall_threshold_secs
         goal_status,
         verdict,
         findings,
+        provenance,
         next_move,
         active_workers,
         waiting_workers,
@@ -161,6 +195,17 @@ pub fn synthesize_rollup(state: &SwarmState, now_secs: u64, stall_threshold_secs
         killed_workers,
         hidden_board_posts: state.board.len(),
     }
+}
+
+fn strip_telemetry_suffix(s: &str) -> String {
+    let trimmed = s.trim();
+    if let Some(open) = trimmed.rfind(" (") {
+        let tail = &trimmed[open..];
+        if tail.contains(" tok, ") && tail.ends_with(')') {
+            return trimmed[..open].trim().to_string();
+        }
+    }
+    trimmed.to_string()
 }
 
 fn is_error_receipt(msg: &str) -> bool {
@@ -183,12 +228,11 @@ fn clean_one_line(raw: &str) -> String {
     raw.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn truncate_bullet(s: &str) -> String {
-    const MAX: usize = 160;
-    if s.chars().count() <= MAX {
+fn truncate_bullet(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
         return s.to_string();
     }
-    let mut out: String = s.chars().take(MAX - 3).collect();
+    let mut out: String = s.chars().take(max.saturating_sub(3)).collect();
     out.push_str("...");
     out
 }
