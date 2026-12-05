@@ -209,7 +209,7 @@ func TestMCPCompactDiscoveryRoundTrip(t *testing.T) {
 	defer ts.Close()
 	root := writeMCPIndexRepo(t)
 
-	allExposed := srv.exposedToolDescriptors()
+	allExposed := StripToolDescriptorSchemas(srv.exposedToolDescriptors())
 	if len(allExposed) < 15 {
 		t.Fatalf("expected large catalog with at least 15 tools, got %d", len(allExposed))
 	}

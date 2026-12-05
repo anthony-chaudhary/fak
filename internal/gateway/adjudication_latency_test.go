@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"sort"
 	"testing"
@@ -123,8 +124,13 @@ func TestAdjudicationLatencyUnder100us(t *testing.T) {
 	// Warm the path so the measured window reflects steady-state per-request cost, not
 	// one-time setup. Also asserts the tool actually ADMITs — a silent DENY would make
 	// us measure the wrong (cheaper) branch and quietly under-report the real overhead.
+	argPool := make([]string, 32)
+	for i := range argPool {
+		argPool[i] = fmt.Sprintf(`{"x":%d}`, i)
+	}
+
 	for i := 0; i < warmup; i++ {
-		wv, _, err := srv.adjudicate(ctx, allowTool, args, false, "", "warmup")
+		wv, _, err := srv.adjudicate(ctx, allowTool, argPool[i%len(argPool)], false, "", "warmup")
 		if err != nil {
 			t.Fatalf("adjudicate warmup: %v", err)
 		}
@@ -142,8 +148,9 @@ func TestAdjudicationLatencyUnder100us(t *testing.T) {
 	for b := 0; b < iters/batch; b++ {
 		batchStart := time.Now()
 		for i := 0; i < batch; i++ {
+			a := argPool[(b*batch+i)%len(argPool)]
 			start := time.Now()
-			wv, _, err := srv.adjudicate(ctx, allowTool, args, false, "", "lat-bench")
+			wv, _, err := srv.adjudicate(ctx, allowTool, a, false, "", "lat-bench")
 			d := time.Since(start)
 			if err != nil {
 				t.Fatalf("adjudicate iter %d: %v", b*batch+i, err)

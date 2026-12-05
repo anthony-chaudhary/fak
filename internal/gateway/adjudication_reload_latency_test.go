@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"regexp"
 	"runtime"
@@ -261,6 +262,11 @@ func TestAdjudicationLatencyUnderPolicyReload(t *testing.T) {
 		var gcBefore, gcAfter runtime.MemStats
 		runtime.ReadMemStats(&gcBefore)
 
+		argPool := make([]string, 512)
+		for i := range argPool {
+			argPool[i] = fmt.Sprintf(`{"x":%d}`, i)
+		}
+
 		// Measure twice over the same hops: per-sample durations for the distribution, and
 		// per-BATCH wall for the granularity-immune mean. The batch window brackets `batch`
 		// adjudications in ONE pair of clock reads, so it resolves on a coarse clock where an
@@ -270,8 +276,9 @@ func TestAdjudicationLatencyUnderPolicyReload(t *testing.T) {
 		for b := 0; b < iters/batch; b++ {
 			batchStart := time.Now()
 			for i := 0; i < batch; i++ {
+				a := argPool[(b*batch+i)%len(argPool)]
 				start := time.Now()
-				wv, _, err := srv.adjudicate(ctx, allowTool, args, false, "", "reload-lat-bench")
+				wv, _, err := srv.adjudicate(ctx, allowTool, a, false, "", "reload-lat-bench")
 				d := time.Since(start)
 				if err != nil {
 					t.Fatalf("adjudicate iter %d: %v", b*batch+i, err)

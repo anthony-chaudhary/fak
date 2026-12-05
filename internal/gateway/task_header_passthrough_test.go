@@ -110,6 +110,7 @@ func TestTaskHeaderPassthroughServedBoundary(t *testing.T) {
 		SubagentDepth: &policy.SubagentDepthRule{MaxDepth: 1},
 		Adjudicator:   adjudicator.Policy{Allow: map[string]bool{"task": true, "fak_read": true}},
 	}
+	registerTestAdjudicator(t, 0, adjudicator.New(rt.Adjudicator))
 	srv, err := New(Config{EngineID: "mock", Model: "claude-local", PolicyRuntime: &rt})
 	if err != nil {
 		t.Fatalf("New server: %v", err)

@@ -264,6 +264,7 @@ func TestNormalizeHarnessPrefixIdentityAndNoMutation(t *testing.T) {
 
 // fak-test:runtime slow est=1s
 func TestHarnessPrefixMultiHarnessOpenCode(t *testing.T) {
+	t.Setenv("FAK_SLIM_TOOL_SCHEMAS", "0")
 	var got []forwardedChat
 	upstream := captureForwardedChats(t, &got)
 	defer upstream.Close()
