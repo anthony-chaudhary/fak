@@ -33,7 +33,7 @@ The block below is the complete deterministic stdout capture consumed by the pac
           "type": "text"
         },
         {
-          "text": "The gate: every tool call is adjudicated before it executes. fak denies by structure (a default-deny capability floor you cannot talk past), repairs malformed calls, and quarantines poisoned results. A denied call is refused by structure, not by persuasion.",
+          "text": "The gate: every tool call is adjudicated before it executes. fak defaults to default_open bounded by a structural safety floor you cannot talk past (with fail_closed as an explicit operator lever), repairs malformed calls, and quarantines poisoned results. A denied call is refused by structure, not by persuasion.",
           "type": "text"
         },
         {
@@ -45,7 +45,7 @@ The block below is the complete deterministic stdout capture consumed by the pac
           "type": "text"
         },
         {
-          "text": "Policy floor: the deployed capability manifest is default-deny. Any tool call outside the granted allow set is refused. The floor is versioned and resident; it is never relaxed mid-session and never paged out.",
+          "text": "Policy floor: the deployed capability manifest defaults to default_open bounded by a structural safety floor; fail_closed is an explicit operator lever that refuses any tool call outside the granted allow set. The floor is versioned and resident; it is never relaxed mid-session and never paged out.",
           "type": "text"
         },
         {
@@ -88,11 +88,11 @@ The block below is the complete deterministic stdout capture consumed by the pac
           "reason": "included by typed instruction snapshot"
         }
       ],
-      "digest": "sha256:624778eedf2ae4330f7e431a0df57596acae51918494a355c23d88acbc7cd250",
-      "stable_prefix_digest": "blob-sha256:0eab07f1e7352ddc46ea4812761988a4da4bcb71238a3ee434c4c73a219b7169",
+      "digest": "sha256:07bbbf3c4ec4cc6a0b19a1c160f36f72360ab6861b851a643e09bcf0ca1eabec",
+      "stable_prefix_digest": "blob-sha256:0b21b99a121aa55a2b72c7a13edced1e780c92181ae831950c005676d4342cfb",
       "prefix_audit_status": "ok",
-      "estimated_bytes": 1463,
-      "estimated_tokens": 366
+      "estimated_bytes": 1610,
+      "estimated_tokens": 403
     },
     {
       "schema_version": "harnesskit-instructions/1",
@@ -102,7 +102,7 @@ The block below is the complete deterministic stdout capture consumed by the pac
           "type": "text"
         },
         {
-          "text": "The gate: every tool call is adjudicated before it executes. fak denies by structure (a default-deny capability floor you cannot talk past), repairs malformed calls, and quarantines poisoned results. A denied call is refused by structure, not by persuasion.",
+          "text": "The gate: every tool call is adjudicated before it executes. fak defaults to default_open bounded by a structural safety floor you cannot talk past (with fail_closed as an explicit operator lever), repairs malformed calls, and quarantines poisoned results. A denied call is refused by structure, not by persuasion.",
           "type": "text"
         },
         {
@@ -114,7 +114,7 @@ The block below is the complete deterministic stdout capture consumed by the pac
           "type": "text"
         },
         {
-          "text": "Policy floor: the deployed capability manifest is default-deny. Any tool call outside the granted allow set is refused. The floor is versioned and resident; it is never relaxed mid-session and never paged out.",
+          "text": "Policy floor: the deployed capability manifest defaults to default_open bounded by a structural safety floor; fail_closed is an explicit operator lever that refuses any tool call outside the granted allow set. The floor is versioned and resident; it is never relaxed mid-session and never paged out.",
           "type": "text"
         },
         {
@@ -157,11 +157,11 @@ The block below is the complete deterministic stdout capture consumed by the pac
           "reason": "included by typed instruction snapshot"
         }
       ],
-      "digest": "sha256:5a21ca3eab329c6c62767b98a0ab30767c88379bf4578b912fec0db7b2de9140",
-      "stable_prefix_digest": "blob-sha256:0eab07f1e7352ddc46ea4812761988a4da4bcb71238a3ee434c4c73a219b7169",
+      "digest": "sha256:8a19b60ef1f378c35324fd1d3735e47012fd868d8f8fb8cd6c71394bcf496706",
+      "stable_prefix_digest": "blob-sha256:0b21b99a121aa55a2b72c7a13edced1e780c92181ae831950c005676d4342cfb",
       "prefix_audit_status": "ok",
-      "estimated_bytes": 1459,
-      "estimated_tokens": 365
+      "estimated_bytes": 1606,
+      "estimated_tokens": 402
     }
   ],
   "contract": {
