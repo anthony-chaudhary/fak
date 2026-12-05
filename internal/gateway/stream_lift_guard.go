@@ -328,14 +328,21 @@ func remainderCarriesDialect(streamed, rem string) bool {
 }
 
 func commonPrefixLen(a, b string) int {
-	n := len(a)
-	if len(b) < n {
-		n = len(b)
-	}
-	for i := 0; i < n; i++ {
-		if a[i] != b[i] {
-			return i
+	i := 0
+	for i < len(a) && i < len(b) {
+		if a[i] < utf8.RuneSelf && b[i] < utf8.RuneSelf {
+			if a[i] != b[i] {
+				break
+			}
+			i++
+			continue
 		}
+		ra, wa := utf8.DecodeRuneInString(a[i:])
+		rb, wb := utf8.DecodeRuneInString(b[i:])
+		if ra != rb || wa != wb || a[i:i+wa] != b[i:i+wb] {
+			break
+		}
+		i += wa
 	}
-	return n
+	return i
 }
