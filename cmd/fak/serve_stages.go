@@ -857,6 +857,12 @@ func (rt *serveRuntime) run(sf *serveFlags) int {
 		}
 	}
 
+	var kvReloadCtrl *kvReloadController
+	if rt.srv != nil && rt.srv.Planner() != nil {
+		kvReloadCtrl = newKVReloadController(rt.srv.Planner(), resolveKVReloadConfig(sf, os.Getenv), os.Stderr)
+		rt.srv.SetKVReloader(kvReloadCtrl)
+	}
+
 	// #1610 (child B of epic #1601): the optional periodic gateway-usage snapshot runs
 	// for the lifetime of ctx, appending an interim "periodic" counter row every
 	// --metrics-snapshot tick so a crash before a clean exit still leaves a trail. Off
@@ -906,6 +912,9 @@ func (rt *serveRuntime) run(sf *serveFlags) int {
 		// serveUsageSessionID.
 		persistGatewayUsageObservation(rt.srv, "serve", transport, time.Since(rt.t0), serveUsageSessionID(serveSessions))
 		dumpServeSessions(serveSessions, *sf.sessionStatePath) // #629: persist drive state for the next cold resume
+		if rt.srv != nil {
+			drainServeConversationState(rt.srv.Planner(), os.Stderr)
+		}
 	}
 
 	if *sf.stdio {
@@ -979,6 +988,12 @@ func (rt *serveRuntime) run(sf *serveFlags) int {
 			}
 			if agentWarmArmed {
 				runServeAgentWarmup(ctx, rt.srv)
+			}
+			if kvReloadCtrl != nil {
+				kvReloadCtrl.RunStartup(ctx)
+				if kvReloadCtrl.cfg.HotReload {
+					go kvReloadCtrl.RunWatcher(ctx)
+				}
 			}
 		}()
 	}

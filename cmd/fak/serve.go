@@ -172,6 +172,11 @@ type serveFlags struct {
 	nativeV41PrefillSumReadback  *bool
 	nativeV41EngramLookAhead     *bool
 	kvPrecision                  *string
+	kvReloadSessions             *bool
+	kvReloadSessionsMax          *int
+	kvPromptSet                  *string
+	kvHotReload                  *bool
+	kvHotReloadInterval          *time.Duration
 	fit                          *string
 	workloadPromptTokens         *int
 	workloadOutputTokens         *int
@@ -327,6 +332,11 @@ func newServeFlagSet() (*flag.FlagSet, *serveFlags) {
 	sf.engineID = fs.String("engine", "mock", "registered engine id that fak_syscall dispatches an allowed call to: mock, inkernel, vllm, sglang, llm-d, dynamo, or another registered driver (default: mock; select inkernel explicitly for fak-native model execution)")
 	sf.backendName = fs.String("backend", "", "compute backend for the in-kernel chat decode (with --gguf, no --base-url): --backend overrides FAK_BACKEND; use 'auto', 'cpu', or a registered name. Omitted/auto selects CUDA on Linux/Windows when this build's cubins/PTX cover the detected device arch, else usable Vulkan, preserves Metal auto-selection on Darwin, and otherwise uses CPU. Vulkan requires -tags vulkan plus FAK_VULKAN_SPIRV; an unavailable named backend fails loud.")
 	sf.nativeHostSwapBytes = fs.Int64("native-kv-host-swap-bytes", 0, "bound retained serialized host-KV bytes in the native syscall scheduler (0 = unlimited). Requires a positive native KV block budget; full capacity ends the selected request, never silently recomputes. Excludes logits, staging, devices and process RSS")
+	sf.kvReloadSessions = fs.Bool("kv-reload-sessions", true, "automatically restore compatible persisted KV prefix sessions from the warm disk store on server start (env: FAK_KV_RELOAD_SESSIONS)")
+	sf.kvReloadSessionsMax = fs.Int("kv-reload-sessions-max", 4, "maximum number of persisted KV prefix sessions to restore on server start")
+	sf.kvPromptSet = fs.String("kv-prompt-set", "", "path to a prompt set (JSON manifest, JSONL, prompt file, or directory) to prewarm on server start and hot-reload on edits (env: FAK_KV_PROMPT_SET)")
+	sf.kvHotReload = fs.Bool("kv-hot-reload", true, "automatically watch the configured prompt set and workspace instructions for changes and hot-reload KV prefixes without restarting (env: FAK_KV_HOT_RELOAD)")
+	sf.kvHotReloadInterval = fs.Duration("kv-hot-reload-interval", 5*time.Second, "poll interval for automatic KV hot reload when --kv-hot-reload is enabled")
 	registerServeNativeChatTemplateFlags(fs, sf)
 	nativeControls := registerNativeControlFlags(fs)
 	sf.nativeQwenQ4KPrefillChunk = nativeControls.prefillChunk

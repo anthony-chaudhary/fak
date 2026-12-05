@@ -1668,6 +1668,44 @@ paths:
               example: { error: { message: "route reload is not configured", type: "invalid_request_error", code: null, param: null } }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
 
+  /v1/fak/kv/reload:
+    get:
+      tags: [fak-native]
+      summary: Read KV hot-reload status
+      description: Returns the current KV reloader status, generation, and last-good metadata.
+      responses:
+        '200':
+          description: The current KV reload status.
+          content:
+            application/json:
+              schema: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: KV reload is not configured for this deployment. }
+    post:
+      tags: [fak-native]
+      summary: Hot-reload KV sessions or prompt set
+      description: Triggers an in-place reload of KV sessions and/or prompt-set entries (defaults to mode `all` when body is empty). Invalid requests return 400; reloader rejections preserve last-good state and return 422.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: The reload status after applying the reload.
+          content:
+            application/json:
+              schema: { type: object }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: KV reload is not configured for this deployment. }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422':
+          description: Reload rejected; last-good state preserved.
+          content:
+            application/json:
+              schema: { type: object }
+
   /v1/fak/trace/reset:
     post:
       tags: [fak-native]
