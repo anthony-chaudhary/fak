@@ -182,10 +182,10 @@ func ValidateTensorSlabManifest(m *GGUFTensorSlabManifest, ggufPath string) erro
 		return fmt.Errorf("vmm slab: invalid slab size %d", m.SlabBytes)
 	}
 	for i, e := range m.DeviceEntries {
-		if e.Offset < 0 || e.Bytes < 0 || e.Offset+e.Bytes > m.SlabBytes {
+		if e.Offset < 0 || e.Bytes < 0 || e.Offset > m.SlabBytes || e.Bytes > m.SlabBytes-e.Offset {
 			return fmt.Errorf("vmm slab: entry %d (%s) out of slab bounds [%d+%d > %d]", i, e.Role, e.Offset, e.Bytes, m.SlabBytes)
 		}
-		if e.ScaleBytes < 0 || e.ScaleOffset < 0 || e.ScaleOffset+e.ScaleBytes > m.SlabBytes {
+		if e.ScaleBytes < 0 || e.ScaleOffset < 0 || e.ScaleOffset > m.SlabBytes || e.ScaleBytes > m.SlabBytes-e.ScaleOffset {
 			return fmt.Errorf("vmm slab: entry %d (%s) scale out of slab bounds [%d+%d > %d]", i, e.Role, e.ScaleOffset, e.ScaleBytes, m.SlabBytes)
 		}
 	}
@@ -423,7 +423,7 @@ func AttachModelFromVMMSlab(be compute.Backend, importFD int, ggufPath string, m
 	}
 	hostVecs := make(map[string][]float32, len(manifest.HostVecs))
 	for _, hv := range manifest.HostVecs {
-		if hv.Offset < 0 || hv.Len < 0 || hv.Offset+hv.Len > len(arena) {
+		if hv.Offset < 0 || hv.Len < 0 || hv.Offset > len(arena) || hv.Len > len(arena)-hv.Offset {
 			_ = closer.Close()
 			return nil, fmt.Errorf("vmm slab: host vec %s out of arena bounds", hv.Role)
 		}
@@ -448,7 +448,7 @@ func AttachModelFromVMMSlab(be compute.Backend, importFD int, ggufPath string, m
 				mapped[hm.ShardPath] = data
 				mmapClosers = append(mmapClosers, mc)
 			}
-			if hm.FileOffset < 0 || hm.FileOffset+hm.ByteLen > int64(len(data)) {
+			if hm.FileOffset < 0 || hm.ByteLen < 0 || hm.FileOffset > int64(len(data)) || hm.ByteLen > int64(len(data))-hm.FileOffset {
 				_ = closer.Close()
 				return nil, fmt.Errorf("vmm slab: host mat %s out of range", hm.Name)
 			}
