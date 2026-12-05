@@ -231,6 +231,7 @@ type PooledQP struct {
 type RDMARail struct {
 	Device      HCADevice
 	mu          sync.RWMutex
+	sendMu      sync.Mutex
 	Active      bool
 	RateLimiter *AIMDRateLimiter
 	SendCQ      *CompletionQueue
@@ -765,8 +766,8 @@ func (p *RDMAQueuePairPool) ExecuteStripedTransfer(req *StripedWorkRequest, remo
 	usedRailsMap := make(map[int]bool)
 	usedRailsLock := sync.Mutex{}
 
-	startIdx := int(p.roundRobinIdx.Add(uint64(numChunks)) - uint64(numChunks))
-	totalActive := len(activeRails)
+	startIdx := p.roundRobinIdx.Add(uint64(numChunks)) - uint64(numChunks)
+	totalActive := uint64(len(activeRails))
 
 	// Execute chunks across parallel rails
 	for i := 0; i < numChunks; i++ {
@@ -776,7 +777,7 @@ func (p *RDMAQueuePairPool) ExecuteStripedTransfer(req *StripedWorkRequest, remo
 			chunkLen = uint32(req.Length - offset)
 		}
 
-		railIdx := (startIdx + i) % totalActive
+		railIdx := int(((startIdx % totalActive) + (uint64(i) % totalActive)) % totalActive)
 		rail := activeRails[railIdx]
 		railID := rail.Device.RailID
 
@@ -806,15 +807,21 @@ func (p *RDMAQueuePairPool) ExecuteStripedTransfer(req *StripedWorkRequest, remo
 
 		var status WCStatus = WCSuccess
 		if remoteHAL != nil {
+			rail.sendMu.Lock()
 			if err := qp.PostSend(subWR); err != nil {
+				rail.sendMu.Unlock()
 				return nil, fmt.Errorf("rdmapool: PostSend failed on rail %d: %w", railID, err)
 			}
 			if _, err := qp.ProcessSendQueue(remoteHAL); err != nil {
+				rail.sendMu.Unlock()
 				return nil, fmt.Errorf("rdmapool: ProcessSendQueue failed on rail %d: %w", railID, err)
 			}
-			wcs := rail.SendCQ.PollCQ(1)
-			if len(wcs) > 0 {
-				status = wcs[0].Status
+			wc, ok := rail.SendCQ.PollWRID(subWR.WRID)
+			rail.sendMu.Unlock()
+			if ok {
+				status = wc.Status
+			} else {
+				status = WCBadRespErr
 			}
 		}
 

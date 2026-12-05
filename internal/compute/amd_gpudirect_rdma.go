@@ -5,6 +5,7 @@ package compute
 import (
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -209,6 +210,10 @@ func (cq *CompletionQueue) Enqueue(wc WorkCompletion) bool {
 
 // PollCQ drains up to maxEntries completions from the completion queue.
 func (cq *CompletionQueue) PollCQ(maxEntries int) []WorkCompletion {
+	if maxEntries <= 0 {
+		return nil
+	}
+
 	cq.mu.Lock()
 	defer cq.mu.Unlock()
 
@@ -469,6 +474,34 @@ func (qp *RDMAQueuePair) PostRecv(wr *WorkRequest) error {
 	return nil
 }
 
+func sumSGELengths(sges []ScatterGatherElement) (uint64, bool) {
+	var total uint64
+	for _, sge := range sges {
+		if total > math.MaxUint64-uint64(sge.Length) {
+			return 0, false
+		}
+		total += uint64(sge.Length)
+	}
+	return total, true
+}
+
+func rdmaRangeWithinMR(remoteAddr, length uint64, mr *RDMARegisteredRegion) bool {
+	if mr == nil || !mr.Active {
+		return false
+	}
+	if remoteAddr < mr.IOVA || length > mr.Length {
+		return false
+	}
+	return (remoteAddr - mr.IOVA) <= (mr.Length - length)
+}
+
+func clampWCByteLen(n uint64) uint32 {
+	if n > math.MaxUint32 {
+		return math.MaxUint32
+	}
+	return uint32(n)
+}
+
 // ProcessSendQueue executes all pending work requests in the send queue against the remote HAL.
 // Transports zero-copy data directly between local and remote GPU VRAM apertures.
 // Guarantees zero host staging copies (StagingCopyCount == 0).
@@ -496,31 +529,22 @@ func (qp *RDMAQueuePair) ProcessSendQueue(remoteHAL *AMDGPUDirectHAL) (int, erro
 
 	processed := 0
 	for _, wr := range pending {
-		totalBytes := uint32(0)
-		for _, sge := range wr.SGEs {
-			totalBytes += sge.Length
-		}
+		totalBytes, sgeOK := sumSGELengths(wr.SGEs)
 
 		var status WCStatus = WCSuccess
 		switch wr.OpCode {
-		case RDMAOpWrite, RDMAOpWriteWithImm:
+		case RDMAOpWrite, RDMAOpWriteWithImm, RDMAOpRead:
 			// Validate remote memory region (RKey)
 			mr := remoteHAL.GetRDMARegion(wr.RKey)
-			if mr == nil || !mr.Active {
-				status = WCRemAccErr
-			} else if wr.RemoteAddr < mr.IOVA || (wr.RemoteAddr+uint64(totalBytes)) > (mr.IOVA+mr.Length) {
-				status = WCRemAccErr
-			}
-
-		case RDMAOpRead:
-			mr := remoteHAL.GetRDMARegion(wr.RKey)
-			if mr == nil || !mr.Active {
-				status = WCRemAccErr
-			} else if wr.RemoteAddr < mr.IOVA || (wr.RemoteAddr+uint64(totalBytes)) > (mr.IOVA+mr.Length) {
+			if !sgeOK || !rdmaRangeWithinMR(wr.RemoteAddr, totalBytes, mr) {
 				status = WCRemAccErr
 			}
 
 		case RDMAOpSend, RDMAOpSendWithImm:
+			if !sgeOK {
+				status = WCLocLenErr
+				break
+			}
 			// Find remote QP and match with posted receive buffer
 			remoteQP := remoteHAL.GetQueuePair(qp.DestQPN)
 			if remoteQP == nil {
@@ -530,46 +554,55 @@ func (qp *RDMAQueuePair) ProcessSendQueue(remoteHAL *AMDGPUDirectHAL) (int, erro
 				if recvWR == nil {
 					status = WCRnrRetryExcErr // Receiver Not Ready
 				} else {
-					recvBytes := uint32(0)
-					for _, s := range recvWR.SGEs {
-						recvBytes += s.Length
-					}
-					if recvBytes < totalBytes {
+					recvBytes, recvOK := sumSGELengths(recvWR.SGEs)
+					if recvOK && recvBytes < totalBytes {
 						status = WCLocLenErr
+						remoteQP.RecvCQ.Enqueue(WorkCompletion{
+							WRID:        recvWR.WRID,
+							Status:      WCLocLenErr,
+							OpCode:      RDMAOpReceive,
+							ByteLen:     0,
+							QPNum:       remoteQP.QPNum,
+							StagingCopy: 0,
+							Timestamp:   time.Now(),
+						})
 					} else {
 						// Post completion to remote RecvCQ
 						remoteQP.RecvCQ.Enqueue(WorkCompletion{
 							WRID:        recvWR.WRID,
 							Status:      WCSuccess,
 							OpCode:      RDMAOpReceive,
-							ByteLen:     totalBytes,
+							ByteLen:     clampWCByteLen(totalBytes),
 							ImmData:     wr.ImmData,
 							QPNum:       remoteQP.QPNum,
 							StagingCopy: 0, // Invariant: 0 host staging copies
 							Timestamp:   time.Now(),
 						})
 						atomic.AddUint64(&remoteQP.totalRecv, 1)
-						atomic.AddUint64(&remoteQP.bytesRecv, uint64(totalBytes))
+						atomic.AddUint64(&remoteQP.bytesRecv, totalBytes)
 					}
 				}
 			}
 
 		case RDMAOpAtomicCS, RDMAOpAtomicFetchAdd:
 			mr := remoteHAL.GetRDMARegion(wr.RKey)
-			if mr == nil || !mr.Active {
-				status = WCRemAccErr
-			} else if wr.RemoteAddr < mr.IOVA || (wr.RemoteAddr+8) > (mr.IOVA+mr.Length) {
+			if !rdmaRangeWithinMR(wr.RemoteAddr, 8, mr) {
 				status = WCRemAccErr
 			}
 			totalBytes = 8
+			sgeOK = true
 		}
 
 		// Enqueue send completion
+		wcByteLen := uint32(0)
+		if sgeOK {
+			wcByteLen = clampWCByteLen(totalBytes)
+		}
 		qp.SendCQ.Enqueue(WorkCompletion{
 			WRID:        wr.WRID,
 			Status:      status,
 			OpCode:      wr.OpCode,
-			ByteLen:     totalBytes,
+			ByteLen:     wcByteLen,
 			ImmData:     wr.ImmData,
 			QPNum:       qp.QPNum,
 			StagingCopy: 0, // Invariant: zero CPU staging copies
@@ -578,7 +611,7 @@ func (qp *RDMAQueuePair) ProcessSendQueue(remoteHAL *AMDGPUDirectHAL) (int, erro
 
 		if status == WCSuccess {
 			atomic.AddUint64(&qp.totalSent, 1)
-			atomic.AddUint64(&qp.bytesSent, uint64(totalBytes))
+			atomic.AddUint64(&qp.bytesSent, totalBytes)
 		}
 		processed++
 	}
