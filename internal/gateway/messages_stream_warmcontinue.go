@@ -111,18 +111,33 @@ func warmContinuableErr(err error) bool {
 	return !errors.As(err, &se)
 }
 
+func (p *anthropicPassthrough) warmContinueCtx() context.Context {
+	if p.writeCtx != nil {
+		return p.writeCtx
+	}
+	return p.r.Context()
+}
+
+func (p *anthropicPassthrough) warmContinueAbortErr(streamCtx context.Context) error {
+	if p.writeErr != nil {
+		return p.writeErr
+	}
+	return streamCtx.Err()
+}
+
 // warmContinue re-issues the turn on a fresh worker, replaying the delivered assistant text as
 // a prefill turn with the budget decremented, and resumes the SAME open client stream. It
 // returns nil once a continuation runs to a clean terminal (message_stop), or the surviving
 // error when the death is not migratable or the attempt budget is spent — in which case the
 // caller emits the terminal error frame exactly as before.
 func (p *anthropicPassthrough) warmContinue(hp *agent.HTTPPlanner, upstreamKey, upstreamBeta string) error {
-	if err := p.r.Context().Err(); err != nil {
+	streamCtx := p.warmContinueCtx()
+	if err := p.warmContinueAbortErr(streamCtx); err != nil {
 		return err
 	}
 	p.continuing = true // suppress the continuation's own message_start echo/notes
 	for attempt := 0; attempt < warmContinueMaxAttempts; attempt++ {
-		if err := p.r.Context().Err(); err != nil {
+		if err := p.warmContinueAbortErr(streamCtx); err != nil {
 			return err
 		}
 		// Re-check the shape every time round: the previous attempt may have opened a tool_use
@@ -138,28 +153,34 @@ func (p *anthropicPassthrough) warmContinue(hp *agent.HTTPPlanner, upstreamKey, 
 		}
 		// Close a dangling open client block (the death interrupted it) so the continuation
 		// opens a fresh, well-formed block on the resumed stream.
-		if err := p.r.Context().Err(); err != nil {
+		if err := p.warmContinueAbortErr(streamCtx); err != nil {
 			return err
 		}
 		p.closeOpenClientBlock()
 		// A downstream callback can cancel the request while closing the old
 		// block. Do not issue a continuation after that boundary.
-		if err := p.r.Context().Err(); err != nil {
+		if err := p.warmContinueAbortErr(streamCtx); err != nil {
 			return err
 		}
-		err := hp.StreamAnthropicRaw(p.r.Context(), body, upstreamKey, upstreamBeta, p.onEvent)
+		err := hp.StreamAnthropicRaw(streamCtx, body, upstreamKey, upstreamBeta, p.onEvent)
+		if p.writeErr != nil {
+			return p.writeErr
+		}
 		if err == nil {
+			if cause := streamCtx.Err(); cause != nil {
+				return cause
+			}
 			return nil // resumed to a clean terminal — one unbroken turn on the client wire
 		}
 		if !warmContinuableErr(err) {
 			return err // preserve definite status or terminal context cause
 		}
-		if cause := p.r.Context().Err(); cause != nil {
+		if cause := streamCtx.Err(); cause != nil {
 			return cause
 		}
 		p.s.logf("gateway: warm-continue attempt %d died again mid-stream: %v", attempt+1, err)
 	}
-	if err := p.r.Context().Err(); err != nil {
+	if err := p.warmContinueAbortErr(streamCtx); err != nil {
 		return err
 	}
 	return errWarmContinueExhausted

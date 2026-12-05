@@ -1242,11 +1242,13 @@ func (s *Server) streamAnthropicPending(w http.ResponseWriter, r *http.Request, 
 		case <-ticker.C:
 			if err := checkedSend("ping", map[string]any{"type": "ping"}); err != nil {
 				cancelTurn()
+				<-done
 				markFeatureActivationIncomplete(r.Context())
 				return
 			}
 		case <-r.Context().Done():
 			cancelTurn()
+			<-done
 			markFeatureActivationIncomplete(r.Context())
 			return
 		}

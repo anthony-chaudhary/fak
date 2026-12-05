@@ -162,6 +162,7 @@ func (w *workerResidency) admit(prefix []string) {
 		evict := w.order[0]
 		w.order = w.order[1:]
 		delete(w.held, evict)
+		delete(w.tiers, evict)
 	}
 	w.order = append(w.order, k)
 	w.held[k] = prefix
@@ -173,6 +174,7 @@ func (w *workerResidency) drop(prefix []string) {
 		return
 	}
 	delete(w.held, k)
+	delete(w.tiers, k)
 	w.removeFromOrder(k)
 }
 
@@ -188,6 +190,7 @@ func (w *workerResidency) dropContaining(segments []string) int {
 	for k, held := range w.held {
 		if prefixContainsAny(held, remove) {
 			delete(w.held, k)
+			delete(w.tiers, k)
 			dropped++
 		}
 	}
@@ -208,6 +211,7 @@ func (w *workerResidency) clear() int {
 	n := len(w.held)
 	w.order = nil
 	w.held = make(map[string][]string, w.capacity)
+	w.tiers = make(map[string]OverlapTier, w.capacity)
 	return n
 }
 
