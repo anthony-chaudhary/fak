@@ -42,10 +42,16 @@ const (
 // operand spelling the caller already knows — so a refusal cannot become an exfiltration
 // channel for a file the policy just refused to read.
 type Refusal struct {
-	Code   string         `json:"code"`
-	Reason abi.ReasonCode `json:"-"`
-	Detail string         `json:"detail,omitempty"`
-	Tool   string         `json:"tool,omitempty"`
+	Code            string         `json:"code"`
+	Reason          abi.ReasonCode `json:"-"`
+	Detail          string         `json:"detail,omitempty"`
+	Tool            string         `json:"tool,omitempty"`
+	MatchCount      *int           `json:"match_count,omitempty"`
+	MatchLines      []int          `json:"match_lines,omitempty"`
+	NearestLine     int            `json:"nearest_line,omitempty"`
+	SimilarityPct   int            `json:"similarity_pct,omitempty"`
+	SuggestedOffset int            `json:"suggested_offset,omitempty"`
+	SuggestedLimit  int            `json:"suggested_limit,omitempty"`
 }
 
 // Error makes a Refusal usable where an error is expected. The Code leads because it is

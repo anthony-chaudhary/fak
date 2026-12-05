@@ -50,8 +50,15 @@ func (e applyPatchEngine) Complete(ctx context.Context, c *abi.ToolCall) (*abi.R
 	return result(ctx, c, in, out, bad, EngineApplyPatch), nil
 }
 
-// read decodes, confines, and executes a Read, returning the JSON payload and whether it
-// is an error.
+type readBatchEntry struct {
+	FilePath  string   `json:"file_path"`
+	Content   string   `json:"content,omitempty"`
+	Bytes     int      `json:"bytes,omitempty"`
+	Truncated bool     `json:"truncated,omitempty"`
+	Version   string   `json:"version,omitempty"`
+	Error     *Refusal `json:"error,omitempty"`
+}
+
 func (t *Toolset) read(ctx context.Context, body []byte) ([]byte, bool) {
 	RecordSubprocessAvoided()
 	var a ReadArgs
@@ -63,6 +70,9 @@ func (t *Toolset) read(ctx context.Context, body []byte) ([]byte, bool) {
 	}
 	if r := canceled(ctx); r != nil {
 		return r.JSON(), true
+	}
+	if len(a.FilePaths) > 0 {
+		return t.readBatch(ctx, a)
 	}
 	res, r := t.resolve(a.FilePath)
 	if r != nil {
@@ -87,6 +97,58 @@ func (t *Toolset) read(ctx context.Context, body []byte) ([]byte, bool) {
 		"truncated": truncated,
 		"version":   obs.Version,
 	}), false
+}
+
+func (t *Toolset) readBatch(ctx context.Context, a ReadArgs) ([]byte, bool) {
+	entries := make([]readBatchEntry, 0, len(a.FilePaths))
+	remaining := t.limits.MaxReadBytes
+	succeeded := 0
+	var firstErr *Refusal
+	for _, p := range a.FilePaths {
+		if r := canceled(ctx); r != nil {
+			return r.JSON(), true
+		}
+		res, r := t.resolve(p)
+		if r != nil {
+			return r.JSON(), true
+		}
+		bound := remaining
+		if bound <= 0 {
+			bound = 1
+		}
+		obs, r := observeFile(ctx, res.Abs, bound)
+		if r != nil {
+			if r.Code == CodeNotFound || r.Code == CodeIsDir {
+				r.Detail = res.Rel
+			}
+			if firstErr == nil {
+				firstErr = r
+			}
+			entries = append(entries, readBatchEntry{FilePath: res.Rel, Error: r})
+			continue
+		}
+		content := string(obs.Content)
+		truncated := obs.Truncated
+		if remaining <= 0 {
+			content = ""
+			truncated = true
+		} else if a.Offset > 0 || a.Limit > 0 {
+			content, truncated = window(content, a.Offset, a.Limit, truncated)
+		}
+		remaining -= int64(len(content))
+		succeeded++
+		entries = append(entries, readBatchEntry{
+			FilePath:  res.Rel,
+			Content:   content,
+			Bytes:     len(content),
+			Truncated: truncated,
+			Version:   obs.Version,
+		})
+	}
+	if succeeded == 0 && firstErr != nil {
+		return firstErr.JSON(), true
+	}
+	return okJSON(map[string]any{"files": entries}), false
 }
 
 // window applies a 1-based line offset and a line limit to content. An offset past the

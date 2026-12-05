@@ -37,17 +37,31 @@ const (
 // ReadArgs names one file and an optional line window. Offset is 1-based (line 1 is the
 // first line) to match how every editor and every stack trace numbers lines; Limit is a
 // line count. A zero window means "the whole file, up to the byte bound".
+const maxBatchReadFiles = 16
+
 type ReadArgs struct {
-	FilePath string `json:"file_path"`
-	Offset   int    `json:"offset,omitempty"`
-	Limit    int    `json:"limit,omitempty"`
+	FilePath  string   `json:"file_path,omitempty"`
+	FilePaths []string `json:"file_paths,omitempty"`
+	Offset    int      `json:"offset,omitempty"`
+	Limit     int      `json:"limit,omitempty"`
 }
 
-// Validate enforces ReadArgs' own rules: a path is required, and a negative window is a
-// shape error rather than something to clamp silently.
 func (a ReadArgs) Validate() *Refusal {
-	if strings.TrimSpace(a.FilePath) == "" {
+	hasSingle := strings.TrimSpace(a.FilePath) != ""
+	hasBatch := len(a.FilePaths) > 0
+	if !hasSingle && !hasBatch {
 		return refuse(CodeMalformed, "Read: missing required field: file_path")
+	}
+	if hasSingle && hasBatch {
+		return refuse(CodeMalformed, "Read: pass either file_path or file_paths, not both")
+	}
+	if len(a.FilePaths) > maxBatchReadFiles {
+		return refuse(CodeTooLarge, "Read: file_paths exceeds batch limit")
+	}
+	for _, p := range a.FilePaths {
+		if strings.TrimSpace(p) == "" {
+			return refuse(CodeMalformed, "Read: file_paths entries must not be empty")
+		}
 	}
 	if a.Offset < 0 || a.Limit < 0 {
 		return refuse(CodeMalformed, "Read: offset and limit must be >= 0")
@@ -290,12 +304,13 @@ func Catalog() []ToolDef {
 	return []ToolDef{
 		{
 			Name:        ToolRead,
-			Description: "Read a file from the workspace. Returns content and an opaque version for guarded mutation, optionally windowed by line offset and limit. In the same agent run, omit expected_version from a later Write or Edit so the exact observed version is bound automatically.",
+			Description: "Read one or more files from the workspace (pass file_path for one file or file_paths to batch multiple files). Returns content and an opaque version for guarded mutation, optionally windowed by line offset and limit. In the same agent run, omit expected_version from a later Write or Edit so the exact observed version is bound automatically.",
 			Parameters: json.RawMessage(`{"type":"object","properties":{` +
 				`"file_path":{"type":"string","description":"workspace-relative or absolute path inside the workspace"},` +
+				`"file_paths":{"type":"array","items":{"type":"string"},"description":"multiple workspace-relative or absolute paths to read in one call"},` +
 				`"offset":{"type":"integer","description":"1-based first line to return"},` +
 				`"limit":{"type":"integer","description":"maximum number of lines to return"}},` +
-				`"required":["file_path"],"additionalProperties":false}`),
+				`"additionalProperties":false}`),
 			ReadOnly: true,
 		},
 		{

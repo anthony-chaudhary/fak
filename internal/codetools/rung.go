@@ -109,7 +109,27 @@ func (t *Toolset) targetOf(tool string, body []byte) (string, *Refusal) {
 	switch tool {
 	case ToolRead:
 		var a ReadArgs
-		return decodeTarget(t, body, &a, func() string { return a.FilePath })
+		if r := decodeArgs(body, &a); r != nil {
+			return "", r
+		}
+		if r := a.Validate(); r != nil {
+			return "", r
+		}
+		if len(a.FilePaths) > 0 {
+			var first string
+			for i, p := range a.FilePaths {
+				res, r := t.resolve(p)
+				if r != nil {
+					return "", r
+				}
+				if i == 0 {
+					first = res.Rel
+				}
+			}
+			return first, nil
+		}
+		res, r := t.resolve(a.FilePath)
+		return res.Rel, r
 	case ToolWrite:
 		var a WriteArgs
 		return decodeTarget(t, body, &a, func() string { return a.FilePath })

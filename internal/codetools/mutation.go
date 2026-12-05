@@ -224,12 +224,24 @@ func (t *Toolset) editLocked(ctx context.Context, a EditArgs, target mutationTar
 			return t.finishEdit(ctx, a, target, info, observed, next, 1)
 		}
 		if count, comparable := strmatch.RelativeIndentMatchCount(string(b), a.OldString); comparable && count >= 2 {
-			return refuse(CodeEditConflict, fmt.Sprintf("Edit old_string matched 0 exact bytes and %d relative-indentation-tolerant candidates; want exactly 1, so the edit is too ambiguous to apply; file not changed. Extend old_string with more unique surrounding context for one explicit Edit retry. If unresolved, stop; do not guess.", count)+nearestHint(string(b), a.OldString)).JSON(), true
+			r := refuse(CodeEditConflict, fmt.Sprintf("Edit old_string matched 0 exact bytes and %d relative-indentation-tolerant candidates; want exactly 1, so the edit is too ambiguous to apply; file not changed. Extend old_string with more unique surrounding context for one explicit Edit retry. If unresolved, stop; do not guess.", count)+nearestHint(string(b), a.OldString))
+			populateZeroMatchConflict(r, string(b), a.OldString)
+			return r.JSON(), true
 		}
-		return refuse(CodeEditConflict, "Edit old_string matched 0 occurrences"+nearestHint(string(b), a.OldString)+"; file not changed. Read the same authorized file_path with bounded offset and limit around the intended edit; use the returned version as expected_version and current exact text with unique surrounding context for one explicit Edit retry. If unresolved, stop; do not guess or retry automatically.").JSON(), true
+		r := refuse(CodeEditConflict, "Edit old_string matched 0 occurrences"+nearestHint(string(b), a.OldString)+"; file not changed. Read the same authorized file_path with bounded offset and limit around the intended edit; use the returned version as expected_version and current exact text with unique surrounding context for one explicit Edit retry. If unresolved, stop; do not guess or retry automatically.")
+		populateZeroMatchConflict(r, string(b), a.OldString)
+		return r.JSON(), true
 	}
 	if !a.ReplaceAll && n != 1 {
-		return refuse(CodeEditConflict, fmt.Sprintf("Edit old_string matched %d occurrences; want exactly 1; file not changed. Read the same authorized file_path with bounded offset and limit around the intended edit; use the returned version as expected_version and extend old_string with exact unique surrounding context for one explicit Edit retry. If unresolved, stop; do not guess or retry automatically.", n)).JSON(), true
+		lines := matchLineNumbers(b, oldBytes, 10)
+		r := refuse(CodeEditConflict, fmt.Sprintf("Edit old_string matched %d occurrences at lines %v; want exactly 1; file not changed. Read the same authorized file_path with bounded offset and limit around the intended edit; use the returned version as expected_version and extend old_string with exact unique surrounding context for one explicit Edit retry. If unresolved, stop; do not guess or retry automatically.", n, lines))
+		count := n
+		r.MatchCount = &count
+		r.MatchLines = lines
+		if len(lines) > 0 {
+			r.SuggestedOffset, r.SuggestedLimit = suggestedWindow(lines[0], a.OldString)
+		}
+		return r.JSON(), true
 	}
 	limit := 1
 	repCount := 1
@@ -305,6 +317,49 @@ func (t *Toolset) finishEdit(ctx context.Context, a EditArgs, target mutationTar
 // so the Refusal contract ("detail carries no content") holds, while a stale or
 // wrong-revision old_string becomes actionable (re-read here) instead of a dead
 // end. Returns "" when no comparable region exists.
+func populateZeroMatchConflict(r *Refusal, content, oldString string) {
+	zero := 0
+	r.MatchCount = &zero
+	if line, score, ok := strmatch.NearestLineHint(content, oldString); ok {
+		r.NearestLine = line
+		r.SimilarityPct = score
+		r.SuggestedOffset, r.SuggestedLimit = suggestedWindow(line, oldString)
+	}
+}
+
+func suggestedWindow(centerLine int, oldString string) (int, int) {
+	offset := centerLine - 10
+	if offset < 1 {
+		offset = 1
+	}
+	limit := bytes.Count([]byte(oldString), []byte{'\n'}) + 21
+	if limit < 30 {
+		limit = 30
+	}
+	return offset, limit
+}
+
+func matchLineNumbers(content, needle []byte, maxLines int) []int {
+	if len(needle) == 0 || maxLines <= 0 {
+		return nil
+	}
+	var lines []int
+	pos := 0
+	line := 1
+	for len(lines) < maxLines {
+		idx := bytes.Index(content[pos:], needle)
+		if idx < 0 {
+			break
+		}
+		line += bytes.Count(content[pos:pos+idx], []byte{'\n'})
+		lines = append(lines, line)
+		step := idx + len(needle)
+		line += bytes.Count(content[pos+idx:pos+step], []byte{'\n'})
+		pos += step
+	}
+	return lines
+}
+
 func nearestHint(content, oldString string) string {
 	line, score, ok := strmatch.NearestLineHint(content, oldString)
 	if !ok {

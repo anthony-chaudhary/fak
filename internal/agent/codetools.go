@@ -60,8 +60,26 @@ func (o *codeReadObservations) commit(tool, rawArgs, content string, failed, den
 		var result struct {
 			FilePath string `json:"file_path"`
 			Version  string `json:"version"`
+			Files    []struct {
+				FilePath string `json:"file_path"`
+				Version  string `json:"version"`
+			} `json:"files"`
 		}
-		if json.Unmarshal([]byte(content), &result) != nil || !isFullFileVersion(result.Version) {
+		if json.Unmarshal([]byte(content), &result) != nil {
+			return
+		}
+		if len(result.Files) > 0 {
+			for _, f := range result.Files {
+				if !isFullFileVersion(f.Version) {
+					continue
+				}
+				if key, ok := o.tools.ReadObservationKey(f.FilePath); ok {
+					o.versions[key] = f.Version
+				}
+			}
+			return
+		}
+		if !isFullFileVersion(result.Version) {
 			return
 		}
 		key, ok := o.tools.ReadObservationKey(result.FilePath)
