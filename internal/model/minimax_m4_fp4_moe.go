@@ -144,7 +144,16 @@ func Dequantize1DFP4(codes []byte, scales []float32, n, blockSize int) []float32
 		blockSize = M4FP4BlockSize
 	}
 	if blockSize%2 != 0 {
-		blockSize++
+		if blockSize == math.MaxInt {
+			blockSize--
+		} else {
+			blockSize++
+		}
+	}
+	numBlocks := (n-1)/blockSize + 1
+	reqCodes := (n-1)/2 + 1
+	if len(codes) < reqCodes || len(scales) < numBlocks {
+		return nil
 	}
 	out := make([]float32, n)
 	for i := 0; i < n; i++ {

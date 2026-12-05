@@ -145,6 +145,7 @@ type moeLayerBinding struct {
 	modelLayer  int
 	moeOrdinal  int
 	pool        *compute.ExpertSlotPool
+	mirror      *moePoolMirror
 	pins        *compute.ExpertSlotPinTable
 	tier3       *compute.ExpertTier3Coordinator
 	tbl         *compute.ExpertPtrHALTable
@@ -250,6 +251,7 @@ func NewMoEExpertBinder(cfg MoEExpertBinderConfig) (*MoEExpertBinder, error) {
 			modelLayer: modelLayer,
 			moeOrdinal: ord,
 			pool:       pool,
+			mirror:     newMoePoolMirror(cfg.Model.NumExperts, pool.ExpertLimit(), admit),
 			pins:       compute.NewExpertSlotPinTable(pool.ExpertLimit()),
 			tier3:      tier3,
 		}
@@ -560,6 +562,160 @@ func (b *MoEExpertBinder) LayerTier3Coordinator(layer int) (*compute.ExpertTier3
 	return lb.tier3, nil
 }
 
+type moePoolMirror struct {
+	numExperts     int
+	expertLimit    int
+	admitThreshold int
+	order          []int
+	expertIdx      []int
+	slotOwner      []int
+	missSeen       []int
+}
+
+func newMoePoolMirror(numExperts, expertLimit, admitThreshold int) *moePoolMirror {
+	if numExperts < 0 {
+		numExperts = 0
+	}
+	if expertLimit > numExperts {
+		expertLimit = numExperts
+	}
+	if expertLimit < 0 {
+		expertLimit = 0
+	}
+	if admitThreshold < 1 {
+		admitThreshold = 1
+	}
+	m := &moePoolMirror{
+		numExperts:     numExperts,
+		expertLimit:    expertLimit,
+		admitThreshold: admitThreshold,
+		order:          make([]int, expertLimit),
+		expertIdx:      make([]int, numExperts),
+		slotOwner:      make([]int, expertLimit),
+		missSeen:       make([]int, numExperts),
+	}
+	for i := range m.expertIdx {
+		m.expertIdx[i] = -1
+	}
+	for s := 0; s < expertLimit; s++ {
+		m.expertIdx[s] = s
+		m.slotOwner[s] = s
+		m.order[expertLimit-1-s] = s
+	}
+	return m
+}
+
+func syncMoePoolMirrorFromPool(p *compute.ExpertSlotPool) *moePoolMirror {
+	m := newMoePoolMirror(p.NumExperts(), p.ExpertLimit(), p.AdmitThreshold())
+	for i := range m.expertIdx {
+		m.expertIdx[i] = -1
+	}
+	m.order = m.order[:0]
+	for s := m.expertLimit - 1; s >= 0; s-- {
+		owner := p.SlotOwner(s)
+		m.slotOwner[s] = owner
+		if owner >= 0 && owner < m.numExperts {
+			m.expertIdx[owner] = s
+			m.order = append(m.order, owner)
+		}
+	}
+	return m
+}
+
+func (m *moePoolMirror) matchesPool(p *compute.ExpertSlotPool) bool {
+	if m == nil || p == nil {
+		return false
+	}
+	if m.numExperts != p.NumExperts() || m.expertLimit != p.ExpertLimit() || m.admitThreshold != p.AdmitThreshold() {
+		return false
+	}
+	for s := 0; s < m.expertLimit; s++ {
+		if m.slotOwner[s] != p.SlotOwner(s) {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *moePoolMirror) clone() *moePoolMirror {
+	c := &moePoolMirror{
+		numExperts:     m.numExperts,
+		expertLimit:    m.expertLimit,
+		admitThreshold: m.admitThreshold,
+		order:          make([]int, len(m.order)),
+		expertIdx:      make([]int, len(m.expertIdx)),
+		slotOwner:      make([]int, len(m.slotOwner)),
+		missSeen:       make([]int, len(m.missSeen)),
+	}
+	copy(c.order, m.order)
+	copy(c.expertIdx, m.expertIdx)
+	copy(c.slotOwner, m.slotOwner)
+	copy(c.missSeen, m.missSeen)
+	return c
+}
+
+func (m *moePoolMirror) moveToFront(eid int) {
+	for i, v := range m.order {
+		if v == eid {
+			copy(m.order[1:i+1], m.order[0:i])
+			m.order[0] = eid
+			return
+		}
+	}
+}
+
+func (m *moePoolMirror) access(ids []int32) []compute.ExpertSlotRefill {
+	if m == nil || m.expertLimit <= 0 || len(ids) == 0 {
+		return nil
+	}
+	inBatch := make([]bool, m.numExperts)
+	for _, rawID := range ids {
+		eid := int(rawID)
+		if eid >= 0 && eid < m.numExperts {
+			inBatch[eid] = true
+		}
+	}
+	var refills []compute.ExpertSlotRefill
+	for _, rawID := range ids {
+		eid := int(rawID)
+		if eid < 0 || eid >= m.numExperts {
+			continue
+		}
+		if m.expertIdx[eid] >= 0 {
+			m.moveToFront(eid)
+			continue
+		}
+		m.missSeen[eid]++
+		if m.missSeen[eid] < m.admitThreshold {
+			continue
+		}
+		victimPos := -1
+		for i := len(m.order) - 1; i >= 0; i-- {
+			if !inBatch[m.order[i]] {
+				victimPos = i
+				break
+			}
+		}
+		if victimPos < 0 {
+			continue
+		}
+		m.missSeen[eid] = 0
+		victim := m.order[victimPos]
+		slot := m.expertIdx[victim]
+		m.expertIdx[victim] = -1
+		m.expertIdx[eid] = slot
+		m.slotOwner[slot] = eid
+		copy(m.order[1:victimPos+1], m.order[0:victimPos])
+		m.order[0] = eid
+		refills = append(refills, compute.ExpertSlotRefill{
+			ExpertID:        eid,
+			Slot:            slot,
+			EvictedExpertID: victim,
+		})
+	}
+	return refills
+}
+
 func (b *MoEExpertBinder) prepareLocked(lb *moeLayerBinding, ids []int32, stream compute.ExpertRefillStream) (int, error) {
 	if !lb.bound || lb.tbl == nil {
 		return 0, fmt.Errorf("moe_expert_binder: layer %d is not bound", lb.modelLayer)
@@ -568,13 +724,18 @@ func (b *MoEExpertBinder) prepareLocked(lb *moeLayerBinding, ids []int32, stream
 		return 0, nil
 	}
 
-	if lb.tier3 != nil {
-		lb.tier3.Access(ids)
-		lb.tier3.DrainPromotions(len(ids))
+	if !lb.mirror.matchesPool(lb.pool) {
+		lb.mirror = syncMoePoolMirrorFromPool(lb.pool)
 	}
-
-	refills := lb.pool.Access(ids)
+	stage := lb.mirror.clone()
+	refills := stage.access(ids)
 	if len(refills) == 0 {
+		if lb.tier3 != nil {
+			lb.tier3.Access(ids)
+			lb.tier3.DrainPromotions(len(ids))
+		}
+		lb.pool.Access(ids)
+		lb.mirror = stage
 		return 0, nil
 	}
 
@@ -585,7 +746,6 @@ func (b *MoEExpertBinder) prepareLocked(lb *moeLayerBinding, ids []int32, stream
 		}
 	}()
 
-	eb := int(b.expertBytes)
 	for _, r := range refills {
 		if r.Slot < 0 || r.Slot >= len(lb.vramAddrs) || r.ExpertID < 0 || r.ExpertID >= len(lb.mappedAddrs) {
 			continue
@@ -600,23 +760,62 @@ func (b *MoEExpertBinder) prepareLocked(lb *moeLayerBinding, ids []int32, stream
 				return 0, fmt.Errorf("moe_expert_binder: layer %d refill expert %d -> slot %d: %w", lb.modelLayer, r.ExpertID, r.Slot, compute.ErrSlotPinnedInFlight)
 			}
 		}
+	}
+
+	eb := int(b.expertBytes)
+	nextEntries := make([]compute.ExpertSlotAddr, len(lb.entries))
+	copy(nextEntries, lb.entries)
+	copied := make([]compute.ExpertSlotRefill, 0, len(refills))
+	rollbackCopies := func() {
+		if len(copied) == 0 {
+			return
+		}
+		restored := false
+		for _, r := range copied {
+			if r.EvictedExpertID >= 0 && r.EvictedExpertID < len(lb.mappedAddrs) {
+				if err := b.copySlotAsync(lb.modelLayer, lb.vramAddrs[r.Slot], lb.mappedAddrs[r.EvictedExpertID], eb, stream); err == nil {
+					restored = true
+				}
+			}
+		}
+		if restored {
+			_ = b.syncStream(stream)
+		}
+	}
+
+	for _, r := range refills {
+		if r.Slot < 0 || r.Slot >= len(lb.vramAddrs) || r.ExpertID < 0 || r.ExpertID >= len(lb.mappedAddrs) {
+			continue
+		}
 		dst := lb.vramAddrs[r.Slot]
 		src := lb.mappedAddrs[r.ExpertID]
 		if err := b.copySlotAsync(lb.modelLayer, dst, src, eb, stream); err != nil {
+			rollbackCopies()
 			return 0, fmt.Errorf("moe_expert_binder: layer %d refill expert %d -> slot %d: %w", lb.modelLayer, r.ExpertID, r.Slot, err)
 		}
-		if r.EvictedExpertID >= 0 && r.EvictedExpertID < len(lb.entries) {
-			lb.entries[r.EvictedExpertID] = lb.mappedAddrs[r.EvictedExpertID]
+		copied = append(copied, r)
+		if r.EvictedExpertID >= 0 && r.EvictedExpertID < len(nextEntries) {
+			nextEntries[r.EvictedExpertID] = lb.mappedAddrs[r.EvictedExpertID]
 		}
-		lb.entries[r.ExpertID] = dst
+		nextEntries[r.ExpertID] = dst
 	}
 
 	if err := b.syncStream(stream); err != nil {
+		rollbackCopies()
 		return 0, fmt.Errorf("moe_expert_binder: layer %d sync refill stream: %w", lb.modelLayer, err)
 	}
-	if err := b.hal.WritePtrTable(lb.tbl, lb.entries); err != nil {
+	if err := b.hal.WritePtrTable(lb.tbl, nextEntries); err != nil {
+		rollbackCopies()
 		return 0, fmt.Errorf("moe_expert_binder: layer %d patch ptr table: %w", lb.modelLayer, err)
 	}
+
+	lb.entries = nextEntries
+	if lb.tier3 != nil {
+		lb.tier3.Access(ids)
+		lb.tier3.DrainPromotions(len(ids))
+	}
+	lb.pool.Access(ids)
+	lb.mirror = stage
 	return len(refills), nil
 }
 

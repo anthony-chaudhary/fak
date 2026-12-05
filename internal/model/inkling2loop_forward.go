@@ -833,6 +833,12 @@ func inkling2Dot(a, b []float32) float32 {
 
 // inkling2TopK returns the k largest indices, ties broken by lower index.
 func inkling2TopK(v []float32, k int) []int {
+	if k <= 0 || len(v) == 0 {
+		return nil
+	}
+	if k > len(v) {
+		k = len(v)
+	}
 	idx := make([]int, 0, k)
 	used := make([]bool, len(v))
 	for n := 0; n < k; n++ {
@@ -841,6 +847,9 @@ func inkling2TopK(v []float32, k int) []int {
 			if !used[i] && (best < 0 || x > v[best]) {
 				best = i
 			}
+		}
+		if best < 0 {
+			break
 		}
 		used[best] = true
 		idx = append(idx, best)
