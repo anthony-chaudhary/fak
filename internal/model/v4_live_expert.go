@@ -261,6 +261,7 @@ func (s *Session) ensureV4LiveExpert() (v4LiveExpertRuntime, error) {
 // normalized token and returns the selected-expert contribution.
 func (s *Session) applyV4ExpertHAL(layer, tokenID int, residual, postAttnNorm compute.Tensor, eps float32) error {
 	normalized := s.Backend.RMSNorm(residual, postAttnNorm, eps)
+	defer s.Backend.Free(normalized)
 	out, err := s.v4ExpertForward(layer, tokenID, normalized)
 	if err != nil {
 		return err

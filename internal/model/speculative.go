@@ -154,8 +154,10 @@ func (g *DraftModelProposalGenerator) Propose(ctx context.Context, committed []i
 		for _, tok := range committed[cLen:] {
 			lastLogits = g.session.Step(tok)
 		}
-	} else if cLen > len(committed) {
-		g.session.evictKV(len(committed), cLen-len(committed))
+	} else if cLen >= len(committed) {
+		if cLen > len(committed) {
+			g.session.evictKV(len(committed), cLen-len(committed))
+		}
 		if len(committed) > 0 {
 			g.session.evictKV(len(committed)-1, 1)
 			lastLogits = g.session.Step(committed[len(committed)-1])
