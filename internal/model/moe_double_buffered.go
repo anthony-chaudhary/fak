@@ -647,7 +647,10 @@ func (p *MoEDoubleBufferedPipeline) Step(ctx context.Context, layer int, input [
 		}
 	} else {
 		buf := p.GetBuffer(layer)
-		if buf.Layer != layer {
+		buf.mu.Lock()
+		needsPrefetch := buf.Layer != layer
+		buf.mu.Unlock()
+		if needsPrefetch {
 			if err := p.PrefetchLayer(ctx, layer); err != nil {
 				return nil, err
 			}

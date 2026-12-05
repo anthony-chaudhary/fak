@@ -179,3 +179,44 @@ func TestSpeculativeBranchCacheReclaimToSessionQ8(t *testing.T) {
 		t.Fatalf("len(target.Cache.Kraw[0]) = %d, want 4", got)
 	}
 }
+
+func TestHotpathNext20_Backfill23_StepBufferLayerRace(t *testing.T) {
+	t.Run("step_unlocked_buffer_layer_read_races_with_execute_plan", func(t *testing.T) {
+		for i := 0; i < 20; i++ {
+			p, err := NewMoEDoubleBufferedPipeline(MoEPipelineConfig{
+				NumLayers:              3,
+				NumExperts:             1,
+				ExpertBytes:            16,
+				HiddenSize:             4,
+				SimulatedTransferDelay: 2 * time.Millisecond,
+			})
+			if err != nil {
+				t.Fatalf("NewMoEDoubleBufferedPipeline: %v", err)
+			}
+
+			ctx := context.Background()
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			wg.Add(2)
+
+			go func() {
+				defer wg.Done()
+				<-start
+				ch, err := p.PrefetchLayerAsync(ctx, 2)
+				if err == nil {
+					<-ch
+				}
+			}()
+
+			go func() {
+				defer wg.Done()
+				<-start
+				_, _ = p.Step(ctx, 0, []float32{1, 2, 3, 4})
+			}()
+
+			close(start)
+			wg.Wait()
+			p.Release()
+		}
+	})
+}
