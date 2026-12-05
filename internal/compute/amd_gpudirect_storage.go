@@ -199,17 +199,28 @@ func (q *NVMeVRAMQueue) PollCompletions(maxEntries int) int {
 		}
 		cmd.Completed = true
 		cmd.Status = 0
+		sqHead := uint16(0)
+		if q.Capacity > 0 {
+			sqHead = uint16((q.sqHead.Load() + 1) % uint32(q.Capacity))
+			q.sqHead.Store(uint32(sqHead))
+		}
 		cqe := NVMeCompletionQueueEntry{
 			DW0:    0,
 			DW1:    0,
-			SQHead: uint16(q.sqHead.Load()),
+			SQHead: sqHead,
 			SQID:   q.QueueID,
 			CID:    cid,
 			Status: 0,
 		}
+		if q.Capacity > 0 && len(q.completions) >= int(q.Capacity) {
+			q.completions = q.completions[:0]
+		}
 		q.completions = append(q.completions, cqe)
 		delete(q.pending, cid)
 		resolved++
+	}
+	if len(q.pending) == 0 {
+		q.sqHead.Store(q.sqTail.Load())
 	}
 
 	return resolved
@@ -225,6 +236,7 @@ type StorageMemoryBlock struct {
 	IsDirty     bool    `json:"is_dirty"`
 	LastAccess  int64   `json:"last_access_unix_nano"`
 	AccessCount uint64  `json:"access_count"`
+	allocated   bool
 }
 
 // DirectStorageMemorySlab manages a high-throughput GPU Direct Storage Memory Slab Cache
@@ -312,6 +324,7 @@ func (s *DirectStorageMemorySlab) AllocBlock(lba uint64) (*StorageMemoryBlock, e
 	s.freeBlocks = s.freeBlocks[:len(s.freeBlocks)-1]
 
 	blk := s.blocks[id]
+	blk.allocated = true
 	blk.NVMeLBA = lba
 	blk.IsDirty = false
 	blk.LastAccess = time.Now().UnixNano()
@@ -330,8 +343,12 @@ func (s *DirectStorageMemorySlab) FreeBlock(blockID uint64) error {
 	if !ok {
 		return fmt.Errorf("amddirect: unknown block ID %d", blockID)
 	}
+	if !blk.allocated {
+		return fmt.Errorf("amddirect: block ID %d is not allocated", blockID)
+	}
 
 	delete(s.lbaIndex, blk.NVMeLBA)
+	blk.allocated = false
 	blk.NVMeLBA = 0
 	blk.IsDirty = false
 	blk.AccessCount = 0

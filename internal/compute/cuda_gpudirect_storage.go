@@ -348,6 +348,12 @@ func (q *CUDABaMVRAMQueue) PollCompletions(maxEntries int) int {
 		cmd.Completed = true
 		cmd.Status = 0
 
+		sqHead := uint32(0)
+		if q.Capacity > 0 {
+			sqHead = (q.sqHead.Load() + 1) % uint32(q.Capacity)
+			q.sqHead.Store(sqHead)
+		}
+
 		phaseBit := uint16(0)
 		if q.phase.Load() {
 			phaseBit = 1
@@ -356,22 +362,30 @@ func (q *CUDABaMVRAMQueue) PollCompletions(maxEntries int) int {
 		cqe := CUDANVMeCompletionQueueEntry{
 			DW0:    0,
 			DW1:    0,
-			SQHead: uint16(q.sqHead.Load()),
+			SQHead: uint16(sqHead),
 			SQID:   q.QueueID,
 			CID:    cid,
 			Status: phaseBit,
 		}
+		if q.Capacity > 0 && len(q.completions) >= int(q.Capacity) {
+			q.completions = q.completions[:0]
+		}
 		q.completions = append(q.completions, cqe)
 
-		cqTail := (q.cqTail.Load() + 1) % uint32(q.Capacity)
-		q.cqTail.Store(cqTail)
-		if cqTail == 0 {
-			// Phase tag inverts on queue wrap-around per NVMe specification
-			q.phase.Store(!q.phase.Load())
+		if q.Capacity > 0 {
+			cqTail := (q.cqTail.Load() + 1) % uint32(q.Capacity)
+			q.cqTail.Store(cqTail)
+			if cqTail == 0 {
+				// Phase tag inverts on queue wrap-around per NVMe specification
+				q.phase.Store(!q.phase.Load())
+			}
 		}
 
 		delete(q.pending, cid)
 		resolved++
+	}
+	if len(q.pending) == 0 {
+		q.sqHead.Store(q.sqTail.Load())
 	}
 
 	return resolved
