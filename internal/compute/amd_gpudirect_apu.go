@@ -359,6 +359,12 @@ func AllocateUnifiedKVCache(mgr *APUUnifiedMemoryManager, cfg APUKVCacheConfig) 
 // WritePromptTokenKV writes a single token's K or V tensor directly to unified coherent memory
 // and enforces a sub-microsecond CPU-to-GPU fence for immediate GPU wavefront visibility.
 func (k *APUKVCacheRegion) WritePromptTokenKV(layer int, isValue bool, tokenIdx int, data []byte) error {
+	k.mu.RLock()
+	defer k.mu.RUnlock()
+
+	if k.Buffer == nil {
+		return errors.New("amddirect: KV cache region has been released")
+	}
 	if layer < 0 || layer >= k.Config.NumLayers {
 		return fmt.Errorf("amddirect: layer %d out of bounds [0, %d)", layer, k.Config.NumLayers)
 	}
@@ -392,6 +398,12 @@ func (k *APUKVCacheRegion) WritePromptTokenKV(layer int, isValue bool, tokenIdx 
 // GPUReadTokenKV reads a single token's K or V tensor directly from unified coherent memory
 // with zero staging copies or intermediate bounce buffers.
 func (k *APUKVCacheRegion) GPUReadTokenKV(layer int, isValue bool, tokenIdx int, out []byte) error {
+	k.mu.RLock()
+	defer k.mu.RUnlock()
+
+	if k.Buffer == nil {
+		return errors.New("amddirect: KV cache region has been released")
+	}
 	if layer < 0 || layer >= k.Config.NumLayers {
 		return fmt.Errorf("amddirect: layer %d out of bounds [0, %d)", layer, k.Config.NumLayers)
 	}
@@ -422,6 +434,12 @@ func (k *APUKVCacheRegion) GPUReadTokenKV(layer int, isValue bool, tokenIdx int,
 // WritePromptSequenceKV populates a sequence of contiguous prompt KV tokens in host DRAM
 // and issues a single unified coherency fence at sequence boundary.
 func (k *APUKVCacheRegion) WritePromptSequenceKV(layer int, isValue bool, startToken int, tokensData [][]byte) error {
+	k.mu.RLock()
+	defer k.mu.RUnlock()
+
+	if k.Buffer == nil {
+		return errors.New("amddirect: KV cache region has been released")
+	}
 	if layer < 0 || layer >= k.Config.NumLayers {
 		return fmt.Errorf("amddirect: layer %d out of bounds [0, %d)", layer, k.Config.NumLayers)
 	}
@@ -459,6 +477,12 @@ func (k *APUKVCacheRegion) WritePromptSequenceKV(layer int, isValue bool, startT
 
 // GPUReadSequenceKV reads a sequence of contiguous prompt KV tokens directly from unified DRAM.
 func (k *APUKVCacheRegion) GPUReadSequenceKV(layer int, isValue bool, startToken int, numTokens int) ([]byte, error) {
+	k.mu.RLock()
+	defer k.mu.RUnlock()
+
+	if k.Buffer == nil {
+		return nil, errors.New("amddirect: KV cache region has been released")
+	}
 	if layer < 0 || layer >= k.Config.NumLayers {
 		return nil, fmt.Errorf("amddirect: layer %d out of bounds [0, %d)", layer, k.Config.NumLayers)
 	}

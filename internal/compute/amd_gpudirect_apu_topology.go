@@ -261,7 +261,7 @@ func (b *APUUnifiedBuffer) Slice(offset, length uint64) ([]byte, error) {
 	if b.Closed {
 		return nil, errors.New("amddirect: slice on closed APU unified buffer")
 	}
-	if offset+length > b.Size {
+	if offset > b.Size || length > b.Size-offset {
 		return nil, errors.New("amddirect: slice bounds out of range")
 	}
 	return b.HostUserPtr[offset : offset+length], nil
