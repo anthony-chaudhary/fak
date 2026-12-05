@@ -133,6 +133,30 @@ Even on pre-optimized hardware, real deployments face workload shifts, tenant/SL
 
 `pkg/enginekit/rsi` drives the closed observe → propose → apply → evaluate → keep/revert loop from outside the engine, supporting any OpenAI-compatible inference endpoint (such as `fak serve` via `--agent-url`) or `fak engine rsi --demo --json` (`[SW-VERIFIED]`).
 
+## Live Component & Kernel Hot Reload
+
+Generated engines support live component and kernel hot reload in-process while serving traffic:
+
+1. Initialize and launch with watch mode enabled:
+
+   ```text
+   fak engine init --dir ./my-engine --module example.com/my-engine
+   cd ./my-engine
+   go run ./cmd/engine --serve --addr 127.0.0.1:8080 --watch
+   ```
+
+2. Edit `engine/kernel.go` (or `engine/spec.go` / `engine/hooks.go`) and trigger a live reload with parity verification and automatic rollback on regression:
+
+   ```text
+   fak engine reload --dir ./my-engine --parity --rollback-on-regression --toolchain c-cc
+   ```
+
+   - `--toolchain c-cc|nvcc-ptx`: selects the native kernel compiler toolchain (`c-cc` for host C/C++ shared objects, `nvcc-ptx` for CUDA PTX kernels).
+   - `--parity`: runs reference-vs-candidate output parity checks before swapping the active slot.
+   - `--rollback-on-regression`: restores the previous active slot automatically if parity or latency checks regress.
+   - `fak engine rollback --dir ./my-engine`: manually reverts to the prior verified slot.
+   - `POST /v1/engine/mcp`: exposes live component, kernel reload, and rollback controls as MCP tool calls on the running serving surface.
+
 ## Epistemic integrity and witness boundaries
 
 All offline selfcheck commands (`fak engine selfcheck --json`, `fak engine gallery selfcheck --json`, and `go run ./cmd/engine --selfcheck`) are `[SW-VERIFIED]` witnesses. They verify contract composition, capability resolution, `engine.lock.json` ownership, fail-closed cyber floor enforcement, guardrail clamping, and deterministic NDJSON event emission without network, API keys, model weights, or GPUs.

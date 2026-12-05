@@ -105,6 +105,16 @@ Rules enforced by `Builder.Build()` and `Runner`:
 - Run `fak engine selfcheck [--json]` from the `fak` checkout to verify the offline generator, lockfile contract, fail-closed cyber floors, and guardrail clamping.
 - Rebuild the external engine after every `engine/spec.go` or `engine/hooks.go` change.
 
+## Live Component & Kernel Hot Reload
+
+- Launch a generated engine with live file watching: `go run ./cmd/engine --serve --addr 127.0.0.1:8080 --watch` (after `fak engine init`).
+- Edit `engine/kernel.go` and apply a live swap with `--toolchain c-cc|nvcc-ptx`:
+  ```text
+  fak engine reload --dir <target> --parity --rollback-on-regression --toolchain c-cc
+  ```
+- Revert to the prior verified slot anytime with `fak engine rollback --dir <target>`.
+- Invoke live reload, rollback, and component inspection remotely via `POST /v1/engine/mcp`.
+
 ## Epistemic integrity
 
 - All offline selfcheck runs (`fak engine selfcheck --json`, `fak engine gallery selfcheck --json`, `go run ./cmd/engine --selfcheck`) are `[SW-VERIFIED]` witnesses. They prove contract composition, lockfile integrity, fail-closed policy enforcement, guardrail clamping, and NDJSON semantic event emission (`engine.locked`, `cyber.admitted`, `scheduler.admitted`, `decode.step`, `cybernetics.tick`, `engine.receipt`).
