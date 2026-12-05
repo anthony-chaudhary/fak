@@ -24,6 +24,14 @@ func (p *KVPool) EvictUnreferencedSessions(targetBlocks int) (int, error) {
 	return len(reclaimed), err
 }
 
+func (p *KVPool) NewWorkingSetLRSFromLayout(w, sinkBlocks, localBlocks, maxCPUBlocks int) (*WorkingSetLRS, error) {
+	layout, err := NewWorkingSetPartition(w, sinkBlocks, localBlocks)
+	if err != nil {
+		return nil, err
+	}
+	return NewWorkingSetLRS(layout, maxCPUBlocks)
+}
+
 // EvictWorkingSetLRS runs capped-C LRS sparse eviction over ws, optionally applying 1-hop successor co-fetch.
 func (p *KVPool) EvictWorkingSetLRS(
 	ws *WorkingSetLRS,
