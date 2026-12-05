@@ -27,17 +27,8 @@ package skillfootprint
 
 import "fmt"
 
-// SkillDescriptionBudgetBytes is the committed ceiling on the SUM of resident
-// `.claude/skills` frontmatter `description` bytes. It is the measured baseline
-// pinned in docs/context-budget/skill-description-floor.md.
-//
-// Changing this number is the whole point: it is the reviewable justification for a
-// change to the resident userland tax. Raise it only alongside the skill
-// description that grew it; lower it whenever a trim banks a win. Pinned at the
-// measured floor (see the baseline doc for the exact skill count and the regeneration
-// command). Re-pinned 33970 → 33934: description trims shrank the measured floor 36 B,
-// so the ceiling banks the reduction.
-const SkillDescriptionBudgetBytes = 33934
+// SkillDescriptionBudgetBytes is the committed ceiling pinned in docs/context-budget/skill-description-floor.md.
+const SkillDescriptionBudgetBytes = 8276
 
 // SkillDescriptionRatchetSlackBytes is how far the measured floor may sit BELOW the
 // budget before the gate demands the ceiling be re-pinned. It absorbs incidental

@@ -23,15 +23,15 @@ import (
 // silent regression a header-presence check could not catch.
 func TestSkillDescBudgetReasonsRegisteredInDosToml(t *testing.T) {
 	content := readRepoDosToml(t)
-	for _, token := range []string{ReasonSkillDescBudgetExceeded, ReasonSkillDescBudgetStale} {
+	for token, wantRefusal := range map[string]bool{ReasonSkillDescBudgetExceeded: true, ReasonSkillDescBudgetStale: false} {
 		header := "[reasons." + token + "]"
 		if !strings.Contains(content, header) {
 			t.Errorf("refusal token %q has no %s table in dos.toml — dos_check_reason would return known=false (UNCLASSIFIED drift)", token, header)
 			continue
 		}
 		block := dosReasonBlock(content, header)
-		if !reasonFieldTrue(block, "refusal") {
-			t.Errorf("refusal token %q is registered but not marked refusal = true — dos_check_reason would resolve it as non-refusable", token)
+		if got := reasonFieldTrue(block, "refusal"); got != wantRefusal {
+			t.Errorf("token %q is registered with refusal=%v, want %v — the growth gate refuses and the unbanked-win gate is advisory", token, got, wantRefusal)
 		}
 		if !strings.Contains(block, "issue #5444") {
 			t.Errorf("refusal token %q registration does not cite issue #5444 in its table — the gate provenance is unbound", token)

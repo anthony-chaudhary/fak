@@ -36,32 +36,36 @@ go test ./internal/skillfootprint   # the enforcing test; -v logs the same figur
 ## Baseline (measured)
 
 ```
-skill footprint [interactive]: 74 skill(s); resident floor = 33934 bytes (~8483 tokens);
-  description floor = 33934 B; name-only floor = 991 B; at-rest card floor = 17421 bytes
-  at-rest intent slice (#5560): 12810 B across 74 skill(s)
+skill footprint [interactive]: 76 skill(s); resident floor = 8276 bytes (~2069 tokens);
+  description floor = 8276 B; name-only floor = 1012 B; at-rest card floor = 10528 bytes
+  at-rest intent slice (#5560): 5858 B across 76 skill(s)
 ```
 
 Heaviest resident descriptions — the trim targets:
 
 | rank | bytes | skill |
 |-----:|------:|-------|
-| 1 | 641 | git-subagent-sync |
-| 2 | 640 | token-defaults-score |
-| 3 | 633 | industry-score |
-| 4 | 630 | operator-heaviness-score |
-| 5 | 622 | quality-score |
-| 6 | 620 | negframe-score |
-| 7 | 617 | disambiguation-score |
-| 8 | 612 | dojo-rsi-score |
+| 1 | 205 | reap-20 |
+| 2 | 114 | conflation-score |
+| 3 | 113 | agent-readiness |
+| 4 | 113 | curate-cluster |
+| 5 | 111 | appeal-score |
+| 6 | 111 | claim-repro-score |
+| 7 | 111 | commit-clean |
+| 8 | 111 | dos-dispatch |
 
-The full 74-skill breakdown is what `fak skill footprint --top 0` prints; only the
+The full 76-skill breakdown is what `fak skill footprint --top 0` prints; only the
 head is pinned here so a drift is legible in review.
 
-`name-only floor = 991 B` is the size of the headroom: **33.3 kB of the 34.3 kB
+`name-only floor = 1012 B` is the size of the headroom: **7.3 kB of the 8.3 kB
 resident floor is description prose**, and every skill stays invocable by name
 without a single byte of it.
 
-**Last re-pin: 34681 → 34533 B (−148, 74 skills)** — description trims shrank the
+**Last re-pin: 33934 → 8276 B (−25658, 76 skills)** — the Tier-1 description trim to
+<=120 B shrank the measured floor 25658 B below the pin, so the ceiling banks the
+reduction in the same commit, per the #5444 ratchet contract.
+
+**Prior re-pin: 34681 → 34533 B (−148, 74 skills)** — description trims shrank the
 measured floor 148 B below the pin, so the ceiling banks the reduction in the same
 commit, per the #5444 ratchet contract.
 
@@ -105,7 +109,7 @@ in the twenty days that followed, the measured floor grew from 36,237 B to 47,23
 and taste lost 30% in three weeks.
 
 `internal/skillfootprint.CheckDescriptions` gates the measured floor against a
-committed ceiling, `SkillDescriptionBudgetBytes` (currently **34681**), as a one-way
+committed ceiling, `SkillDescriptionBudgetBytes` (currently **8276**), as a one-way
 ratchet:
 
 | Direction | Reason | What it means |
@@ -114,8 +118,8 @@ ratchet:
 | measured **<** budget − 2000 | `SKILL_DESC_BUDGET_STALE` | a trim won headroom that was never banked into the constant |
 
 Both tokens are registered in `dos.toml [reasons]`, so `dos_check_reason
-SKILL_DESC_BUDGET_EXCEEDED` resolves them as known, refusable gates rather than
-UNCLASSIFIED free-text drift.
+SKILL_DESC_BUDGET_EXCEEDED` resolves them as known gates rather than UNCLASSIFIED
+free-text drift: the growth token is a refusal, the unbanked-win token is advisory.
 
 **How to justify growth.** Raise `SkillDescriptionBudgetBytes` in the *same commit*
 as the skill description that grew it, and re-pin the baseline block above. That is
@@ -148,7 +152,7 @@ of nothing.
 - `TestCommittedSkillBudgetMatchesMeasuredFloor` proves the ceiling above is a
   measurement, not a hand-typed number that drifted from the tree.
 - `TestSkillDescBudgetReasonsRegisteredInDosToml` proves both tokens are declared in
-  `dos.toml [reasons]` as refusals, and `TestBaselineDocPinsTheCommittedCeiling`
+  `dos.toml [reasons]` (growth as a refusal, unbanked win as advisory), and `TestBaselineDocPinsTheCommittedCeiling`
   proves this page carries the same number the constant does.
 - For the card split (#5560), in `internal/capindex`:
   `TestResidentCardCarriesIntentNotFullDescription` proves the serialized card holds

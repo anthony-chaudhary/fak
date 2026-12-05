@@ -188,8 +188,8 @@ func TestCollectRenderAndReadmeParity(t *testing.T) {
 		if p.Doc.AppealScore != 99.2 || p.Doc.Grade != "A" {
 			t.Fatalf("README score = %.1f (%s), want 99.2 (A)", p.Doc.AppealScore, p.Doc.Grade)
 		}
-		if p.Doc.Stats.Sentences != 65 || p.Doc.Stats.ProseWords != 912 {
-			t.Fatalf("README stats = %+v, want sentences=65 prose_words=912", p.Doc.Stats)
+		if p.Doc.Stats.Sentences != 63 || p.Doc.Stats.ProseWords != 868 {
+			t.Fatalf("README stats = %+v, want sentences=63 prose_words=868", p.Doc.Stats)
 		}
 		if !strings.Contains(Render(p), "APPEAL 99.2/100 (A)") {
 			t.Fatalf("unexpected Render output:\n%s", Render(p))

@@ -1060,7 +1060,7 @@ func runDeviceReport(f *benchFlags, stdout, stderr io.Writer, deps deviceProbeDe
 			}
 		}
 	}
-	b, err := json.MarshalIndent(report, "", "  ")
+	b, err := benchcli.MarshalReport(report)
 	if err != nil {
 		fmt.Fprintln(stderr, "marshal device report:", err)
 		return 1
